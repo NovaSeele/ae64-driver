@@ -13,6 +13,7 @@ import { firmwareEn } from './en/firmware';
 import { overviewEn } from './en/overview';
 import { profilesEn } from './en/profiles';
 import { typingEn } from './en/typing';
+import { mkbwEn } from './en/mkbw';
 
 const baseEn: Record<keyof typeof base, string> = {
   'app.name': 'AE64 Control',
@@ -333,4 +334,5 @@ export const en = {
   ...overviewEn,
   ...profilesEn,
   ...typingEn,
+  ...mkbwEn,
 } as const;
