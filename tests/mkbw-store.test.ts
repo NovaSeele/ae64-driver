@@ -10,7 +10,7 @@ vi.mock('../src/protocol/constants', async (importOriginal) => {
 });
 
 import {
-  GenericMockTransport, MKBW_RULES_VERSION, SAVE_GROUP, mmToUm,
+  GenericMockTransport, MKBW_RULES_VERSION, SAVE_GROUP, createGenericMock, mmToUm,
 } from '../src/protocol';
 import type { GenericMockName, GenericMockOptions, Performance } from '../src/protocol';
 import { setLocale } from '../src/i18n/locale';
@@ -287,6 +287,8 @@ describe('RG6 store parts: stops, WR7 + WR15/C1 timeouts, journal, X1/X2, WR6 at
       journal: [],
       baselines: {},
       timeouts: {},
+      noserialUnchecked: 0,
+      noserialOpen: {},
     }));
 
     const device = useDeviceStore();
@@ -449,6 +451,8 @@ describe('RG6 store parts: stops, WR7 + WR15/C1 timeouts, journal, X1/X2, WR6 at
       journal: [],
       baselines: {},
       timeouts: { perf: { build: '0.0.1-old', count: 1 } },
+      noserialUnchecked: 0,
+      noserialOpen: {},
     }));
     setActivePinia(createPinia());
     const dOld = useDeviceStore();
@@ -504,7 +508,7 @@ describe('RG6 store parts: stops, WR7 + WR15/C1 timeouts, journal, X1/X2, WR6 at
       optIn: { at: '2026-11-28T00:00:00.000Z', build: appBuildVersion() },
       stop: null,
       journal: [{
-        seq: 1,
+        id: 'c-seed:1',
         profile: 1,
         kind: 'perf',
         applied: 'onCommit',
@@ -513,6 +517,8 @@ describe('RG6 store parts: stops, WR7 + WR15/C1 timeouts, journal, X1/X2, WR6 at
       }],
       baselines: {},
       timeouts: {},
+      noserialUnchecked: 0,
+      noserialOpen: {},
     }));
     setActivePinia(createPinia());
     const d3 = useDeviceStore();
@@ -521,6 +527,9 @@ describe('RG6 store parts: stops, WR7 + WR15/C1 timeouts, journal, X1/X2, WR6 at
     expect(d3.activeProfile).toBe(0);
     expect(m3.journal).toHaveLength(1);
     expect(m3.hasBlockingJournal).toBe(false);
+    // DESIGN v6.14 S2PB-1: writes stay off until the auto-resume facts read ends!
+    expect(m3.writesActive).toBe(false);
+    await m3.waitForFactsRead();
     expect(m3.writesActive).toBe(true);
   });
 
@@ -703,7 +712,8 @@ describe('RG6 store parts: stops, WR7 + WR15/C1 timeouts, journal, X1/X2, WR6 at
   });
 
   it('§14.5 automatic baseline (D1), baseline storage failure refusal (F13), and manual rebackupProfile replacement', async () => {
-    // 1. Pre-stored valid opt-in with NO baseline -> first profile-tagged write auto-reads baseline BEFORE first write!
+    // 1. Pre-stored valid opt-in with NO baseline -> case-2 auto-resume facts read takes baseline automatically;
+    //    if storing that baseline throws (F13), writes stay off with baselineError and 0 write frames!
     const kbKey = '00f00001:102030405060708090a0b0c0';
     localStorage.setItem(`${MKBW_RECORD_PREFIX}${kbKey}`, JSON.stringify({
       v: 1,
@@ -713,35 +723,40 @@ describe('RG6 store parts: stops, WR7 + WR15/C1 timeouts, journal, X1/X2, WR6 at
       journal: [],
       baselines: {},
       timeouts: {},
+      noserialUnchecked: 0,
+      noserialOpen: {},
     }));
-    const device = useDeviceStore();
-    const sync = useSyncStore();
-    const mkbw = useMkbwStore();
-    await device.connectGenericMock('g60', { latencyMs: 0 });
-    const mock = device.transport as GenericMockTransport;
-    expect(mkbw.writesActive).toBe(true);
-    expect(mkbw.hasBaseline(0)).toBe(false);
-
-    // If storing the baseline throws (F13), the write is refused with 0 write frames!
-    const perf0 = await mock.getPerformance({ row: 1, col: 0 });
     const origSetItem = Storage.prototype.setItem;
     const failBackupSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
       if (k.startsWith(MKBW_BACKUP_PREFIX)) throw new DOMException('quota', 'QuotaExceededError');
       return origSetItem.call(this, k, v);
     });
+
+    const device = useDeviceStore();
+    const sync = useSyncStore();
+    const mkbw = useMkbwStore();
+    await device.connectGenericMock('g60', { latencyMs: 0 });
+    await mkbw.waitForFactsRead();
+    const mock = device.transport as GenericMockTransport;
+    expect(mkbw.writesActive).toBe(false);
+    expect(mkbw.hasBaseline(0)).toBe(false);
+    expect(mkbw.baselineError).toBe(tr('mkbw.storage.backupSaveFailed'));
+    expect(mkbw.factsReadError).toContain(tr('mkbw.storage.backupSaveFailed'));
+
+    const perf0 = await mock.getPerformance({ row: 1, col: 0 });
     const framesBeforeFail = mock.frameLog.length;
     sync.enqueue(makePerfJob(1, 0, perf0, 1.5));
     await expect(sync.flush()).rejects.toThrow();
     expect(mock.frameLog.slice(framesBeforeFail).some((e) => e.req[0] === 0x04 && e.req[1] === 0x02)).toBe(false);
-    expect(mkbw.hasBaseline(0)).toBe(false);
-    expect(mkbw.baselineError).toBe(tr('mkbw.storage.backupSaveFailed'));
     failBackupSpy.mockRestore();
 
-    // Now allow storage: automatic baseline succeeds BEFORE the 04 02 write, and write completes!
-    sync.enqueue(makePerfJob(1, 0, perf0, 1.5));
-    await sync.flush();
+    // Now allow storage and click "Đọc lại": automatic baseline succeeds, writes turn on, and edit completes!
+    expect(await mkbw.retryFactsRead()).toBe(true);
+    expect(mkbw.writesActive).toBe(true);
     expect(mkbw.hasBaseline(0)).toBe(true);
     expect(mkbw.baselineError).toBeNull();
+    sync.enqueue(makePerfJob(1, 0, perf0, 1.5));
+    await sync.flush();
     const firstBackupId = JSON.parse(localStorage.getItem(`${MKBW_RECORD_PREFIX}${kbKey}`)!).baselines[0];
     expect(firstBackupId).toBeTruthy();
     expect(localStorage.getItem(`${MKBW_BACKUP_PREFIX}${firstBackupId}`)).not.toBeNull();
@@ -753,5 +768,601 @@ describe('RG6 store parts: stops, WR7 + WR15/C1 timeouts, journal, X1/X2, WR6 at
     expect(localStorage.getItem(`${MKBW_BACKUP_PREFIX}${firstBackupId}`)).toBeNull();
     expect(localStorage.getItem(`${MKBW_BACKUP_PREFIX}${secondBackupId}`)).not.toBeNull();
     expect(mmToUm(replaced.perf['1,0'].value.normalPress)).toBe(1500);
+  });
+});
+
+describe('DESIGN v6.13 S2A-1 & S2A-3 end-to-end with mkbw store (MW6-21, MW6-22, MW6-23)', () => {
+  it('S2A-1 (a) reviewer g60 probe (kills MW6-22): batch 1 = A (1.5 mm on 1,0) + B (0.05 mm refused by Lock 2) commits A with one 02 02, drops B with toast, no stop; after mock.replug() A reads 1.5', async () => {
+    const { sync, mkbw, mock } = await connectAndEnable('g60');
+    const perf0 = await mock.getPerformance({ row: 1, col: 0 });
+    const perf1 = await mock.getPerformance({ row: 1, col: 1 });
+    const toast = useToast();
+    clearToasts();
+
+    const startIdx = mock.frameLog.length;
+    sync.enqueue(makePerfJob(1, 0, perf0, 1.5, 'perf:0:1,0', 'Travel 1,0'));
+    sync.enqueue(makePerfJob(1, 1, perf1, 0.05, 'perf:0:1,1', 'Travel 1,1'));
+    await expect(sync.flush()).rejects.toThrow();
+
+    const commits = mock.frameLog.slice(startIdx).filter((e) => e.req[0] === 0x02 && e.req[1] === 0x02);
+    expect(commits.map((e) => e.req[2])).toEqual([SAVE_GROUP.PERFORMANCE]);
+    expect(mkbw.boardStop).toBeNull();
+    expect(mkbw.sessionStop).toBeNull();
+    expect(mkbw.writesActive).toBe(true);
+    expect(mock.genericStopped).toBeNull();
+    expect(mkbw.journal).toHaveLength(0);
+    expect(toast.items.value).toHaveLength(1);
+    expect(toast.items.value[0].kind).toBe('error');
+
+    // After mock.replug(), A's 1.5 mm was committed to flash and survives; B remains at its original value.
+    const replugged = mock.replug({ quirks: {} });
+    await replugged.getDeviceInfo();
+    await replugged.getProtocolVersion();
+    replugged.setSupport('generic');
+    expect((await replugged.getPerformance({ row: 1, col: 0 })).normalPress).toBe(1.5);
+    expect((await replugged.getPerformance({ row: 1, col: 1 })).normalPress).toBe(perf1.normalPress);
+  });
+
+  it('S2A-1 (b) end-to-end (kills MW6-21): two-frame job refused on 2nd frame AND refused commit each set sessionStop.kind="refused" with exact (b) toast, keep stray entry, add no WR7 count, and subsequent edit sends 0 frames', async () => {
+    // 1. Two-frame job refused on its second frame by Lock 2
+    const s1 = await connectAndEnable('g60');
+    const p0 = await s1.mock.getPerformance({ row: 1, col: 0 });
+    const p1 = await s1.mock.getPerformance({ row: 1, col: 1 });
+    const p2 = await s1.mock.getPerformance({ row: 1, col: 2 });
+    const toast = useToast();
+    clearToasts();
+
+    const start1 = s1.mock.frameLog.length;
+    s1.sync.enqueue({
+      key: 'perf:0:pair',
+      group: SAVE_GROUP.PERFORMANCE,
+      profile: 0,
+      kind: 'perf',
+      label: 'Travel pair',
+      targets: [
+        { target: 'perf:1,0', before: p0 },
+        { target: 'perf:1,1', before: p1 },
+      ],
+      write: async (t) => {
+        await t.setPerformance({ row: 1, col: 0 }, { ...p0, normalPress: 1.5, normalRelease: 1.5 });
+        await t.setPerformance({ row: 1, col: 1 }, { ...p1, normalPress: 0.05, normalRelease: 0.05 }); // Lock 2 refuses 2nd frame
+      },
+      verify: async () => true,
+    });
+
+    const expectedToastVi = tr('mkbw.stop.refusalSessionToast', { what: 'Travel pair' });
+    await expect(s1.sync.flush()).rejects.toThrow(expectedToastVi);
+
+    expect(s1.mock.frameLog.slice(start1).filter((e) => e.req[0] === 0x02 && e.req[1] === 0x02)).toEqual([]);
+    expect(s1.mkbw.boardStop).toBeNull();
+    expect(s1.mkbw.sessionStop?.kind).toBe('refused');
+    expect(s1.mkbw.sessionStop?.kind).not.toBe('timeout');
+    expect(s1.mkbw.sessionStop?.kind).not.toBe('f4');
+    expect(s1.mkbw.sessionStop?.reason).toBe(expectedToastVi);
+    expect(s1.mkbw.timeouts).toEqual({});
+    expect(s1.mkbw.journal).toHaveLength(1);
+    expect(s1.mkbw.journal[0].state).toBe('stray');
+    expect(s1.mkbw.writesActive).toBe(false);
+    expect(s1.mock.genericStopped).toBe(expectedToastVi);
+    expect(toast.items.value).toHaveLength(1);
+    expect(toast.items.value[0].text).toBe(expectedToastVi);
+
+    // Subsequent normal edit sends 0 frames (stray RAM write on 1,0 cannot be committed by a later batch — kills MW6-21)
+    const framesAfterStop = s1.mock.frameLog.length;
+    s1.sync.enqueue(makePerfJob(1, 2, p2, 1.7, 'perf:0:1,2', 'Travel 1,2'));
+    await expect(s1.sync.flush()).rejects.toThrow();
+    expect(s1.mock.frameLog.length).toBe(framesAfterStop);
+
+    // 2. Refused commit at step 5 -> same sessionStop.kind="refused" (check en toast too)
+    localStorage.clear();
+    setActivePinia(createPinia());
+    setLocale('en');
+    const s2 = await connectAndEnable('g60');
+    const q0 = await s2.mock.getPerformance({ row: 1, col: 0 });
+    const q1 = await s2.mock.getPerformance({ row: 1, col: 1 });
+    clearToasts();
+    vi.spyOn(s2.mock, 'commit').mockRejectedValueOnce(new (await import('../src/protocol')).WriteNotAllowedError());
+
+    const expectedToastEn = tr('mkbw.stop.refusalSessionToast', { what: 'Travel 1,0' });
+    s2.sync.enqueue(makePerfJob(1, 0, q0, 1.5, 'perf:0:1,0', 'Travel 1,0'));
+    await expect(s2.sync.flush()).rejects.toThrow(expectedToastEn);
+
+    expect(s2.mkbw.boardStop).toBeNull();
+    expect(s2.mkbw.sessionStop?.kind).toBe('refused');
+    expect(s2.mkbw.sessionStop?.reason).toBe(expectedToastEn);
+    expect(s2.mkbw.timeouts).toEqual({});
+    expect(s2.mkbw.journal).toHaveLength(1);
+    expect(s2.mkbw.journal[0].state).toBe('stray');
+    expect(s2.mkbw.writesActive).toBe(false);
+    expect(s2.mock.genericStopped).toBe(expectedToastEn);
+    expect(useToast().items.value[0].text).toBe(expectedToastEn);
+
+    const framesAfterCommitStop = s2.mock.frameLog.length;
+    s2.sync.enqueue(makePerfJob(1, 1, q1, 1.6, 'perf:0:1,1', 'Travel 1,1'));
+    await expect(s2.sync.flush()).rejects.toThrow();
+    expect(s2.mock.frameLog.length).toBe(framesAfterCommitStop);
+    setLocale('vi');
+  });
+
+  it('S2A-3 end-to-end (kills MW6-23): step-1 02 03 01 timeout drops unwritten with no stop and no WR7 count (miss still counted); step-1 no-echo turns profile-tagged writes off with WR10 notice and no stop', async () => {
+    // 1. Step-1 02 03 01 timeout
+    const s1 = await connectAndEnable('g60');
+    const p0 = await s1.mock.getPerformance({ row: 1, col: 0 });
+    const toast = useToast();
+    clearToasts();
+
+    s1.mock.setReplyOverride((req) => (req[0] === 0x02 && req[1] === 0x03 && req[2] === 0x01 ? null : undefined));
+    const timeoutsBefore = s1.mock.stats.timeouts;
+    const startIdx = s1.mock.frameLog.length;
+
+    vi.useFakeTimers();
+    try {
+      s1.sync.enqueue(makePerfJob(1, 0, p0, 1.5));
+      const pf = s1.sync.flush().catch((e) => e);
+      for (let i = 0; i < 20; i++) await vi.advanceTimersByTimeAsync(100);
+      expect(await pf).toBeInstanceOf(Error);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // 0 write frames, 0 journal entries, NO stop, NO WR7 timeout count, miss STILL counted (§5.2)
+    expect(s1.mock.frameLog.slice(startIdx).some((e) => e.req[0] === 0x04 && e.req[1] === 0x02)).toBe(false);
+    expect(s1.mock.frameLog.slice(startIdx).some((e) => e.req[0] === 0x02 && e.req[1] === 0x02)).toBe(false);
+    expect(s1.mkbw.journal).toHaveLength(0);
+    expect(s1.mkbw.boardStop).toBeNull();
+    expect(s1.mkbw.sessionStop).toBeNull();
+    expect(s1.mkbw.timeouts).toEqual({}); // kills MW6-23
+    expect(s1.mkbw.writesActive).toBe(true);
+    expect(s1.mock.genericStopped).toBeNull();
+    expect(s1.mock.stats.timeouts).toBe(timeoutsBefore + 1);
+    expect(toast.items.value).toHaveLength(1);
+    expect(toast.items.value[0].kind).toBe('error');
+
+    // Clear override -> writes still work because there was no stop!
+    s1.mock.setReplyOverride(undefined);
+    s1.sync.enqueue(makePerfJob(1, 0, p0, 1.5));
+    await s1.sync.flush();
+    expect((await s1.mock.getPerformance({ row: 1, col: 0 })).normalPress).toBe(1.5);
+
+    // 2. Step-1 02 03 01 NoEchoError -> turns profile-tagged features off with WR10 notice, leaves rgbSleep on, no stop
+    localStorage.clear();
+    setActivePinia(createPinia());
+    const s2 = await connectAndEnable('g60');
+    const q0 = await s2.mock.getPerformance({ row: 1, col: 0 });
+    s2.mock.setReplyOverride((req) => (req[0] === 0x02 && req[1] === 0x03 && req[2] === 0x01 ? [0x02, 0x03, 0xfe, 0] : undefined));
+    const start2 = s2.mock.frameLog.length;
+
+    s2.sync.enqueue(makePerfJob(1, 0, q0, 1.5));
+    await expect(s2.sync.flush()).rejects.toThrow();
+
+    expect(s2.mock.frameLog.slice(start2).some((e) => e.req[0] === 0x04 && e.req[1] === 0x02)).toBe(false);
+    expect(s2.mkbw.journal).toHaveLength(0);
+    expect(s2.mkbw.boardStop).toBeNull();
+    expect(s2.mkbw.sessionStop).toBeNull();
+    expect(s2.mock.genericStopped).toBeNull();
+
+    const wr10Notice = tr('mkbw.feat.noEcho', { cmd: '02 03 01' });
+    for (const k of ['lightBase', 'palette', 'ledPage', 'keymap', 'perf', 'advanced', 'profileSelect', 'profileName'] as const) {
+      expect(s2.mkbw.featureChecks[k].ok, k).toBe(false);
+      expect(s2.mkbw.featureChecks[k].reason, k).toBe(wr10Notice);
+    }
+    expect(s2.mkbw.featureChecks.rgbSleep.ok).toBe(true);
+  });
+});
+
+describe('DESIGN v6.14 S2PB-2, S2PB-4 & D2 (MW9-29, MW9-33, MW9-34)', () => {
+  it('S2PB-2 P2 (kills MW9-34): "Tắt ghi" while batch A runs drops queued edit B with onDrop (0 frames), refuses edit C made while waiting, lets A finish & commit, then ends grant and clears opt-in', async () => {
+    const { sync, mkbw, mock } = await connectAndEnable('g60', { latencyMs: 3 });
+    const pa = await mock.getPerformance({ row: 1, col: 0 });
+    const pb = await mock.getPerformance({ row: 1, col: 2 });
+    const pc = await mock.getPerformance({ row: 1, col: 3 });
+    const kbKey = mkbw.activeKbKey!;
+
+    const f0 = mock.frameLog.length;
+    const droppedB: string[] = [];
+    sync.enqueue(makePerfJob(1, 0, pa, 1.5, 'perf:0:1,0', 'Travel A'));
+    const runningA = sync.flush();
+
+    // Wait until batch A is actively running
+    for (let i = 0; i < 50 && !sync.busy(); i++) await new Promise((r) => setTimeout(r, 1));
+    expect(sync.busy()).toBe(true);
+
+    // Queue B while A runs
+    sync.enqueue({
+      ...makePerfJob(1, 2, pb, 1.7, 'perf:0:1,2', 'Travel B'),
+      onDrop: (why) => droppedB.push(why),
+    });
+    expect(sync.pendingCount()).toBe(1);
+
+    // Click "Tắt ghi": immediately turns writesEnabled off, drops B, waits ONLY for A!
+    const disableP = mkbw.disableWrites();
+    expect(mkbw.writesEnabled).toBe(false);
+    expect(droppedB).toHaveLength(1);
+    expect(droppedB[0]).toContain(tr('mkbw.refusal.writesOff'));
+
+    // Edit C made while disableWrites waits is refused with 0 frames!
+    sync.enqueue(makePerfJob(1, 3, pc, 1.8, 'perf:0:1,3', 'Travel C'));
+    const flushC = sync.flush().catch((e) => e);
+
+    await disableP;
+    await runningA;
+    await flushC;
+
+    const log = mock.frameLog.slice(f0);
+    const writesA = log.filter((e) => e.req[0] === 0x04 && e.req[1] === 0x02 && e.req[2] === 1 && e.req[3] === 0);
+    const writesB = log.filter((e) => e.req[0] === 0x04 && e.req[1] === 0x02 && e.req[2] === 1 && e.req[3] === 2);
+    const writesC = log.filter((e) => e.req[0] === 0x04 && e.req[1] === 0x02 && e.req[2] === 1 && e.req[3] === 3);
+    const commits = log.filter((e) => e.req[0] === 0x02 && e.req[1] === 0x02);
+
+    expect(writesA).toHaveLength(1);
+    expect(writesB).toHaveLength(0); // kills MW9-34!
+    expect(writesC).toHaveLength(0);
+    expect(commits).toHaveLength(1);
+    expect(mkbw.writesEnabled).toBe(false);
+    expect(mock.hasGenericGrant).toBe(false);
+    expect((await mock.getPerformance({ row: 1, col: 0 })).normalPress).toBe(1.5);
+    expect((await mock.getPerformance({ row: 1, col: 2 })).normalPress).toBe(pb.normalPress);
+    expect((await mock.getPerformance({ row: 1, col: 3 })).normalPress).toBe(pc.normalPress);
+    const stored = JSON.parse(localStorage.getItem(`${MKBW_RECORD_PREFIX}${kbKey}`)!);
+    expect(stored.optIn).toBeNull();
+  });
+
+  it('S2PB-4 P4 (kills MW9-29): failed journalStart save sends 0 write frames and sets storage session stop; failed later save keeps writing entry in localStorage, shows F13 text, and blocks edits after reload without unplug', async () => {
+    // Part 1 (P4): setItem throws at journalStart -> 0 write frames, sessionStop.kind='storage', exact toast, RAM & flash untouched
+    const s1 = await connectAndEnable('g60', { latencyMs: 0, quirks: { timeoutOn: '04 01' } });
+    const p10 = await s1.mock.getPerformance({ row: 1, col: 0 });
+    const kbKey = s1.mkbw.activeKbKey!;
+    const realSetItem = Storage.prototype.setItem;
+    const spy1 = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
+      if (k.startsWith(MKBW_RECORD_PREFIX)) throw new DOMException('quota', 'QuotaExceededError');
+      return realSetItem.call(this, k, v);
+    });
+    clearToasts();
+
+    const f0 = s1.mock.frameLog.length;
+    s1.sync.enqueue(makePerfJob(1, 0, p10, 1.5, 'perf:0:1,0', 'Travel 1,0'));
+    const expectedToast = tr('mkbw.storage.journalStartFailed', { what: 'Travel 1,0' });
+    await expect(s1.sync.flush()).rejects.toThrow(expectedToast);
+    spy1.mockRestore();
+
+    // 0 write frames sent (kills MW9-29!), 0 commits, journal empty in memory & localStorage
+    expect(s1.mock.frameLog.slice(f0).filter((e) => e.req[0] === 0x04 && e.req[1] === 0x02)).toHaveLength(0);
+    expect(s1.mock.frameLog.slice(f0).filter((e) => e.req[0] === 0x02 && e.req[1] === 0x02)).toHaveLength(0);
+    expect(s1.mkbw.sessionStop?.kind).toBe('storage');
+    expect(s1.mkbw.writesActive).toBe(false);
+    expect(s1.mock.genericStopped).toBe(expectedToast);
+    expect(s1.mkbw.journal).toEqual([]);
+    expect(JSON.parse(localStorage.getItem(`${MKBW_RECORD_PREFIX}${kbKey}`)!).journal).toEqual([]);
+    expect(useToast().items.value).toHaveLength(1);
+    expect(useToast().items.value[0].text).toBe(expectedToast);
+
+    // Reload without unplugging: RAM is STILL p10.normalPress (never written!), later edit on 1,2 commits cleanly, flash on 1,0 untouched
+    const again1 = s1.mock.reconnect({ quirks: {} });
+    setActivePinia(createPinia());
+    const d1b = useDeviceStore();
+    const s1b = useSyncStore();
+    const m1b = useMkbwStore();
+    await d1b.adoptFromFirmware(again1, true);
+    await m1b.waitForFactsRead();
+    expect((await again1.getPerformance({ row: 1, col: 0 })).normalPress).toBe(p10.normalPress);
+    const p12 = await again1.getPerformance({ row: 1, col: 2 });
+    s1b.enqueue(makePerfJob(1, 2, p12, 1.7));
+    await s1b.flush();
+    const m1c = again1.replug({});
+    await m1c.getDeviceInfo();
+    await m1c.getProtocolVersion();
+    m1c.setSupport('generic');
+    expect((await m1c.getPerformance({ row: 1, col: 0 })).normalPress).toBe(p10.normalPress);
+
+    // Part 2: journalStart save SUCCEEDS, then setItem throws at the LATER update (journalUpdate + onTimeoutStop) ->
+    //         shows unified F13 text; after reload without unplugging, 1 value still different & later edit sends 0 frames!
+    localStorage.clear();
+    setActivePinia(createPinia());
+    const s2 = await connectAndEnable('g60', { latencyMs: 0, quirks: { timeoutOn: '04 01' } });
+    const q10 = await s2.mock.getPerformance({ row: 1, col: 0 });
+    let recordWrites = 0;
+    const spy2 = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
+      if (k.startsWith(MKBW_RECORD_PREFIX)) {
+        recordWrites++;
+        if (recordWrites >= 2) throw new DOMException('quota', 'QuotaExceededError');
+      }
+      return realSetItem.call(this, k, v);
+    });
+    clearToasts();
+
+    vi.useFakeTimers();
+    try {
+      s2.sync.enqueue(makePerfJob(1, 0, q10, 1.5));
+      const pf = s2.sync.flush().catch((e) => e);
+      for (let i = 0; i < 20; i++) await vi.advanceTimersByTimeAsync(100);
+      await pf;
+    } finally {
+      vi.useRealTimers();
+    }
+    spy2.mockRestore();
+
+    expect(s2.mkbw.sessionStop?.kind).toBe('timeout');
+    expect(useToast().items.value[0]?.text).toContain(tr('mkbw.storage.stopSaveFailed'));
+    // localStorage STILL holds the 'writing' entry saved at journalStart!
+    const storedAfterLaterFail = JSON.parse(localStorage.getItem(`${MKBW_RECORD_PREFIX}${s2.mkbw.activeKbKey}`)!);
+    expect(storedAfterLaterFail.journal).toHaveLength(1);
+    expect(storedAfterLaterFail.journal[0].state).toBe('writing');
+
+    // Reload without unplugging -> replug check sees 1.5 != 2.0 ("1 value still different") and blocks later edit!
+    const again2 = s2.mock.reconnect({ quirks: {} });
+    setActivePinia(createPinia());
+    const d2b = useDeviceStore();
+    const s2b = useSyncStore();
+    const m2b = useMkbwStore();
+    await d2b.adoptFromFirmware(again2, true);
+    expect(m2b.writesActive).toBe(false);
+    const rc = await m2b.runReplugCheck();
+    expect(rc.stillDifferentCount).toBe(1);
+    expect(m2b.journal[0].state).toBe('differs');
+    const fAfterReload = again2.frameLog.length;
+    s2b.enqueue(makePerfJob(1, 0, q10, 1.2));
+    await expect(s2b.flush()).rejects.toThrow();
+    expect(again2.frameLog.length).toBe(fAfterReload);
+  });
+
+  it('D2 (kills MW9-33): each save re-reads storage and edits only its own fields, so a board stop saved by another page is never dropped', async () => {
+    const { mkbw } = await connectAndEnable('g60');
+    const kbKey = mkbw.activeKbKey!;
+    const storageKey = `${MKBW_RECORD_PREFIX}${kbKey}`;
+
+    // Simulate page B writing a board stop into localStorage while page A's memory map still has stop: null
+    const externalStop = {
+      at: '2026-11-29T00:00:00.000Z',
+      build: appBuildVersion(),
+      kind: 'board' as const,
+      reason: 'saved by page B',
+      job: { kind: 'perf' as const, targets: [] },
+      frames: { t: 42, kind: 'perf' as const, target: 'perf:1,0', written: [], readBack: [], result: 'mismatch' as const },
+    };
+    const rawFromB = JSON.parse(localStorage.getItem(storageKey)!);
+    rawFromB.stop = externalStop;
+    localStorage.setItem(storageKey, JSON.stringify(rawFromB));
+
+    // Page A now performs an unrelated save (disableWrites clears ONLY optIn)
+    await mkbw.disableWrites();
+
+    // Stored stop from page B MUST still be intact in localStorage AND adopted into page A's memory map!
+    const afterA = JSON.parse(localStorage.getItem(storageKey)!);
+    expect(afterA.optIn).toBeNull();
+    expect(afterA.stop).toEqual(externalStop);
+    expect(mkbw.boardStop).toEqual(externalStop);
+  });
+});
+
+describe('DESIGN v6.15 V14-1: journal union across pages & unique "<conn>:<n>" ids (MW9-35, MW9-36)', () => {
+  it('V14-1 (kills MW9-35, MW9-36): two Pinia pages on shared localStorage — tab A open across tab B sees B\'s stray entry on reconnect and before its next write check, and entry ids "<conn>:<n>" never collide or overwrite B\'s entry', async () => {
+    const kbKey = '00f00001:102030405060708090a0b0c0';
+    const storageKey = `${MKBW_RECORD_PREFIX}${kbKey}`;
+
+    // Two distinct pages (two Pinia apps) sharing one localStorage
+    const piniaA = createPinia();
+    const piniaB = createPinia();
+
+    // 1. Tab A connects g60, opts in, writes a clean batch, disconnects, and STAYS OPEN (pageMap initialized with journal: [])
+    setActivePinia(piniaA);
+    const dA = useDeviceStore(piniaA);
+    const sA = useSyncStore(piniaA);
+    const mA = useMkbwStore(piniaA);
+    await dA.connectGenericMock('g60', { latencyMs: 0 });
+    const mockA1 = dA.transport as GenericMockTransport;
+    await mA.takeOptInBackup();
+    expect(mA.enableWrites().ok).toBe(true);
+    const pA0 = await mockA1.getPerformance({ row: 1, col: 0 });
+    sA.enqueue(makePerfJob(1, 0, pA0, 1.4));
+    await sA.flush();
+    expect(mA.journal).toHaveLength(0);
+    await dA.disconnect({ flush: false });
+
+    // 2. Tab B connects g60, auto-resumes, then times out on 04 01 read-back -> leaves a stray entry on profile 0, disconnects
+    setActivePinia(piniaB);
+    const dB = useDeviceStore(piniaB);
+    const sB = useSyncStore(piniaB);
+    const mB = useMkbwStore(piniaB);
+    const mockB1Clean = createGenericMock('g60', { latencyMs: 0 });
+    await dB.adoptFromFirmware(mockB1Clean, true);
+    await mB.waitForFactsRead();
+    expect(mB.writesActive).toBe(true);
+    const pB0 = await mockB1Clean.getPerformance({ row: 1, col: 0 });
+    mockB1Clean.setReplyOverride((req) => (req[0] === 0x04 && req[1] === 0x01 ? null : undefined));
+    vi.useFakeTimers();
+    try {
+      sB.enqueue(makePerfJob(1, 0, pB0, 1.5));
+      const pf = sB.flush().catch((e) => e);
+      for (let i = 0; i < 20; i++) await vi.advanceTimersByTimeAsync(100);
+      await pf;
+    } finally {
+      vi.useRealTimers();
+    }
+    mockB1Clean.setReplyOverride(undefined);
+    await dB.disconnect({ flush: false });
+
+    const storedAfterB = JSON.parse(localStorage.getItem(storageKey)!);
+    expect(storedAfterB.journal).toHaveLength(1);
+    const bEntry0 = storedAfterB.journal[0];
+    expect(bEntry0.id).toMatch(/^[^:\s]+:1$/);
+    expect(bEntry0.state).toBe('stray');
+
+    // 3. Tab A (STILL THE SAME piniaA!) reconnects -> MUST union B's stray entry into pageMap and block writes (kills MW9-35)!
+    setActivePinia(piniaA);
+    const mockA2 = mockB1Clean.reconnect({ quirks: {} });
+    await dA.adoptFromFirmware(mockA2, true);
+    await mA.waitForFactsRead();
+    expect(mA.journal.map((e) => e.id)).toContain(bEntry0.id);
+    expect(mA.hasBlockingJournal).toBe(true);
+    expect(mA.writesActive).toBe(false);
+    expect(mockA2.hasGenericGrant).toBe(false);
+
+    const fBeforeBlocked = mockA2.frameLog.length;
+    sA.enqueue(makePerfJob(1, 0, pB0, 1.3));
+    await expect(sA.flush()).rejects.toThrow();
+    expect(mockA2.frameLog.length).toBe(fBeforeBlocked);
+
+    // 4. Replug & clear bEntry0 on Tab A -> writes auto-resume on profile 0; then while Tab A STAYS CONNECTED,
+    //    another tab writes a blocking profile-0 stray entry to localStorage -> Tab A's next write check MUST union & block (0 frames)!
+    const mockA3 = mockA2.replug({ quirks: {} });
+    await dA.adoptFromFirmware(mockA3, true);
+    const rc0 = await mA.runReplugCheck();
+    expect(rc0.stillDifferentCount).toBe(0);
+    await mA.waitForFactsRead();
+    expect(mA.writesActive).toBe(true);
+
+    const liveBId = 'c-tabB-live:1';
+    const rawNow = JSON.parse(localStorage.getItem(storageKey)!);
+    rawNow.journal.push({
+      id: liveBId,
+      profile: 0,
+      kind: 'perf',
+      applied: 'onCommit',
+      targets: [{ target: 'perf:1,0', before: pB0 }],
+      state: 'stray',
+    });
+    localStorage.setItem(storageKey, JSON.stringify(rawNow));
+
+    const fBeforeLiveBlock = mockA3.frameLog.length;
+    sA.enqueue(makePerfJob(1, 0, pB0, 1.6));
+    await expect(sA.flush()).rejects.toThrow();
+    expect(mockA3.frameLog.length).toBe(fBeforeLiveBlock);
+    expect(mA.journal.map((e) => e.id)).toContain(liveBId);
+    expect(mA.writesActive).toBe(false);
+
+    // Clear liveBId (hardware still equals pB0) so Tab A has writes on again, and commit one clean perf batch (resets WR7 timeout count via WR15/C1)
+    const rcLive = await mA.runReplugCheck();
+    expect(rcLive.stillDifferentCount).toBe(0);
+    await mA.waitForFactsRead();
+    expect(mA.writesActive).toBe(true);
+    sA.enqueue(makePerfJob(1, 0, pB0, 1.4));
+    await sA.flush();
+    expect(mA.timeouts).toEqual({});
+
+    // 5. Cross-page unique ids "<conn>:<n>" (kills MW9-36):
+    //    Tab B leaves a stray entry on profile 1 (`bIdP1`, matching `<connB>:1`).
+    //    Tab A (on profile 0, NOT blocked by profile 1) runs a batch that writes + commits + removes its own entry,
+    //    AND a second fresh Tab A2 runs a batch where Tab B's entry lands in storage right before journalStart!
+    //    Assert: Tab A's own entry id has format `<connA>:1` with `<connA> !== <connB>`, and Tab B's entry stays intact in localStorage!
+    await dA.disconnect({ flush: false });
+    setActivePinia(piniaB);
+    const mockBP1 = createGenericMock('g60', { latencyMs: 0 });
+    mockBP1.setHardwareProfile(1);
+    await dB.adoptFromFirmware(mockBP1, true);
+    await mB.waitForFactsRead();
+    expect(dB.activeProfile).toBe(1);
+    expect(mB.writesActive).toBe(true);
+    const kcBP1 = await mockBP1.getKeycode({ row: 1, col: 0 }, 0);
+    mockBP1.setReplyOverride((req) => (req[0] === 0x03 && req[1] === 0x03 ? null : undefined));
+    vi.useFakeTimers();
+    try {
+      sB.enqueue({
+        key: 'keymap:1:0:1,0',
+        group: SAVE_GROUP.LAYOUT,
+        profile: 1,
+        kind: 'keymap',
+        label: 'Keymap 1,0',
+        targets: [{ target: 'keymap:0:1,0', before: kcBP1 }],
+        write: async (t) => { await t.setKeycode({ row: 1, col: 0 }, 0x05, 0); },
+        verify: async (t) => (await t.getKeycode({ row: 1, col: 0 }, 0)) === 0x05,
+      });
+      const pf = sB.flush().catch((e) => e);
+      for (let i = 0; i < 20; i++) await vi.advanceTimersByTimeAsync(100);
+      await pf;
+    } finally {
+      vi.useRealTimers();
+    }
+    mockBP1.setReplyOverride(undefined);
+    await dB.disconnect({ flush: false });
+
+    const storedAfterBP1 = JSON.parse(localStorage.getItem(storageKey)!);
+    expect(storedAfterBP1.journal).toHaveLength(1);
+    const bEntryP1 = storedAfterBP1.journal[0];
+    expect(bEntryP1.profile).toBe(1);
+    expect(bEntryP1.id).toMatch(/^[^:\s]+:1$/);
+
+    // Tab A connects on profile 0 (unblocked), runs a batch, and captures every journal id written to localStorage
+    setActivePinia(piniaA);
+    const mockA4 = createGenericMock('g60', { latencyMs: 0 });
+    await dA.adoptFromFirmware(mockA4, true);
+    await mA.waitForFactsRead();
+    expect(dA.activeProfile).toBe(0);
+    expect(mA.writesActive).toBe(true);
+    expect(mA.journal.map((e) => e.id)).toContain(bEntryP1.id);
+
+    const seenAIds: string[] = [];
+    const realSetItem = Storage.prototype.setItem;
+    const captureSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
+      if (k === storageKey) {
+        const parsed = JSON.parse(v);
+        for (const e of parsed.journal ?? []) {
+          if (e.id !== bEntryP1.id && !seenAIds.includes(e.id)) seenAIds.push(e.id);
+        }
+      }
+      return realSetItem.call(this, k, v);
+    });
+    const pA4 = await mockA4.getPerformance({ row: 1, col: 0 });
+    sA.enqueue(makePerfJob(1, 0, pA4, 1.6));
+    await sA.flush();
+    captureSpy.mockRestore();
+
+    // Tab A used its own `<connA>:1` id (distinct `<conn>` prefix from Tab B, NOT `max+1` = 2!)
+    expect(seenAIds).toHaveLength(1);
+    expect(seenAIds[0]).toMatch(/^[^:\s]+:1$/);
+    expect(seenAIds[0].split(':')[0]).not.toBe(bEntryP1.id.split(':')[0]);
+
+    // After Tab A's batch committed & removed its own entry, Tab B's entry MUST still be intact in localStorage!
+    const storedAfterA4 = JSON.parse(localStorage.getItem(storageKey)!);
+    expect(storedAfterA4.journal).toEqual([bEntryP1]);
+
+    // Concurrent race check (kills MW9-36 even if map-highest computes `1` on an empty map):
+    // Remove B's entry temporarily so a fresh Tab A2 connects with an empty journal, then inject B's entry into localStorage
+    // during Tab A2's step-1 `02 03 01` read (right before journalStart!). Tab A2 must NOT overwrite or delete B's entry!
+    await dA.disconnect({ flush: false });
+    const withoutB = JSON.parse(localStorage.getItem(storageKey)!);
+    withoutB.journal = [];
+    localStorage.setItem(storageKey, JSON.stringify(withoutB));
+
+    const piniaA2 = createPinia();
+    setActivePinia(piniaA2);
+    const dA2 = useDeviceStore(piniaA2);
+    const sA2 = useSyncStore(piniaA2);
+    const mA2 = useMkbwStore(piniaA2);
+    const mockA5 = createGenericMock('g60', { latencyMs: 0 });
+    await dA2.adoptFromFirmware(mockA5, true);
+    await mA2.waitForFactsRead();
+    expect(mA2.journal).toEqual([]);
+    const pA5 = await mockA5.getPerformance({ row: 1, col: 0 });
+
+    let injected = false;
+    mockA5.setReplyOverride((req) => {
+      if (!injected && req[0] === 0x02 && req[1] === 0x03 && req[2] === 0x01) {
+        injected = true;
+        const cur = JSON.parse(localStorage.getItem(storageKey)!);
+        cur.journal.push(bEntryP1);
+        localStorage.setItem(storageKey, JSON.stringify(cur));
+      }
+      return undefined;
+    });
+    sA2.enqueue(makePerfJob(1, 0, pA5, 1.7));
+    await sA2.flush();
+    mockA5.setReplyOverride(undefined);
+
+    expect(injected).toBe(true);
+    const storedAfterRace = JSON.parse(localStorage.getItem(storageKey)!);
+    expect(storedAfterRace.journal).toEqual([bEntryP1]);
+    await dA2.disconnect({ flush: false });
+
+    // 6. Union monotonicity (§14.4.2): an entry in pageMap that storage no longer has stays in pageMap until replug check!
+    setActivePinia(piniaA);
+    const mockA6 = createGenericMock('g60', { latencyMs: 0 });
+    await dA.adoptFromFirmware(mockA6, true);
+    // mA's pageMap still holds bEntryP1 even if localStorage clears journal externally
+    const cleared = JSON.parse(localStorage.getItem(storageKey)!);
+    cleared.journal = [];
+    localStorage.setItem(storageKey, JSON.stringify(cleared));
+    mA.refresh();
+    expect(mA.journal.map((e) => e.id)).toContain(bEntryP1.id);
+    await dA.disconnect({ flush: false });
   });
 });

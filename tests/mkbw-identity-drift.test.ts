@@ -2,6 +2,7 @@
 // Covers DESIGN v6.12 §14.15 and §16.3 RG9 E3: export, Diagnostics, liveness, poll, connect, tryAutoReconnect, replug, S2B-3 race, AE64 invariance.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
+import { watch } from 'vue';
 
 vi.mock('../src/protocol/constants', async (importOriginal) => {
   const orig = await importOriginal<typeof import('../src/protocol/constants')>();
@@ -380,6 +381,73 @@ describe('GenericIdentityChangedError handler in device.ts (KS3b–KS3g, S2B-3)'
     expect(mReplug.connected).toBe(false);
   });
 
+  it('S2A-5 (kills A5+A6 pair): swallowed identity drift during the LAST init read (last row getKeymapRow) closes ONCE via closeIfIdentityChanged in both connect() and tryAutoReconnect(), and status NEVER reaches connected', async () => {
+    const makeSwallowedLastInitDriftMock = () => {
+      const m = createGenericMock('g60', { latencyMs: 0, quirks: { secondBoard: '00f00099' } });
+      const origRow = m.getKeymapRow.bind(m);
+      vi.spyOn(m, 'getKeymapRow').mockImplementation(async (layer, row) => {
+        const res = await origRow(layer, row);
+        // Last init read on g60 (row 5): drift happens and its error is swallowed!
+        if (row === 5) await m.getDeviceInfo().catch(() => undefined);
+        return res;
+      });
+      return m;
+    };
+
+    // 1. connect() path
+    const mConnect = makeSwallowedLastInitDriftMock();
+    const closeConnect = vi.spyOn(mConnect, 'close');
+    nextConnectHid = async () => mConnect;
+    const d1 = useDeviceStore();
+    const seen1: string[] = [];
+    const stop1 = watch(() => d1.status, (s) => seen1.push(s), { flush: 'sync' });
+    try {
+      await d1.connect();
+    } finally {
+      stop1();
+    }
+    expect(closeConnect).toHaveBeenCalledTimes(1);
+    expect(seen1).not.toContain('connected');
+    expect(d1.status).toBe('error');
+    expect(d1.error).toBe(tr('error.protocolUnknown', { name: 'Mock 60' }));
+    expect(d1.refusal?.reason).toBe('protocol');
+    expect(d1.transport).toBeNull();
+    expect(mConnect.connected).toBe(false);
+    expect(mConnect.identityChanged).toBe(true);
+
+    // 2. tryAutoReconnect() path (needs navigator.hid present so tryAutoReconnect reaches reconnectGrantedHid -> init)
+    vi.stubGlobal('navigator', {
+      hid: {
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+        getDevices: async () => [],
+        requestDevice: async () => [],
+      },
+    });
+    setActivePinia(createPinia());
+    const mAuto = makeSwallowedLastInitDriftMock();
+    const closeAuto = vi.spyOn(mAuto, 'close');
+    nextReconnectHid = async () => mAuto;
+    const d2 = useDeviceStore();
+    const seen2: string[] = [];
+    const stop2 = watch(() => d2.status, (s) => seen2.push(s), { flush: 'sync' });
+    let autoOk = true;
+    try {
+      autoOk = await d2.tryAutoReconnect();
+    } finally {
+      stop2();
+    }
+    expect(autoOk).toBe(false);
+    expect(closeAuto).toHaveBeenCalledTimes(1);
+    expect(seen2).not.toContain('connected');
+    expect(d2.status).toBe('error');
+    expect(d2.error).toBe(tr('error.protocolUnknown', { name: 'Mock 60' }));
+    expect(d2.refusal?.reason).toBe('protocol');
+    expect(d2.transport).toBeNull();
+    expect(mAuto.connected).toBe(false);
+    expect(mAuto.identityChanged).toBe(true);
+  });
+
   it('liveness check after 3 consecutive misses closes ONCE with error.protocolUnknown on secondBoard drift without flushing queued edits or opening rescue', async () => {
     const device = useDeviceStore();
     const fw = useFirmwareStore();
@@ -387,7 +455,7 @@ describe('GenericIdentityChangedError handler in device.ts (KS3b–KS3g, S2B-3)'
     await device.connectGenericMock('g60', { latencyMs: 0, quirks: { secondBoard: '00f00099' } });
     const mock = device.transport as GenericMockTransport;
     const closeSpy = vi.spyOn(mock, 'close');
-    const journalStart = vi.fn(() => 1);
+    const journalStart = vi.fn(() => 'test:1');
     sync.setGenericHooks({ journalStart });
     const flushSpy = vi.spyOn(sync, 'flush');
 
@@ -443,7 +511,7 @@ describe('GenericIdentityChangedError handler in device.ts (KS3b–KS3g, S2B-3)'
       const perf2 = await mock.getPerformance({ row: 1, col: 1 });
       mock.grantGenericWrites(['perf']);
 
-      const journalStart = vi.fn(() => 1);
+      const journalStart = vi.fn(() => 'test:1');
       sync.setGenericHooks({ journalStart });
       const flushSpy = vi.spyOn(sync, 'flush');
 

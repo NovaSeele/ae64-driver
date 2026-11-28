@@ -10,9 +10,13 @@ export const mkbwVi = {
   'mkbw.e5.noStorage': 'Trình duyệt đang chặn lưu dữ liệu của trang (chế độ riêng tư hoặc đã chặn). Cần lưu được bản sao lưu và trạng thái dừng ghi thì mới bật ghi được.',
   'mkbw.e6.noLocks': 'Trình duyệt không hỗ trợ Web Locks hoặc trang này chưa giữ khoá của bàn phím.',
   'mkbw.e7.stopped': 'Đã dừng ghi cho bàn phím này: {reason}',
-  'mkbw.e7.sessionStopped': 'Đã dừng ghi cho lần kết nối này: {reason}',
+  'mkbw.e7.unreadable': 'Không đọc được trạng thái ghi đã lưu của bàn phím này, nên ứng dụng không ghi.',
+  'mkbw.e7.newerVersion': 'Trạng thái ghi của bàn phím này do một bản ứng dụng mới hơn lưu, nên bản này không ghi. Hãy dùng bản mới nhất (trên web: tải lại trang).',
 
-  // §14.3.1 & §14.7 per-feature checks + WR10 / WR1b
+  // §14.3.1 & §14.7 per-feature checks + WR10 / WR1b / S2PB-1
+  'mkbw.feat.notRead': 'Dữ liệu của tính năng này chưa được đọc trong lần kết nối này.',
+  'mkbw.facts.readFailed': 'Không đọc được dữ liệu của bàn phím nên chưa ghi được: {error}.',
+  'mkbw.facts.readAgain': 'Đọc lại',
   'mkbw.feat.profiles': 'Bàn phím báo {n} profile; ứng dụng chỉ ghi khi bàn phím có 1–4 profile và cho biết profile đang dùng.',
   'mkbw.feat.noEcho': 'Bàn phím trả lời {cmd} không kèm địa chỉ, nên không kiểm được giá trị đọc lại.',
   'mkbw.feat.noStep': 'Bàn phím không trả lời bước hành trình (02 0C 00) trong khoảng 1–100 µm.',
@@ -27,19 +31,32 @@ export const mkbwVi = {
   'mkbw.feat.profileNameMissing': 'Không đọc được tên profile (02 03 03) kèm địa chỉ.',
 
   // §14.4.2, §14.4.3, §14.5 storage, opt-in, noserial & backup
-  'mkbw.storage.stopSaveFailed': 'Không lưu được trạng thái dừng ghi; hãy giữ trang này mở cho tới khi khôi phục xong.',
+  'mkbw.storage.stopSaveFailed': 'Không lưu được trạng thái ghi của bàn phím vào trình duyệt; hãy giữ trang này mở cho tới khi khôi phục xong.',
+  'mkbw.storage.journalStartFailed': 'Trình duyệt không cho lưu dữ liệu của trang, nên ứng dụng không ghi {what} và đã dừng ghi cho lần kết nối này.',
   'mkbw.storage.optInSaveFailed': 'Không lưu được trạng thái bật ghi vào bộ nhớ trình duyệt; ghi vẫn đang tắt.',
   'mkbw.storage.backupSaveFailed': 'Không lưu được bản sao lưu vào bộ nhớ trình duyệt; từ chối ghi.',
+  'mkbw.storage.discardAction': 'Bỏ trạng thái đã lưu',
+  'mkbw.storage.discardConfirm': 'Bỏ trạng thái ghi đã lưu của bàn phím này? Ứng dụng không đọc được nó, nên không biết lần trước có dừng ghi hay còn giá trị chưa kiểm tra. Sau khi bỏ, hãy rút cáp bàn phím rồi cắm lại, rồi bật ghi lại từ bước 1 với một bản sao lưu mới.',
+  'mkbw.storage.discardReplugPrompt': 'Hãy rút cáp bàn phím rồi cắm lại để bỏ trạng thái đã lưu.',
   'mkbw.noserial.unchecked': 'Lần kết nối trước của một bàn phím cùng loại kết thúc khi còn {k} giá trị chưa kiểm tra. Nếu đó là bàn phím này, hãy khôi phục từ tệp sao lưu bạn đã lưu trước khi ghi.',
   'mkbw.backup.what': 'sao lưu bàn phím',
   'mkbw.backup.profileChanged': 'Bàn phím đổi profile trong lúc đọc bản sao lưu.',
   'mkbw.optIn.needsBackup': 'Cần đọc và lưu bản sao lưu trước khi bật ghi.',
+
+  // §14.13 generic refusal reasons (S2PB-3)
+  'mkbw.refusal.sessionStopped': 'Đã dừng ghi cho lần kết nối này.',
+  'mkbw.refusal.writesOff': 'Ghi đang tắt cho bàn phím này.',
+  'mkbw.refusal.journalBlocking': '{k} giá trị có thể khác bản sao lưu.',
+  'mkbw.refusal.blocked': 'Ứng dụng đã chặn lần ghi này để giữ an toàn cho bàn phím.',
 
   // §14.10, §14.11 stops, timeouts, F4 & replug check
   'mkbw.stop.boardToast': '{name} trả về giá trị khác giá trị vừa ghi ({what}). Đã dừng ghi.',
   'mkbw.stop.timeoutAgainToast': 'Bàn phím lại không trả lời khi ghi {what}. Đã dừng ghi.',
   'mkbw.stop.timeoutSessionToast': '{name} không trả lời khi ghi {what}. Đã dừng ghi cho lần kết nối này; hãy kết nối lại để ứng dụng kiểm tra.',
   'mkbw.stop.f4Toast': 'Bàn phím đổi sang profile {n} trong lúc lưu. Đã dừng ghi cho lần kết nối này; các thay đổi của lần lưu này có thể chưa được lưu. Rút cáp ra cắm lại, rồi kết nối lại để tiếp tục.',
+  'mkbw.stop.refusalSessionToast': 'Ứng dụng đã chặn một phần của lần ghi {what} để giữ an toàn cho bàn phím. Đã dừng ghi cho lần kết nối này. Hãy rút cáp rồi cắm lại: các giá trị chưa lưu sẽ mất, rồi ứng dụng đọc lại để kiểm tra.',
+  'mkbw.contract.invalidJob': 'Tác vụ ghi thiếu thông tin bắt buộc ({what}), nên không gửi gì vào bàn phím.',
+  'mkbw.contract.atOnceMismatch': 'Loại lệnh ghi không khớp khai báo áp dụng ngay (atOnce).',
   'mkbw.stop.howToRecover': 'Cách khôi phục',
   'mkbw.stop.updatedSince': 'Đã có bản ứng dụng mới từ lần dừng ghi.',
   'mkbw.replug.what': 'kiểm tra giá trị sau khi kết nối lại',

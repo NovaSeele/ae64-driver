@@ -12,9 +12,13 @@ export const mkbwEn: Record<keyof typeof mkbwVi, string> = {
   'mkbw.e5.noStorage': 'The browser is blocking site storage (private mode or blocked). Writes need to store the backup and the stop state, so they cannot be turned on.',
   'mkbw.e6.noLocks': 'The browser does not support Web Locks or this page does not hold the keyboard\'s lock.',
   'mkbw.e7.stopped': 'Writes are stopped for this keyboard: {reason}',
-  'mkbw.e7.sessionStopped': 'Writes are stopped for this connection: {reason}',
+  'mkbw.e7.unreadable': 'The stored write state of this keyboard cannot be read, so the app does not write.',
+  'mkbw.e7.newerVersion': 'This keyboard\'s write state was saved by a newer version of the app, so this version does not write. Use the latest version (on the web: reload the page).',
 
-  // §14.3.1 & §14.7 per-feature checks + WR10 / WR1b
+  // §14.3.1 & §14.7 per-feature checks + WR10 / WR1b / S2PB-1
+  'mkbw.feat.notRead': 'This feature\'s data has not been read on this connection yet.',
+  'mkbw.facts.readFailed': 'The keyboard\'s data could not be read, so writes are not available: {error}.',
+  'mkbw.facts.readAgain': 'Read again',
   'mkbw.feat.profiles': 'The keyboard reports {n} profiles; the app writes only when the keyboard has 1–4 profiles and reports the active one.',
   'mkbw.feat.noEcho': 'The keyboard answers {cmd} without its address, so a read-back cannot be checked.',
   'mkbw.feat.noStep': 'The keyboard did not report a travel step (02 0C 00) within 1–100 µm.',
@@ -29,19 +33,32 @@ export const mkbwEn: Record<keyof typeof mkbwVi, string> = {
   'mkbw.feat.profileNameMissing': 'Could not read profile names (02 03 03) with address echo.',
 
   // §14.4.2, §14.4.3, §14.5 storage, opt-in, noserial & backup
-  'mkbw.storage.stopSaveFailed': 'The stop could not be saved; keep this page open until you have recovered.',
+  'mkbw.storage.stopSaveFailed': 'The keyboard\'s write state could not be saved in the browser; keep this page open until you have recovered.',
+  'mkbw.storage.journalStartFailed': 'The browser did not let the page store its data, so the app did not write {what} and stopped writes for this connection.',
   'mkbw.storage.optInSaveFailed': 'Could not save the write opt-in to browser storage; writes stay off.',
   'mkbw.storage.backupSaveFailed': 'Could not save the backup to browser storage; write refused.',
+  'mkbw.storage.discardAction': 'Discard the stored state',
+  'mkbw.storage.discardConfirm': 'Discard this keyboard\'s stored write state? The app cannot read it, so it does not know whether writes were stopped last time or whether some values are unchecked. After you discard it, unplug the keyboard and plug it back in, then turn on writes again from step 1 with a new backup.',
+  'mkbw.storage.discardReplugPrompt': 'Unplug the keyboard and plug it back in to discard the stored state.',
   'mkbw.noserial.unchecked': 'The last connection of a keyboard of this model ended with {k} values not yet checked. If it was this keyboard, restore from the backup file you saved before writing.',
   'mkbw.backup.what': 'keyboard backup',
   'mkbw.backup.profileChanged': 'The keyboard switched profiles while reading the backup.',
   'mkbw.optIn.needsBackup': 'Read and save a backup before turning writes on.',
+
+  // §14.13 generic refusal reasons (S2PB-3)
+  'mkbw.refusal.sessionStopped': 'Writes are stopped for this connection.',
+  'mkbw.refusal.writesOff': 'Writes are off for this keyboard.',
+  'mkbw.refusal.journalBlocking': '{k} values may differ from the backup.',
+  'mkbw.refusal.blocked': 'The app blocked this write to keep the keyboard safe.',
 
   // §14.10, §14.11 stops, timeouts, F4 & replug check
   'mkbw.stop.boardToast': '{name} returned a different value than the one written ({what}). Writes stopped.',
   'mkbw.stop.timeoutAgainToast': 'The keyboard again did not answer while writing {what}. Writes stopped.',
   'mkbw.stop.timeoutSessionToast': '{name} did not answer while writing {what}. Writes are stopped for this connection; connect again so the app can check.',
   'mkbw.stop.f4Toast': 'The keyboard switched to profile {n} while saving. Writes are stopped for this connection; this save\'s changes may not be stored. Unplug and replug the keyboard, then connect again to continue.',
+  'mkbw.stop.refusalSessionToast': 'The app blocked part of writing {what} to keep the keyboard safe. Writes are stopped for this connection. Unplug the keyboard and plug it back in: values that were not saved are dropped, and the app reads them again to check.',
+  'mkbw.contract.invalidJob': 'The write job is missing required fields ({what}), so nothing was sent to the keyboard.',
+  'mkbw.contract.atOnceMismatch': 'The written frame does not match the job\'s declared applied-at-once flag.',
   'mkbw.stop.howToRecover': 'How to recover',
   'mkbw.stop.updatedSince': 'The app was updated since writes stopped.',
   'mkbw.replug.what': 'replug value check',

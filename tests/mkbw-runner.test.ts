@@ -36,7 +36,7 @@ function tagOf(req: readonly number[]): string {
 }
 
 interface RecordedJournal {
-  id: number;
+  id: string;
   entry: GenericJournalStart;
   state: 'writing' | 'stray' | 'uncertain' | 'differs';
   removed: boolean;
@@ -48,20 +48,22 @@ function makeJournalTracker() {
   const logs: GenericWriteLogRecord[] = [];
   const boardStops: { kind: WriteKind; reason: string }[] = [];
   const timeoutStops: { kind: WriteKind; reason: string }[] = [];
+  const refusalStops: { kind: WriteKind; label: string; reason: string }[] = [];
   const f4Stops: { newProfile: number; phase: 'beforeCommit' | 'afterCommit' }[] = [];
+  let step1NoEchos = 0;
   const succeeded: Set<WriteKind>[] = [];
 
   const hooks = {
     journalStart: vi.fn((entry: GenericJournalStart) => {
-      const id = seq++;
+      const id = `test:${seq++}`;
       entries.push({ id, entry, state: 'writing', removed: false });
       return id;
     }),
-    journalUpdate: vi.fn((id: number, state: 'stray' | 'uncertain' | 'differs') => {
+    journalUpdate: vi.fn((id: string, state: 'stray' | 'uncertain' | 'differs') => {
       const rec = entries.find((x) => x.id === id);
       if (rec) rec.state = state;
     }),
-    journalRemove: vi.fn((id: number) => {
+    journalRemove: vi.fn((id: string) => {
       const rec = entries.find((x) => x.id === id);
       if (rec) rec.removed = true;
     }),
@@ -72,6 +74,13 @@ function makeJournalTracker() {
     onTimeoutStop: vi.fn((_t: unknown, info: { kind: WriteKind; reason: string }) => {
       timeoutStops.push({ kind: info.kind, reason: info.reason });
       return `timeout-stop:${info.kind}`;
+    }),
+    onRefusalStop: vi.fn((_t: unknown, info: { kind: WriteKind; label: string; reason: string }) => {
+      refusalStops.push({ kind: info.kind, label: info.label, reason: info.reason });
+      return tr('mkbw.stop.refusalSessionToast', { what: info.label });
+    }),
+    onStep1NoEcho: vi.fn(() => {
+      step1NoEchos++;
     }),
     onF4Stop: vi.fn((_t: unknown, newProfile: number, phase: 'beforeCommit' | 'afterCommit') => {
       f4Stops.push({ newProfile, phase });
@@ -89,6 +98,8 @@ function makeJournalTracker() {
     logs,
     boardStops,
     timeoutStops,
+    refusalStops,
+    get step1NoEchos() { return step1NoEchos; },
     f4Stops,
     succeeded,
   };
@@ -119,6 +130,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   vi.useRealTimers();
+  vi.unstubAllEnvs();
   try {
     const device = useDeviceStore();
     if (device.transport) await device.disconnect({ flush: false });
@@ -629,8 +641,9 @@ describe('runGenericBatch failure modes, F4, KS1 rule 5 (MW9-12), and KS3f b (MW
     expect(tracker.activeEntries()[0].state).toBe('differs');
   });
 
-  it('transport refusal (UnsafeCommandError / WriteNotAllowedError / PermanentSyncError) ends batch with 0 commits, sets no stop, removes unwritten entry, keeps earlier job stray, shows drop toast', async () => {
-    const { mock, perf0, perf1 } = await setupGeneric('g60');
+  it('S2A-1 (a) (MW6-22): Lock 2 (UnsafeCommandError) or store (PermanentSyncError) refusal before job sent anything drops ONLY that job (removes entry, drop toast), batch continues and commits remaining jobs', async () => {
+    // 1. Lock 2 refusal mid-batch: A (1.5 mm on 1,0) + B (0.05 mm refused by Lock 2) + C (1.6 mm on 1,2)
+    const { mock, perf0, perf1, perf2 } = await setupGeneric('g60');
     const sync = useSyncStore();
     const tracker = makeJournalTracker();
     const toast = useToast();
@@ -659,38 +672,427 @@ describe('runGenericBatch failure modes, F4, KS1 rule 5 (MW9-12), and KS3f b (MW
       write: async (t) => { await t.setPerformance({ row: 1, col: 1 }, { ...perf1, normalPress: 0.05, normalRelease: 0.05 }); },
       verify: async () => true,
     });
+    sync.enqueue({
+      key: 'perf:0:2',
+      group: SAVE_GROUP.PERFORMANCE,
+      profile: 0,
+      kind: 'perf',
+      targets: [{ target: 'perf:1,2', before: perf2 }],
+      label: 'Travel 2',
+      write: async (t) => { await t.setPerformance({ row: 1, col: 2 }, { ...perf2, normalPress: 1.6, normalRelease: 1.6 }); },
+      verify: async (t) => (await t.getPerformance({ row: 1, col: 2 })).normalPress === 1.6,
+    });
 
     await expect(sync.flush()).rejects.toThrow();
 
-    expect(mock.frameLog.slice(startIdx).filter((e) => e.req[0] === 0x02 && e.req[1] === 0x02)).toEqual([]);
+    // A and C committed with one 02 02 02; B dropped with drop toast and removed from journal; NO stop
+    expect(mock.frameLog.slice(startIdx).filter((e) => e.req[0] === 0x02 && e.req[1] === 0x02).map((e) => e.req[2])).toEqual([SAVE_GROUP.PERFORMANCE]);
     expect(tracker.boardStops).toHaveLength(0);
     expect(tracker.timeoutStops).toHaveLength(0);
+    expect(tracker.refusalStops).toHaveLength(0);
     expect(mock.genericStopped).toBeNull();
-    // Job 1 wrote -> stays 'stray'; Job 2 sent 0 frames -> removed from journal
-    expect(tracker.entries[0].state).toBe('stray');
-    expect(tracker.entries[0].removed).toBe(false);
+    expect(tracker.activeEntries()).toHaveLength(0);
     expect(tracker.entries[1].removed).toBe(true);
     expect(toast.items.value).toHaveLength(1);
     expect(toast.items.value[0].kind).toBe('error');
 
-    // PermanentSyncError and WriteNotAllowedError also set no stop
+    const replugged = mock.replug({ quirks: {} });
+    await replugged.getDeviceInfo();
+    await replugged.getProtocolVersion();
+    replugged.setSupport('generic');
+    expect((await replugged.getPerformance({ row: 1, col: 0 })).normalPress).toBe(1.5);
+    expect((await replugged.getPerformance({ row: 1, col: 2 })).normalPress).toBe(1.6);
+
+    // 2. Store refusal (PermanentSyncError) before sending anything: drops only that job, commits A, no stop
     setActivePinia(createPinia());
-    const { mock: m2 } = await setupGeneric('g60');
+    const { mock: m2, perf0: p2 } = await setupGeneric('g60');
     const sync2 = useSyncStore();
     const tr2 = makeJournalTracker();
     sync2.setGenericHooks(tr2.hooks);
+    const start2 = m2.frameLog.length;
+    sync2.enqueue({
+      key: 'perf:0:0',
+      group: SAVE_GROUP.PERFORMANCE,
+      profile: 0,
+      kind: 'perf',
+      targets: [{ target: 'perf:1,0', before: p2 }],
+      label: 'Travel Esc',
+      write: async (t) => { await t.setPerformance({ row: 1, col: 0 }, { ...p2, normalPress: 1.5, normalRelease: 1.5 }); },
+      verify: async (t) => (await t.getPerformance({ row: 1, col: 0 })).normalPress === 1.5,
+    });
     sync2.enqueue({
       key: 'adv:0:0',
+      group: SAVE_GROUP.ADVANCED,
+      profile: 0,
       kind: 'advanced',
+      targets: [{ target: 'adv:1,0', before: null }],
       label: 'Conflict',
       write: async () => { throw new PermanentSyncError('conflict'); },
       verify: async () => true,
     });
     await expect(sync2.flush()).rejects.toThrow('conflict');
+    expect(m2.frameLog.slice(start2).filter((e) => e.req[0] === 0x02 && e.req[1] === 0x02).map((e) => e.req[2])).toEqual([SAVE_GROUP.PERFORMANCE]);
     expect(tr2.boardStops).toHaveLength(0);
+    expect(tr2.refusalStops).toHaveLength(0);
     expect(tr2.activeEntries()).toHaveLength(0);
     expect(m2.genericStopped).toBeNull();
-    expect(new WriteNotAllowedError()).toBeInstanceOf(WriteNotAllowedError);
+  });
+
+  it('S2A-1 (b)–(d) (MW6-21): refusal after partial write, refused commit, mid-batch Lock 1 refusal, late WritesDeniedError, or unexpected write error each trigger a refusal session stop (no WR7 count, no commit, entries stray); Lock 1 before any write sets no stop', async () => {
+    // 1. Two-frame job refused on 2nd frame by Lock 2 -> rule (b) session stop
+    const { mock: m1, perf0: p0, perf1: p1 } = await setupGeneric('g60');
+    const s1 = useSyncStore();
+    const t1 = makeJournalTracker();
+    s1.setGenericHooks(t1.hooks);
+    const start1 = m1.frameLog.length;
+    s1.enqueue({
+      key: 'perf:0:pair',
+      group: SAVE_GROUP.PERFORMANCE,
+      profile: 0,
+      kind: 'perf',
+      targets: [{ target: 'perf:1,0', before: p0 }, { target: 'perf:1,1', before: p1 }],
+      label: 'Travel pair',
+      write: async (t) => {
+        await t.setPerformance({ row: 1, col: 0 }, { ...p0, normalPress: 1.5, normalRelease: 1.5 });
+        await t.setPerformance({ row: 1, col: 1 }, { ...p1, normalPress: 0.05, normalRelease: 0.05 });
+      },
+      verify: async () => true,
+    });
+    await expect(s1.flush()).rejects.toThrow(tr('mkbw.stop.refusalSessionToast', { what: 'Travel pair' }));
+    expect(m1.frameLog.slice(start1).filter((e) => e.req[0] === 0x02 && e.req[1] === 0x02)).toEqual([]);
+    expect(t1.refusalStops).toHaveLength(1);
+    expect(t1.boardStops).toHaveLength(0);
+    expect(t1.timeoutStops).toHaveLength(0);
+    expect(t1.succeeded).toHaveLength(0);
+    expect(t1.activeEntries()).toHaveLength(1);
+    expect(t1.activeEntries()[0].state).toBe('stray');
+    expect(m1.genericStopped).not.toBeNull();
+
+    // 2. PermanentSyncError thrown after frame 1 went out -> rule (b) session stop
+    setActivePinia(createPinia());
+    const { mock: m1b, perf0: p1b } = await setupGeneric('g60');
+    const s1b = useSyncStore();
+    const t1b = makeJournalTracker();
+    s1b.setGenericHooks(t1b.hooks);
+    s1b.enqueue({
+      key: 'perf:0:0',
+      group: SAVE_GROUP.PERFORMANCE,
+      profile: 0,
+      kind: 'perf',
+      targets: [{ target: 'perf:1,0', before: p1b }],
+      label: 'Partial store refusal',
+      write: async (t) => {
+        await t.setPerformance({ row: 1, col: 0 }, { ...p1b, normalPress: 1.5, normalRelease: 1.5 });
+        throw new PermanentSyncError('late conflict');
+      },
+      verify: async () => true,
+    });
+    await expect(s1b.flush()).rejects.toThrow();
+    expect(t1b.refusalStops).toHaveLength(1);
+    expect(t1b.activeEntries()[0].state).toBe('stray');
+    expect(m1b.genericStopped).not.toBeNull();
+
+    // 3. Refused commit at step 5 -> rule (b) session stop, entry stays stray
+    setActivePinia(createPinia());
+    const { mock: m2, perf0: p2 } = await setupGeneric('g60');
+    const s2 = useSyncStore();
+    const t2 = makeJournalTracker();
+    s2.setGenericHooks(t2.hooks);
+    vi.spyOn(m2, 'commit').mockRejectedValueOnce(new WriteNotAllowedError());
+    s2.enqueue({
+      key: 'perf:0:0',
+      group: SAVE_GROUP.PERFORMANCE,
+      profile: 0,
+      kind: 'perf',
+      targets: [{ target: 'perf:1,0', before: p2 }],
+      label: 'Travel Esc',
+      write: async (t) => { await t.setPerformance({ row: 1, col: 0 }, { ...p2, normalPress: 1.5, normalRelease: 1.5 }); },
+      verify: async (t) => (await t.getPerformance({ row: 1, col: 0 })).normalPress === 1.5,
+    });
+    await expect(s2.flush()).rejects.toThrow();
+    expect(t2.refusalStops).toHaveLength(1);
+    expect(t2.timeoutStops).toHaveLength(0);
+    expect(t2.boardStops).toHaveLength(0);
+    expect(t2.activeEntries()[0].state).toBe('stray');
+    expect(m2.genericStopped).not.toBeNull();
+
+    // 4. Lock 1 (WriteNotAllowedError) AFTER job 1 wrote -> rule (b) session stop even though job 2 sent 0 frames
+    setActivePinia(createPinia());
+    const { mock: m3, perf0: p3 } = await setupGeneric('g60');
+    m3.grantGenericWrites(['perf']); // keymap NOT granted!
+    const keyBefore = await m3.getKeycode({ row: 1, col: 0 }, 0);
+    const s3 = useSyncStore();
+    const t3 = makeJournalTracker();
+    s3.setGenericHooks(t3.hooks);
+    const start3 = m3.frameLog.length;
+    s3.enqueue({
+      key: 'perf:0:0',
+      group: SAVE_GROUP.PERFORMANCE,
+      profile: 0,
+      kind: 'perf',
+      targets: [{ target: 'perf:1,0', before: p3 }],
+      label: 'Travel Esc',
+      write: async (t) => { await t.setPerformance({ row: 1, col: 0 }, { ...p3, normalPress: 1.5, normalRelease: 1.5 }); },
+      verify: async (t) => (await t.getPerformance({ row: 1, col: 0 })).normalPress === 1.5,
+    });
+    s3.enqueue({
+      key: 'keymap:0:0',
+      group: SAVE_GROUP.LAYOUT,
+      profile: 0,
+      kind: 'keymap',
+      targets: [{ target: 'keymap:0:1,0', before: keyBefore }],
+      label: 'Keymap Esc',
+      write: async (t) => { await t.setKeycode({ row: 1, col: 0 }, 0x05, 0); }, // WriteNotAllowedError!
+      verify: async () => true,
+    });
+    await expect(s3.flush()).rejects.toThrow();
+    expect(m3.frameLog.slice(start3).filter((e) => e.req[0] === 0x02 && e.req[1] === 0x02)).toEqual([]);
+    expect(t3.refusalStops).toHaveLength(1);
+    expect(t3.entries[0].state).toBe('stray');
+    expect(t3.entries[0].removed).toBe(false);
+    expect(t3.entries[1].removed).toBe(true);
+    expect(m3.genericStopped).not.toBeNull();
+
+    // 5. Lock 1 (WriteNotAllowedError) BEFORE anything in the batch was written -> ends batch with NO stop
+    setActivePinia(createPinia());
+    const { mock: m4, perf0: p4 } = await setupGeneric('g60');
+    m4.endGenericWrites();
+    const s4 = useSyncStore();
+    const t4 = makeJournalTracker();
+    s4.setGenericHooks(t4.hooks);
+    s4.enqueue({
+      key: 'perf:0:0',
+      group: SAVE_GROUP.PERFORMANCE,
+      profile: 0,
+      kind: 'perf',
+      targets: [{ target: 'perf:1,0', before: p4 }],
+      label: 'Travel Esc',
+      write: async (t) => { await t.setPerformance({ row: 1, col: 0 }, { ...p4, normalPress: 1.5, normalRelease: 1.5 }); },
+      verify: async () => true,
+    });
+    await expect(s4.flush()).rejects.toThrow();
+    expect(t4.refusalStops).toHaveLength(0);
+    expect(t4.boardStops).toHaveLength(0);
+    expect(t4.activeEntries()).toHaveLength(0);
+    expect(m4.genericStopped).toBeNull();
+
+    // 6. WritesDeniedError after journalStart AND unexpected write Error -> each triggers rule (b) session stop
+    for (const thrownErr of [
+      new WritesDeniedError({ board: '00f00001', reason: 'killed', since: '0.3.2' }),
+      new Error('unexpected write crash'),
+    ]) {
+      setActivePinia(createPinia());
+      const { mock: m5, perf0: p5 } = await setupGeneric('g60');
+      const s5 = useSyncStore();
+      const t5 = makeJournalTracker();
+      s5.setGenericHooks(t5.hooks);
+      s5.enqueue({
+        key: 'perf:0:0',
+        group: SAVE_GROUP.PERFORMANCE,
+        profile: 0,
+        kind: 'perf',
+        targets: [{ target: 'perf:1,0', before: p5 }],
+        label: 'Travel Esc',
+        write: async () => { throw thrownErr; },
+        verify: async () => true,
+      });
+      await expect(s5.flush()).rejects.toThrow();
+      expect(t5.refusalStops).toHaveLength(1);
+      expect(t5.boardStops).toHaveLength(0);
+      expect(t5.timeoutStops).toHaveLength(0);
+      expect(m5.genericStopped).not.toBeNull();
+    }
+  });
+
+  it('S2A-2 job contract: missing kind, missing/empty targets, missing verify, or static atOnce mismatch refused before step 1 & journalStart (0 frames, no stop, sibling job still commits); runtime frame atOnce mismatch triggers rule (b) session stop', async () => {
+    const baseValid = (p0: Awaited<ReturnType<GenericMockTransport['getPerformance']>>): SyncJob => ({
+      key: 'perf:0:bad',
+      group: SAVE_GROUP.PERFORMANCE,
+      profile: 0,
+      kind: 'perf',
+      targets: [{ target: 'perf:1,0', before: p0 }],
+      label: 'Bad job',
+      write: async (t) => { await t.setPerformance({ row: 1, col: 0 }, { ...p0, normalPress: 1.5, normalRelease: 1.5 }); },
+      verify: async (t) => (await t.getPerformance({ row: 1, col: 0 })).normalPress === 1.5,
+    });
+
+    const invalidCases: { name: string; build: (p0: Awaited<ReturnType<GenericMockTransport['getPerformance']>>) => SyncJob }[] = [
+      { name: 'missing kind', build: (p0) => ({ ...baseValid(p0), kind: undefined }) },
+      { name: 'missing targets', build: (p0) => ({ ...baseValid(p0), targets: undefined }) },
+      { name: 'empty targets array', build: (p0) => ({ ...baseValid(p0), targets: [] }) },
+      { name: 'empty targets fn', build: (p0) => ({ ...baseValid(p0), targets: () => [] }) },
+      { name: 'missing verify', build: (p0) => ({ ...baseValid(p0), verify: undefined }) },
+      { name: 'static atOnce=true on perf', build: (p0) => ({ ...baseValid(p0), atOnce: true }) },
+      {
+        name: 'static atOnce=false on rgbSleep',
+        build: () => ({
+          key: 'settings:rgbSleep',
+          kind: 'rgbSleep',
+          atOnce: false,
+          targets: [{ target: 'rgbSleep', before: 0 }],
+          label: 'Bad rgbSleep',
+          write: async (t) => { await t.setRgbSleep(10); },
+          verify: async (t) => (await t.getRgbSleep()) === 10,
+        }),
+      },
+    ];
+
+    for (const tc of invalidCases) {
+      setActivePinia(createPinia());
+      const { mock, perf0, perf1 } = await setupGeneric('g60');
+      const sync = useSyncStore();
+      const tracker = makeJournalTracker();
+      const toast = useToast();
+      for (const item of [...toast.items.value]) toast.dismiss(item.id);
+      sync.setGenericHooks(tracker.hooks);
+
+      // Alone: 0 frames (not even 02 03 01!), 0 journal entries, 0 stops, drop toast shown
+      const framesBefore = mock.frameLog.length;
+      sync.enqueue(tc.build(perf0));
+      await expect(sync.flush(), tc.name).rejects.toThrow();
+      expect(mock.frameLog.length, tc.name).toBe(framesBefore);
+      expect(tracker.entries, tc.name).toHaveLength(0);
+      expect(tracker.refusalStops, tc.name).toHaveLength(0);
+      expect(tracker.boardStops, tc.name).toHaveLength(0);
+      expect(mock.genericStopped, tc.name).toBeNull();
+      expect(toast.items.value.length, tc.name).toBe(1);
+
+      // Mixed with a valid sibling job: invalid job dropped per rule (a), valid sibling committed!
+      const startMixed = mock.frameLog.length;
+      sync.enqueue(tc.build(perf0));
+      sync.enqueue({
+        key: 'perf:0:good',
+        group: SAVE_GROUP.PERFORMANCE,
+        profile: 0,
+        kind: 'perf',
+        targets: [{ target: 'perf:1,1', before: perf1 }],
+        label: 'Good sibling',
+        write: async (t) => { await t.setPerformance({ row: 1, col: 1 }, { ...perf1, normalPress: 1.6, normalRelease: 1.6 }); },
+        verify: async (t) => (await t.getPerformance({ row: 1, col: 1 })).normalPress === 1.6,
+      });
+      await expect(sync.flush(), `${tc.name} mixed`).rejects.toThrow();
+      expect(mock.frameLog.slice(startMixed).filter((e) => e.req[0] === 0x02 && e.req[1] === 0x02).map((e) => e.req[2]), tc.name)
+        .toEqual([SAVE_GROUP.PERFORMANCE]);
+      expect(tracker.activeEntries(), tc.name).toHaveLength(0);
+      expect(mock.genericStopped, tc.name).toBeNull();
+    }
+
+    // Runtime post-write atOnce mismatch (1): declared atOnce=false (perf) sends an atOnce frame (02 0D 00) -> rule (b) session stop
+    setActivePinia(createPinia());
+    const { mock: mRt1, perf0: pRt1 } = await setupGeneric('g60');
+    const sRt1 = useSyncStore();
+    const trRt1 = makeJournalTracker();
+    sRt1.setGenericHooks(trRt1.hooks);
+    const startRt1 = mRt1.frameLog.length;
+    sRt1.enqueue({
+      key: 'perf:0:rt1',
+      group: SAVE_GROUP.PERFORMANCE,
+      profile: 0,
+      kind: 'perf',
+      atOnce: false,
+      targets: [{ target: 'perf:1,0', before: pRt1 }],
+      label: 'Mismatched perf',
+      write: async (t) => { await t.setRgbSleep(15); },
+      verify: async () => true,
+    });
+    await expect(sRt1.flush()).rejects.toThrow();
+    expect(mRt1.frameLog.slice(startRt1).filter((e) => e.req[0] === 0x02 && e.req[1] === 0x02)).toEqual([]);
+    expect(trRt1.refusalStops).toHaveLength(1);
+    expect(trRt1.boardStops).toHaveLength(0);
+    expect(trRt1.activeEntries()[0].state).toBe('stray');
+    expect(mRt1.genericStopped).not.toBeNull();
+
+    // Runtime post-write atOnce mismatch (2): declared atOnce=true (rgbSleep) sends an onCommit frame (04 02) -> rule (b) session stop
+    setActivePinia(createPinia());
+    const { mock: mRt2, perf0: pRt2 } = await setupGeneric('g60');
+    const sRt2 = useSyncStore();
+    const trRt2 = makeJournalTracker();
+    sRt2.setGenericHooks(trRt2.hooks);
+    const startRt2 = mRt2.frameLog.length;
+    sRt2.enqueue({
+      key: 'settings:rgbSleep',
+      kind: 'rgbSleep',
+      atOnce: true,
+      targets: [{ target: 'rgbSleep', before: 0 }],
+      label: 'Mismatched rgbSleep',
+      write: async (t) => { await t.setPerformance({ row: 1, col: 0 }, { ...pRt2, normalPress: 1.5, normalRelease: 1.5 }); },
+      verify: async () => true,
+    });
+    await expect(sRt2.flush()).rejects.toThrow();
+    expect(mRt2.frameLog.slice(startRt2).filter((e) => e.req[0] === 0x02 && e.req[1] === 0x02)).toEqual([]);
+    expect(trRt2.refusalStops).toHaveLength(1);
+    expect(trRt2.activeEntries()[0].state).toBe('differs');
+    expect(mRt2.genericStopped).not.toBeNull();
+  });
+
+  it('S2A-3 (MW6-23): step-1 02 03 01 timeout drops unwritten with drop toast, no stop, no WR7 count (miss still counted); step-1 NoEchoError calls onStep1NoEcho and drops profile jobs with WR10 notice and no stop', async () => {
+    // 1. Step-1 timeout
+    const { mock, perf0 } = await setupGeneric('g60');
+    const sync = useSyncStore();
+    const tracker = makeJournalTracker();
+    const toast = useToast();
+    for (const item of [...toast.items.value]) toast.dismiss(item.id);
+    sync.setGenericHooks(tracker.hooks);
+
+    mock.setReplyOverride((req) => (req[0] === 0x02 && req[1] === 0x03 && req[2] === 0x01 ? null : undefined));
+    const timeoutsBefore = mock.stats.timeouts;
+    const startIdx = mock.frameLog.length;
+
+    vi.useFakeTimers();
+    try {
+      sync.enqueue({
+        key: 'perf:0:0',
+        group: SAVE_GROUP.PERFORMANCE,
+        profile: 0,
+        kind: 'perf',
+        targets: [{ target: 'perf:1,0', before: perf0 }],
+        label: 'Travel Esc',
+        write: async (t) => { await t.setPerformance({ row: 1, col: 0 }, { ...perf0, normalPress: 1.5, normalRelease: 1.5 }); },
+        verify: async (t) => (await t.getPerformance({ row: 1, col: 0 })).normalPress === 1.5,
+      });
+      const p = sync.flush().catch((e: unknown) => e);
+      for (let i = 0; i < 20; i++) await vi.advanceTimersByTimeAsync(100);
+      expect(await p).toBeInstanceOf(Error);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(mock.frameLog.slice(startIdx).map((e) => tagOf(e.req))).toEqual(['02 03 01']);
+    expect(tracker.entries).toHaveLength(0);
+    expect(tracker.timeoutStops).toHaveLength(0); // kills MW6-23
+    expect(tracker.boardStops).toHaveLength(0);
+    expect(tracker.refusalStops).toHaveLength(0);
+    expect(mock.genericStopped).toBeNull();
+    expect(mock.stats.timeouts).toBe(timeoutsBefore + 1);
+    expect(toast.items.value).toHaveLength(1);
+
+    // 2. Step-1 NoEchoError
+    setActivePinia(createPinia());
+    const { mock: m2, perf0: p2 } = await setupGeneric('g60');
+    const s2 = useSyncStore();
+    const tr2 = makeJournalTracker();
+    s2.setGenericHooks(tr2.hooks);
+    m2.setReplyOverride((req) => (req[0] === 0x02 && req[1] === 0x03 && req[2] === 0x01 ? [0x02, 0x03, 0xfe, 0] : undefined));
+    const start2 = m2.frameLog.length;
+
+    s2.enqueue({
+      key: 'perf:0:0',
+      group: SAVE_GROUP.PERFORMANCE,
+      profile: 0,
+      kind: 'perf',
+      targets: [{ target: 'perf:1,0', before: p2 }],
+      label: 'Travel Esc',
+      write: async (t) => { await t.setPerformance({ row: 1, col: 0 }, { ...p2, normalPress: 1.5, normalRelease: 1.5 }); },
+      verify: async () => true,
+    });
+    await expect(s2.flush()).rejects.toThrow(tr('mkbw.feat.noEcho', { cmd: '02 03 01' }));
+    expect(m2.frameLog.slice(start2).map((e) => tagOf(e.req))).toEqual(['02 03 01']);
+    expect(tr2.step1NoEchos).toBe(1);
+    expect(tr2.entries).toHaveLength(0);
+    expect(tr2.boardStops).toHaveLength(0);
+    expect(tr2.timeoutStops).toHaveLength(0);
+    expect(tr2.refusalStops).toHaveLength(0);
+    expect(m2.genericStopped).toBeNull();
   });
 
   it('KS1 rule 5 (MW9-12): WritesDeniedError leaves NO trace (0 frames, 0 journal entries, 0 stops, 0 timeout counts, 0 write logs, null lastError/lastProblem)', async () => {
@@ -913,7 +1315,9 @@ describe('runGenericBatch failure modes, F4, KS1 rule 5 (MW9-12), and KS3f b (MW
     expect(mock.connected).toBe(false);
   });
 
-  it('H4b skipCommit writes and reads back, keeps journal entry open, and sends 0 commits', async () => {
+  it('H4b / S2A-4 skipCommit: works under MODE=development (keeps journal open, sends 0 commits), and is ignored under MODE=test and MODE=production (commits 02 02 and clears journal)', async () => {
+    // 1. Under development: skipCommit skips step 4–7 and keeps the journal entry open
+    vi.stubEnv('MODE', 'development');
     const { mock, perf0 } = await setupGeneric('g60');
     const sync = useSyncStore();
     const tracker = makeJournalTracker();
@@ -935,5 +1339,33 @@ describe('runGenericBatch failure modes, F4, KS1 rule 5 (MW9-12), and KS3f b (MW
     expect(mock.frameLog.slice(startIdx).map((e) => tagOf(e.req))).toEqual(['02 03 01', '04 02', '04 01']);
     expect(tracker.activeEntries()).toHaveLength(1);
     expect(tracker.activeEntries()[0].state).toBe('writing');
+
+    // 2. Under test and production: skipCommit: true is ignored -> commits 02 02 02 and clears journal
+    for (const mode of ['test', 'production'] as const) {
+      vi.stubEnv('MODE', mode);
+      setActivePinia(createPinia());
+      const { mock: mMode, perf0: pMode } = await setupGeneric('g60');
+      const sMode = useSyncStore();
+      const trMode = makeJournalTracker();
+      sMode.setGenericHooks(trMode.hooks);
+
+      const startMode = mMode.frameLog.length;
+      const okMode = await sMode.runGenericBatch([{
+        key: 'h4b:0',
+        group: SAVE_GROUP.PERFORMANCE,
+        profile: 0,
+        kind: 'perf',
+        targets: [{ target: 'perf:1,0', before: pMode }],
+        label: 'H4b ignored',
+        write: async (t) => { await t.setPerformance({ row: 1, col: 0 }, { ...pMode, normalPress: 1.5, normalRelease: 1.5 }); },
+        verify: async (t) => (await t.getPerformance({ row: 1, col: 0 })).normalPress === 1.5,
+      }], { skipCommit: true });
+
+      expect(okMode, mode).toBe(true);
+      expect(mMode.frameLog.slice(startMode).map((e) => tagOf(e.req)), mode).toEqual([
+        '02 03 01', '04 02', '04 01', '02 03 01', '02 02 02', '02 03 01',
+      ]);
+      expect(trMode.activeEntries(), mode).toHaveLength(0);
+    }
   });
 });

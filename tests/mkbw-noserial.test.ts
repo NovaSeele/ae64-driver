@@ -8,13 +8,13 @@ vi.mock('../src/protocol/constants', async (importOriginal) => {
   return { ...orig, WRITE_DENYLIST: [] };
 });
 
-import { GenericMockTransport, SAVE_GROUP, createGenericMock } from '../src/protocol';
+import { GenericMockTransport, MKBW_RULES_VERSION, SAVE_GROUP, createGenericMock } from '../src/protocol';
 import { setLocale } from '../src/i18n/locale';
 import { t as tr } from '../src/i18n/vi';
 import { useToast } from '../src/components/ui/toast';
 import { useDeviceStore } from '../src/stores/device';
 import {
-  MKBW_BACKUP_PREFIX, MKBW_RECORD_PREFIX, perfRecordEqual, useMkbwStore,
+  MKBW_BACKUP_PREFIX, MKBW_RECORD_PREFIX, appBuildVersion, perfRecordEqual, useMkbwStore,
 } from '../src/stores/mkbw';
 import { useSyncStore } from '../src/stores/sync';
 import { installLocks, removeLocks } from './fake-locks';
@@ -199,14 +199,202 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
     expect(storedBackupKeys().length).toBeGreaterThan(0);
     expect(m1.enableWrites().ok).toBe(true);
 
-    // New Pinia page -> baseline persists AND writes auto-resume!
+    // New Pinia page -> baseline persists AND writes auto-resume after facts read!
     await d1.disconnect({ flush: false });
     setActivePinia(createPinia());
     const d2 = useDeviceStore();
     const m2 = useMkbwStore();
     await d2.connectGenericMock('g60', { latencyMs: 0 });
+    expect(m2.writesActive).toBe(false);
+    await m2.waitForFactsRead();
     expect(m2.getBaseline(0)).not.toBeNull();
     expect(m2.hasValidStoredOptIn).toBe(true);
     expect(m2.writesActive).toBe(true);
+  });
+
+  it('WR5 direct localStorage isolation (kills persistRecord noserial journal & optIn mutants): pre-seeded optIn/journal/baselines are never reused or kept when persistRecord runs during a noserial session with opt-in + journal entry', async () => {
+    const storageKey = `${MKBW_RECORD_PREFIX}00f00001:noserial`;
+    const serialHex = '000000000000000000000000';
+
+    // Pre-seed localStorage with a valid v:1 record containing optIn, journal, and baselines on the noserial key
+    // (kills `optIn: stored.optIn ?? null` in mutateStoredRecord!).
+    localStorage.setItem(storageKey, JSON.stringify({
+      v: 1,
+      rulesVersion: MKBW_RULES_VERSION,
+      optIn: { at: '2026-11-28T00:00:00.000Z', build: appBuildVersion() },
+      stop: null,
+      journal: [{
+        id: 'c-seed:99',
+        profile: 0,
+        kind: 'perf',
+        applied: 'onCommit',
+        targets: [{ target: 'perf:1,0', before: {} }],
+        state: 'stray',
+      }],
+      baselines: { 0: 'fake-backup-id' },
+      timeouts: {},
+      noserialUnchecked: 0,
+      noserialOpen: {},
+    }));
+
+    const device = useDeviceStore();
+    const sync = useSyncStore();
+    const mkbw = useMkbwStore();
+    await device.connectGenericMock('g60', {
+      latencyMs: 0,
+      quirks: { serial: serialHex, timeoutOn: '04 01' },
+    });
+    const mock = device.transport as GenericMockTransport;
+
+    // On connect, none of the pre-seeded optIn / journal / baselines are trusted
+    expect(mkbw.activeNoSerial).toBe(true);
+    expect(mkbw.storedOptIn).toBeNull();
+    expect(mkbw.hasValidStoredOptIn).toBe(false);
+    expect(mkbw.writesActive).toBe(false);
+    expect(mkbw.journal).toEqual([]);
+    expect(mkbw.getBaseline(0)).toBeNull();
+
+    // Opt in for this connection and produce a live journal entry + timeout persistRecord()
+    await mkbw.takeOptInBackup();
+    expect(mkbw.enableWrites().ok).toBe(true);
+    const perf0 = await mock.getPerformance({ row: 1, col: 0 });
+
+    vi.useFakeTimers();
+    try {
+      sync.enqueue({
+        key: 'perf:0:0',
+        group: SAVE_GROUP.PERFORMANCE,
+        profile: 0,
+        kind: 'perf',
+        label: 'Travel Esc',
+        targets: [{ target: 'perf:1,0', before: perf0 }],
+        write: async (t) => { await t.setPerformance({ row: 1, col: 0 }, { ...perf0, normalPress: 1.5, normalRelease: 1.5 }); },
+        verify: async (t) => perfRecordEqual(await t.getPerformance({ row: 1, col: 0 }), { ...perf0, normalPress: 1.5, normalRelease: 1.5 }),
+      });
+      const pf = sync.flush().catch((e) => e);
+      for (let i = 0; i < 20; i++) await vi.advanceTimersByTimeAsync(100);
+      await pf;
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // Live connection has 1 stray entry in memory, but localStorage MUST have optIn: null, journal: [], baselines: {}!
+    expect(mkbw.journal).toHaveLength(1);
+    const storedLive = JSON.parse(localStorage.getItem(storageKey)!);
+    expect(storedLive.optIn).toBeNull();
+    expect(storedLive.journal).toEqual([]);
+    expect(storedLive.baselines).toEqual({});
+    expect(storedLive.rulesVersion).toBe(0);
+
+    // After disconnect, localStorage still has NO optIn, NO journal, NO baselines (only noserialUnchecked: 1 + timeouts)
+    await device.disconnect({ flush: false });
+    const storedAfter = JSON.parse(localStorage.getItem(storageKey)!);
+    expect(storedAfter.optIn).toBeNull();
+    expect(storedAfter.journal).toEqual([]);
+    expect(storedAfter.baselines).toEqual({});
+    expect(storedAfter.noserialUnchecked).toBe(1);
+
+    // Fresh Pinia ("new page") sees no opt-in and no journal
+    setActivePinia(createPinia());
+    const dFresh = useDeviceStore();
+    const mFresh = useMkbwStore();
+    await dFresh.connectGenericMock('g60', { latencyMs: 0, quirks: { serial: serialHex } });
+    expect(mFresh.storedOptIn).toBeNull();
+    expect(mFresh.hasValidStoredOptIn).toBe(false);
+    expect(mFresh.writesActive).toBe(false);
+    expect(mFresh.journal).toEqual([]);
+    expect(mFresh.getBaseline(0)).toBeNull();
+    expect(mFresh.noserialUncheckedCount).toBe(1);
+  });
+
+  it('S2PB-6 P3 (kills MWR5-2, MWR5-3): noserialOpen[conn] is saved before first frame and folded into noserialUnchecked on page reload without disconnect; clean batch leaves noserialOpen empty', async () => {
+    const storageKey = `${MKBW_RECORD_PREFIX}00f00001:noserial`;
+    const serialHex = '000000000000000000000000';
+
+    // 1. Stray write on noserial -> noserialOpen saved to localStorage BEFORE toast; page reload (no disconnect!) folds it into noserialUnchecked!
+    const device = useDeviceStore();
+    const sync = useSyncStore();
+    const mkbw = useMkbwStore();
+    await device.connectGenericMock('g60', { latencyMs: 0, quirks: { serial: serialHex, timeoutOn: '04 01' } });
+    const mockA = device.transport as GenericMockTransport;
+    await mkbw.takeOptInBackup();
+    expect(mkbw.enableWrites().ok).toBe(true);
+    const p = await mockA.getPerformance({ row: 1, col: 0 });
+    const next = { ...p, normalPress: 1.5, normalRelease: 1.5 };
+
+    vi.useFakeTimers();
+    try {
+      sync.enqueue({
+        key: 'perf:0:0', group: SAVE_GROUP.PERFORMANCE, profile: 0, kind: 'perf', label: 'Travel Esc',
+        targets: [{ target: 'perf:1,0', before: p }],
+        write: async (t) => { await t.setPerformance({ row: 1, col: 0 }, next); },
+        verify: async (t) => perfRecordEqual(await t.getPerformance({ row: 1, col: 0 }), next),
+      });
+      const pf = sync.flush().catch((e) => e);
+      for (let i = 0; i < 20; i++) await vi.advanceTimersByTimeAsync(100);
+      await pf;
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // Asserted directly on localStorage BEFORE reload/disconnect (kills MWR5-2)!
+    const storedBeforeReload = JSON.parse(localStorage.getItem(storageKey)!);
+    expect(Object.values(storedBeforeReload.noserialOpen)).toEqual([1]);
+    expect(storedBeforeReload.journal).toEqual([]);
+    expect(storedBeforeReload.optIn).toBeNull();
+    expect(storedBeforeReload.baselines).toEqual({});
+
+    // Simulate page reload WITHOUT disconnect (reviewer probe P3: RAM still holds 1.5 mm!)
+    const again = mockA.reconnect({ quirks: { serial: serialHex } });
+    setActivePinia(createPinia());
+    const d2 = useDeviceStore();
+    const m2 = useMkbwStore();
+    await d2.adoptFromFirmware(again, true);
+
+    expect((await again.getPerformance({ row: 1, col: 0 })).normalPress).toBe(1.5);
+    // At connection start, noserialOpen was folded into noserialUnchecked and cleared (kills MWR5-3)!
+    expect(m2.noserialUncheckedCount).toBe(1);
+    expect(m2.noserialUncheckedNotice).toBe(tr('mkbw.noserial.unchecked', { k: 1 }));
+    expect(m2.journal).toEqual([]);
+    const storedAfterReload = JSON.parse(localStorage.getItem(storageKey)!);
+    expect(storedAfterReload.noserialOpen).toEqual({});
+    expect(storedAfterReload.noserialUnchecked).toBe(1);
+
+    // 2. Clean batch on noserial removes its noserialOpen entry cleanly
+    m2.dismissNoserialNotice();
+    await m2.takeOptInBackup();
+    expect(m2.enableWrites().ok).toBe(true);
+    const s2 = useSyncStore();
+    const p2 = await again.getPerformance({ row: 1, col: 0 });
+    const next2 = { ...p2, normalPress: 1.4, normalRelease: 1.4 };
+    s2.enqueue({
+      key: 'perf:0:0', group: SAVE_GROUP.PERFORMANCE, profile: 0, kind: 'perf', label: 'Travel Clean',
+      targets: [{ target: 'perf:1,0', before: p2 }],
+      write: async (t) => { await t.setPerformance({ row: 1, col: 0 }, next2); },
+      verify: async (t) => perfRecordEqual(await t.getPerformance({ row: 1, col: 0 }), next2),
+    });
+    await s2.flush();
+    const storedAfterClean = JSON.parse(localStorage.getItem(storageKey)!);
+    expect(storedAfterClean.noserialOpen).toEqual({});
+    expect(storedAfterClean.noserialUnchecked).toBe(0);
+
+    // 3. S2PB-4 on noserial: setItem throwing when saving noserialOpen before first frame sends 0 write frames and sets storage session stop
+    const realSet = Storage.prototype.setItem;
+    const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
+      if (k.startsWith(MKBW_RECORD_PREFIX)) throw new DOMException('quota', 'QuotaExceededError');
+      return realSet.call(this, k, v);
+    });
+    const f0 = again.frameLog.length;
+    s2.enqueue({
+      key: 'perf:0:0', group: SAVE_GROUP.PERFORMANCE, profile: 0, kind: 'perf', label: 'Travel Blocked',
+      targets: [{ target: 'perf:1,0', before: next2 }],
+      write: async (t) => { await t.setPerformance({ row: 1, col: 0 }, { ...next2, normalPress: 1.6, normalRelease: 1.6 }); },
+      verify: async () => true,
+    });
+    await expect(s2.flush()).rejects.toThrow(tr('mkbw.storage.journalStartFailed', { what: 'Travel Blocked' }));
+    spy.mockRestore();
+    expect(again.frameLog.slice(f0).filter((e) => e.req[0] === 0x04 && e.req[1] === 0x02)).toHaveLength(0);
+    expect(m2.sessionStop?.kind).toBe('storage');
+    expect(m2.journal).toEqual([]);
   });
 });

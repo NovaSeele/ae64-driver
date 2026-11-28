@@ -1,13 +1,14 @@
-// MKB-W store: generic keyboard write eligibility (E1–E7 + per-feature checks), per-keyboard storage
-// records, page-lifetime memory map (F13), backups/baselines (§14.5), stops/timeouts with WR15/C1,
-// persistent/noserial journal (§14.11, WR5), write-log data (§14.16), and sync runner hooks.
-// DESIGN MKB v6.12 §14.1–§14.16.
+// MKB-W store: generic keyboard write eligibility (E1–E7 + per-feature facts read), per-keyboard storage
+// records with strict validation & per-field D2 saves, page-lifetime memory map (F13), backups/baselines (§14.5),
+// stops/timeouts with WR15/C1, persistent/noserial journal (§14.11, WR5, S2PB-4, S2PB-6), generic refusal
+// reasons (§14.13 S2PB-3), write-log data (§14.16), and sync runner hooks.
+// DESIGN MKB v6.15 §14.1–§14.16.
 import { defineStore } from 'pinia';
 import { computed, ref, shallowRef, watch } from 'vue';
 import {
   BaseTransport, GENERIC_ROWS, HidTransport, LAYER_COUNT, LED_MATRIX_COLS, LED_MATRIX_ROWS,
   LED_RECORDS_PER_PACKET, MKBW_RULES_VERSION, PALETTE_SIZE, TransportTimeoutError,
-  WRITE_DENYLIST, WriteNotAllowedError, mmToUm,
+  WRITE_DENYLIST, mmToUm,
 } from '../protocol';
 import type {
   AdvancedRecord, Ae64Transport, LedRecord, LightingBase, PaletteEntry, Performance, ProtocolVersion,
@@ -23,7 +24,7 @@ import { le16 } from '../protocol/codec';
 import { t as tr } from '../i18n/vi';
 import { useToast } from '../components/ui/toast';
 import { useDeviceStore } from './device';
-import { useSyncStore } from './sync';
+import { JournalSaveError, PermanentSyncError, useSyncStore } from './sync';
 import type { GenericBatchFailureInfo, GenericJobTarget, GenericJournalStart, GenericWriteLogRecord } from './sync';
 
 // ------------------------------------------------------------------ Constants & types
@@ -57,6 +58,24 @@ export const PROFILE_WRITE_KINDS: readonly WriteKind[] = Object.freeze([
   'profileSelect',
   'profileName',
 ]);
+
+const WRITE_KIND_SET: ReadonlySet<string> = new Set(ALL_WRITE_KINDS);
+const PROFILE_KIND_SET: ReadonlySet<string> = new Set(PROFILE_WRITE_KINDS);
+const JOURNAL_STATES: ReadonlySet<string> = new Set(['writing', 'stray', 'uncertain', 'differs']);
+const JOURNAL_APPLIED: ReadonlySet<string> = new Set(['onCommit', 'atOnce']);
+const LOG_RESULTS: ReadonlySet<string> = new Set(['ok', 'mismatch', 'timeout', 'noEcho', 'sideEffect', 'refused', 'f4', 'disconnect']);
+
+const RECORD_KEYS = [
+  'v', 'rulesVersion', 'optIn', 'stop', 'journal', 'baselines', 'timeouts', 'noserialUnchecked', 'noserialOpen',
+] as const;
+const OPTIN_KEYS = ['at', 'build'] as const;
+const STOP_KEYS = ['at', 'build', 'kind', 'reason', 'job', 'frames'] as const;
+const STOP_JOB_KEYS = ['kind', 'targets'] as const;
+const LOG_KEYS = ['t', 'kind', 'target', 'written', 'readBack', 'result'] as const;
+const JOURNAL_KEYS = ['id', 'profile', 'kind', 'applied', 'targets', 'state'] as const;
+const JOURNAL_ID_RE = /^[^:\s]+:[1-9]\d*$/;
+const TARGET_KEYS = ['target', 'before'] as const;
+const TIMEOUT_KEYS = ['build', 'count'] as const;
 
 export type GlobalCheckId = 'E1' | 'E2' | 'E3' | 'E4' | 'E5' | 'E6' | 'E7';
 
@@ -94,14 +113,15 @@ export interface MkbwStopRecord {
 
 export interface MkbwSessionStop {
   at: string;
-  kind: 'timeout' | 'f4' | 'disconnect';
+  kind: 'timeout' | 'f4' | 'disconnect' | 'refused' | 'storage';
   reason: string;
 }
 
 export type JournalState = 'writing' | 'stray' | 'uncertain' | 'differs';
 
 export interface MkbwJournalEntry {
-  seq: number;
+  /** Unique across pages: `"<conn>:<n>"` (DESIGN v6.15 §14.11 V14-1). */
+  id: string;
   profile: number | null;
   kind: WriteKind;
   applied: 'onCommit' | 'atOnce';
@@ -109,6 +129,7 @@ export interface MkbwJournalEntry {
   state: JournalState;
 }
 
+/** Per-keyboard stored record under `ae64:mkbw:<key>` (DESIGN v6.14 §14.4.2; every field always written). */
 export interface MkbwRecord {
   v: 1;
   rulesVersion: number;
@@ -117,8 +138,16 @@ export interface MkbwRecord {
   journal: MkbwJournalEntry[];
   baselines: Record<number, string>;
   timeouts: Partial<Record<WriteKind, MkbwTimeoutCount>>;
-  /** WR5 (`noserial` only): count of unchecked values when a prior connection ended. */
-  noserialUnchecked?: number;
+  noserialUnchecked: number;
+  noserialOpen: Record<string, number>;
+}
+
+/** Diagnostic info for a stored record that cannot be read (DESIGN v6.14 §14.4.3 S2PB-5). */
+export interface MkbwUnreadableRecord {
+  kind: 'newerVersion' | 'corrupt';
+  why: string;
+  bytes: number;
+  raw: string;
 }
 
 export interface MkbwBackupIdentity {
@@ -185,6 +214,8 @@ export interface MkbwWriteReportPayload {
   writeLog: GenericWriteLogRecord[];
   backup: Omit<MkbwBackup, 'name'> | null;
   addressFailures: string[];
+  /** Present when the stored record could not be read (§14.4.3 S2PB-5): byte count + failing rule only, never raw text. */
+  storedRecord?: { bytes: number; why: string };
 }
 
 export interface MkbwWriteReportResult {
@@ -194,7 +225,7 @@ export interface MkbwWriteReportResult {
 }
 
 export interface ReplugTargetComparison {
-  seq: number;
+  id: string;
   target: string;
   matched: boolean;
   before: unknown;
@@ -272,6 +303,8 @@ function emptyRecord(): MkbwRecord {
     journal: [],
     baselines: {},
     timeouts: {},
+    noserialUnchecked: 0,
+    noserialOpen: {},
   };
 }
 
@@ -285,6 +318,178 @@ function countOpenTargets(entries: readonly MkbwJournalEntry[]): number {
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+function checkExactKeys(obj: Record<string, unknown>, allowed: readonly string[]): string | null {
+  const allowedSet = new Set(allowed);
+  for (const k of allowed) {
+    if (!Object.prototype.hasOwnProperty.call(obj, k)) return `missing-field:${k}`;
+  }
+  for (const k of Object.keys(obj)) {
+    if (!allowedSet.has(k)) return `unknown-field:${k}`;
+  }
+  return null;
+}
+
+function isNonNegInt(v: unknown): v is number {
+  return typeof v === 'number' && Number.isInteger(v) && v >= 0;
+}
+
+function isStringArray(v: unknown): v is string[] {
+  return Array.isArray(v) && v.every((x) => typeof x === 'string');
+}
+
+function validateTargets(v: unknown): string | null {
+  if (!Array.isArray(v)) return 'bad-targets';
+  for (const item of v) {
+    if (!isPlainObject(item)) return 'bad-target-item';
+    const keyErr = checkExactKeys(item, TARGET_KEYS);
+    if (keyErr) return `target:${keyErr}`;
+    if (typeof item.target !== 'string') return 'bad-target-name';
+  }
+  return null;
+}
+
+function validateWriteLogRecord(v: unknown): string | null {
+  if (!isPlainObject(v)) return 'bad-frames';
+  const keyErr = checkExactKeys(v, LOG_KEYS);
+  if (keyErr) return `frames:${keyErr}`;
+  if (typeof v.t !== 'number' || !Number.isFinite(v.t)) return 'bad-frames-t';
+  if (typeof v.kind !== 'string' || !WRITE_KIND_SET.has(v.kind)) return 'bad-frames-kind';
+  if (typeof v.target !== 'string') return 'bad-frames-target';
+  if (!isStringArray(v.written)) return 'bad-frames-written';
+  if (!isStringArray(v.readBack)) return 'bad-frames-readBack';
+  if (typeof v.result !== 'string' || !LOG_RESULTS.has(v.result)) return 'bad-frames-result';
+  return null;
+}
+
+function validateStopRecord(v: unknown): string | null {
+  if (!isPlainObject(v)) return 'bad-stop';
+  const keyErr = checkExactKeys(v, STOP_KEYS);
+  if (keyErr) return `stop:${keyErr}`;
+  if (typeof v.at !== 'string' || typeof v.build !== 'string' || v.kind !== 'board' || typeof v.reason !== 'string') {
+    return 'bad-stop-fields';
+  }
+  if (!isPlainObject(v.job)) return 'bad-stop-job';
+  const jobErr = checkExactKeys(v.job, STOP_JOB_KEYS);
+  if (jobErr) return `stop.job:${jobErr}`;
+  if (typeof v.job.kind !== 'string' || !WRITE_KIND_SET.has(v.job.kind)) return 'bad-stop-job-kind';
+  const tErr = validateTargets(v.job.targets);
+  if (tErr) return `stop.job:${tErr}`;
+  const fErr = validateWriteLogRecord(v.frames);
+  if (fErr) return `stop.${fErr}`;
+  return null;
+}
+
+function validateJournalEntry(v: unknown): string | null {
+  if (!isPlainObject(v)) return 'bad-journal-entry';
+  const keyErr = checkExactKeys(v, JOURNAL_KEYS);
+  if (keyErr) return `journal:${keyErr}`;
+  if (typeof v.id !== 'string' || !JOURNAL_ID_RE.test(v.id)) return 'bad-journal-id';
+  if (v.profile !== null && !isNonNegInt(v.profile)) return 'bad-journal-profile';
+  if (typeof v.kind !== 'string' || !WRITE_KIND_SET.has(v.kind)) return 'bad-journal-kind';
+  if (typeof v.applied !== 'string' || !JOURNAL_APPLIED.has(v.applied)) return 'bad-journal-applied';
+  const tErr = validateTargets(v.targets);
+  if (tErr) return `journal:${tErr}`;
+  if (typeof v.state !== 'string' || !JOURNAL_STATES.has(v.state)) return 'bad-journal-state';
+  return null;
+}
+
+type ParseRecordResult =
+  | { ok: true; record: MkbwRecord }
+  | { ok: false; error: MkbwUnreadableRecord };
+
+/** Strict parser for `ae64:mkbw:<key>` (DESIGN v6.14 §14.4.2, §14.4.3 S2PB-5). Never casts; rejects unknown/missing fields. */
+function parseStoredRecord(raw: string): ParseRecordResult {
+  const bytes = new TextEncoder().encode(raw).length;
+  const fail = (kind: 'newerVersion' | 'corrupt', why: string): ParseRecordResult => ({
+    ok: false,
+    error: { kind, why, bytes, raw },
+  });
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return fail('corrupt', 'json-parse');
+  }
+  if (!isPlainObject(parsed)) return fail('corrupt', 'not-object');
+  if (typeof parsed.v !== 'number' || !Number.isInteger(parsed.v)) return fail('corrupt', 'bad-version');
+  if (parsed.v > 1) return fail('newerVersion', `newer-version:${parsed.v}`);
+  if (parsed.v !== 1) return fail('corrupt', `bad-version:${parsed.v}`);
+
+  const topKeyErr = checkExactKeys(parsed, RECORD_KEYS);
+  if (topKeyErr) return fail('corrupt', topKeyErr);
+
+  if (!isNonNegInt(parsed.rulesVersion)) return fail('corrupt', 'bad-rulesVersion');
+
+  let optIn: MkbwOptIn | null = null;
+  if (parsed.optIn !== null) {
+    if (!isPlainObject(parsed.optIn)) return fail('corrupt', 'bad-optIn');
+    const optErr = checkExactKeys(parsed.optIn, OPTIN_KEYS);
+    if (optErr) return fail('corrupt', `optIn:${optErr}`);
+    if (typeof parsed.optIn.at !== 'string' || typeof parsed.optIn.build !== 'string') return fail('corrupt', 'bad-optIn-fields');
+    optIn = { at: parsed.optIn.at, build: parsed.optIn.build };
+  }
+
+  let stop: MkbwStopRecord | null = null;
+  if (parsed.stop !== null) {
+    const stopErr = validateStopRecord(parsed.stop);
+    if (stopErr) return fail('corrupt', stopErr);
+    stop = cloneJson(parsed.stop) as unknown as MkbwStopRecord;
+  }
+
+  if (!Array.isArray(parsed.journal)) return fail('corrupt', 'bad-journal');
+  const journal: MkbwJournalEntry[] = [];
+  for (const item of parsed.journal) {
+    const jErr = validateJournalEntry(item);
+    if (jErr) return fail('corrupt', jErr);
+    journal.push(cloneJson(item) as unknown as MkbwJournalEntry);
+  }
+
+  if (!isPlainObject(parsed.baselines)) return fail('corrupt', 'bad-baselines');
+  const baselines: Record<number, string> = {};
+  for (const [k, v] of Object.entries(parsed.baselines)) {
+    const idx = Number(k);
+    if (!Number.isInteger(idx) || idx < 0 || String(idx) !== k || typeof v !== 'string') {
+      return fail('corrupt', 'bad-baselines-entry');
+    }
+    baselines[idx] = v;
+  }
+
+  if (!isPlainObject(parsed.timeouts)) return fail('corrupt', 'bad-timeouts');
+  const timeouts: Partial<Record<WriteKind, MkbwTimeoutCount>> = {};
+  for (const [k, v] of Object.entries(parsed.timeouts)) {
+    if (!WRITE_KIND_SET.has(k) || !isPlainObject(v)) return fail('corrupt', 'bad-timeouts-entry');
+    const tErr = checkExactKeys(v, TIMEOUT_KEYS);
+    if (tErr) return fail('corrupt', `timeouts:${tErr}`);
+    if (typeof v.build !== 'string' || !isNonNegInt(v.count)) return fail('corrupt', 'bad-timeouts-fields');
+    timeouts[k as WriteKind] = { build: v.build, count: v.count };
+  }
+
+  if (!isNonNegInt(parsed.noserialUnchecked)) return fail('corrupt', 'bad-noserialUnchecked');
+
+  if (!isPlainObject(parsed.noserialOpen)) return fail('corrupt', 'bad-noserialOpen');
+  const noserialOpen: Record<string, number> = {};
+  for (const [k, v] of Object.entries(parsed.noserialOpen)) {
+    if (!k || !isNonNegInt(v)) return fail('corrupt', 'bad-noserialOpen-entry');
+    noserialOpen[k] = v;
+  }
+
+  return {
+    ok: true,
+    record: {
+      v: 1,
+      rulesVersion: parsed.rulesVersion,
+      optIn,
+      stop,
+      journal,
+      baselines,
+      timeouts,
+      noserialUnchecked: parsed.noserialUnchecked,
+      noserialOpen,
+    },
+  };
 }
 
 /** Exact §14.7 / §14.11 compare for a `Performance` record (all 13 fields, distances in µm). */
@@ -445,47 +650,23 @@ function perfValidForFeature(p: Performance): boolean {
 
 // ------------------------------------------------------------------ Storage I/O
 
-function readStoredRecord(kbKey: string): MkbwRecord | null {
+type InspectRecordResult =
+  | { status: 'missing' }
+  | { status: 'ok'; record: MkbwRecord }
+  | { status: 'unreadable'; error: MkbwUnreadableRecord }
+  | { status: 'ioError' };
+
+function inspectStoredRecord(kbKey: string): InspectRecordResult {
+  let raw: string | null;
   try {
-    const raw = localStorage.getItem(`${MKBW_RECORD_PREFIX}${kbKey}`);
-    if (!raw) return null;
-    const parsed: unknown = JSON.parse(raw);
-    if (!isPlainObject(parsed) || parsed.v !== 1) return null;
-    const rec = emptyRecord();
-    if (typeof parsed.rulesVersion === 'number') rec.rulesVersion = parsed.rulesVersion;
-    if (isPlainObject(parsed.optIn) && typeof parsed.optIn.at === 'string' && typeof parsed.optIn.build === 'string') {
-      rec.optIn = { at: parsed.optIn.at, build: parsed.optIn.build };
-    }
-    if (isPlainObject(parsed.stop) && parsed.stop.kind === 'board' && typeof parsed.stop.build === 'string' && typeof parsed.stop.reason === 'string') {
-      rec.stop = parsed.stop as unknown as MkbwStopRecord;
-    }
-    if (Array.isArray(parsed.journal)) {
-      rec.journal = parsed.journal as MkbwJournalEntry[];
-    }
-    if (isPlainObject(parsed.baselines)) {
-      const baselines: Record<number, string> = {};
-      for (const [k, v] of Object.entries(parsed.baselines)) {
-        const idx = Number(k);
-        if (Number.isInteger(idx) && typeof v === 'string') baselines[idx] = v;
-      }
-      rec.baselines = baselines;
-    }
-    if (isPlainObject(parsed.timeouts)) {
-      const timeouts: Partial<Record<WriteKind, MkbwTimeoutCount>> = {};
-      for (const [k, v] of Object.entries(parsed.timeouts)) {
-        if ((ALL_WRITE_KINDS as readonly string[]).includes(k) && isPlainObject(v) && typeof v.build === 'string' && typeof v.count === 'number') {
-          timeouts[k as WriteKind] = { build: v.build, count: v.count };
-        }
-      }
-      rec.timeouts = timeouts;
-    }
-    if (typeof parsed.noserialUnchecked === 'number' && parsed.noserialUnchecked > 0) {
-      rec.noserialUnchecked = parsed.noserialUnchecked;
-    }
-    return rec;
+    raw = localStorage.getItem(`${MKBW_RECORD_PREFIX}${kbKey}`);
   } catch {
-    return null;
+    return { status: 'ioError' };
   }
+  if (raw === null) return { status: 'missing' };
+  const parsed = parseStoredRecord(raw);
+  if (!parsed.ok) return { status: 'unreadable', error: parsed.error };
+  return { status: 'ok', record: parsed.record };
 }
 
 function writeStoredRecord(kbKey: string, rec: MkbwRecord): boolean {
@@ -526,17 +707,59 @@ function removeStoredBackup(id: string): void {
   }
 }
 
+let connIdCounter = 0;
+function randomConnId(): string {
+  connIdCounter++;
+  return `c-${Date.now().toString(36)}-${connIdCounter.toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+/** V14-1 (§14.4.2): union of page-map journal and stored journal by unique `"<conn>:<n>"` id (map entries stay; missing stored entries are added). */
+function unionJournalEntries(memList: readonly MkbwJournalEntry[], storedList: readonly MkbwJournalEntry[]): MkbwJournalEntry[] {
+  const out = [...memList];
+  const seen = new Set(memList.map((e) => e.id));
+  for (const s of storedList) {
+    if (!seen.has(s.id)) {
+      out.push(cloneJson(s));
+      seen.add(s.id);
+    }
+  }
+  return out;
+}
+
 // ------------------------------------------------------------------ Internal per-connection state types
+
+interface PendingDiscardState {
+  expectedRaw: string;
+  armedAtConnection: number;
+  vendorId: number;
+  productId: number;
+  hidDevice: HIDDevice | null;
+  unplugged: boolean;
+  detachListener: (() => void) | null;
+}
 
 interface PageMemoryEntry {
   stop: MkbwStopRecord | null;
   journal: MkbwJournalEntry[];
-  journalLoaded: boolean;
   timeouts: Partial<Record<WriteKind, MkbwTimeoutCount>>;
   noserialUnchecked: number;
+  noserialOpen: Record<string, number>;
+  /** True when a later save failed in this page (F13 §14.4.3): must flush before writes resume when E5 passes again. */
+  dirty: boolean;
+  /** S2PB-5 / V14-2: pending discard armed on a corrupt record; applied only after a WebHID `disconnect` event + next connection. */
+  pendingDiscard: PendingDiscardState | null;
 }
 
-interface ProbedFeatures {
+/** Connection-wide facts read once on this connection (§14.3.1, §14.13). */
+interface ConnFacts {
+  rgbSleepAnswered: boolean;
+  profileNamesRead: Set<number>;
+  layoutRowsHex: string[];
+}
+
+/** Profile-scoped facts belonging to the profile they were read in (§14.3.1 D1). */
+interface ProfileFacts {
+  profile: number;
   lightingTruncated: boolean;
   writableLightAreas: Set<number>;
   writableMatrixAreas: Set<number>;
@@ -545,9 +768,6 @@ interface ProbedFeatures {
   perfRangeBad: boolean;
   advMissing: boolean;
   readOnlyAdvancedKeys: Set<string>;
-  rgbSleepAnswered: boolean;
-  profileNamesRead: Set<number>;
-  layoutRowsHex: string[];
 }
 
 interface NoEchoFlags {
@@ -574,46 +794,146 @@ export const useMkbwStore = defineStore('mkbw', () => {
   let backupSeq = 0;
   let boundConnection = -1;
   let wasConnectedGeneric = false;
+  let activeConnId = '';
+  let connEntrySeq = 0;
+  let factsReadSeq = 0;
+  let pendingFactsRead: Promise<void> | null = null;
+  let pendingLaterSaveFailed = false;
 
   const activeKbKey = ref<string | null>(null);
   const activeNoSerial = ref(false);
   const reportedProfileCount = ref<number | null>(null);
   const writesEnabled = ref(false);
+  const turnedOffInConnection = ref(false);
   const sessionStop = ref<MkbwSessionStop | null>(null);
   const optInBackupTaken = ref(false);
   const optInBackup = shallowRef<MkbwBackup | null>(null);
   const enableError = ref<string | null>(null);
   const baselineError = ref<string | null>(null);
+  const factsReadError = ref<string | null>(null);
   const writeLog = shallowRef<GenericWriteLogRecord[]>([]);
-  const probed = shallowRef<ProbedFeatures | null>(null);
+  const connFacts = shallowRef<ConnFacts | null>(null);
+  const profileFacts = shallowRef<ProfileFacts | null>(null);
   const noEcho = shallowRef<NoEchoFlags>(emptyNoEcho());
   const lastReplugCheck = shallowRef<ReplugCheckResult | null>(null);
-  /** Connection-scoped journal and baselines for `noserial` keyboards (WR5: never persisted, never shared across connections). */
-  const connNoserialJournal = shallowRef<MkbwJournalEntry[]>([]);
+  /** Connection-scoped baselines for `noserial` keyboards (WR5: never persisted, never shared across connections). */
   const connNoserialBaselines = new Map<number, MkbwBackup>();
   /** Bumped on mutations to `pageMap`, `localStorage`, `connNoserialBaselines`, etc. so computed views refresh. */
   const rev = ref(0);
   const bump = (): void => { rev.value++; };
 
-  // ------------------------------------------------------------------ Page-map + storage helpers
+  // ------------------------------------------------------------------ Page-map + D2 storage helpers
 
   function getOrCreatePageEntry(kbKey: string): PageMemoryEntry {
     let mem = pageMap.get(kbKey);
     if (!mem) {
-      mem = { stop: null, journal: [], journalLoaded: false, timeouts: {}, noserialUnchecked: 0 };
+      mem = {
+        stop: null,
+        journal: [],
+        timeouts: {},
+        noserialUnchecked: 0,
+        noserialOpen: {},
+        dirty: false,
+        pendingDiscard: null,
+      };
       pageMap.set(kbKey, mem);
     }
     return mem;
   }
 
-  /** Reads merged record for `kbKey`, consulting `pageMap` BEFORE `localStorage` (§14.4.3, WR5). */
-  function readEffectiveRecord(kbKey: string, noSerial: boolean): MkbwRecord {
-    const stored = readStoredRecord(kbKey);
+  /**
+   * V14-1 (§14.4.2): pull any stored stop, timeouts, and missing journal entries into `pageMap` (union).
+   * Called at every connection start and before every write check (kills MW9-35).
+   */
+  function syncUnionFromStorage(kbKey: string | null, noSerial: boolean): void {
+    if (!kbKey) return;
+    const inspected = inspectStoredRecord(kbKey);
+    if (inspected.status !== 'ok') return;
+    const stored = inspected.record;
+    const mem = getOrCreatePageEntry(kbKey);
+    const build = appBuildVersion();
+    let changed = false;
+
+    if (stored.stop !== null && mem.stop === null) {
+      mem.stop = cloneJson(stored.stop);
+      changed = true;
+    }
+
+    for (const k of ALL_WRITE_KINDS) {
+      const entry = stored.timeouts[k];
+      if (!entry || entry.build !== build || entry.count <= 0) continue;
+      const cur = mem.timeouts[k];
+      if (!cur || cur.build !== build || entry.count > cur.count) {
+        mem.timeouts = { ...mem.timeouts, [k]: { build, count: entry.count } };
+        changed = true;
+      }
+    }
+
+    if (!noSerial) {
+      const merged = unionJournalEntries(mem.journal, stored.journal);
+      if (merged.length !== mem.journal.length) {
+        mem.journal = merged;
+        changed = true;
+      }
+    }
+
+    if (changed) bump();
+  }
+
+  /**
+   * D2 per-field save (§14.4.2, S2PB-5):
+   * - Re-reads the stored record first so another page's stop, entry, or count is NEVER dropped (MW9-33).
+   * - Refuses to write if the stored record is unreadable or storage throws (MW9-31).
+   * - If storage holds a stop the page map lacks, the map takes it.
+   * - Enforces WR5 isolation for `noserial` (never writes optIn, journal, baselines, rulesVersion).
+   * - Always writes all 9 fields of v:1.
+   */
+  function mutateStoredRecord(kbKey: string, noSerial: boolean, apply: (rec: MkbwRecord) => void): boolean {
+    const inspected = inspectStoredRecord(kbKey);
+    if (inspected.status === 'unreadable' || inspected.status === 'ioError') return false;
+    const mem = getOrCreatePageEntry(kbKey);
+    const base: MkbwRecord = inspected.status === 'ok' ? cloneJson(inspected.record) : emptyRecord();
+
+    if (noSerial) {
+      base.rulesVersion = 0;
+      base.optIn = null;
+      base.journal = [];
+      base.baselines = {};
+    }
+
+    apply(base);
+
+    // D2: if storage holds a stop that this page's memory map lacks (and this save did not clear it), the map takes it.
+    if (base.stop !== null && mem.stop === null) {
+      mem.stop = cloneJson(base.stop);
+    }
+
+    if (noSerial) {
+      base.rulesVersion = 0;
+      base.optIn = null; // WR5: never store opt-in for noserial
+      base.journal = []; // WR5: never store journal entries for noserial
+      base.baselines = {}; // WR5: never store baselines for noserial
+    } else {
+      base.noserialUnchecked = 0;
+      base.noserialOpen = {};
+    }
+
+    return writeStoredRecord(kbKey, base);
+  }
+
+  /** Reads merged record for `kbKey`, consulting `pageMap` BEFORE `localStorage` (§14.4.3, WR5, S2PB-5). */
+  function readEffectiveRecord(kbKey: string, noSerial: boolean): { record: MkbwRecord; unreadable: MkbwUnreadableRecord | null } {
+    const inspected = inspectStoredRecord(kbKey);
     const mem = pageMap.get(kbKey);
     const build = appBuildVersion();
 
+    if (inspected.status === 'unreadable') {
+      return { record: emptyRecord(), unreadable: inspected.error };
+    }
+    const stored = inspected.status === 'ok' ? inspected.record : null;
+
     const stop = mem?.stop ?? stored?.stop ?? null;
-    if (stop && mem && !mem.stop) mem.stop = stop;
+    if (stop && mem && !mem.stop) mem.stop = cloneJson(stop);
 
     const timeouts: Partial<Record<WriteKind, MkbwTimeoutCount>> = {};
     const mergeTimeouts = (src?: Partial<Record<WriteKind, MkbwTimeoutCount>>): void => {
@@ -630,69 +950,102 @@ export const useMkbwStore = defineStore('mkbw', () => {
 
     if (noSerial) {
       return {
-        v: 1,
-        rulesVersion: 0,
-        optIn: null, // WR5: never reused on noserial
-        stop,
-        journal: [...connNoserialJournal.value], // WR5: current connection only
-        baselines: {}, // WR5: live in connNoserialBaselines for current connection only
-        timeouts,
-        noserialUnchecked: mem?.noserialUnchecked || stored?.noserialUnchecked || 0,
+        unreadable: null,
+        record: {
+          v: 1,
+          rulesVersion: 0,
+          optIn: null, // WR5: never reused on noserial
+          stop,
+          journal: [...(mem?.journal ?? [])], // WR5: current connection only
+          baselines: {}, // WR5: live in connNoserialBaselines for current connection only
+          timeouts,
+          noserialUnchecked: Math.max(mem?.noserialUnchecked ?? 0, stored?.noserialUnchecked ?? 0),
+          noserialOpen: { ...(stored?.noserialOpen ?? {}), ...(mem?.noserialOpen ?? {}) },
+        },
       };
     }
 
-    const journal = mem?.journalLoaded ? [...mem.journal] : [...(stored?.journal ?? [])];
+    const journal = unionJournalEntries(mem?.journal ?? [], stored?.journal ?? []);
+    if (mem && journal.length !== mem.journal.length) {
+      mem.journal = journal;
+    }
     return {
-      v: 1,
-      rulesVersion: stored?.rulesVersion ?? 0,
-      // §14.4.3 (MW9-4): opt-in is never assumed when storage cannot be read
-      optIn: stored?.optIn ?? null,
-      stop,
-      journal,
-      baselines: { ...(stored?.baselines ?? {}) },
-      timeouts,
+      unreadable: null,
+      record: {
+        v: 1,
+        rulesVersion: stored?.rulesVersion ?? 0,
+        // §14.4.3 (MW9-4): opt-in is never assumed when storage cannot be read
+        optIn: stored?.optIn ?? null,
+        stop,
+        journal,
+        baselines: { ...(stored?.baselines ?? {}) },
+        timeouts,
+        noserialUnchecked: 0,
+        noserialOpen: {},
+      },
     };
   }
 
-  /** Persists the current state of `kbKey` to `localStorage` (respecting WR5 `noserial` isolation). */
-  function persistRecord(kbKey: string, noSerial: boolean, overrides?: Partial<MkbwRecord>): boolean {
-    const stored = readStoredRecord(kbKey) ?? emptyRecord();
-    const mem = getOrCreatePageEntry(kbKey);
-    const next: MkbwRecord = noSerial
-      ? {
-          v: 1,
-          rulesVersion: 0,
-          optIn: null, // WR5: never store opt-in for noserial
-          stop: overrides && 'stop' in overrides ? (overrides.stop ?? null) : (mem.stop ?? stored.stop),
-          journal: [], // WR5: never store journal entries for noserial
-          baselines: {}, // WR5: never store baselines for noserial
-          timeouts: overrides?.timeouts ?? mem.timeouts,
-          ...((overrides?.noserialUnchecked ?? mem.noserialUnchecked) > 0
-            ? { noserialUnchecked: overrides?.noserialUnchecked ?? mem.noserialUnchecked }
-            : {}),
-        }
-      : {
-          v: 1,
-          rulesVersion: overrides?.rulesVersion ?? stored.rulesVersion,
-          optIn: overrides && 'optIn' in overrides ? (overrides.optIn ?? null) : stored.optIn,
-          stop: overrides && 'stop' in overrides ? (overrides.stop ?? null) : (mem.stop ?? stored.stop),
-          journal: overrides?.journal ?? (mem.journalLoaded ? mem.journal : stored.journal),
-          baselines: overrides?.baselines ?? stored.baselines,
-          timeouts: overrides?.timeouts ?? mem.timeouts,
-        };
-    return writeStoredRecord(kbKey, next);
-  }
-
-  /** Hydrates `pageMap` from `localStorage` for `kbKey` without losing in-memory stops/journals (F13). */
+  /**
+   * Hydrates `pageMap` at connection start:
+   * - Applies a pending byte-equal discard ONLY after a WebHID `disconnect` event + new connection (S2PB-5, V14-2, MW9-32, MW9-37).
+   * - Never overwrites an unreadable record (S2PB-5, MW9-31).
+   * - When E5 passes again after an earlier failed save (`mem.dirty`), flushes the map's unsaved changes FIRST (§14.4.2, §14.4.3).
+   * - Then unions every stored entry the map lacks (V14-1, MW9-35).
+   * - For `noserial`, folds every `noserialOpen` count into `noserialUnchecked` and clears `noserialOpen` (S2PB-6, MWR5-3).
+   */
   function hydratePageEntry(kbKey: string, noSerial: boolean): void {
     const mem = getOrCreatePageEntry(kbKey);
-    const stored = readStoredRecord(kbKey);
-    const build = appBuildVersion();
-    if (!mem.stop && stored?.stop) mem.stop = stored.stop;
-    if (!noSerial && !mem.journalLoaded) {
-      mem.journal = cloneJson(stored?.journal ?? []);
-      mem.journalLoaded = true;
+    const storageKey = `${MKBW_RECORD_PREFIX}${kbKey}`;
+
+    // S2PB-5 / V14-2 (MW9-32, MW9-37): remove ONLY on a later connection in this page AND after a WebHID `disconnect` event, and ONLY if still byte-equal.
+    if (mem.pendingDiscard && mem.pendingDiscard.armedAtConnection !== device.connection && mem.pendingDiscard.unplugged) {
+      const pending = mem.pendingDiscard;
+      pending.detachListener?.();
+      mem.pendingDiscard = null;
+      try {
+        if (localStorage.getItem(storageKey) === pending.expectedRaw) {
+          localStorage.removeItem(storageKey);
+        }
+      } catch {
+        // leave untouched if storage throws
+      }
     }
+
+    const inspected = inspectStoredRecord(kbKey);
+    if (inspected.status === 'unreadable') {
+      // Never overwrite or fold an unreadable record (S2PB-5).
+      return;
+    }
+
+    const build = appBuildVersion();
+
+    // §14.4.2 / §14.4.3: save the map's own unsaved changes FIRST, then run the union.
+    if (mem.dirty && checkStorageAvailable()) {
+      const ok = mutateStoredRecord(kbKey, noSerial, (rec) => {
+        if (mem.stop) rec.stop = cloneJson(mem.stop);
+        for (const k of ALL_WRITE_KINDS) {
+          const m = mem.timeouts[k];
+          if (m && m.build === build && m.count > 0) {
+            const cur = rec.timeouts[k];
+            if (!cur || cur.build !== build || m.count > cur.count) rec.timeouts[k] = { build, count: m.count };
+          }
+        }
+        if (noSerial) {
+          rec.noserialUnchecked = Math.max(rec.noserialUnchecked, mem.noserialUnchecked);
+        } else {
+          // Union-append unsaved map entries into storage by id (mem's fresher states win; other pages' entries stay).
+          rec.journal = unionJournalEntries(mem.journal, rec.journal);
+        }
+      });
+      if (ok) mem.dirty = false;
+    }
+
+    // Re-read after any dirty flush and union stored stop/timeouts/journal into pageMap (V14-1, MW9-35).
+    const postFlush = inspectStoredRecord(kbKey);
+    const stored = postFlush.status === 'ok' ? postFlush.record : null;
+    if (!mem.stop && stored?.stop) mem.stop = cloneJson(stored.stop);
+
     // Merge current-build timeout counts; prior-build counts reset to 0 (§14.11).
     const merged: Partial<Record<WriteKind, MkbwTimeoutCount>> = {};
     for (const src of [stored?.timeouts, mem.timeouts]) {
@@ -704,8 +1057,28 @@ export const useMkbwStore = defineStore('mkbw', () => {
       }
     }
     mem.timeouts = merged;
+
     if (noSerial) {
-      mem.noserialUnchecked = Math.max(mem.noserialUnchecked, stored?.noserialUnchecked ?? 0);
+      mem.journal = []; // WR5: never carry over noserial journal across connections
+      // S2PB-6 (MWR5-3): fold every stored & in-memory `noserialOpen` count into `noserialUnchecked` at connection start.
+      const combinedOpen: Record<string, number> = { ...(stored?.noserialOpen ?? {}), ...mem.noserialOpen };
+      const folded = Object.values(combinedOpen).reduce((s, n) => s + n, 0);
+      const baseUnchecked = Math.max(mem.noserialUnchecked, stored?.noserialUnchecked ?? 0);
+      mem.noserialOpen = {};
+      if (folded > 0) {
+        const nextTotal = baseUnchecked + folded;
+        mem.noserialUnchecked = nextTotal;
+        const ok = mutateStoredRecord(kbKey, true, (rec) => {
+          const storedOpenSum = Object.values(rec.noserialOpen).reduce((s, n) => s + n, 0);
+          rec.noserialUnchecked = Math.max(rec.noserialUnchecked + storedOpenSum, nextTotal);
+          rec.noserialOpen = {};
+        });
+        if (!ok) mem.dirty = true;
+      } else {
+        mem.noserialUnchecked = baseUnchecked;
+      }
+    } else if (stored) {
+      mem.journal = unionJournalEntries(mem.journal, stored.journal);
     }
   }
 
@@ -713,8 +1086,6 @@ export const useMkbwStore = defineStore('mkbw', () => {
     if (!device.unknown.profiles && device.profileCount >= 1 && device.profileCount <= 4) {
       return device.profileCount;
     }
-    // On boards like `godd` (count 6), `device.ts` clamps profileCount to 0 and flags `unknown.profiles`.
-    // Recover the raw reported byte from the init `02 03 00` packet reply so the §14.3.1 reason shows `{n}`.
     const entries = device.packetEntries();
     for (let i = entries.length - 1; i >= 0; i--) {
       const e = entries[i];
@@ -727,41 +1098,71 @@ export const useMkbwStore = defineStore('mkbw', () => {
 
   function finalizeNoserialConnection(): void {
     const kbKey = activeKbKey.value;
+    const connId = activeConnId;
     if (!kbKey || !activeNoSerial.value) return;
-    const open = connNoserialJournal.value;
-    if (open.length > 0) {
-      const count = countOpenTargets(open);
-      const mem = getOrCreatePageEntry(kbKey);
-      mem.noserialUnchecked = count;
-      persistRecord(kbKey, true, { noserialUnchecked: count });
+    const mem = getOrCreatePageEntry(kbKey);
+    const count = countOpenTargets(mem.journal);
+    if (count > 0) {
+      mem.noserialUnchecked += count;
+      delete mem.noserialOpen[connId];
+      const ok = mutateStoredRecord(kbKey, true, (rec) => {
+        const openForConn = rec.noserialOpen[connId] ?? count;
+        delete rec.noserialOpen[connId];
+        rec.noserialUnchecked += openForConn;
+      });
+      if (!ok) mem.dirty = true;
+    } else if (connId) {
+      delete mem.noserialOpen[connId];
     }
-    connNoserialJournal.value = [];
+    mem.journal = [];
     connNoserialBaselines.clear();
   }
 
   function resetConnectionLocalState(): void {
     writesEnabled.value = false;
+    turnedOffInConnection.value = false;
     sessionStop.value = null;
     optInBackupTaken.value = false;
     optInBackup.value = null;
     enableError.value = null;
     baselineError.value = null;
+    factsReadError.value = null;
     writeLog.value = [];
-    probed.value = null;
+    connFacts.value = null;
+    profileFacts.value = null;
     noEcho.value = emptyNoEcho();
     lastReplugCheck.value = null;
-    connNoserialJournal.value = [];
+    pendingLaterSaveFailed = false;
+    pendingFactsRead = null;
+    factsReadSeq++;
     connNoserialBaselines.clear();
   }
 
   // ------------------------------------------------------------------ Reactive state views
 
-  const currentRecord = computed<MkbwRecord | null>(() => {
+  const effectiveState = computed<{ record: MkbwRecord; unreadable: MkbwUnreadableRecord | null } | null>(() => {
     void rev.value;
     const kbKey = activeKbKey.value;
     if (!kbKey) return null;
     return readEffectiveRecord(kbKey, activeNoSerial.value);
   });
+
+  const currentRecord = computed<MkbwRecord | null>(() => effectiveState.value?.record ?? null);
+  const unreadableRecord = computed<MkbwUnreadableRecord | null>(() => effectiveState.value?.unreadable ?? null);
+
+  const pendingDiscardUnreadable = computed<boolean>(() => {
+    void rev.value;
+    const kbKey = activeKbKey.value;
+    if (!kbKey) return false;
+    return pageMap.get(kbKey)?.pendingDiscard !== null && pageMap.get(kbKey)?.pendingDiscard !== undefined;
+  });
+
+  /** Offered ONLY for a corrupt unreadable record, never for a newer `v` (§14.4.3 S2PB-5). */
+  const canDiscardUnreadableRecord = computed<boolean>(() => (
+    unreadableRecord.value !== null
+    && unreadableRecord.value.kind === 'corrupt'
+    && !pendingDiscardUnreadable.value
+  ));
 
   const boardStop = computed<MkbwStopRecord | null>(() => currentRecord.value?.stop ?? null);
   const journal = computed<readonly MkbwJournalEntry[]>(() => currentRecord.value?.journal ?? []);
@@ -781,11 +1182,18 @@ export const useMkbwStore = defineStore('mkbw', () => {
   const hasBlockingJournal = computed<boolean>(() => blockingJournalEntries.value.length > 0);
   const blockingTargetCount = computed<number>(() => countOpenTargets(blockingJournalEntries.value));
 
-  /** Valid stored opt-in for auto-resume: exists, not noserial, and rulesVersion matches current build (§14.4.2, MW9-7). */
+  /** Valid stored opt-in for auto-resume: exists, not noserial, not unreadable, and rulesVersion matches current build (§14.4.2, MW9-7). */
   const hasValidStoredOptIn = computed<boolean>(() => (
     !activeNoSerial.value
+    && unreadableRecord.value === null
     && storedOptIn.value !== null
     && storedRulesVersion.value === MKBW_RULES_VERSION
+  ));
+
+  /** §14.3.1 S2PB-1 / D1: facts read readiness (connection-wide & active-profile-scoped). */
+  const factsReadDone = computed<boolean>(() => connFacts.value !== null);
+  const profileFactsReady = computed<boolean>(() => (
+    profileFacts.value !== null && profileFacts.value.profile === device.activeProfile
   ));
 
   /** §14.15 E3 kill-switch match via the exact same `denylistMatch` function lock 1 uses. */
@@ -802,7 +1210,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
   /** True while the shipped `notReleased` entry applies (UI hides MKB-W completely, §14.1, RG10). */
   const isNotReleased = computed<boolean>(() => denyEntry.value?.reason === 'notReleased');
 
-  /** Global eligibility checks E1–E7 (§14.3.1–§14.3.3, §14.4.3, §14.14, §14.15). */
+  /** Global eligibility checks E1–E7 (§14.3.1–§14.3.3, §14.4.3, §14.14, §14.15, S2PB-5). */
   const globalChecks = computed<GlobalCheckResult[]>(() => {
     void rev.value;
     const t = device.transport;
@@ -811,13 +1219,10 @@ export const useMkbwStore = defineStore('mkbw', () => {
     const board = (device.info?.boardIdHex ?? '').toUpperCase();
 
     // E1: support === 'generic'
-    let e1Ok = device.support === 'generic';
-    let e1Reason: string | null = null;
-    if (!e1Ok) {
-      e1Reason = device.support === 'ae64-unlisted'
-        ? tr('mkbw.e1.unlisted', { board })
-        : tr('mkbw.e1.notGeneric');
-    }
+    const e1Ok = device.support === 'generic';
+    const e1Reason = e1Ok
+      ? null
+      : (device.support === 'ae64-unlisted' ? tr('mkbw.e1.unlisted', { board }) : tr('mkbw.e1.notGeneric'));
 
     // E2: protocol 1.2.x.x or 1.3.x.x (§14.3.2, MW9-1)
     const e2Ok = ver !== null && ver.main === 1 && (ver.sub === 2 || ver.sub === 3);
@@ -846,15 +1251,16 @@ export const useMkbwStore = defineStore('mkbw', () => {
       && (!(t instanceof HidTransport) || holdsLock(deviceLockName(t.hidDevice.vendorId, t.hidDevice.productId)));
     const e6Reason = e6Ok ? null : tr('mkbw.e6.noLocks');
 
-    // E7: keyboard not stopped (board stop or session stop, §14.3.1, §14.11)
+    // E7: unreadable record (S2PB-5) or board stop ONLY; a session stop is NOT E7 (§14.3.1 V14-4).
+    const un = unreadableRecord.value;
     const bs = boardStop.value;
-    const ss = sessionStop.value;
-    const e7Ok = bs === null && ss === null;
-    const e7Reason = bs
-      ? tr('mkbw.e7.stopped', { reason: bs.reason })
-      : ss
-        ? tr('mkbw.e7.sessionStopped', { reason: ss.reason })
-        : null;
+    const e7Ok = un === null && bs === null;
+    let e7Reason: string | null = null;
+    if (un !== null) {
+      e7Reason = un.kind === 'newerVersion' ? tr('mkbw.e7.newerVersion') : tr('mkbw.e7.unreadable');
+    } else if (bs !== null) {
+      e7Reason = tr('mkbw.e7.stopped', { reason: bs.reason });
+    }
 
     return [
       { id: 'E1', ok: e1Ok, reason: e1Reason },
@@ -879,13 +1285,19 @@ export const useMkbwStore = defineStore('mkbw', () => {
     return null;
   }
 
-  /** Per-feature eligibility checks (§14.3.1, §14.7 WR1b / S1-3b / WR10). */
+  /**
+   * Per-feature eligibility checks (§14.3.1, §14.7 WR1b / S1-3b / WR10, S2PB-1, D1).
+   * Fail-closed: until the facts read has ended for this connection (and for the active profile for profile-tagged
+   * kinds), every feature that needs it is off with `mkbw.feat.notRead` (kills MW9-24, MW9-27).
+   */
   const featureChecks = computed<Record<WriteKind, FeatureCheckResult>>(() => {
     void rev.value;
     const t = device.transport;
     const base = t instanceof BaseTransport ? t : null;
-    const p = probed.value;
+    const cf = connFacts.value;
+    const pf = profileFactsReady.value ? profileFacts.value : null;
     const ne = noEcho.value;
+    const notRead = tr('mkbw.feat.notRead');
 
     // Shared profile-tagged gate (V7, R10, WR1b, WR10, MW9-8)
     let profileReason: string | null = null;
@@ -899,7 +1311,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
 
     const layoutFailCmd = failedLayoutRowCmd(t);
 
-    // Travel / perf (§14.3.1, MW9-6, MW6-20)
+    // Travel / perf (§14.3.1, MW9-6, MW6-20, MW9-24, MW9-27)
     let perfReason: string | null = profileReason;
     if (!perfReason && layoutFailCmd) perfReason = tr('mkbw.feat.noEcho', { cmd: layoutFailCmd });
     if (!perfReason && base?.hasAddressFailure([0x02, 0x0c, 0x00])) perfReason = tr('mkbw.feat.noEcho', { cmd: '02 0C 00' });
@@ -907,45 +1319,54 @@ export const useMkbwStore = defineStore('mkbw', () => {
     if (!perfReason && (device.unknown.rtPrecision || stepUm < 1 || stepUm > 100)) {
       perfReason = tr('mkbw.feat.noStep');
     }
-    if (!perfReason && p?.perfMissing) perfReason = tr('mkbw.feat.perfMissing');
-    if (!perfReason && p?.perfRangeBad) perfReason = tr('mkbw.feat.perfRange');
+    if (!perfReason && !pf) perfReason = notRead;
+    if (!perfReason && pf!.perfMissing) perfReason = tr('mkbw.feat.perfMissing');
+    if (!perfReason && pf!.perfRangeBad) perfReason = tr('mkbw.feat.perfRange');
 
-    // Advanced (requires Travel's checks + 06 01 answers)
+    // Advanced (requires Travel's checks + 06 01 answers in active profile)
     let advReason: string | null = perfReason;
-    if (!advReason && p?.advMissing) advReason = tr('mkbw.feat.advMissing');
+    if (!advReason && !pf) advReason = notRead;
+    if (!advReason && pf!.advMissing) advReason = tr('mkbw.feat.advMissing');
 
     // Keymap
     let keymapReason: string | null = profileReason;
     if (!keymapReason && layoutFailCmd) keymapReason = tr('mkbw.feat.noEcho', { cmd: layoutFailCmd });
-    if (!keymapReason && p?.keymapMissing) keymapReason = tr('mkbw.feat.keymapMissing');
+    if (!keymapReason && !pf) keymapReason = notRead;
+    if (!keymapReason && pf!.keymapMissing) keymapReason = tr('mkbw.feat.keymapMissing');
 
     // Lighting base & palette
     let lightReason: string | null = profileReason;
     if (!lightReason && base?.hasAddressFailure([0x02, 0x08, 0x00])) lightReason = tr('mkbw.feat.noEcho', { cmd: '02 08 00' });
-    if (!lightReason && p?.lightingTruncated) lightReason = tr('mkbw.feat.lightingTruncated');
-    if (!lightReason && p && p.writableLightAreas.size === 0) lightReason = tr('mkbw.feat.lightingMissing');
+    if (!lightReason && !pf) lightReason = notRead;
+    if (!lightReason && pf!.lightingTruncated) lightReason = tr('mkbw.feat.lightingTruncated');
+    if (!lightReason && pf!.writableLightAreas.size === 0) lightReason = tr('mkbw.feat.lightingMissing');
 
     // Per-key LED colours (matrix areas only)
     let ledReason: string | null = lightReason;
-    if (!ledReason && p && p.writableMatrixAreas.size === 0) ledReason = tr('mkbw.feat.ledMatrixMissing');
+    if (!ledReason && !pf) ledReason = notRead;
+    if (!ledReason && pf!.writableMatrixAreas.size === 0) ledReason = tr('mkbw.feat.ledMatrixMissing');
 
-    // Profile select
-    const profileSelectReason = profileReason;
+    // Profile select (profile-tagged: off until active profile facts read ends)
+    let profileSelectReason: string | null = profileReason;
+    if (!profileSelectReason && !pf) profileSelectReason = notRead;
 
-    // Profile name
+    // Profile name (connection-wide once 02 03 03 p answered with echo, off before facts read / during profile change)
     let profileNameReason: string | null = profileReason;
     if (!profileNameReason && ne.profileNames.has(device.activeProfile)) {
       profileNameReason = tr('mkbw.feat.noEcho', { cmd: '02 03 03' });
-    } else if (!profileNameReason && p && p.profileNamesRead.size === 0 && device.profileCount > 0) {
+    } else if (!profileNameReason && (!cf || !pf)) {
+      profileNameReason = notRead;
+    } else if (!profileNameReason && !cf!.profileNamesRead.has(device.activeProfile) && device.profileCount > 0) {
       profileNameReason = ne.profileNames.size > 0
         ? tr('mkbw.feat.noEcho', { cmd: '02 03 03' })
         : tr('mkbw.feat.profileNameMissing');
     }
 
-    // RGB sleep (global: does NOT require profileReason!)
+    // RGB sleep (global: stays for connection once facts read has run; does NOT require profileReason!)
     let rgbSleepReason: string | null = null;
     if (ne.rgbSleep) rgbSleepReason = tr('mkbw.feat.noEcho', { cmd: '02 0D 01' });
-    else if (p && !p.rgbSleepAnswered) rgbSleepReason = tr('mkbw.feat.rgbSleepMissing');
+    else if (!cf) rgbSleepReason = notRead;
+    else if (!cf.rgbSleepAnswered) rgbSleepReason = tr('mkbw.feat.rgbSleepMissing');
 
     const make = (kind: WriteKind, reason: string | null): FeatureCheckResult => ({ kind, ok: reason === null, reason });
     return {
@@ -969,15 +1390,17 @@ export const useMkbwStore = defineStore('mkbw', () => {
     return device.support === 'generic'
       && device.connected
       && writesEnabled.value
+      && sessionStop.value === null
       && allGlobalChecksPass.value
       && !hasBlockingJournal.value
       && t instanceof BaseTransport
       && t.hasGenericGrant;
   });
 
-  /** "Thử ghi lại" appears only on a newer build than the board stop, and never when E3 denies the board (§14.11, KS1). */
+  /** "Thử ghi lại" appears only on a newer build than the board stop, never when E3 denies or record is unreadable (§14.11, KS1, S2PB-5). */
   const canRetryAfterUpdate = computed<boolean>(() => (
-    boardStop.value !== null
+    unreadableRecord.value === null
+    && boardStop.value !== null
     && boardStop.value.build !== appBuildVersion()
     && denyEntry.value === null
   ));
@@ -986,24 +1409,58 @@ export const useMkbwStore = defineStore('mkbw', () => {
     return writesActive.value && featureChecks.value[kind].ok;
   }
 
+  /** §14.3.1 (S2PB-1): area & name checks are ALWAYS false while facts are not read. */
   function canWriteLightArea(area: number): boolean {
-    if (!canWriteKind('lightBase')) return false;
-    return !probed.value || probed.value.writableLightAreas.has(area);
+    return canWriteKind('lightBase') && profileFactsReady.value && profileFacts.value!.writableLightAreas.has(area);
   }
 
   function canWriteLedArea(area: number): boolean {
-    if (!canWriteKind('ledPage')) return false;
-    return !probed.value || probed.value.writableMatrixAreas.has(area);
+    return canWriteKind('ledPage') && profileFactsReady.value && profileFacts.value!.writableMatrixAreas.has(area);
   }
 
   function canWriteProfileName(profileIndex: number): boolean {
-    if (!canWriteKind('profileName')) return false;
-    if (noEcho.value.profileNames.has(profileIndex)) return false;
-    return !probed.value || probed.value.profileNamesRead.has(profileIndex);
+    return canWriteKind('profileName')
+      && connFacts.value !== null
+      && connFacts.value.profileNamesRead.has(profileIndex)
+      && !noEcho.value.profileNames.has(profileIndex);
   }
 
   function isAdvancedKeyReadOnly(row: number, col: number): boolean {
-    return probed.value?.readOnlyAdvancedKeys.has(`${row},${col}`) ?? false;
+    return profileFactsReady.value ? profileFacts.value!.readOnlyAdvancedKeys.has(`${row},${col}`) : true;
+  }
+
+  /**
+   * S2PB-3 (§14.13 "What a refusal tells the user"): exact 7-item priority order for generic refusals.
+   * NEVER returns `error.boardNotAllowed` (which stays AE64 / `ae64-unlisted` only; kills MW9-28).
+   */
+  function refusalReason(kind?: WriteKind): string {
+    // 1. An E check fails: E1–E7 (board stop and unreadable record are in E7; session stop is NOT E7, V14-4).
+    for (const c of globalChecks.value) {
+      if (!c.ok && c.reason) return c.reason;
+    }
+    // 2. A session stop
+    if (sessionStop.value !== null) {
+      return tr('mkbw.refusal.sessionStopped');
+    }
+    // 3. Writes are off (no opt-in, or "Tắt ghi")
+    if (!writesEnabled.value && (turnedOffInConnection.value || !hasValidStoredOptIn.value)) {
+      return tr('mkbw.refusal.writesOff');
+    }
+    // 4. The journal blocks (§14.11)
+    if (hasBlockingJournal.value) {
+      return tr('mkbw.refusal.journalBlocking', { k: blockingTargetCount.value });
+    }
+    // 5. The facts read has not ended (§14.3.1)
+    const needsProfileFacts = kind === undefined || PROFILE_KIND_SET.has(kind);
+    if (!factsReadDone.value || (needsProfileFacts && !profileFactsReady.value)) {
+      return tr('mkbw.feat.notRead');
+    }
+    // 6. The kind's feature is off
+    if (kind !== undefined && !featureChecks.value[kind].ok && featureChecks.value[kind].reason) {
+      return featureChecks.value[kind].reason!;
+    }
+    // 7. Store and Lock 1 disagree (§14.6 (d))
+    return tr('mkbw.refusal.blocked');
   }
 
   /** Record a WR10 `NoEchoError` seen during init or a page read (never a stop, never a timeout miss). */
@@ -1016,99 +1473,56 @@ export const useMkbwStore = defineStore('mkbw', () => {
     };
     if (cmd === '02 03 03' && profileIndex !== undefined) next.profileNames.add(profileIndex);
     noEcho.value = next;
-    syncGrantToCurrentFeatures();
+    syncGrant();
     bump();
   }
 
-  // ------------------------------------------------------------------ Grant synchronization
+  // ------------------------------------------------------------------ Single grant function (§14.3.1 S2PB-1)
 
-  function syncGrantToCurrentFeatures(): void {
+  /**
+   * The ONLY store function that issues or revokes Lock 1's generic write grant (§14.3.1 S2PB-1, V14-3).
+   * Runs only when writes are on (`writesEnabled`), no session stop holds, E checks pass, journal is clear
+   * (after V14-1 storage union), map is clean, and the facts read has ended (kills MW9-38).
+   */
+  function syncGrant(opts: { allowRetryBoardStop?: boolean } = {}): { ok: boolean; denied?: WriteDenyEntry; error?: string } {
     const t = device.transport;
-    if (!(t instanceof BaseTransport) || t.support !== 'generic' || !writesEnabled.value) return;
-    if (!allGlobalChecksPass.value || hasBlockingJournal.value) {
-      if (t.hasGenericGrant) t.endGenericWrites();
-      writesEnabled.value = false;
-      return;
+    const kbKey = activeKbKey.value;
+    if (!(t instanceof BaseTransport) || t.support !== 'generic' || !device.connected || !kbKey) {
+      return { ok: false, error: tr('error.notConnected') };
     }
-    const kinds = enabledWriteKinds.value;
-    if (kinds.length === 0) {
+    syncUnionFromStorage(kbKey, activeNoSerial.value);
+    const mem = pageMap.get(kbKey);
+    const globalOk = opts.allowRetryBoardStop
+      ? globalChecks.value.every((c) => (c.id === 'E7' ? unreadableRecord.value === null : c.ok))
+      : allGlobalChecksPass.value;
+
+    const canHoldGrant = writesEnabled.value
+      && sessionStop.value === null
+      && globalOk
+      && !hasBlockingJournal.value
+      && !mem?.dirty
+      && factsReadDone.value;
+
+    const kinds = canHoldGrant ? enabledWriteKinds.value : [];
+    if (!canHoldGrant || kinds.length === 0) {
       if (t.hasGenericGrant) t.endGenericWrites();
-      return;
+      return { ok: false };
     }
+
     try {
       t.grantGenericWrites(kinds);
+      return { ok: true };
     } catch (err) {
-      // KS1 rule 5 / MW9-12: WritesDeniedError leaves no trace.
-      if (err instanceof WritesDeniedError) {
-        writesEnabled.value = false;
-        return;
-      }
+      // KS1 rule 5 / MW9-12: WritesDeniedError leaves zero trace.
       writesEnabled.value = false;
-    }
-  }
-
-  /** Auto-resumes writes on reconnect ONLY when every §14.4.2 condition holds (sends 0 HID frames). */
-  function tryAutoResume(): boolean {
-    const t = device.transport;
-    if (!(t instanceof BaseTransport) || t.support !== 'generic' || !device.connected) return false;
-    if (!hasValidStoredOptIn.value) return false;
-    if (!allGlobalChecksPass.value || hasBlockingJournal.value) return false;
-    const kinds = enabledWriteKinds.value;
-    if (kinds.length === 0) return false;
-    try {
-      t.grantGenericWrites(kinds);
-      writesEnabled.value = true;
-      bump();
-      return true;
-    } catch (err) {
-      // KS1 rule 5: WritesDeniedError leaves no trace.
       if (err instanceof WritesDeniedError) {
-        writesEnabled.value = false;
-        return false;
+        return { ok: false, denied: err.entry, error: tr('mkbw.e3.denied', { since: err.entry.since, reason: err.entry.reason }) };
       }
-      writesEnabled.value = false;
-      return false;
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
   }
 
-  // ------------------------------------------------------------------ Connection watcher
-
-  function handleConnectionSync(): void {
-    const isNowGeneric = device.status === 'connected' && device.support === 'generic' && device.info !== null;
-    const connChanged = device.connection !== boundConnection;
-
-    if (connChanged || (wasConnectedGeneric && !isNowGeneric)) {
-      if (wasConnectedGeneric) finalizeNoserialConnection();
-      resetConnectionLocalState();
-      activeKbKey.value = null;
-      activeNoSerial.value = false;
-      reportedProfileCount.value = null;
-      wasConnectedGeneric = false;
-      boundConnection = device.connection;
-    }
-
-    if (isNowGeneric && !wasConnectedGeneric) {
-      const info = device.info!;
-      const { key, noSerial } = keyboardKeyFor(info.boardIdHex, info.serialHex);
-      activeKbKey.value = key;
-      activeNoSerial.value = noSerial;
-      reportedProfileCount.value = detectInitProfileCount();
-      wasConnectedGeneric = true;
-      hydratePageEntry(key, noSerial);
-      bump();
-      tryAutoResume();
-    } else {
-      bump();
-    }
-  }
-
-  watch(
-    [() => device.connection, () => device.status, () => device.support],
-    () => handleConnectionSync(),
-    { flush: 'sync', immediate: true },
-  );
-
-  // ------------------------------------------------------------------ Backups & Baselines (§14.5)
+  // ------------------------------------------------------------------ Backups & Facts read (§14.3.1, §14.5)
 
   function buildBackupIdentity(t: Ae64Transport, layoutRowsHex: string[]): MkbwBackupIdentity {
     const info = device.info!;
@@ -1127,11 +1541,14 @@ export const useMkbwStore = defineStore('mkbw', () => {
   }
 
   /**
-   * Reads a complete §14.5 backup of the active profile from `t` (caller ensures exclusive access),
-   * updating per-feature probe facts along the way. Stops at the first hard error (no partial backup returned).
-   * Never reads `01 02` and never includes serial bytes.
+   * Exclusive facts & backup read of the active profile + global fields (§14.3.1, §14.5).
+   * Sends 0 write frames; stops at the first hard error. Never reads `01 02` and never includes serial bytes.
    */
-  async function readProfileBackupFromTransport(t: Ae64Transport): Promise<MkbwBackup> {
+  async function readProfileBackupFromTransport(t: Ae64Transport): Promise<{
+    backup: MkbwBackup;
+    nextConnFacts: ConnFacts;
+    nextProfileFacts: ProfileFacts;
+  }> {
     if (!device.info || !device.version) throw new Error(tr('error.notConnected'));
     const base = t instanceof BaseTransport ? t : null;
 
@@ -1154,7 +1571,13 @@ export const useMkbwStore = defineStore('mkbw', () => {
       return { value, raw: lastReply ?? new Uint8Array(0) };
     };
 
-    const nextProbed: ProbedFeatures = {
+    const nextConnFacts: ConnFacts = {
+      rgbSleepAnswered: false,
+      profileNamesRead: new Set(connFacts.value?.profileNamesRead ?? []),
+      layoutRowsHex: [],
+    };
+    const nextProfileFacts: ProfileFacts = {
+      profile: device.activeProfile,
       lightingTruncated: false,
       writableLightAreas: new Set(),
       writableMatrixAreas: new Set(),
@@ -1163,16 +1586,13 @@ export const useMkbwStore = defineStore('mkbw', () => {
       perfRangeBad: false,
       advMissing: false,
       readOnlyAdvancedKeys: new Set(),
-      rgbSleepAnswered: false,
-      profileNamesRead: new Set(),
-      layoutRowsHex: [],
     };
 
     try {
       // 1. Six `03 05` layout style rows (0..5) as hex for backup identity (§14.5)
       for (const r of GENERIC_ROWS) {
         const res = await capture(() => t.getLayoutStyle(r));
-        nextProbed.layoutRowsHex.push(bytesToHex(res.raw, 63));
+        nextConnFacts.layoutRowsHex.push(bytesToHex(res.raw, 63));
       }
 
       // 2. Profile count & active profile check
@@ -1195,6 +1615,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
       if (profilesValid) {
         try {
           activeProf = await t.getActiveProfile();
+          nextProfileFacts.profile = activeProf;
           canReadProfileTagged = true;
         } catch (err) {
           if (err instanceof NoEchoError) {
@@ -1209,7 +1630,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
       let rgbSleep: number | null = null;
       try {
         rgbSleep = await t.getRgbSleep();
-        nextProbed.rgbSleepAnswered = true;
+        nextConnFacts.rgbSleepAnswered = true;
       } catch (err) {
         if (err instanceof TransportTimeoutError) {
           if (!t.connected) throw err;
@@ -1235,21 +1656,21 @@ export const useMkbwStore = defineStore('mkbw', () => {
           areasRes = await t.getLightingAreas();
         } catch (err) {
           if (err instanceof TransportTimeoutError && t.connected) {
-            nextProbed.lightingTruncated = true;
+            nextProfileFacts.lightingTruncated = true;
           } else {
             throw err;
           }
         }
         if (areasRes && !(base?.hasAddressFailure([0x02, 0x08, 0x00]))) {
           if (areasRes.truncated) {
-            nextProbed.lightingTruncated = true;
+            nextProfileFacts.lightingTruncated = true;
           } else {
             for (const shape of areasRes.shapes) {
               if (shape.id !== 0 && shape.id !== 1) continue;
               try {
                 const baseRead = await capture(() => t.getLightingBase(shape.id));
                 const palRead = await capture(() => t.getPalette(shape.id));
-                nextProbed.writableLightAreas.add(shape.id);
+                nextProfileFacts.writableLightAreas.add(shape.id);
                 const areaEntry: MkbwBackupLightingArea = {
                   area: shape.id,
                   base: { value: baseRead.value, hex: bytesToHex(baseRead.raw, 10) },
@@ -1277,7 +1698,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
                   }
                   if (pagesOk) {
                     areaEntry.ledPages = pagesOut;
-                    nextProbed.writableMatrixAreas.add(shape.id);
+                    nextProfileFacts.writableMatrixAreas.add(shape.id);
                   }
                 }
                 lightingAreasOut.push(areaEntry);
@@ -1314,15 +1735,15 @@ export const useMkbwStore = defineStore('mkbw', () => {
         for (const k of device.keys) {
           const cell = `${k.row},${k.col}`;
           const pRead = await capture(() => t.getPerformance({ row: k.row, col: k.col }));
-          if (!perfValidForFeature(pRead.value)) nextProbed.perfRangeBad = true;
+          if (!perfValidForFeature(pRead.value)) nextProfileFacts.perfRangeBad = true;
           perfOut[cell] = { value: pRead.value, hex: bytesToHex(pRead.raw, 27) };
 
           const aRead = await capture(() => t.getAdvanced({ row: k.row, col: k.col }));
           if (aRead.value.type === 'UNKNOWN') {
-            nextProbed.readOnlyAdvancedKeys.add(cell);
+            nextProfileFacts.readOnlyAdvancedKeys.add(cell);
           } else if (aRead.value.type === 'SOCD' || aRead.value.type === 'RS') {
             if (!keyCellSet.has(`${aRead.value.pairedRow},${aRead.value.pairedCol}`)) {
-              nextProbed.readOnlyAdvancedKeys.add(cell);
+              nextProfileFacts.readOnlyAdvancedKeys.add(cell);
             }
           }
           advOut[cell] = { value: aRead.value, hex: bytesToHex(aRead.raw, advancedReplyByteLength(aRead.value)) };
@@ -1331,7 +1752,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
         // 7. Profile name (`02 03 03 p`, WR10)
         try {
           profileName = await t.getProfileName(activeProf);
-          nextProbed.profileNamesRead.add(activeProf);
+          nextConnFacts.profileNamesRead.add(activeProf);
         } catch (err) {
           if (err instanceof NoEchoError) {
             recordReadNoEcho('02 03 03', activeProf);
@@ -1343,35 +1764,47 @@ export const useMkbwStore = defineStore('mkbw', () => {
           }
         }
 
-        // Verify the keyboard stayed on the same profile during the backup read
+        // Verify the keyboard stayed on the same profile during the read
         const endProf = await t.getActiveProfile();
         if (endProf !== activeProf) throw new Error(tr('mkbw.backup.profileChanged'));
       }
 
-      probed.value = nextProbed;
-      bump();
-      syncGrantToCurrentFeatures();
-
       return {
-        schema: MKBW_BACKUP_SCHEMA,
-        buildVersion: appBuildVersion(),
-        at: new Date().toISOString(),
-        identity: buildBackupIdentity(t, nextProbed.layoutRowsHex),
-        global: { rgbSleep, profileCount: pCount, activeProfile: activeProf },
-        lighting: { areas: lightingAreasOut },
-        keymap: keymapOut,
-        perf: perfOut,
-        advanced: advOut,
-        name: profileName,
+        nextConnFacts,
+        nextProfileFacts,
+        backup: {
+          schema: MKBW_BACKUP_SCHEMA,
+          buildVersion: appBuildVersion(),
+          at: new Date().toISOString(),
+          identity: buildBackupIdentity(t, nextConnFacts.layoutRowsHex),
+          global: { rgbSleep, profileCount: pCount, activeProfile: activeProf },
+          lighting: { areas: lightingAreasOut },
+          keymap: keymapOut,
+          perf: perfOut,
+          advanced: advOut,
+          name: profileName,
+        },
       };
     } finally {
       off();
     }
   }
 
+  function applyFacts(nextConn: ConnFacts, nextProfile: ProfileFacts): void {
+    connFacts.value = nextConn;
+    profileFacts.value = nextProfile;
+    factsReadError.value = null;
+    bump();
+  }
+
   function storeBaselineForProfile(profile: number, backup: MkbwBackup): void {
     const kbKey = activeKbKey.value;
     if (!kbKey) throw new Error(tr('error.notConnected'));
+    if (unreadableRecord.value !== null) {
+      // S2PB-5: never store anything under an unreadable record key.
+      baselineError.value = tr('mkbw.storage.backupSaveFailed');
+      throw new Error(baselineError.value);
+    }
     if (activeNoSerial.value) {
       // WR5: noserial baselines live in connection memory only, never persisted to localStorage.
       connNoserialBaselines.set(profile, backup);
@@ -1384,10 +1817,12 @@ export const useMkbwStore = defineStore('mkbw', () => {
       baselineError.value = tr('mkbw.storage.backupSaveFailed');
       throw new Error(baselineError.value);
     }
-    const prev = readEffectiveRecord(kbKey, false);
-    const oldId = prev.baselines[profile];
-    const nextBaselines = { ...prev.baselines, [profile]: id };
-    if (!persistRecord(kbKey, false, { baselines: nextBaselines })) {
+    let oldId: string | undefined;
+    const saved = mutateStoredRecord(kbKey, false, (rec) => {
+      oldId = rec.baselines[profile];
+      rec.baselines[profile] = id;
+    });
+    if (!saved) {
       removeStoredBackup(id);
       baselineError.value = tr('mkbw.storage.backupSaveFailed');
       throw new Error(baselineError.value);
@@ -1402,7 +1837,9 @@ export const useMkbwStore = defineStore('mkbw', () => {
     const kbKey = activeKbKey.value;
     if (!kbKey) return null;
     if (activeNoSerial.value) return connNoserialBaselines.get(profile) ?? null;
-    const id = readEffectiveRecord(kbKey, false).baselines[profile];
+    const eff = readEffectiveRecord(kbKey, false);
+    if (eff.unreadable) return null;
+    const id = eff.record.baselines[profile];
     return id ? readStoredBackup(id) : null;
   }
 
@@ -1410,16 +1847,50 @@ export const useMkbwStore = defineStore('mkbw', () => {
     return getBaseline(profile) !== null;
   }
 
+  /**
+   * Facts read for auto-resume (case 2) and profile change (case 3) (§14.3.1 S2PB-1, D1).
+   * Keeps the read as baseline ONLY when that profile has none (never replaces an existing baseline).
+   * Failure sets `factsReadError`, leaves writes off, sets NO stop.
+   */
+  async function runFactsRead(opts: { saveBaselineIfMissing: boolean }): Promise<boolean> {
+    const connAtStart = device.connection;
+    const profAtStart = device.activeProfile;
+    const mySeq = ++factsReadSeq;
+    try {
+      const { backup, nextConnFacts, nextProfileFacts } = await device.withTransport(
+        (t) => readProfileBackupFromTransport(t),
+        { exclusive: true, what: tr('mkbw.backup.what') },
+      );
+      if (device.connection !== connAtStart || device.activeProfile !== profAtStart || mySeq !== factsReadSeq || !device.connected) {
+        return false;
+      }
+      if (opts.saveBaselineIfMissing && !hasBaseline(backup.global.activeProfile)) {
+        storeBaselineForProfile(backup.global.activeProfile, backup);
+      }
+      applyFacts(nextConnFacts, nextProfileFacts);
+      return true;
+    } catch (err) {
+      if (device.connection === connAtStart && mySeq === factsReadSeq) {
+        const msg = err instanceof Error ? err.message : String(err);
+        factsReadError.value = tr('mkbw.facts.readFailed', { error: msg });
+        bump();
+      }
+      return false;
+    }
+  }
+
   /** Step 2 of the turn-on card (§14.4.1, §14.5 item 1): exclusive backup of active profile + fill per-feature checks. */
   async function takeOptInBackup(opts: { now?: Date } = {}): Promise<MkbwBackupExport> {
-    const backup = await device.withTransport(
+    const { backup, nextConnFacts, nextProfileFacts } = await device.withTransport(
       (t) => readProfileBackupFromTransport(t),
       { exclusive: true, what: tr('mkbw.backup.what') },
     );
     const profile = backup.global.activeProfile;
     storeBaselineForProfile(profile, backup);
+    applyFacts(nextConnFacts, nextProfileFacts);
     optInBackup.value = backup;
     optInBackupTaken.value = true;
+    syncGrant();
     bump();
     const fileName = backupFileName(backup.identity.boardIdHex, profile, opts.now);
     const json = `${JSON.stringify(backup, null, 2)}\n`;
@@ -1428,12 +1899,14 @@ export const useMkbwStore = defineStore('mkbw', () => {
 
   /** Manual re-backup ("Sao lưu lại", §14.5 item 3): replaces the active profile's baseline. */
   async function rebackupProfile(opts: { now?: Date } = {}): Promise<MkbwBackupExport> {
-    const backup = await device.withTransport(
+    const { backup, nextConnFacts, nextProfileFacts } = await device.withTransport(
       (t) => readProfileBackupFromTransport(t),
       { exclusive: true, what: tr('mkbw.backup.what') },
     );
     const profile = backup.global.activeProfile;
     storeBaselineForProfile(profile, backup);
+    applyFacts(nextConnFacts, nextProfileFacts);
+    syncGrant();
     bump();
     const fileName = backupFileName(backup.identity.boardIdHex, profile, opts.now);
     const json = `${JSON.stringify(backup, null, 2)}\n`;
@@ -1442,15 +1915,163 @@ export const useMkbwStore = defineStore('mkbw', () => {
 
   /** Probing per-feature facts without saving a backup (useful for card checks or tests). */
   async function probeFeatures(): Promise<void> {
-    await device.withTransport(
-      async (t) => { await readProfileBackupFromTransport(t); },
+    const { nextConnFacts, nextProfileFacts } = await device.withTransport(
+      (t) => readProfileBackupFromTransport(t),
       { exclusive: true, what: tr('mkbw.backup.what') },
     );
+    applyFacts(nextConnFacts, nextProfileFacts);
+    syncGrant();
   }
+
+  /** Auto-resume (§14.3.1 case 2, §14.4.2, S2PB-1): runs the facts read BEFORE issuing any grant (kills MW9-25). */
+  async function tryAutoResume(): Promise<boolean> {
+    const t = device.transport;
+    const kbKey = activeKbKey.value;
+    if (!(t instanceof BaseTransport) || t.support !== 'generic' || !device.connected || !kbKey) return false;
+    syncUnionFromStorage(kbKey, activeNoSerial.value);
+    if (turnedOffInConnection.value || !hasValidStoredOptIn.value) return false;
+    if (sessionStop.value !== null || !allGlobalChecksPass.value || hasBlockingJournal.value) return false;
+    if (pageMap.get(kbKey)?.dirty) return false;
+
+    const connAtStart = device.connection;
+    if (!factsReadDone.value || !profileFactsReady.value) {
+      const ok = await runFactsRead({ saveBaselineIfMissing: true });
+      if (!ok) {
+        writesEnabled.value = false;
+        syncGrant();
+        return false;
+      }
+    }
+    if (device.connection !== connAtStart || !device.connected) return false;
+    syncUnionFromStorage(kbKey, activeNoSerial.value);
+    if (turnedOffInConnection.value || !hasValidStoredOptIn.value || sessionStop.value !== null || !allGlobalChecksPass.value || hasBlockingJournal.value) {
+      writesEnabled.value = false;
+      syncGrant();
+      return false;
+    }
+
+    writesEnabled.value = true;
+    const granted = syncGrant();
+    if (!granted.ok) {
+      writesEnabled.value = false;
+      bump();
+      return false;
+    }
+    bump();
+    return true;
+  }
+
+  /** "Đọc lại" button after a failed case-2 or case-3 facts read (§14.3.1). */
+  async function retryFactsRead(): Promise<boolean> {
+    const ok = await runFactsRead({ saveBaselineIfMissing: true });
+    if (!ok) {
+      syncGrant();
+      return false;
+    }
+    const kbKey = activeKbKey.value;
+    syncUnionFromStorage(kbKey, activeNoSerial.value);
+    if (
+      (writesEnabled.value || (hasValidStoredOptIn.value && !turnedOffInConnection.value))
+      && sessionStop.value === null
+      && allGlobalChecksPass.value
+      && !hasBlockingJournal.value
+    ) {
+      writesEnabled.value = true;
+      const g = syncGrant();
+      if (!g.ok) writesEnabled.value = false;
+    } else {
+      syncGrant();
+    }
+    bump();
+    return true;
+  }
+
+  async function waitForFactsRead(): Promise<void> {
+    while (pendingFactsRead) {
+      const cur = pendingFactsRead;
+      await cur;
+      if (pendingFactsRead === cur) break;
+    }
+  }
+
+  function scheduleFactsTask(fn: () => Promise<unknown>): void {
+    const p = fn().then(() => undefined, () => undefined);
+    pendingFactsRead = p;
+    void p.finally(() => {
+      if (pendingFactsRead === p) pendingFactsRead = null;
+    });
+  }
+
+  // ------------------------------------------------------------------ Connection & profile watchers
+
+  function handleConnectionSync(): void {
+    const isNowGeneric = device.status === 'connected' && device.support === 'generic' && device.info !== null;
+    const connChanged = device.connection !== boundConnection;
+
+    if (connChanged || (wasConnectedGeneric && !isNowGeneric)) {
+      if (wasConnectedGeneric) finalizeNoserialConnection();
+      resetConnectionLocalState();
+      activeKbKey.value = null;
+      activeNoSerial.value = false;
+      activeConnId = '';
+      connEntrySeq = 0;
+      reportedProfileCount.value = null;
+      wasConnectedGeneric = false;
+      boundConnection = device.connection;
+    }
+
+    if (isNowGeneric && !wasConnectedGeneric) {
+      const info = device.info!;
+      const { key, noSerial } = keyboardKeyFor(info.boardIdHex, info.serialHex);
+      activeKbKey.value = key;
+      activeNoSerial.value = noSerial;
+      // V14-1: every generic connection gets a unique `<conn>` id so journal entry ids `"<conn>:<n>"` never collide across pages.
+      activeConnId = randomConnId();
+      connEntrySeq = 0;
+      reportedProfileCount.value = detectInitProfileCount();
+      wasConnectedGeneric = true;
+      hydratePageEntry(key, noSerial);
+      bump();
+      // S2PB-1 (MW9-25): auto-resume runs the facts read asynchronously; NEVER grants synchronously before reading facts!
+      if (hasValidStoredOptIn.value && sessionStop.value === null && allGlobalChecksPass.value && !hasBlockingJournal.value && !pageMap.get(key)?.dirty) {
+        scheduleFactsTask(() => tryAutoResume());
+      }
+    } else {
+      bump();
+    }
+  }
+
+  watch(
+    [() => device.connection, () => device.status, () => device.support],
+    () => handleConnectionSync(),
+    { flush: 'sync', immediate: true },
+  );
+
+  // D1 / V14-3 (§14.3.1 case 3, MW9-27, MW9-38): profile change drops profile-tagged kinds from the grant AT ONCE and reads the new profile's facts ONLY while writes are on.
+  watch(
+    () => device.activeProfile,
+    (nextProf, prevProf) => {
+      if (nextProf === prevProf || !wasConnectedGeneric || device.status !== 'connected' || device.support !== 'generic') return;
+      // profileFactsReady is now false (profile !== nextProf) -> syncGrant immediately narrows Lock 1 without profile-tagged kinds (or stays ungranted when writes are off).
+      syncGrant();
+      bump();
+      const kbKey = activeKbKey.value;
+      if (!kbKey || pageMap.get(kbKey)?.dirty) return;
+      if (writesEnabled.value && sessionStop.value === null && allGlobalChecksPass.value && !hasBlockingJournal.value) {
+        scheduleFactsTask(async () => {
+          const ok = await runFactsRead({ saveBaselineIfMissing: true });
+          if (ok) syncGrant();
+          else syncGrant();
+          bump();
+        });
+      }
+    },
+    { flush: 'sync' },
+  );
 
   // ------------------------------------------------------------------ Enable / Disable writes (§14.4)
 
-  /** Step 4 of the turn-on card (§14.4.1, §14.4.3 F13, §14.11 "Thử ghi lại", §14.15 E3/KS1). */
+  /** Step 4 of the turn-on card (§14.4.1, §14.4.3 F13, §14.11 "Thử ghi lại", §14.15 E3/KS1, S2PB-1). */
   function enableWrites(opts: { tryAgainAfterUpdate?: boolean } = {}): EnableWritesResult {
     enableError.value = null;
     const t = device.transport;
@@ -1458,16 +2079,25 @@ export const useMkbwStore = defineStore('mkbw', () => {
     if (!(t instanceof BaseTransport) || t.support !== 'generic' || !device.connected || !kbKey) {
       return { ok: false, reason: tr('error.notConnected') };
     }
+    syncUnionFromStorage(kbKey, activeNoSerial.value);
 
-    // Check E1–E6 (and E7 unless trying again on a newer build after a board stop).
     const checks = globalChecks.value;
-    const retryUpdate = Boolean(opts.tryAgainAfterUpdate && boardStop.value !== null && boardStop.value.build !== appBuildVersion() && sessionStop.value === null);
+    const retryUpdate = Boolean(
+      opts.tryAgainAfterUpdate
+      && unreadableRecord.value === null
+      && boardStop.value !== null
+      && boardStop.value.build !== appBuildVersion()
+      && sessionStop.value === null,
+    );
     for (const c of checks) {
       if (c.id === 'E7' && retryUpdate) continue;
       if (!c.ok) {
         // E3 fails here BEFORE grantGenericWrites is ever called, keeping any stored opt-in intact (§14.15).
         return { ok: false, reason: c.reason ?? c.id, ...(c.denyEntry ? { denied: c.denyEntry } : {}) };
       }
+    }
+    if (sessionStop.value !== null) {
+      return { ok: false, reason: tr('mkbw.refusal.sessionStopped') };
     }
 
     if (!optInBackupTaken.value) {
@@ -1476,25 +2106,29 @@ export const useMkbwStore = defineStore('mkbw', () => {
     if (hasBlockingJournal.value) {
       return { ok: false, reason: tr('mkbw.replug.stillDiff', { k: blockingTargetCount.value }) };
     }
+    if (!factsReadDone.value) {
+      return { ok: false, reason: tr('mkbw.feat.notRead') };
+    }
     const kinds = enabledWriteKinds.value;
     if (kinds.length === 0) {
       return { ok: false, reason: tr('mkbw.e4.missingLayout') };
     }
 
-    // Issue lock 1 grant FIRST so a `WritesDeniedError` leaves zero trace in storage (KS1 rule 5, MW9-12).
-    try {
-      t.grantGenericWrites(kinds);
-    } catch (err) {
-      if (err instanceof WritesDeniedError) {
-        writesEnabled.value = false;
-        return { ok: false, reason: tr('mkbw.e3.denied', { since: err.entry.since, reason: err.entry.reason }), denied: err.entry };
-      }
+    // V14-3: set writesEnabled before calling the single grant function (which always requires writes on); revert if grant or save fails.
+    // Issue lock 1 grant FIRST so a `WritesDeniedError` leaves zero trace (KS1 rule 5, MW9-12).
+    writesEnabled.value = true;
+    const grantRes = syncGrant({ allowRetryBoardStop: retryUpdate });
+    if (!grantRes.ok) {
       writesEnabled.value = false;
-      return { ok: false, reason: err instanceof Error ? err.message : String(err) };
+      return {
+        ok: false,
+        reason: grantRes.error ?? refusalReason(),
+        ...(grantRes.denied ? { denied: grantRes.denied } : {}),
+      };
     }
 
     // Persist opt-in (serial-backed only; WR5 never persists opt-in for noserial).
-    // Clear board stop only once step 4 succeeds (§14.11).
+    // Clear board stop ONLY once step 4 succeeds (§14.11, D2).
     const nowIso = new Date().toISOString();
     const build = appBuildVersion();
     const mem = getOrCreatePageEntry(kbKey);
@@ -1502,13 +2136,12 @@ export const useMkbwStore = defineStore('mkbw', () => {
     if (retryUpdate) mem.stop = null;
 
     if (!activeNoSerial.value) {
-      const saved = persistRecord(kbKey, false, {
-        rulesVersion: MKBW_RULES_VERSION,
-        optIn: { at: nowIso, build },
-        ...(retryUpdate ? { stop: null } : {}),
+      const saved = mutateStoredRecord(kbKey, false, (rec) => {
+        rec.rulesVersion = MKBW_RULES_VERSION;
+        rec.optIn = { at: nowIso, build };
+        if (retryUpdate) rec.stop = null;
       });
       if (!saved) {
-        // §14.4.3 F13: saving opt-in threw → revoke grant, keep writes off, report why.
         if (retryUpdate) mem.stop = prevStop;
         t.endGenericWrites();
         writesEnabled.value = false;
@@ -1517,7 +2150,9 @@ export const useMkbwStore = defineStore('mkbw', () => {
         return { ok: false, reason: enableError.value };
       }
     } else if (retryUpdate) {
-      const saved = persistRecord(kbKey, true, { stop: null });
+      const saved = mutateStoredRecord(kbKey, true, (rec) => {
+        rec.stop = null;
+      });
       if (!saved) {
         mem.stop = prevStop;
         t.endGenericWrites();
@@ -1528,25 +2163,36 @@ export const useMkbwStore = defineStore('mkbw', () => {
       }
     }
 
+    turnedOffInConnection.value = false;
     writesEnabled.value = true;
     bump();
     return { ok: true };
   }
 
-  /** "Tắt ghi" (§14.4.1): wait for any running batch, end lock 1 grant, drop queued edits, clear opt-in. */
+  /**
+   * "Tắt ghi" (§14.4.1 S2PB-2, kills MW9-34):
+   * 1. writesEnabled = false (refuses edits immediately);
+   * 2. drop queued edits with `onDrop` without bumping `gen`;
+   * 3. wait ONLY for the running batch;
+   * 4. endGenericWrites(), then clear the opt-in.
+   */
   async function disableWrites(): Promise<void> {
-    if (sync.busy()) {
-      await sync.flush().catch(() => undefined);
-    }
+    const offReason = tr('mkbw.refusal.writesOff');
+    turnedOffInConnection.value = true;
+    writesEnabled.value = false;
+    bump();
+
+    sync.dropQueued(offReason);
+    await sync.waitCurrentBatch();
+    sync.dropQueued(offReason);
+
     const t = device.transport;
     if (t instanceof BaseTransport && t.support === 'generic' && t.hasGenericGrant) {
       t.endGenericWrites();
     }
-    writesEnabled.value = false;
-    if (sync.pendingCount() > 0) sync.reset();
     const kbKey = activeKbKey.value;
     if (kbKey && !activeNoSerial.value) {
-      persistRecord(kbKey, false, { optIn: null });
+      mutateStoredRecord(kbKey, false, (rec) => { rec.optIn = null; });
     }
     bump();
   }
@@ -1556,52 +2202,178 @@ export const useMkbwStore = defineStore('mkbw', () => {
     if (!kbKey || !activeNoSerial.value) return;
     const mem = getOrCreatePageEntry(kbKey);
     mem.noserialUnchecked = 0;
-    persistRecord(kbKey, true, { noserialUnchecked: 0 });
+    const ok = mutateStoredRecord(kbKey, true, (rec) => { rec.noserialUnchecked = 0; });
+    if (!ok) mem.dirty = true;
     bump();
   }
 
-  // ------------------------------------------------------------------ Journal & Write Log (§14.11, §14.16)
-
-  function updateJournalList(mutate: (list: MkbwJournalEntry[]) => MkbwJournalEntry[]): void {
+  /**
+   * S2PB-5 / V14-2 (§14.4.3, kills MW9-32, MW9-37): arm discard of a corrupt stored record (never newer `v`).
+   * Does NOT remove the record now, and does NOT remove on a software reconnect: waits for a WebHID `disconnect`
+   * event of this device on `navigator.hid` after the confirm, then removes on the next connection if still byte-equal.
+   */
+  function requestDiscardUnreadableRecord(): boolean {
     const kbKey = activeKbKey.value;
-    if (!kbKey) return;
-    if (activeNoSerial.value) {
-      // WR5: noserial journal stays in connection memory only, never persisted to localStorage.
-      connNoserialJournal.value = mutate([...connNoserialJournal.value]);
-      bump();
+    const un = unreadableRecord.value;
+    const t = device.transport;
+    if (!kbKey || !un || un.kind !== 'corrupt' || !t) return false;
+    const mem = getOrCreatePageEntry(kbKey);
+    mem.pendingDiscard?.detachListener?.();
+
+    const pending: PendingDiscardState = {
+      expectedRaw: un.raw,
+      armedAtConnection: device.connection,
+      vendorId: t.identity.vendorId,
+      productId: t.identity.productId,
+      hidDevice: t instanceof HidTransport ? t.hidDevice : null,
+      unplugged: false,
+      detachListener: null,
+    };
+
+    if (typeof navigator !== 'undefined' && navigator.hid && typeof navigator.hid.addEventListener === 'function') {
+      const onHidDisconnect = (ev: Event) => {
+        const dev = (ev as unknown as { device?: { vendorId?: number; productId?: number } }).device;
+        if (!dev) return;
+        const matched = pending.hidDevice
+          ? dev === pending.hidDevice
+          : (dev.vendorId === pending.vendorId && dev.productId === pending.productId);
+        if (!matched) return;
+        pending.unplugged = true;
+        pending.detachListener?.();
+        bump();
+      };
+      navigator.hid.addEventListener('disconnect', onHidDisconnect);
+      pending.detachListener = () => {
+        navigator.hid.removeEventListener('disconnect', onHidDisconnect);
+        pending.detachListener = null;
+      };
+    }
+
+    mem.pendingDiscard = pending;
+    bump();
+    return true;
+  }
+
+  // ------------------------------------------------------------------ Journal & Write Log (§14.11, §14.16, S2PB-4, S2PB-6, D2, V14-1)
+
+  function handleLaterSaveFailure(t: Ae64Transport | null, deferToast: boolean): void {
+    const kbKey = activeKbKey.value;
+    if (kbKey) getOrCreatePageEntry(kbKey).dirty = true;
+    if (deferToast) {
+      pendingLaterSaveFailed = true;
       return;
     }
+    const f13 = tr('mkbw.storage.stopSaveFailed');
+    if (!boardStop.value && !sessionStop.value) {
+      if (t instanceof BaseTransport && t.support === 'generic') t.stopGenericWrites(f13);
+      writesEnabled.value = false;
+      sessionStop.value = { at: new Date().toISOString(), kind: 'storage', reason: f13 };
+      bump();
+    }
+    showStopToast(f13);
+  }
+
+  /**
+   * S2PB-4 (MW9-29), S2PB-6 (MWR5-2), & V14-1 (MW9-36):
+   * Assigns a cross-page unique id `"<conn>:<n>"` and saves the entry (or `noserialOpen[connId]` count) to
+   * `localStorage` BEFORE mutating `mem.journal` and BEFORE the job's first frame is sent.
+   * Throws `JournalSaveError` if saving fails so nothing is sent and entry is not kept.
+   */
+  function journalStart(entry: GenericJournalStart): string {
+    const kbKey = activeKbKey.value;
+    if (!kbKey) throw new JournalSaveError(tr('error.notConnected'));
+    syncUnionFromStorage(kbKey, activeNoSerial.value);
     const mem = getOrCreatePageEntry(kbKey);
-    if (!mem.journalLoaded) hydratePageEntry(kbKey, false);
-    mem.journal = mutate([...mem.journal]);
-    persistRecord(kbKey, false, { journal: mem.journal });
+    if (!activeConnId) activeConnId = randomConnId();
+
+    const id = `${activeConnId}:${++connEntrySeq}`;
+    const newEntry: MkbwJournalEntry = {
+      id,
+      profile: entry.profile,
+      kind: entry.kind,
+      applied: entry.applied,
+      targets: cloneJson(entry.targets),
+      state: 'writing',
+    };
+
+    if (activeNoSerial.value) {
+      const nextCount = countOpenTargets([...mem.journal, newEntry]);
+      const connId = activeConnId;
+      const saved = mutateStoredRecord(kbKey, true, (rec) => {
+        if (nextCount > 0) rec.noserialOpen[connId] = nextCount;
+        else delete rec.noserialOpen[connId];
+      });
+      if (!saved) {
+        throw new JournalSaveError(tr('mkbw.storage.stopSaveFailed'));
+      }
+      mem.journal = [...mem.journal, newEntry];
+      mem.noserialOpen[connId] = nextCount;
+      bump();
+      return id;
+    }
+
+    const saved = mutateStoredRecord(kbKey, false, (rec) => {
+      // D2 / V14-1: upsert strictly by unique `id`, preserving every other page's entry, stop, and timeouts.
+      const idx = rec.journal.findIndex((e) => e.id === id);
+      if (idx >= 0) rec.journal[idx] = cloneJson(newEntry);
+      else rec.journal.push(cloneJson(newEntry));
+    });
+    if (!saved) {
+      throw new JournalSaveError(tr('mkbw.storage.stopSaveFailed'));
+    }
+    mem.journal = [...mem.journal, newEntry];
+    bump();
+    return id;
+  }
+
+  function journalUpdate(id: string, state: 'stray' | 'uncertain' | 'differs'): void {
+    const kbKey = activeKbKey.value;
+    if (!kbKey) return;
+    const mem = getOrCreatePageEntry(kbKey);
+    mem.journal = mem.journal.map((e) => (e.id === id ? { ...e, state } : e));
+
+    let saved: boolean;
+    if (activeNoSerial.value) {
+      const nextCount = countOpenTargets(mem.journal);
+      const connId = activeConnId;
+      if (nextCount > 0) mem.noserialOpen[connId] = nextCount;
+      else delete mem.noserialOpen[connId];
+      saved = mutateStoredRecord(kbKey, true, (rec) => {
+        if (nextCount > 0) rec.noserialOpen[connId] = nextCount;
+        else delete rec.noserialOpen[connId];
+      });
+    } else {
+      saved = mutateStoredRecord(kbKey, false, (rec) => {
+        rec.journal = rec.journal.map((e) => (e.id === id ? { ...e, state } : e));
+      });
+    }
+    if (!saved) handleLaterSaveFailure(device.transport, true);
     bump();
   }
 
-  function journalStart(entry: GenericJournalStart): number {
-    let nextSeq = 1;
-    updateJournalList((list) => {
-      const maxSeq = list.reduce((m, e) => Math.max(m, e.seq), 0);
-      nextSeq = maxSeq + 1;
-      list.push({
-        seq: nextSeq,
-        profile: entry.profile,
-        kind: entry.kind,
-        applied: entry.applied,
-        targets: cloneJson(entry.targets),
-        state: 'writing',
+  function journalRemove(id: string): void {
+    const kbKey = activeKbKey.value;
+    if (!kbKey) return;
+    const mem = getOrCreatePageEntry(kbKey);
+    mem.journal = mem.journal.filter((e) => e.id !== id);
+
+    let saved: boolean;
+    if (activeNoSerial.value) {
+      const nextCount = countOpenTargets(mem.journal);
+      const connId = activeConnId;
+      if (nextCount > 0) mem.noserialOpen[connId] = nextCount;
+      else delete mem.noserialOpen[connId];
+      saved = mutateStoredRecord(kbKey, true, (rec) => {
+        if (nextCount > 0) rec.noserialOpen[connId] = nextCount;
+        else delete rec.noserialOpen[connId];
       });
-      return list;
-    });
-    return nextSeq;
-  }
-
-  function journalUpdate(seq: number, state: 'stray' | 'uncertain' | 'differs'): void {
-    updateJournalList((list) => list.map((e) => (e.seq === seq ? { ...e, state } : e)));
-  }
-
-  function journalRemove(seq: number): void {
-    updateJournalList((list) => list.filter((e) => e.seq !== seq));
+    } else {
+      saved = mutateStoredRecord(kbKey, false, (rec) => {
+        rec.journal = rec.journal.filter((e) => e.id !== id);
+      });
+    }
+    if (!saved) handleLaterSaveFailure(device.transport, false);
+    bump();
   }
 
   function recordWriteLog(entry: GenericWriteLogRecord): void {
@@ -1611,13 +2383,19 @@ export const useMkbwStore = defineStore('mkbw', () => {
     writeLog.value = next;
   }
 
-  // ------------------------------------------------------------------ Stops & Timeouts (§14.11, WR7, WR15/C1, F13)
+  // ------------------------------------------------------------------ Stops & Timeouts (§14.11, WR7, WR15/C1, F13, S2PB-4)
 
   function showStopToast(text: string): void {
     useToast().show(text, 'error', 10000, {
       label: tr('mkbw.stop.howToRecover'),
       run: () => undefined,
     });
+  }
+
+  function consumeLaterSaveFailed(thisSaveOk: boolean): boolean {
+    const failed = !thisSaveOk || pendingLaterSaveFailed;
+    pendingLaterSaveFailed = false;
+    return failed;
   }
 
   function setBoardStop(t: Ae64Transport, info: GenericBatchFailureInfo, reason: string, toastBase: string): void {
@@ -1636,13 +2414,17 @@ export const useMkbwStore = defineStore('mkbw', () => {
 
     let saved = true;
     if (kbKey) {
-      // §14.4.3 F13: write to page-lifetime memory map FIRST, then localStorage.
+      // §14.4.3 F13: write to page-lifetime memory map FIRST, then localStorage (D2: changes only `stop`).
       const mem = getOrCreatePageEntry(kbKey);
       mem.stop = record;
-      saved = persistRecord(kbKey, activeNoSerial.value, { stop: record });
+      saved = mutateStoredRecord(kbKey, activeNoSerial.value, (rec) => {
+        rec.stop = cloneJson(record);
+      });
+      if (!saved) mem.dirty = true;
     }
+    const anyFailed = consumeLaterSaveFailed(saved);
     bump();
-    showStopToast(saved ? toastBase : `${toastBase} ${tr('mkbw.storage.stopSaveFailed')}`);
+    showStopToast(anyFailed ? `${toastBase} ${tr('mkbw.storage.stopSaveFailed')}` : toastBase);
   }
 
   function onBoardStop(t: Ae64Transport, info: GenericBatchFailureInfo): void {
@@ -1654,12 +2436,21 @@ export const useMkbwStore = defineStore('mkbw', () => {
     const kbKey = activeKbKey.value;
     const build = appBuildVersion();
     let count = 1;
+    let saved = true;
     if (kbKey) {
       const mem = getOrCreatePageEntry(kbKey);
       const prev = mem.timeouts[info.kind];
       count = prev && prev.build === build ? prev.count + 1 : 1;
       mem.timeouts = { ...mem.timeouts, [info.kind]: { build, count } };
-      persistRecord(kbKey, activeNoSerial.value, { timeouts: mem.timeouts });
+      // D2: change only this kind's timeout count.
+      saved = mutateStoredRecord(kbKey, activeNoSerial.value, (rec) => {
+        const storedPrev = rec.timeouts[info.kind];
+        const nextCount = storedPrev && storedPrev.build === build ? Math.max(count, storedPrev.count + 1) : count;
+        count = nextCount;
+        mem.timeouts[info.kind] = { build, count: nextCount };
+        rec.timeouts[info.kind] = { build, count: nextCount };
+      });
+      if (!saved) mem.dirty = true;
     }
 
     if (count >= 2) {
@@ -1674,8 +2465,9 @@ export const useMkbwStore = defineStore('mkbw', () => {
     if (t instanceof BaseTransport && t.support === 'generic') t.stopGenericWrites(reason);
     writesEnabled.value = false;
     sessionStop.value = { at: new Date().toISOString(), kind: 'timeout', reason };
+    const anyFailed = consumeLaterSaveFailed(saved);
     bump();
-    showStopToast(reason);
+    showStopToast(anyFailed ? `${reason} ${tr('mkbw.storage.stopSaveFailed')}` : reason);
     return reason;
   }
 
@@ -1684,11 +2476,37 @@ export const useMkbwStore = defineStore('mkbw', () => {
     if (t instanceof BaseTransport && t.support === 'generic') t.stopGenericWrites(reason);
     writesEnabled.value = false;
     sessionStop.value = { at: new Date().toISOString(), kind: 'f4', reason };
+    const anyFailed = consumeLaterSaveFailed(true);
     bump();
+    if (anyFailed) showStopToast(tr('mkbw.storage.stopSaveFailed'));
     return reason;
   }
 
-  /** Step 7 (WR15 / C1): ONLY a successful batch resets `timeouts[kind]` for each kind written in that batch. */
+  /** S2A-1 (b): refusal after part of a job was sent, commit refusal, lock-1 mid-batch refusal, or write error. */
+  function onRefusalStop(t: Ae64Transport, info: GenericBatchFailureInfo): string {
+    const reason = tr('mkbw.stop.refusalSessionToast', { what: info.label });
+    if (t instanceof BaseTransport && t.support === 'generic') t.stopGenericWrites(reason);
+    writesEnabled.value = false;
+    sessionStop.value = { at: new Date().toISOString(), kind: 'refused', reason };
+    const anyFailed = consumeLaterSaveFailed(true);
+    bump();
+    showStopToast(anyFailed ? `${reason} ${tr('mkbw.storage.stopSaveFailed')}` : reason);
+    return reason;
+  }
+
+  /** S2PB-4 (§14.4.3): `journalStart` failed to save before job's first frame → session stop + S2PB-4 toast. */
+  function onStorageStop(t: Ae64Transport, info: GenericBatchFailureInfo): string {
+    const reason = tr('mkbw.storage.journalStartFailed', { what: info.label });
+    if (t instanceof BaseTransport && t.support === 'generic') t.stopGenericWrites(reason);
+    writesEnabled.value = false;
+    sessionStop.value = { at: new Date().toISOString(), kind: 'storage', reason };
+    const anyEarlierFailed = consumeLaterSaveFailed(true);
+    bump();
+    showStopToast(anyEarlierFailed ? `${reason} ${tr('mkbw.storage.stopSaveFailed')}` : reason);
+    return reason;
+  }
+
+  /** Step 7 (WR15 / C1, D2): ONLY a successful batch resets `timeouts[kind]` for each kind written in that batch. */
   function onBatchSuccess(kinds: ReadonlySet<WriteKind>): void {
     const kbKey = activeKbKey.value;
     if (!kbKey || kinds.size === 0) return;
@@ -1703,7 +2521,10 @@ export const useMkbwStore = defineStore('mkbw', () => {
     }
     if (changed) {
       mem.timeouts = nextTimeouts;
-      persistRecord(kbKey, activeNoSerial.value, { timeouts: mem.timeouts });
+      const saved = mutateStoredRecord(kbKey, activeNoSerial.value, (rec) => {
+        for (const k of kinds) delete rec.timeouts[k];
+      });
+      if (!saved) handleLaterSaveFailure(device.transport, false);
       bump();
     }
   }
@@ -1765,9 +2586,10 @@ export const useMkbwStore = defineStore('mkbw', () => {
    * Replug check (§14.11): reads every target of every open journal entry for `profile === null` and the
    * active profile inside one exclusive read, compares each with `before`, removes entries where every target
    * matches, marks differing entries `'differs'`, and NEVER resets `timeouts[kind]` (WR15 / C1).
-   * If all blocking entries clear and a valid opt-in + E1–E7 hold, resumes writes automatically.
+   * If all blocking entries clear and a valid opt-in + E1–E7 hold, runs auto-resume (facts read → single grant).
    */
   async function runReplugCheck(): Promise<ReplugCheckResult> {
+    syncUnionFromStorage(activeKbKey.value, activeNoSerial.value);
     const checkable = [...blockingJournalEntries.value];
     if (checkable.length === 0) {
       const res: ReplugCheckResult = {
@@ -1777,30 +2599,44 @@ export const useMkbwStore = defineStore('mkbw', () => {
         message: tr('mkbw.replug.allMatched', { n: 0 }),
       };
       lastReplugCheck.value = res;
+      if (!hasBlockingJournal.value) syncGrant();
       return res;
     }
 
     const comparisons: ReplugTargetComparison[] = [];
-    const matchedSeqs = new Set<number>();
-    const differingSeqs = new Set<number>();
+    const matchedIds = new Set<string>();
+    const differingIds = new Set<string>();
 
     await device.withTransport(async (t) => {
       for (const entry of checkable) {
         let entryAllMatched = entry.targets.length > 0;
         for (const tg of entry.targets) {
           const { matched, actual } = await readAndCompareTarget(t, tg.target, tg.before);
-          comparisons.push({ seq: entry.seq, target: tg.target, matched, before: tg.before, actual });
+          comparisons.push({ id: entry.id, target: tg.target, matched, before: tg.before, actual });
           if (!matched) entryAllMatched = false;
         }
-        if (entryAllMatched) matchedSeqs.add(entry.seq);
-        else differingSeqs.add(entry.seq);
+        if (entryAllMatched) matchedIds.add(entry.id);
+        else differingIds.add(entry.id);
       }
     }, { exclusive: true, what: tr('mkbw.replug.what') });
 
-    // Remove matched entries; keep differing entries marked 'differs'. Never touch timeouts[kind] (WR15/C1).
-    updateJournalList((list) => list
-      .filter((e) => !matchedSeqs.has(e.seq))
-      .map((e) => (differingSeqs.has(e.seq) ? { ...e, state: 'differs' as const } : e)));
+    // Remove matched entries and mark differing entries 'differs' (D2 / V14-1 per unique id). Never touch timeouts[kind] (WR15/C1).
+    const kbKey = activeKbKey.value;
+    if (kbKey) {
+      const mem = getOrCreatePageEntry(kbKey);
+      mem.journal = mem.journal
+        .filter((e) => !matchedIds.has(e.id))
+        .map((e) => (differingIds.has(e.id) ? { ...e, state: 'differs' as const } : e));
+      if (!activeNoSerial.value) {
+        const saved = mutateStoredRecord(kbKey, false, (rec) => {
+          rec.journal = rec.journal
+            .filter((e) => !matchedIds.has(e.id))
+            .map((e) => (differingIds.has(e.id) ? { ...e, state: 'differs' as const } : e));
+        });
+        if (!saved) handleLaterSaveFailure(device.transport, false);
+      }
+      bump();
+    }
 
     const checkedCount = comparisons.length;
     const stillDifferentCount = comparisons.filter((c) => !c.matched).length;
@@ -1810,12 +2646,18 @@ export const useMkbwStore = defineStore('mkbw', () => {
     const res: ReplugCheckResult = { checkedCount, stillDifferentCount, comparisons, message };
     lastReplugCheck.value = res;
 
-    // Writes resume automatically if the replug check cleared every blocking entry (§14.4.2, §14.11).
-    if (!hasBlockingJournal.value) tryAutoResume();
+    // Writes resume automatically ONLY after facts read completes AND writes were not turned off (§14.3.1, §14.4.2, V14-3).
+    if (!hasBlockingJournal.value) {
+      if (hasValidStoredOptIn.value && !turnedOffInConnection.value && sessionStop.value === null) {
+        await tryAutoResume();
+      } else {
+        syncGrant();
+      }
+    }
     return res;
   }
 
-  // ------------------------------------------------------------------ Write report (§14.16, F12)
+  // ------------------------------------------------------------------ Write report (§14.16, F12, S2PB-5)
 
   function buildWriteReport(now = new Date()): MkbwWriteReportResult {
     const t = device.transport;
@@ -1835,8 +2677,9 @@ export const useMkbwStore = defineStore('mkbw', () => {
     const identity = rawBackup
       ? cloneJson(rawBackup.identity)
       : (t && device.info && device.version
-          ? buildBackupIdentity(t, probed.value?.layoutRowsHex ?? [])
+          ? buildBackupIdentity(t, connFacts.value?.layoutRowsHex ?? [])
           : null);
+    const un = unreadableRecord.value;
 
     const payload: MkbwWriteReportPayload = {
       schema: MKBW_REPORT_SCHEMA,
@@ -1849,33 +2692,38 @@ export const useMkbwStore = defineStore('mkbw', () => {
       writeLog: log,
       backup: backupNoName,
       addressFailures: base ? [...base.addressFailures] : [],
+      ...(un ? { storedRecord: { bytes: un.bytes, why: un.why } } : {}),
     };
     const fileName = writeReportFileName(device.info?.boardIdHex ?? identity?.boardIdHex, now);
     const json = `${JSON.stringify(payload, null, 2)}\n`;
     return { payload, fileName, json };
   }
 
-  // ------------------------------------------------------------------ Register sync hooks (Phase A)
+  // ------------------------------------------------------------------ Register sync hooks (Phase A + v6.14)
 
   sync.setGenericHooks({
-    beforeBatch(t, mode) {
+    beforeBatch(t, mode, jobs) {
       if (mode === 'restore') return;
-      if (!allGlobalChecksPass.value || hasBlockingJournal.value) {
-        throw new WriteNotAllowedError();
+      // V14-1: union stored journal/stop BEFORE every write check so another tab's entry blocks immediately!
+      syncUnionFromStorage(activeKbKey.value, activeNoSerial.value);
+      if (hasBlockingJournal.value || !allGlobalChecksPass.value || sessionStop.value !== null) {
+        syncGrant();
       }
-      if (t instanceof BaseTransport && !t.hasGenericGrant) {
-        if (!writesEnabled.value && !hasValidStoredOptIn.value) {
-          throw new WriteNotAllowedError();
-        }
-        // Let WritesDeniedError propagate directly to sync.ts Step 0 (KS1 rule 5, MW9-12: leaves 0 trace).
-        t.grantGenericWrites(enabledWriteKinds.value);
-        writesEnabled.value = true;
+      // S2PB-1 (MW9-26): beforeBatch NEVER grants! With no grant, refuse with the exact §14.13 reason (S2PB-3).
+      const firstKind = jobs.find((j) => j.kind !== undefined)?.kind;
+      if (!(t instanceof BaseTransport) || !t.hasGenericGrant || !writesActive.value) {
+        throw new PermanentSyncError(refusalReason(firstKind));
+      }
+      if (firstKind !== undefined && jobs.every((j) => j.kind !== undefined && !featureChecks.value[j.kind].ok)) {
+        throw new PermanentSyncError(refusalReason(firstKind));
       }
     },
+    refusalReason,
     async ensureBaseline(t, profile) {
       if (hasBaseline(profile)) return;
-      const backup = await readProfileBackupFromTransport(t);
+      const { backup, nextConnFacts, nextProfileFacts } = await readProfileBackupFromTransport(t);
       storeBaselineForProfile(profile, backup);
+      applyFacts(nextConnFacts, nextProfileFacts);
     },
     journalStart,
     journalUpdate,
@@ -1884,6 +2732,9 @@ export const useMkbwStore = defineStore('mkbw', () => {
     onBoardStop,
     onTimeoutStop,
     onF4Stop,
+    onRefusalStop,
+    onStorageStop,
+    onStep1NoEcho: () => recordReadNoEcho('02 03 01'),
     onBatchSuccess,
   });
 
@@ -1895,6 +2746,9 @@ export const useMkbwStore = defineStore('mkbw', () => {
     writesActive,
     boardStop,
     sessionStop,
+    unreadableRecord,
+    canDiscardUnreadableRecord,
+    pendingDiscardUnreadable,
     journal,
     blockingJournalEntries,
     hasBlockingJournal,
@@ -1909,6 +2763,9 @@ export const useMkbwStore = defineStore('mkbw', () => {
     optInBackup,
     enableError,
     baselineError,
+    factsReadDone,
+    profileFactsReady,
+    factsReadError,
     writeLog,
     lastReplugCheck,
     denyEntry,
@@ -1925,6 +2782,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     canWriteLedArea,
     canWriteProfileName,
     isAdvancedKeyReadOnly,
+    refusalReason,
     recordReadNoEcho,
     takeOptInBackup,
     rebackupProfile,
@@ -1934,9 +2792,12 @@ export const useMkbwStore = defineStore('mkbw', () => {
     enableWrites,
     disableWrites,
     dismissNoserialNotice,
+    requestDiscardUnreadableRecord,
     runReplugCheck,
     buildWriteReport,
     tryAutoResume,
+    retryFactsRead,
+    waitForFactsRead,
     refresh: bump,
   };
 });
