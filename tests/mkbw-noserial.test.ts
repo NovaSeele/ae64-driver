@@ -18,6 +18,7 @@ import {
 } from '../src/stores/mkbw';
 import { useSyncStore } from '../src/stores/sync';
 import { installLocks, removeLocks } from './fake-locks';
+import { advanceUntilSettled } from './helpers/advanceUntil';
 
 function clearToasts(): void {
   const toast = useToast();
@@ -99,9 +100,7 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
         write: async (t) => { await t.setPerformance({ row: 1, col: 0 }, { ...perf0A, normalPress: 1.5, normalRelease: 1.5 }); },
         verify: async (t) => perfRecordEqual(await t.getPerformance({ row: 1, col: 0 }), { ...perf0A, normalPress: 1.5, normalRelease: 1.5 }),
       });
-      const pf = sync.flush().catch((e) => e);
-      for (let i = 0; i < 20; i++) await vi.advanceTimersByTimeAsync(100);
-      await pf;
+      await advanceUntilSettled(sync.flush().catch((e) => e));
     } finally {
       vi.useRealTimers();
     }
@@ -271,9 +270,7 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
         write: async (t) => { await t.setPerformance({ row: 1, col: 0 }, { ...perf0, normalPress: 1.5, normalRelease: 1.5 }); },
         verify: async (t) => perfRecordEqual(await t.getPerformance({ row: 1, col: 0 }), { ...perf0, normalPress: 1.5, normalRelease: 1.5 }),
       });
-      const pf = sync.flush().catch((e) => e);
-      for (let i = 0; i < 20; i++) await vi.advanceTimersByTimeAsync(100);
-      await pf;
+      await advanceUntilSettled(sync.flush().catch((e) => e));
     } finally {
       vi.useRealTimers();
     }
@@ -330,9 +327,7 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
         write: async (t) => { await t.setPerformance({ row: 1, col: 0 }, next); },
         verify: async (t) => perfRecordEqual(await t.getPerformance({ row: 1, col: 0 }), next),
       });
-      const pf = sync.flush().catch((e) => e);
-      for (let i = 0; i < 20; i++) await vi.advanceTimersByTimeAsync(100);
-      await pf;
+      await advanceUntilSettled(sync.flush().catch((e) => e));
     } finally {
       vi.useRealTimers();
     }
@@ -396,5 +391,206 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
     expect(again.frameLog.slice(f0).filter((e) => e.req[0] === 0x04 && e.req[1] === 0x02)).toHaveLength(0);
     expect(m2.sessionStop?.kind).toBe('storage');
     expect(m2.journal).toEqual([]);
+  });
+
+  it('DESIGN v6.18 T5 (kills MW9-39, MW9-40): syncGrant flushes dirty pageMap via D2 BEFORE granting (step 4 "Bật ghi" AND mid-connection profile change + §14.13 item 4 F13 text)', async () => {
+    const serialHex = '00'.repeat(12);
+    const storageKey = `${MKBW_RECORD_PREFIX}00f00001:noserial`;
+    const seedUnchecked = () => {
+      localStorage.setItem(storageKey, JSON.stringify({
+        v: 1,
+        rulesVersion: 0,
+        optIn: null,
+        stop: null,
+        journal: [],
+        baselines: {},
+        timeouts: {},
+        noserialUnchecked: 1,
+        noserialOpen: {},
+      }));
+    };
+
+    // Case 1 (step 4 "Bật ghi"): dismiss notice while save throws -> dirty, no stop;
+    // storage still failing -> "Bật ghi" refuses with F13 text, no grant, 0 write frames (kills MW9-39);
+    // storage working again -> "Bật ghi" writes noserialUnchecked=0 FIRST, then grants (kills MW9-40)!
+    {
+      seedUnchecked();
+      const d = useDeviceStore();
+      const s = useSyncStore();
+      const m = useMkbwStore();
+      await d.connectGenericMock('g60', { latencyMs: 0, quirks: { serial: serialHex } });
+      const mock = d.transport as GenericMockTransport;
+      expect(m.noserialUncheckedCount).toBe(1);
+
+      const origSetItem = Storage.prototype.setItem;
+      let blockRecordSave = true;
+      const events: string[] = [];
+      const setSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
+        if (k === storageKey) {
+          if (blockRecordSave) throw new DOMException('quota on record', 'QuotaExceededError');
+          try {
+            const parsed = JSON.parse(v);
+            events.push(`save:noserialUnchecked=${parsed.noserialUnchecked}`);
+          } catch {
+            // ignore
+          }
+        }
+        return origSetItem.call(this, k, v);
+      });
+      const grantSpy = vi.spyOn(mock, 'grantGenericWrites').mockImplementation(function (this: GenericMockTransport, kinds) {
+        events.push('grant');
+        return GenericMockTransport.prototype.grantGenericWrites.call(this, kinds);
+      });
+
+      try {
+        m.dismissNoserialNotice();
+        expect(m.boardStop).toBeNull();
+        expect(m.sessionStop).toBeNull();
+        expect(JSON.parse(localStorage.getItem(storageKey)!).noserialUnchecked).toBe(1);
+
+        await m.takeOptInBackup();
+
+        // Storage still failing -> "Bật ghi" MUST refuse with F13 text, NO grant, 0 write frames (kills MW9-39)!
+        const f0 = mock.frameLog.length;
+        const failRes = m.enableWrites();
+        expect(failRes.ok).toBe(false);
+        expect(failRes.reason).toBe(tr('mkbw.storage.stopSaveFailed'));
+        expect(m.enableError).toBe(tr('mkbw.storage.stopSaveFailed'));
+        expect(m.writesEnabled).toBe(false);
+        expect(mock.hasGenericGrant).toBe(false);
+        expect(mock.frameLog.slice(f0).some((e) => e.req[0] === 0x04 && e.req[1] === 0x02)).toBe(false);
+
+        const p0 = await mock.getPerformance({ row: 1, col: 0 });
+        const f1 = mock.frameLog.length;
+        s.enqueue({
+          key: 'perf:0:0', group: SAVE_GROUP.PERFORMANCE, profile: 0, kind: 'perf', label: 'Travel',
+          targets: [{ target: 'perf:1,0', before: p0 }],
+          write: async (t) => { await t.setPerformance({ row: 1, col: 0 }, { ...p0, normalPress: 1.5, normalRelease: 1.5 }); },
+          verify: async () => true,
+        });
+        await expect(s.flush()).rejects.toThrow();
+        expect(mock.frameLog.slice(f1).some((e) => e.req[0] === 0x04 && e.req[1] === 0x02)).toBe(false);
+
+        // Storage working again -> "Bật ghi" saves noserialUnchecked=0 FIRST, THEN grants (kills MW9-40)!
+        events.length = 0;
+        blockRecordSave = false;
+        const okRes = m.enableWrites();
+        expect(okRes.ok).toBe(true);
+        expect(m.enableError).toBeNull();
+        expect(m.writesActive).toBe(true);
+        expect(mock.hasGenericGrant).toBe(true);
+        expect(JSON.parse(localStorage.getItem(storageKey)!).noserialUnchecked).toBe(0);
+        expect(events).toEqual(['save:noserialUnchecked=0', 'grant']);
+      } finally {
+        setSpy.mockRestore();
+        grantSpy.mockRestore();
+      }
+    }
+
+    // Case 2 (mid-connection §14.13 item 4): writes on by step 4 & grant held -> dismiss notice while save throws
+    // (dirty map, no stop, grant STILL held) -> profile change runs syncGrant and save throws again -> grant ends,
+    // writesEnabled stays true, card shows F13, refused edit gives item 4's F13 text (NEVER item 8's!) ->
+    // storage works again -> that profile's facts read ending saves noserialUnchecked=0 FIRST, then restores grant!
+    {
+      setActivePinia(createPinia());
+      localStorage.clear();
+      seedUnchecked();
+      const d = useDeviceStore();
+      const s = useSyncStore();
+      const m = useMkbwStore();
+      await d.connectGenericMock('g60', { latencyMs: 0, quirks: { serial: serialHex } });
+      const mock = d.transport as GenericMockTransport;
+      await m.takeOptInBackup();
+      expect(m.enableWrites().ok).toBe(true);
+      expect(mock.hasGenericGrant).toBe(true);
+
+      const origSetItem = Storage.prototype.setItem;
+      let blockRecordSave = true;
+      const events: string[] = [];
+      const setSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
+        if (k === storageKey) {
+          if (blockRecordSave) throw new DOMException('quota on record', 'QuotaExceededError');
+          try {
+            const parsed = JSON.parse(v);
+            events.push(`save:noserialUnchecked=${parsed.noserialUnchecked}`);
+          } catch {
+            // ignore
+          }
+        }
+        return origSetItem.call(this, k, v);
+      });
+      const grantSpy = vi.spyOn(mock, 'grantGenericWrites').mockImplementation(function (this: GenericMockTransport, kinds) {
+        events.push('grant');
+        return GenericMockTransport.prototype.grantGenericWrites.call(this, kinds);
+      });
+
+      let releaseFacts!: () => void;
+      const factsGate = new Promise<void>((resolve) => { releaseFacts = resolve; });
+      const origGetLayoutStyle = mock.getLayoutStyle.bind(mock);
+      const layoutSpy = vi.spyOn(mock, 'getLayoutStyle').mockImplementationOnce(async (row) => {
+        await factsGate;
+        return origGetLayoutStyle(row);
+      });
+
+      try {
+        // Dismiss notice while record save throws -> map dirty, NO stop, grant STILL held!
+        m.dismissNoserialNotice();
+        expect(m.boardStop).toBeNull();
+        expect(m.sessionStop).toBeNull();
+        expect(mock.hasGenericGrant).toBe(true);
+        expect(m.writesEnabled).toBe(true);
+        expect(JSON.parse(localStorage.getItem(storageKey)!).noserialUnchecked).toBe(1);
+
+        // Profile change runs syncGrant synchronously while save throws again -> grant ends, writesEnabled stays true, card shows F13!
+        mock.setHardwareProfile(1);
+        d.activeProfile = 1;
+        expect(mock.hasGenericGrant).toBe(false);
+        expect(m.writesEnabled).toBe(true);
+        expect(m.writesActive).toBe(false);
+        expect(m.enableError).toBe(tr('mkbw.storage.stopSaveFailed'));
+
+        // Refused global RGB sleep edit (where items 1–3 and 5–7 all pass!) MUST give item 4's F13 text, NEVER item 8's!
+        const rgbBefore = await mock.getRgbSleep();
+        for (const loc of ['vi', 'en'] as const) {
+          setLocale(loc);
+          clearToasts();
+          const expectedF13 = loc === 'vi'
+            ? 'Không lưu được trạng thái ghi của bàn phím vào trình duyệt; hãy giữ trang này mở cho tới khi khôi phục xong.'
+            : 'The keyboard\'s write state could not be saved in the browser; keep this page open until you have recovered.';
+          const f0 = mock.frameLog.length;
+          s.enqueue({
+            key: 'settings:rgbSleep', kind: 'rgbSleep', atOnce: true, label: 'RGB sleep',
+            targets: [{ target: 'rgbSleep', before: rgbBefore }],
+            write: async (t) => { await t.setRgbSleep(15); },
+            verify: async (t) => (await t.getRgbSleep()) === 15,
+          });
+          await expect(s.flush()).rejects.toThrow(expectedF13);
+          expect(m.refusalReason('rgbSleep')).toBe(expectedF13);
+          expect(useToast().items.value.at(-1)?.text).toContain(expectedF13);
+          expect(useToast().items.value.at(-1)?.text).not.toContain(tr('mkbw.refusal.blocked'));
+          expect(mock.frameLog.slice(f0).some((e) => e.req[0] === 0x02 && e.req[1] === 0x0d && e.req[2] === 0x00)).toBe(false);
+        }
+        setLocale('vi');
+
+        // Storage working again -> let profile 1's facts read finish -> localStorage gets noserialUnchecked=0 FIRST, THEN grant!
+        events.length = 0;
+        blockRecordSave = false;
+        releaseFacts();
+        await m.waitForFactsRead();
+
+        expect(JSON.parse(localStorage.getItem(storageKey)!).noserialUnchecked).toBe(0);
+        expect(mock.hasGenericGrant).toBe(true);
+        expect(m.writesActive).toBe(true);
+        expect(m.enableError).toBeNull();
+        expect(events).toEqual(['save:noserialUnchecked=0', 'grant']);
+      } finally {
+        releaseFacts();
+        layoutSpy.mockRestore();
+        setSpy.mockRestore();
+        grantSpy.mockRestore();
+        setLocale('vi');
+        await m.waitForFactsRead();
+      }
+    }
   });
 });

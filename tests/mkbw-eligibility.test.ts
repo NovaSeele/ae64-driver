@@ -27,10 +27,11 @@ import type { Ae64Transport, Bytes, Performance, TransportIdentity } from '../sr
 import { setLocale } from '../src/i18n/locale';
 import { t as tr } from '../src/i18n/vi';
 import { useToast } from '../src/components/ui/toast';
-import { useDeviceStore } from '../src/stores/device';
+import { PROFILE_POLL_MS, useDeviceStore } from '../src/stores/device';
 import { MKBW_RECORD_PREFIX, appBuildVersion, perfRecordEqual, useMkbwStore } from '../src/stores/mkbw';
 import { useSyncStore } from '../src/stores/sync';
 import { installLocks, removeLocks } from './fake-locks';
+import { advanceUntilSettled } from './helpers/advanceUntil';
 
 function clearToasts(): void {
   const toast = useToast();
@@ -755,13 +756,13 @@ describe('DESIGN v6.14 S2PB-1, D1, S2PB-3 & S2PB-5 (MW9-24..28, MW9-30..32)', ()
     };
 
     // 1. Each feature-wide fact fails in turn on reconnect -> excluded from grant
-    const factCases: { mock: 'g60' | 'godd'; key: string; quirks: Record<string, unknown>; excluded: string[]; noEchoProfileName0?: boolean }[] = [
+    const factCases: { mock: 'g60' | 'godd'; key: string; quirks: Record<string, unknown>; excluded: string[] }[] = [
       { mock: 'g60', key: kbKey, quirks: { missing: '02 0C 00' }, excluded: ['perf', 'advanced'] },
       { mock: 'g60', key: kbKey, quirks: { range: { key: '1,1', um: 6000 } }, excluded: ['perf', 'advanced'] },
       { mock: 'godd', key: '00f00003:102030405060708090a0b0c0', quirks: { profiles: 4 }, excluded: ['lightBase', 'palette', 'ledPage'] },
       { mock: 'g60', key: kbKey, quirks: { missing: '02 0D 01' }, excluded: ['rgbSleep'] },
       { mock: 'g60', key: kbKey, quirks: { noEchoOn: '02 0D 01' }, excluded: ['rgbSleep'] },
-      { mock: 'g60', key: kbKey, quirks: {}, noEchoProfileName0: true, excluded: ['profileName'] },
+      { mock: 'g60', key: kbKey, quirks: { noEchoOn: '02 03 03 00' }, excluded: ['profileName'] },
       { mock: 'godd', key: '00f00003:102030405060708090a0b0c0', quirks: {}, excluded: ['lightBase', 'palette', 'ledPage', 'keymap', 'perf', 'advanced', 'profileSelect', 'profileName'] },
     ];
     for (const tc of factCases) {
@@ -770,21 +771,7 @@ describe('DESIGN v6.14 S2PB-1, D1, S2PB-3 & S2PB-5 (MW9-24..28, MW9-30..32)', ()
       setActivePinia(createPinia());
       const d = useDeviceStore();
       const m = useMkbwStore();
-      if (tc.noEchoProfileName0) {
-        let nameReads = 0;
-        const mock = createGenericMock('g60', { latencyMs: 0 });
-        // Let init read 02 03 03 0 once, then return no-echo during the facts read
-        mock.setReplyOverride((req) => {
-          if (req[0] === 0x02 && req[1] === 0x03 && req[2] === 0x03 && req[3] === 0) {
-            nameReads++;
-            if (nameReads >= 2) return [0x02, 0x03, 0xfe, 0];
-          }
-          return undefined;
-        });
-        await d.adoptFromFirmware(mock, true);
-      } else {
-        await d.connectGenericMock(tc.mock, { latencyMs: 0, quirks: tc.quirks });
-      }
+      await d.connectGenericMock(tc.mock, { latencyMs: 0, quirks: tc.quirks });
       await m.waitForFactsRead();
       expect(m.writesActive, JSON.stringify(tc.quirks)).toBe(true);
       for (const ex of tc.excluded) {
@@ -804,10 +791,7 @@ describe('DESIGN v6.14 S2PB-1, D1, S2PB-3 & S2PB-5 (MW9-24..28, MW9-30..32)', ()
 
     vi.useFakeTimers();
     try {
-      let done = false;
-      const flow = d.adoptFromFirmware(mock, true).then(() => m.waitForFactsRead()).finally(() => { done = true; });
-      for (let i = 0; i < 60 && !done; i++) await vi.advanceTimersByTimeAsync(100);
-      await flow;
+      await advanceUntilSettled(d.adoptFromFirmware(mock, true).then(() => m.waitForFactsRead()));
     } finally {
       vi.useRealTimers();
     }
@@ -908,7 +892,7 @@ describe('DESIGN v6.14 S2PB-1, D1, S2PB-3 & S2PB-5 (MW9-24..28, MW9-30..32)', ()
     inProfile1 = false;
   });
 
-  it('S2PB-3 (kills MW9-28): all 7 §14.13 refusal reasons appear in exact order (vi & en) and NEVER show error.boardNotAllowed on generic', async () => {
+  it('S2PB-3 / T5 (kills MW9-28): all 8 §14.13 refusal reasons appear in exact order (vi & en) and NEVER show error.boardNotAllowed on generic', async () => {
     const assertToastNotBoardNotAllowed = (expected: string, label: string) => {
       const items = useToast().items.value;
       expect(items.length, label).toBeGreaterThan(0);
@@ -991,7 +975,59 @@ describe('DESIGN v6.14 S2PB-1, D1, S2PB-3 & S2PB-5 (MW9-24..28, MW9-30..32)', ()
       setLocale('vi');
     }
 
-    // 4. Journal blocks (with stored opt-in)
+    // 4. Page map holds unsaved changes the browser did not let the store save (§14.4.3, T5)
+    {
+      setActivePinia(createPinia());
+      localStorage.clear();
+      const serialHex = '00'.repeat(12);
+      const kbKey = '00f00001:noserial';
+      const storageKey = `${MKBW_RECORD_PREFIX}${kbKey}`;
+      localStorage.setItem(storageKey, JSON.stringify({
+        v: 1, rulesVersion: 0, optIn: null, stop: null, journal: [],
+        baselines: {}, timeouts: {}, noserialUnchecked: 1, noserialOpen: {},
+      }));
+      const d = useDeviceStore();
+      const s = useSyncStore();
+      const m = useMkbwStore();
+      await d.connectGenericMock('g60', { latencyMs: 0, quirks: { serial: serialHex } });
+      const mock = d.transport as GenericMockTransport;
+      await m.takeOptInBackup();
+      expect(m.enableWrites().ok).toBe(true);
+      const origSetItem = Storage.prototype.setItem;
+      const failSave = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
+        if (k === storageKey) throw new DOMException('quota', 'QuotaExceededError');
+        return origSetItem.call(this, k, v);
+      });
+      try {
+        m.dismissNoserialNotice(); // dirty map, no stop, grant still held
+        mock.setHardwareProfile(1);
+        d.activeProfile = 1; // syncGrant fails save -> grant ended, writesEnabled stays true!
+        await m.waitForFactsRead();
+        const rgbBefore = await mock.getRgbSleep();
+        for (const loc of ['vi', 'en'] as const) {
+          setLocale(loc);
+          clearToasts();
+          s.enqueue({
+            key: 'settings:rgbSleep', kind: 'rgbSleep', atOnce: true, label: 'RGB sleep',
+            targets: [{ target: 'rgbSleep', before: rgbBefore }],
+            write: async (t) => { await t.setRgbSleep(15); },
+            verify: async (t) => (await t.getRgbSleep()) === 15,
+          });
+          await expect(s.flush()).rejects.toThrow();
+          const exp = loc === 'vi'
+            ? 'Không lưu được trạng thái ghi của bàn phím vào trình duyệt; hãy giữ trang này mở cho tới khi khôi phục xong.'
+            : 'The keyboard\'s write state could not be saved in the browser; keep this page open until you have recovered.';
+          expect(m.refusalReason('rgbSleep')).toBe(exp);
+          expect(m.refusalReason('perf')).toBe(exp);
+          assertToastNotBoardNotAllowed(exp, `item 4 ${loc}`);
+        }
+      } finally {
+        failSave.mockRestore();
+        setLocale('vi');
+      }
+    }
+
+    // 5. Journal blocks (with stored opt-in)
     {
       setActivePinia(createPinia());
       localStorage.clear();
@@ -1018,12 +1054,12 @@ describe('DESIGN v6.14 S2PB-1, D1, S2PB-3 & S2PB-5 (MW9-24..28, MW9-30..32)', ()
         await expect(s.flush()).rejects.toThrow();
         const exp = loc === 'vi' ? '2 giá trị có thể khác bản sao lưu.' : '2 values may differ from the backup.';
         expect(m.refusalReason('perf')).toBe(exp);
-        assertToastNotBoardNotAllowed(exp, `item 4 ${loc}`);
+        assertToastNotBoardNotAllowed(exp, `item 5 ${loc}`);
       }
       setLocale('vi');
     }
 
-    // 5. Facts read has not ended (stored opt-in, facts read failed / not done)
+    // 6. Facts read has not ended (stored opt-in, facts read failed / not done)
     {
       setActivePinia(createPinia());
       localStorage.clear();
@@ -1040,10 +1076,7 @@ describe('DESIGN v6.14 S2PB-1, D1, S2PB-3 & S2PB-5 (MW9-24..28, MW9-30..32)', ()
       mock.setReplyOverride((req) => (req[0] === 0x04 && req[1] === 0x01 && req[2] === 1 && req[3] === 1 ? null : undefined));
       vi.useFakeTimers();
       try {
-        let done = false;
-        const flow = d.adoptFromFirmware(mock, true).then(() => m.waitForFactsRead()).finally(() => { done = true; });
-        for (let i = 0; i < 60 && !done; i++) await vi.advanceTimersByTimeAsync(100);
-        await flow;
+        await advanceUntilSettled(d.adoptFromFirmware(mock, true).then(() => m.waitForFactsRead()));
       } finally {
         vi.useRealTimers();
       }
@@ -1058,12 +1091,12 @@ describe('DESIGN v6.14 S2PB-1, D1, S2PB-3 & S2PB-5 (MW9-24..28, MW9-30..32)', ()
           ? 'Dữ liệu của tính năng này chưa được đọc trong lần kết nối này.'
           : 'This feature\'s data has not been read on this connection yet.';
         expect(m.refusalReason('perf')).toBe(exp);
-        assertToastNotBoardNotAllowed(exp, `item 5 ${loc}`);
+        assertToastNotBoardNotAllowed(exp, `item 6 ${loc}`);
       }
       setLocale('vi');
     }
 
-    // 6. Kind's feature is off (perf off due to rangeMax 6000)
+    // 7. Kind's feature is off (perf off due to rangeMax 6000)
     {
       setActivePinia(createPinia());
       localStorage.clear();
@@ -1079,10 +1112,10 @@ describe('DESIGN v6.14 S2PB-1, D1, S2PB-3 & S2PB-5 (MW9-24..28, MW9-30..32)', ()
       await expect(s.flush()).rejects.toThrow();
       const exp = tr('mkbw.feat.perfRange');
       expect(m.refusalReason('perf')).toBe(exp);
-      assertToastNotBoardNotAllowed(exp, 'item 6 feature off');
+      assertToastNotBoardNotAllowed(exp, 'item 7 feature off');
     }
 
-    // 7. Store and Lock 1 disagree (items 1–6 all pass, Lock 1 narrowed behind store's back -> Lock 1 throws WriteNotAllowedError -> translated to item 7, NEVER error.boardNotAllowed!)
+    // 8. Store and Lock 1 disagree (items 1–7 all pass, Lock 1 narrowed behind store's back -> Lock 1 throws WriteNotAllowedError -> translated to item 8, NEVER error.boardNotAllowed!)
     {
       setActivePinia(createPinia());
       localStorage.clear();
@@ -1104,7 +1137,7 @@ describe('DESIGN v6.14 S2PB-1, D1, S2PB-3 & S2PB-5 (MW9-24..28, MW9-30..32)', ()
           ? 'Ứng dụng đã chặn lần ghi này để giữ an toàn cho bàn phím.'
           : 'The app blocked this write to keep the keyboard safe.';
         expect(m.refusalReason('perf')).toBe(exp);
-        assertToastNotBoardNotAllowed(exp, `item 7 ${loc}`);
+        assertToastNotBoardNotAllowed(exp, `item 8 ${loc}`);
       }
       setLocale('vi');
     }
@@ -1435,9 +1468,7 @@ describe('DESIGN v6.15 V14-2 … V14-5 (MW9-37, MW9-38)', () => {
     vi.useFakeTimers();
     try {
       s2.enqueue(perfJobForElig(1, 0, q0, 1.5));
-      const pf = s2.flush().catch((e) => e);
-      for (let i = 0; i < 20; i++) await vi.advanceTimersByTimeAsync(100);
-      await pf;
+      await advanceUntilSettled(s2.flush().catch((e) => e));
     } finally {
       vi.useRealTimers();
     }
@@ -1496,6 +1527,404 @@ describe('DESIGN v6.15 V14-2 … V14-5 (MW9-37, MW9-38)', () => {
     await m.waitForFactsRead();
     for (const k of ALL) {
       expect(m.featureChecks[k].ok, `after case 3 ${k}`).toBe(true);
+    }
+  });
+});
+
+describe('DESIGN v6.16 S2F-1: WR10 no-echo at init, poll, and t.addressFailures (MW6-24, MW6-25, MW6-26)', () => {
+  const PROFILE_TAGGED = ['lightBase', 'palette', 'ledPage', 'keymap', 'perf', 'advanced', 'profileSelect', 'profileName'] as const;
+
+  it('S2F-1 (kills MW6-24, MW6-25, MW6-26): 02 03 01 no-echo on FIRST read connects read-only ("không rõ", names read, no poll in 3 periods, miss run 0 with 2 timeouts right after), and stays WR10-off even after an echoing facts read', async () => {
+    // 1. Direct noEchoOn: '02 03 01' quirk at connect (every 02 03 01 reply lacks echo)
+    {
+      const d = useDeviceStore();
+      const m = useMkbwStore();
+      await d.connectGenericMock('g60', { latencyMs: 0, quirks: { noEchoOn: '02 03 01' } });
+      const mock = d.transport as GenericMockTransport;
+      expect(d.status).toBe('connected'); // kills MW6-24
+      expect(d.unknown.profiles).toBe(true);
+      expect(d.activeProfileName).toBe(tr('mkb.common.unknown'));
+      expect(d.profileNames).toHaveLength(4);
+      expect(d.profileNames[0]).toBe('Profile 1');
+      expect(mock.addressFailures.has('02 03 01')).toBe(true);
+      expect(mock.hasAddressFailure([0x02, 0x03, 0x01])).toBe(true);
+      await m.probeFeatures();
+      const notice = tr('mkbw.feat.noEcho', { cmd: '02 03 01' });
+      for (const k of PROFILE_TAGGED) {
+        expect(m.featureChecks[k].ok, k).toBe(false);
+        expect(m.featureChecks[k].reason, k).toBe(notice);
+      }
+      expect(m.featureChecks.rgbSleep.ok).toBe(true);
+    }
+
+    // 2. First-read-only no-echo on 02 03 01 followed immediately by 2 timeouts (02 03 03 0 and 02 03 03 1):
+    //    miss run MUST stay 0 after 02 03 01 so 2 timeouts right after do NOT close (kills MW6-26);
+    //    no poll frame fires across 3 poll periods; AND a later echoing facts read keeps WR10 notice (kills MW6-25)!
+    setActivePinia(createPinia());
+    localStorage.clear();
+    const d = useDeviceStore();
+    const m = useMkbwStore();
+    let activeReads = 0;
+    let p0Timeouts = 0;
+    let p1Timeouts = 0;
+    const mock = createGenericMock('g60', { latencyMs: 0 });
+    mock.setReplyOverride((req) => {
+      if (req[0] === 0x02 && req[1] === 0x03 && req[2] === 0x01) {
+        activeReads++;
+        if (activeReads === 1) return [0x02, 0x03, 0xfe, 0]; // 1st read (init) has no echo; later reads echo!
+      }
+      if (req[0] === 0x02 && req[1] === 0x03 && req[2] === 0x03 && req[3] === 0 && p0Timeouts === 0) {
+        p0Timeouts++;
+        return null; // timeout #1 right after no-echo
+      }
+      if (req[0] === 0x02 && req[1] === 0x03 && req[2] === 0x03 && req[3] === 1 && p1Timeouts === 0) {
+        p1Timeouts++;
+        return null; // timeout #2 right after no-echo (total 2 < 3 -> must stay connected!)
+      }
+      return undefined;
+    });
+
+    vi.useFakeTimers();
+    try {
+      await advanceUntilSettled(d.adoptFromFirmware(mock, true));
+
+      expect(d.status).toBe('connected'); // kills MW6-24 & MW6-26!
+      expect(d.unknown.profiles).toBe(true);
+      expect(d.activeProfileName).toBe(tr('mkb.common.unknown'));
+      expect(d.profileNames).toEqual(['Profile 1', 'Profile 2', 'Profile 3', 'Profile 4']);
+      expect(mock.addressFailures.has('02 03 01')).toBe(true);
+
+      // No poll frame in 3 full poll periods (poll must NOT have started)
+      const framesAfterInit = mock.frameLog.length;
+      await vi.advanceTimersByTimeAsync(PROFILE_POLL_MS * 3 + 200);
+      const pollFrames = mock.frameLog.slice(framesAfterInit).filter((e) => e.req[0] === 0x02 && e.req[1] === 0x03 && e.req[2] === 0x01);
+      expect(pollFrames).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // Facts read runs now: 02 03 01 ECHOES (activeReads becomes >= 2), yet profile-tagged rows MUST stay WR10-off (kills MW6-25)!
+    await m.probeFeatures();
+    expect(activeReads).toBeGreaterThanOrEqual(2);
+    const notice = tr('mkbw.feat.noEcho', { cmd: '02 03 01' });
+    for (const k of PROFILE_TAGGED) {
+      expect(m.featureChecks[k].ok, `after echoing facts read ${k}`).toBe(false);
+      expect(m.featureChecks[k].reason, `after echoing facts read ${k}`).toBe(notice);
+    }
+    expect(m.featureChecks.rgbSleep.ok).toBe(true);
+  });
+
+  it('S2F-1 (kills MW6-24, MW6-25): 02 03 03 1 no-echo on FIRST read connects with "Profile 2", keeps profile 0 writable, keeps profile 1 WR10-off even after an echoing facts read, and never leaks profile 1 no-echo to profile 0', async () => {
+    // 1. noEchoOn: '02 03 03 01' on FIRST read (and echoing on subsequent reads!)
+    let name1Reads = 0;
+    const d = useDeviceStore();
+    const m = useMkbwStore();
+    const mock = createGenericMock('g60', { latencyMs: 0 });
+    mock.setReplyOverride((req) => {
+      if (req[0] === 0x02 && req[1] === 0x03 && req[2] === 0x03 && req[3] === 1) {
+        name1Reads++;
+        if (name1Reads === 1) return [0x02, 0x03, 0xfe, 1]; // init read fails echo; later read echoes
+      }
+      return undefined;
+    });
+    await d.adoptFromFirmware(mock, true);
+
+    expect(d.status).toBe('connected'); // kills MW6-24
+    expect(d.unknown.profiles).toBe(false);
+    expect(d.profileNames[1]).toBe('Profile 2');
+    expect(mock.addressFailures.has('02 03 03 01')).toBe(true);
+    expect(mock.hasAddressFailure([0x02, 0x03, 0x03, 0])).toBe(false);
+
+    // Profile 0: name stays writable!
+    await m.takeOptInBackup();
+    expect(m.enableWrites().ok).toBe(true);
+    expect(m.featureChecks.profileName.ok).toBe(true);
+    expect(m.canWriteProfileName(0)).toBe(true);
+
+    // Switch to profile 1 -> case-3 facts read calls 02 03 03 1 which ECHOES, yet profile 1's row MUST stay WR10-off (kills MW6-25)!
+    mock.setHardwareProfile(1);
+    d.activeProfile = 1;
+    await m.waitForFactsRead();
+    expect(name1Reads).toBeGreaterThanOrEqual(2);
+    expect(m.featureChecks.profileName.ok).toBe(false);
+    expect(m.featureChecks.profileName.reason).toBe(tr('mkbw.feat.noEcho', { cmd: '02 03 03' }));
+    expect(m.canWriteProfileName(1)).toBe(false);
+    expect(m.enabledWriteKinds).not.toContain('profileName');
+
+    // 2. Active-profile-only reason: profile 1 has no-echo (02 03 03 01) while profile 0 merely timed out (missing) ->
+    //    profile 0's row MUST show profileNameMissing, NEVER profile 1's no-echo!
+    setActivePinia(createPinia());
+    localStorage.clear();
+    const d2 = useDeviceStore();
+    const m2 = useMkbwStore();
+    const mock2 = createGenericMock('g60', { latencyMs: 0, quirks: { noEchoOn: '02 03 03 01' } });
+    await d2.adoptFromFirmware(mock2, true);
+    expect(d2.status).toBe('connected');
+    expect(mock2.hasAddressFailure([0x02, 0x03, 0x03, 1])).toBe(true);
+    expect(mock2.hasAddressFailure([0x02, 0x03, 0x03, 0])).toBe(false);
+
+    mock2.setReplyOverride((req) => (req[0] === 0x02 && req[1] === 0x03 && req[2] === 0x03 && req[3] === 0 ? null : undefined));
+    vi.useFakeTimers();
+    try {
+      await advanceUntilSettled(m2.probeFeatures());
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(d2.activeProfile).toBe(0);
+    expect(m2.featureChecks.profileName.ok).toBe(false);
+    expect(m2.featureChecks.profileName.reason).toBe(tr('mkbw.feat.profileNameMissing'));
+    expect(m2.featureChecks.profileName.reason).not.toBe(tr('mkbw.feat.noEcho', { cmd: '02 03 03' }));
+  });
+
+  it('S2F-1 (kills MW6-25): profile poll no-echo follows no change, counts no miss (3 in a row do not stop poll), records 02 03 01 in addressFailures, and turns profile-tagged writes off with WR10 notice', async () => {
+    const d = useDeviceStore();
+    const s = useSyncStore();
+    const m = useMkbwStore();
+    await d.connectGenericMock('g60', { latencyMs: 0 });
+    const mock = d.transport as GenericMockTransport;
+    await m.takeOptInBackup();
+    expect(m.enableWrites().ok).toBe(true);
+    expect(m.enabledWriteKinds).toHaveLength(9);
+
+    const p0 = await mock.getPerformance({ row: 1, col: 0 });
+    const timeoutsBefore = mock.stats.timeouts;
+
+    // Poll returns a no-echo reply carrying profile byte 2
+    mock.setReplyOverride((req) => (req[0] === 0x02 && req[1] === 0x03 && req[2] === 0x01 ? [0x02, 0x03, 0xfe, 2] : undefined));
+
+    for (let i = 0; i < 3; i++) {
+      await d.checkKeyboardProfile();
+    }
+
+    // No profile change followed, no miss counted, poll not stopped!
+    expect(d.activeProfile).toBe(0);
+    expect(d.unknown.profiles).toBe(false);
+    expect(mock.stats.timeouts).toBe(timeoutsBefore);
+    expect(mock.hasAddressFailure([0x02, 0x03, 0x01])).toBe(true);
+
+    // Profile-tagged writes immediately off with WR10 notice; rgbSleep stays on!
+    const notice = tr('mkbw.feat.noEcho', { cmd: '02 03 01' });
+    for (const k of PROFILE_TAGGED) {
+      expect(m.featureChecks[k].ok, k).toBe(false);
+      expect(m.featureChecks[k].reason, k).toBe(notice);
+    }
+    expect(m.featureChecks.rgbSleep.ok).toBe(true);
+    expect(m.enabledWriteKinds).toEqual(['rgbSleep']);
+
+    // Subsequent perf edit sends 0 write frames!
+    mock.setReplyOverride(undefined);
+    const f0 = mock.frameLog.length;
+    s.enqueue(perfJobForElig(1, 0, p0, 1.5));
+    await expect(s.flush()).rejects.toThrow(notice);
+    expect(mock.frameLog.slice(f0).some((e) => e.req[0] === 0x04 && e.req[1] === 0x02)).toBe(false);
+  });
+});
+
+describe('Reviewer T2 & T3 (mutants B17 & B18)', () => {
+  it('Reviewer T2 (kills B17): right after device.activeProfile changes, before the facts read ends, Lock 1 holds NO profile-tagged kind, and a mixed RGB sleep + perf batch sends 0 perf frames', async () => {
+    const d = useDeviceStore();
+    const s = useSyncStore();
+    const m = useMkbwStore();
+    await d.connectGenericMock('g60', { latencyMs: 0 });
+    const mock = d.transport as GenericMockTransport;
+    await m.takeOptInBackup();
+    expect(m.enableWrites().ok).toBe(true);
+
+    // Visit profile 1 once so profile 1 already has a baseline (prevents step-2 ensureBaseline during the mixed batch), then return to profile 0.
+    mock.setHardwareProfile(1);
+    d.activeProfile = 1;
+    await m.waitForFactsRead();
+    expect(m.hasBaseline(1)).toBe(true);
+    mock.setHardwareProfile(0);
+    d.activeProfile = 0;
+    await m.waitForFactsRead();
+
+    // Pause profile 1's upcoming case-3 facts read BEFORE its first HID frame so mock.queue stays free!
+    let releaseFacts!: () => void;
+    const factsGate = new Promise<void>((resolve) => { releaseFacts = resolve; });
+    const origGetLayoutStyle = mock.getLayoutStyle.bind(mock);
+    const layoutSpy = vi.spyOn(mock, 'getLayoutStyle').mockImplementationOnce(async (row) => {
+      await factsGate;
+      return origGetLayoutStyle(row);
+    });
+    const grantSpy = vi.spyOn(mock, 'grantGenericWrites');
+
+    try {
+      // Switch to profile 1; profile watcher must narrow Lock 1 SYNCHRONOUSLY before facts read finishes (kills B17)!
+      mock.setHardwareProfile(1);
+      d.activeProfile = 1;
+
+      expect(m.profileFactsReady).toBe(false);
+      expect(grantSpy).toHaveBeenCalledTimes(1);
+      const grantedNow = [...grantSpy.mock.calls[0][0]];
+      expect(grantedNow).toEqual(['rgbSleep']);
+      for (const pt of ['lightBase', 'palette', 'ledPage', 'keymap', 'perf', 'advanced', 'profileSelect', 'profileName']) {
+        expect(grantedNow).not.toContain(pt);
+      }
+
+      // Populate Lock 2's profile-1 facts for key 1,0 directly so ONLY Lock 1's narrowed grant stops the perf frame!
+      expect(await mock.getActiveProfile()).toBe(1);
+      const p1 = await mock.getPerformance({ row: 1, col: 0 });
+      const rgbBefore = await mock.getRgbSleep();
+
+      const startIdx = mock.frameLog.length;
+      s.enqueue({
+        key: 'settings:rgbSleep',
+        kind: 'rgbSleep',
+        atOnce: true,
+        label: 'RGB sleep',
+        targets: [{ target: 'rgbSleep', before: rgbBefore }],
+        write: async (t) => { await t.setRgbSleep(15); },
+        verify: async (t) => (await t.getRgbSleep()) === 15,
+      });
+      s.enqueue({
+        key: 'perf:1:0',
+        group: SAVE_GROUP.PERFORMANCE,
+        profile: 1,
+        kind: 'perf',
+        label: 'Travel 1,0',
+        targets: [{ target: 'perf:1,0', before: p1 }],
+        write: async (t) => { await t.setPerformance({ row: 1, col: 0 }, { ...p1, normalPress: 1.5, normalRelease: 1.5 }); },
+        verify: async (t) => perfRecordEqual(await t.getPerformance({ row: 1, col: 0 }), { ...p1, normalPress: 1.5, normalRelease: 1.5 }),
+      });
+
+      await expect(s.flush()).rejects.toThrow();
+
+      // RGB sleep (global) WAS sent, while 0 perf (04 02) frames reached the mock frame log (kills B17)!
+      const sent = mock.frameLog.slice(startIdx).map((e) => e.req);
+      expect(sent.some((r) => r[0] === 0x02 && r[1] === 0x0d && r[2] === 0x00)).toBe(true);
+      expect(sent.some((r) => r[0] === 0x04 && r[1] === 0x02)).toBe(false);
+    } finally {
+      releaseFacts();
+      layoutSpy.mockRestore();
+      grantSpy.mockRestore();
+      await m.waitForFactsRead();
+    }
+  });
+
+  it('Reviewer T3 (kills B18): another page writes a v:2 record into localStorage -> "Tắt ghi" AND a replug-check journal removal leave the stored text byte-equal', async () => {
+    const v2Raw = JSON.stringify({
+      v: 2, rulesVersion: MKBW_RULES_VERSION, optIn: null, stop: null,
+      journal: [], baselines: {}, timeouts: {}, noserialUnchecked: 0, noserialOpen: {},
+    });
+
+    // Part A: writes on -> another page writes v:2 -> "Tắt ghi" leaves stored text byte-equal (kills B18)
+    {
+      const d = useDeviceStore();
+      const m = useMkbwStore();
+      await d.connectGenericMock('g60', { latencyMs: 0 });
+      await m.takeOptInBackup();
+      expect(m.enableWrites().ok).toBe(true);
+      const storageKey = `${MKBW_RECORD_PREFIX}${m.activeKbKey!}`;
+
+      localStorage.setItem(storageKey, v2Raw);
+      await m.disableWrites();
+      expect(localStorage.getItem(storageKey)).toBe(v2Raw);
+    }
+
+    // Part B: stray entry -> replug -> another page writes v:2 -> runReplugCheck journal removal leaves stored text byte-equal (kills B18)
+    {
+      setActivePinia(createPinia());
+      localStorage.clear();
+      const d = useDeviceStore();
+      const s = useSyncStore();
+      const m = useMkbwStore();
+      await d.connectGenericMock('g60', { latencyMs: 0 });
+      const mock = d.transport as GenericMockTransport;
+      await m.takeOptInBackup();
+      expect(m.enableWrites().ok).toBe(true);
+      const storageKey = `${MKBW_RECORD_PREFIX}${m.activeKbKey!}`;
+      const p0 = await mock.getPerformance({ row: 1, col: 0 });
+      const p1 = await mock.getPerformance({ row: 1, col: 1 });
+
+      // Leave 1 stray entry via rule (b) refusal session stop
+      s.enqueue({
+        key: 'perf:0:pair', group: SAVE_GROUP.PERFORMANCE, profile: 0, kind: 'perf', label: 'Pair',
+        targets: [{ target: 'perf:1,0', before: p0 }, { target: 'perf:1,1', before: p1 }],
+        write: async (t) => {
+          await t.setPerformance({ row: 1, col: 0 }, { ...p0, normalPress: 1.5, normalRelease: 1.5 });
+          await t.setPerformance({ row: 1, col: 1 }, { ...p1, normalPress: 0.05, normalRelease: 0.05 });
+        },
+        verify: async () => true,
+      });
+      await expect(s.flush()).rejects.toThrow();
+      expect(m.journal).toHaveLength(1);
+
+      // Replug in same page (mem.journal still holds the 1 stray entry; RAM back to flash)
+      const replugged = mock.replug({});
+      await d.adoptFromFirmware(replugged, true);
+
+      // Another page writes a v:2 record BEFORE runReplugCheck removes the matched entry
+      localStorage.setItem(storageKey, v2Raw);
+      await m.runReplugCheck();
+      expect(localStorage.getItem(storageKey)).toBe(v2Raw);
+    }
+  });
+
+  it('§14.13 item 4 beats item 5 (kills swapping dirty-map and journal checks): when map is dirty AND journal blocks at once, refused edit toast is item 4 F13 text, not item 5 journal banner text', async () => {
+    const d = useDeviceStore();
+    const s = useSyncStore();
+    const m = useMkbwStore();
+    await d.connectGenericMock('g60', { latencyMs: 0, quirks: { timeoutOn: '04 01' } });
+    const mock = d.transport as GenericMockTransport;
+    await m.takeOptInBackup();
+    expect(m.enableWrites().ok).toBe(true);
+    const storageKey = `${MKBW_RECORD_PREFIX}${m.activeKbKey!}`;
+    const p0 = await mock.getPerformance({ row: 1, col: 0 });
+
+    // Let journalStart save succeed, then fail subsequent record saves (journalUpdate + onTimeoutStop) so mem.dirty becomes true
+    // alongside 1 stray journal entry and NO board stop (1st timeout -> session stop only).
+    const origSetItem = Storage.prototype.setItem;
+    let blockAfterStart = false;
+    const setSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
+      if (k === storageKey) {
+        if (blockAfterStart) throw new DOMException('quota on record', 'QuotaExceededError');
+        blockAfterStart = true; // allow journalStart once, then fail every later record save!
+      }
+      return origSetItem.call(this, k, v);
+    });
+
+    try {
+      vi.useFakeTimers();
+      try {
+        s.enqueue(perfJobForElig(1, 0, p0, 1.5));
+        await advanceUntilSettled(s.flush().catch((e) => e));
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(m.sessionStop?.kind).toBe('timeout');
+      expect(m.boardStop).toBeNull();
+      expect(m.journal).toHaveLength(1);
+
+      // Reconnect in the SAME page while record saves STILL throw -> sessionStop clears, valid stored opt-in holds,
+      // E1–E7 all pass, AND BOTH item 4 (mem.dirty) AND item 5 (hasBlockingJournal) are true simultaneously!
+      const m2 = mock.reconnect({ quirks: {} });
+      await d.adoptFromFirmware(m2, true);
+      expect(m.allGlobalChecksPass).toBe(true);
+      expect(m.sessionStop).toBeNull();
+      expect(m.hasValidStoredOptIn).toBe(true);
+      expect(m.hasBlockingJournal).toBe(true);
+      expect(m.blockingTargetCount).toBe(1);
+      expect(m2.hasGenericGrant).toBe(false);
+
+      const pNext = await m2.getPerformance({ row: 1, col: 0 });
+      for (const loc of ['vi', 'en'] as const) {
+        setLocale(loc);
+        clearToasts();
+        const expectedF13 = tr('mkbw.storage.stopSaveFailed');
+        const journalBanner = tr('mkbw.refusal.journalBlocking', { k: 1 });
+        const f0 = m2.frameLog.length;
+        s.enqueue(perfJobForElig(1, 0, pNext, 1.4));
+        await expect(s.flush()).rejects.toThrow(expectedF13);
+        expect(m.refusalReason('perf')).toBe(expectedF13);
+        const toastText = useToast().items.value.at(-1)?.text ?? '';
+        expect(toastText).toContain(expectedF13);
+        expect(toastText).not.toContain(journalBanner);
+        expect(m2.frameLog.slice(f0).some((e) => e.req[0] === 0x04 && e.req[1] === 0x02)).toBe(false);
+      }
+    } finally {
+      setSpy.mockRestore();
+      setLocale('vi');
     }
   });
 });

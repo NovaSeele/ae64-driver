@@ -1,4 +1,4 @@
-// MKB-W (generic keyboard writes) strings (Vietnamese), DESIGN MKB v6.12 §14. Merged into ./vi.ts.
+// MKB-W (generic keyboard writes) strings (Vietnamese), DESIGN MKB v6.18 §14. Merged into ./vi.ts.
 export const mkbwVi = {
   // §14.3.1–§14.3.3 global eligibility checks E1–E7
   'mkbw.e1.unlisted': 'Bàn phím báo là AE64 nhưng mã bo mạch {board} chưa có trong danh sách đã kiểm chứng, nên ứng dụng chỉ đọc. Hãy xuất thông tin bàn phím (trang Chẩn đoán) và gửi cho chúng tôi.',
@@ -55,10 +55,10 @@ export const mkbwVi = {
   'mkbw.stop.timeoutSessionToast': '{name} không trả lời khi ghi {what}. Đã dừng ghi cho lần kết nối này; hãy kết nối lại để ứng dụng kiểm tra.',
   'mkbw.stop.f4Toast': 'Bàn phím đổi sang profile {n} trong lúc lưu. Đã dừng ghi cho lần kết nối này; các thay đổi của lần lưu này có thể chưa được lưu. Rút cáp ra cắm lại, rồi kết nối lại để tiếp tục.',
   'mkbw.stop.refusalSessionToast': 'Ứng dụng đã chặn một phần của lần ghi {what} để giữ an toàn cho bàn phím. Đã dừng ghi cho lần kết nối này. Hãy rút cáp rồi cắm lại: các giá trị chưa lưu sẽ mất, rồi ứng dụng đọc lại để kiểm tra.',
-  'mkbw.contract.invalidJob': 'Tác vụ ghi thiếu thông tin bắt buộc ({what}), nên không gửi gì vào bàn phím.',
-  'mkbw.contract.atOnceMismatch': 'Loại lệnh ghi không khớp khai báo áp dụng ngay (atOnce).',
+  'mkbw.contract.refused': 'Ứng dụng gặp lỗi khi chuẩn bị lần ghi này nên không gửi gì vào bàn phím.',
   'mkbw.stop.howToRecover': 'Cách khôi phục',
   'mkbw.stop.updatedSince': 'Đã có bản ứng dụng mới từ lần dừng ghi.',
+  'mkbw.stop.retryReplugPrompt': 'Hãy rút cáp bàn phím rồi cắm lại để bỏ các giá trị chưa lưu, rồi mới bật ghi lại.',
   'mkbw.replug.what': 'kiểm tra giá trị sau khi kết nối lại',
   'mkbw.replug.allMatched': 'Đã đọc lại {n} giá trị: tất cả đã trở về giá trị đã lưu.',
   'mkbw.replug.stillDiff': '{k} giá trị vẫn khác giá trị đã lưu.',

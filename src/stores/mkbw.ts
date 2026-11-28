@@ -2,7 +2,7 @@
 // records with strict validation & per-field D2 saves, page-lifetime memory map (F13), backups/baselines (§14.5),
 // stops/timeouts with WR15/C1, persistent/noserial journal (§14.11, WR5, S2PB-4, S2PB-6), generic refusal
 // reasons (§14.13 S2PB-3), write-log data (§14.16), and sync runner hooks.
-// DESIGN MKB v6.15 §14.1–§14.16.
+// DESIGN MKB v6.18 §14.1–§14.16.
 import { defineStore } from 'pinia';
 import { computed, ref, shallowRef, watch } from 'vue';
 import {
@@ -623,6 +623,7 @@ function sanitizeWriteLogRecord(entry: GenericWriteLogRecord): GenericWriteLogRe
     written: entry.written.map(sanitizeLogFrameHex).filter((s): s is string => s !== null),
     readBack: entry.readBack.map(sanitizeLogFrameHex).filter((s): s is string => s !== null),
     result: entry.result,
+    ...(entry.detail !== undefined ? { detail: entry.detail } : {}),
   };
 }
 
@@ -738,16 +739,33 @@ interface PendingDiscardState {
   detachListener: (() => void) | null;
 }
 
+interface PendingRetryState {
+  armedAtConnection: number;
+  vendorId: number;
+  productId: number;
+  hidDevice: HIDDevice | null;
+  unplugged: boolean;
+  /** Connection number on which the post-click unplug + reconnect completed, or null while still waiting. */
+  repluggedConnection: number | null;
+  detachListener: (() => void) | null;
+}
+
 interface PageMemoryEntry {
   stop: MkbwStopRecord | null;
   journal: MkbwJournalEntry[];
   timeouts: Partial<Record<WriteKind, MkbwTimeoutCount>>;
   noserialUnchecked: number;
   noserialOpen: Record<string, number>;
-  /** True when a later save failed in this page (F13 §14.4.3): must flush before writes resume when E5 passes again. */
+  /** True when `noserialUnchecked` in memory was updated (fold/finalize/dismiss) and not yet saved to storage (T5). */
+  noserialUncheckedDirty: boolean;
+  /** `noserialOpen` connection ids already folded/finalized in memory that still need removal from storage on flush. */
+  noserialClearedOpenIds: Set<string>;
+  /** True when a later save failed in this page (F13 §14.4.3, T5): must flush before writes resume or grant runs. */
   dirty: boolean;
   /** S2PB-5 / V14-2: pending discard armed on a corrupt record; applied only after a WebHID `disconnect` event + next connection. */
   pendingDiscard: PendingDiscardState | null;
+  /** S2F-5: pending "Thử ghi lại" after a board stop on a newer build; unlocked only after a post-click WebHID `disconnect` + next connection. */
+  pendingRetry: PendingRetryState | null;
 }
 
 /** Connection-wide facts read once on this connection (§14.3.1, §14.13). */
@@ -769,18 +787,6 @@ interface ProfileFacts {
   advMissing: boolean;
   readOnlyAdvancedKeys: Set<string>;
 }
-
-interface NoEchoFlags {
-  profileActive: boolean;
-  rgbSleep: boolean;
-  profileNames: Set<number>;
-}
-
-const emptyNoEcho = (): NoEchoFlags => ({
-  profileActive: false,
-  rgbSleep: false,
-  profileNames: new Set(),
-});
 
 // ------------------------------------------------------------------ Store
 
@@ -814,7 +820,6 @@ export const useMkbwStore = defineStore('mkbw', () => {
   const writeLog = shallowRef<GenericWriteLogRecord[]>([]);
   const connFacts = shallowRef<ConnFacts | null>(null);
   const profileFacts = shallowRef<ProfileFacts | null>(null);
-  const noEcho = shallowRef<NoEchoFlags>(emptyNoEcho());
   const lastReplugCheck = shallowRef<ReplugCheckResult | null>(null);
   /** Connection-scoped baselines for `noserial` keyboards (WR5: never persisted, never shared across connections). */
   const connNoserialBaselines = new Map<number, MkbwBackup>();
@@ -833,8 +838,11 @@ export const useMkbwStore = defineStore('mkbw', () => {
         timeouts: {},
         noserialUnchecked: 0,
         noserialOpen: {},
+        noserialUncheckedDirty: false,
+        noserialClearedOpenIds: new Set(),
         dirty: false,
         pendingDiscard: null,
+        pendingRetry: null,
       };
       pageMap.set(kbKey, mem);
     }
@@ -921,6 +929,44 @@ export const useMkbwStore = defineStore('mkbw', () => {
     return writeStoredRecord(kbKey, base);
   }
 
+  /**
+   * Flushes unsaved page-lifetime map changes to `localStorage` via the D2 save (§14.4.3, T5, kills MW9-39, MW9-40).
+   * Preserves other pages' stops/counts/entries while applying `noserial` dismiss/fold/finalize changes faithfully.
+   */
+  function flushDirtyPageEntry(kbKey: string, noSerial: boolean): boolean {
+    const mem = pageMap.get(kbKey);
+    if (!mem || !mem.dirty) return true;
+    const build = appBuildVersion();
+    const ok = mutateStoredRecord(kbKey, noSerial, (rec) => {
+      if (mem.stop) rec.stop = cloneJson(mem.stop);
+      for (const k of ALL_WRITE_KINDS) {
+        const m = mem.timeouts[k];
+        if (m && m.build === build && m.count > 0) {
+          const cur = rec.timeouts[k];
+          if (!cur || cur.build !== build || m.count > cur.count) rec.timeouts[k] = { build, count: m.count };
+        }
+      }
+      if (noSerial) {
+        for (const cid of mem.noserialClearedOpenIds) delete rec.noserialOpen[cid];
+        for (const [cid, cnt] of Object.entries(mem.noserialOpen)) {
+          if (cnt > 0) rec.noserialOpen[cid] = cnt;
+        }
+        rec.noserialUnchecked = mem.noserialUncheckedDirty
+          ? mem.noserialUnchecked
+          : Math.max(rec.noserialUnchecked, mem.noserialUnchecked);
+      } else {
+        // Union-append unsaved map entries into storage by id (mem's fresher states win; other pages' entries stay).
+        rec.journal = unionJournalEntries(mem.journal, rec.journal);
+      }
+    });
+    if (ok) {
+      mem.dirty = false;
+      mem.noserialUncheckedDirty = false;
+      mem.noserialClearedOpenIds.clear();
+    }
+    return ok;
+  }
+
   /** Reads merged record for `kbKey`, consulting `pageMap` BEFORE `localStorage` (§14.4.3, WR5, S2PB-5). */
   function readEffectiveRecord(kbKey: string, noSerial: boolean): { record: MkbwRecord; unreadable: MkbwUnreadableRecord | null } {
     const inspected = inspectStoredRecord(kbKey);
@@ -949,6 +995,10 @@ export const useMkbwStore = defineStore('mkbw', () => {
     mergeTimeouts(mem?.timeouts);
 
     if (noSerial) {
+      const storedOpenFiltered: Record<string, number> = {};
+      for (const [cid, cnt] of Object.entries(stored?.noserialOpen ?? {})) {
+        if (!mem?.noserialClearedOpenIds.has(cid)) storedOpenFiltered[cid] = cnt;
+      }
       return {
         unreadable: null,
         record: {
@@ -959,8 +1009,10 @@ export const useMkbwStore = defineStore('mkbw', () => {
           journal: [...(mem?.journal ?? [])], // WR5: current connection only
           baselines: {}, // WR5: live in connNoserialBaselines for current connection only
           timeouts,
-          noserialUnchecked: Math.max(mem?.noserialUnchecked ?? 0, stored?.noserialUnchecked ?? 0),
-          noserialOpen: { ...(stored?.noserialOpen ?? {}), ...(mem?.noserialOpen ?? {}) },
+          noserialUnchecked: mem?.noserialUncheckedDirty
+            ? mem.noserialUnchecked
+            : Math.max(mem?.noserialUnchecked ?? 0, stored?.noserialUnchecked ?? 0),
+          noserialOpen: { ...storedOpenFiltered, ...(mem?.noserialOpen ?? {}) },
         },
       };
     }
@@ -1012,6 +1064,19 @@ export const useMkbwStore = defineStore('mkbw', () => {
       }
     }
 
+    // S2F-5 (§14.11, kills MW6-30, MW6-31): unlock "Thử ghi lại" ONLY on a later connection in this page AND after a post-click WebHID `disconnect` event.
+    if (mem.pendingRetry) {
+      if (mem.pendingRetry.repluggedConnection !== null && mem.pendingRetry.repluggedConnection !== device.connection) {
+        mem.pendingRetry.detachListener?.();
+        mem.pendingRetry = null;
+      } else if (mem.pendingRetry.repluggedConnection === null && mem.pendingRetry.armedAtConnection !== device.connection && mem.pendingRetry.unplugged) {
+        mem.pendingRetry.detachListener?.();
+        mem.pendingRetry.repluggedConnection = device.connection;
+      } else if (mem.pendingRetry.repluggedConnection === null && !mem.pendingRetry.unplugged && device.transport instanceof HidTransport) {
+        mem.pendingRetry.hidDevice = device.transport.hidDevice;
+      }
+    }
+
     const inspected = inspectStoredRecord(kbKey);
     if (inspected.status === 'unreadable') {
       // Never overwrite or fold an unreadable record (S2PB-5).
@@ -1020,25 +1085,9 @@ export const useMkbwStore = defineStore('mkbw', () => {
 
     const build = appBuildVersion();
 
-    // §14.4.2 / §14.4.3: save the map's own unsaved changes FIRST, then run the union.
+    // §14.4.2 / §14.4.3: save the map's own unsaved changes FIRST, then run the union (T4 / B22).
     if (mem.dirty && checkStorageAvailable()) {
-      const ok = mutateStoredRecord(kbKey, noSerial, (rec) => {
-        if (mem.stop) rec.stop = cloneJson(mem.stop);
-        for (const k of ALL_WRITE_KINDS) {
-          const m = mem.timeouts[k];
-          if (m && m.build === build && m.count > 0) {
-            const cur = rec.timeouts[k];
-            if (!cur || cur.build !== build || m.count > cur.count) rec.timeouts[k] = { build, count: m.count };
-          }
-        }
-        if (noSerial) {
-          rec.noserialUnchecked = Math.max(rec.noserialUnchecked, mem.noserialUnchecked);
-        } else {
-          // Union-append unsaved map entries into storage by id (mem's fresher states win; other pages' entries stay).
-          rec.journal = unionJournalEntries(mem.journal, rec.journal);
-        }
-      });
-      if (ok) mem.dirty = false;
+      flushDirtyPageEntry(kbKey, noSerial);
     }
 
     // Re-read after any dirty flush and union stored stop/timeouts/journal into pageMap (V14-1, MW9-35).
@@ -1061,9 +1110,16 @@ export const useMkbwStore = defineStore('mkbw', () => {
     if (noSerial) {
       mem.journal = []; // WR5: never carry over noserial journal across connections
       // S2PB-6 (MWR5-3): fold every stored & in-memory `noserialOpen` count into `noserialUnchecked` at connection start.
-      const combinedOpen: Record<string, number> = { ...(stored?.noserialOpen ?? {}), ...mem.noserialOpen };
+      const storedOpenFiltered: Record<string, number> = {};
+      for (const [cid, cnt] of Object.entries(stored?.noserialOpen ?? {})) {
+        if (!mem.noserialClearedOpenIds.has(cid)) storedOpenFiltered[cid] = cnt;
+      }
+      const combinedOpen: Record<string, number> = { ...storedOpenFiltered, ...mem.noserialOpen };
+      const foldedIds = Object.keys(combinedOpen);
       const folded = Object.values(combinedOpen).reduce((s, n) => s + n, 0);
-      const baseUnchecked = Math.max(mem.noserialUnchecked, stored?.noserialUnchecked ?? 0);
+      const baseUnchecked = mem.noserialUncheckedDirty
+        ? mem.noserialUnchecked
+        : Math.max(mem.noserialUnchecked, stored?.noserialUnchecked ?? 0);
       mem.noserialOpen = {};
       if (folded > 0) {
         const nextTotal = baseUnchecked + folded;
@@ -1073,7 +1129,11 @@ export const useMkbwStore = defineStore('mkbw', () => {
           rec.noserialUnchecked = Math.max(rec.noserialUnchecked + storedOpenSum, nextTotal);
           rec.noserialOpen = {};
         });
-        if (!ok) mem.dirty = true;
+        if (!ok) {
+          mem.dirty = true;
+          mem.noserialUncheckedDirty = true;
+          for (const id of foldedIds) mem.noserialClearedOpenIds.add(id);
+        }
       } else {
         mem.noserialUnchecked = baseUnchecked;
       }
@@ -1110,7 +1170,11 @@ export const useMkbwStore = defineStore('mkbw', () => {
         delete rec.noserialOpen[connId];
         rec.noserialUnchecked += openForConn;
       });
-      if (!ok) mem.dirty = true;
+      if (!ok) {
+        mem.dirty = true;
+        mem.noserialUncheckedDirty = true;
+        if (connId) mem.noserialClearedOpenIds.add(connId);
+      }
     } else if (connId) {
       delete mem.noserialOpen[connId];
     }
@@ -1130,7 +1194,6 @@ export const useMkbwStore = defineStore('mkbw', () => {
     writeLog.value = [];
     connFacts.value = null;
     profileFacts.value = null;
-    noEcho.value = emptyNoEcho();
     lastReplugCheck.value = null;
     pendingLaterSaveFailed = false;
     pendingFactsRead = null;
@@ -1296,14 +1359,13 @@ export const useMkbwStore = defineStore('mkbw', () => {
     const base = t instanceof BaseTransport ? t : null;
     const cf = connFacts.value;
     const pf = profileFactsReady.value ? profileFacts.value : null;
-    const ne = noEcho.value;
     const notRead = tr('mkbw.feat.notRead');
 
-    // Shared profile-tagged gate (V7, R10, WR1b, WR10, MW9-8)
+    // Shared profile-tagged gate (V7, R10, WR1b, WR10 / S2F-1, MW9-8)
     let profileReason: string | null = null;
     if (base?.hasAddressFailure([0x02, 0x03, 0x00])) {
       profileReason = tr('mkbw.feat.noEcho', { cmd: '02 03 00' });
-    } else if (ne.profileActive) {
+    } else if (base?.hasAddressFailure([0x02, 0x03, 0x01])) {
       profileReason = tr('mkbw.feat.noEcho', { cmd: '02 03 01' });
     } else if (device.unknown.profiles || device.profileCount < 1 || device.profileCount > 4) {
       profileReason = tr('mkbw.feat.profiles', { n: reportedProfileCount.value ?? tr('mkb.common.unknown') });
@@ -1350,21 +1412,19 @@ export const useMkbwStore = defineStore('mkbw', () => {
     let profileSelectReason: string | null = profileReason;
     if (!profileSelectReason && !pf) profileSelectReason = notRead;
 
-    // Profile name (connection-wide once 02 03 03 p answered with echo, off before facts read / during profile change)
+    // Profile name (connection-wide once 02 03 03 p answered with echo; S2F-1: active profile's own reason only)
     let profileNameReason: string | null = profileReason;
-    if (!profileNameReason && ne.profileNames.has(device.activeProfile)) {
+    if (!profileNameReason && base?.hasAddressFailure([0x02, 0x03, 0x03, device.activeProfile])) {
       profileNameReason = tr('mkbw.feat.noEcho', { cmd: '02 03 03' });
     } else if (!profileNameReason && (!cf || !pf)) {
       profileNameReason = notRead;
     } else if (!profileNameReason && !cf!.profileNamesRead.has(device.activeProfile) && device.profileCount > 0) {
-      profileNameReason = ne.profileNames.size > 0
-        ? tr('mkbw.feat.noEcho', { cmd: '02 03 03' })
-        : tr('mkbw.feat.profileNameMissing');
+      profileNameReason = tr('mkbw.feat.profileNameMissing');
     }
 
     // RGB sleep (global: stays for connection once facts read has run; does NOT require profileReason!)
     let rgbSleepReason: string | null = null;
-    if (ne.rgbSleep) rgbSleepReason = tr('mkbw.feat.noEcho', { cmd: '02 0D 01' });
+    if (base?.hasAddressFailure([0x02, 0x0d, 0x01])) rgbSleepReason = tr('mkbw.feat.noEcho', { cmd: '02 0D 01' });
     else if (!cf) rgbSleepReason = notRead;
     else if (!cf.rgbSleepAnswered) rgbSleepReason = tr('mkbw.feat.rgbSleepMissing');
 
@@ -1405,6 +1465,32 @@ export const useMkbwStore = defineStore('mkbw', () => {
     && denyEntry.value === null
   ));
 
+  /** S2F-5 (§14.11): true after clicking "Thử ghi lại" until a post-click WebHID `disconnect` + next connection arrives. */
+  const pendingRetryAfterUpdate = computed<boolean>(() => {
+    void rev.value;
+    const kbKey = activeKbKey.value;
+    if (!kbKey || !canRetryAfterUpdate.value) return false;
+    const pending = pageMap.get(kbKey)?.pendingRetry;
+    return pending !== null && pending !== undefined && pending.repluggedConnection === null;
+  });
+
+  /** S2F-5 (§14.11): unplug prompt line shown on the card after clicking "Thử ghi lại". */
+  const retryAfterUpdatePrompt = computed<string | null>(() => (
+    pendingRetryAfterUpdate.value ? tr('mkbw.stop.retryReplugPrompt') : null
+  ));
+
+  /**
+   * S2F-5 (§14.11, kills MW6-30, MW6-31): true ONLY on the next connection after a post-click WebHID `disconnect`
+   * event of that device AND after that connection's replug check cleared any blocking journal entries.
+   */
+  const retryAfterUpdateReady = computed<boolean>(() => {
+    void rev.value;
+    const kbKey = activeKbKey.value;
+    if (!kbKey || !canRetryAfterUpdate.value || hasBlockingJournal.value || sessionStop.value !== null) return false;
+    const pending = pageMap.get(kbKey)?.pendingRetry;
+    return pending !== null && pending !== undefined && pending.repluggedConnection === device.connection;
+  });
+
   function canWriteKind(kind: WriteKind): boolean {
     return writesActive.value && featureChecks.value[kind].ok;
   }
@@ -1419,10 +1505,12 @@ export const useMkbwStore = defineStore('mkbw', () => {
   }
 
   function canWriteProfileName(profileIndex: number): boolean {
+    const t = device.transport;
+    const base = t instanceof BaseTransport ? t : null;
     return canWriteKind('profileName')
       && connFacts.value !== null
       && connFacts.value.profileNamesRead.has(profileIndex)
-      && !noEcho.value.profileNames.has(profileIndex);
+      && !base?.hasAddressFailure([0x02, 0x03, 0x03, profileIndex]);
   }
 
   function isAdvancedKeyReadOnly(row: number, col: number): boolean {
@@ -1430,7 +1518,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
   }
 
   /**
-   * S2PB-3 (§14.13 "What a refusal tells the user"): exact 7-item priority order for generic refusals.
+   * S2PB-3 / T5 (§14.13 "What a refusal tells the user"): exact 8-item priority order for generic refusals.
    * NEVER returns `error.boardNotAllowed` (which stays AE64 / `ae64-unlisted` only; kills MW9-28).
    */
   function refusalReason(kind?: WriteKind): string {
@@ -1446,43 +1534,41 @@ export const useMkbwStore = defineStore('mkbw', () => {
     if (!writesEnabled.value && (turnedOffInConnection.value || !hasValidStoredOptIn.value)) {
       return tr('mkbw.refusal.writesOff');
     }
-    // 4. The journal blocks (§14.11)
+    // 4. The page-lifetime map holds changes the browser did not let the store save (§14.4.3, T5)
+    const kbKey = activeKbKey.value;
+    if (kbKey && pageMap.get(kbKey)?.dirty) {
+      return tr('mkbw.storage.stopSaveFailed');
+    }
+    // 5. The journal blocks (§14.11)
     if (hasBlockingJournal.value) {
       return tr('mkbw.refusal.journalBlocking', { k: blockingTargetCount.value });
     }
-    // 5. The facts read has not ended (§14.3.1)
+    // 6. The facts read has not ended (§14.3.1)
     const needsProfileFacts = kind === undefined || PROFILE_KIND_SET.has(kind);
     if (!factsReadDone.value || (needsProfileFacts && !profileFactsReady.value)) {
       return tr('mkbw.feat.notRead');
     }
-    // 6. The kind's feature is off
+    // 7. The kind's feature is off
     if (kind !== undefined && !featureChecks.value[kind].ok && featureChecks.value[kind].reason) {
       return featureChecks.value[kind].reason!;
     }
-    // 7. Store and Lock 1 disagree (§14.6 (d))
+    // 8. Store and Lock 1 disagree (§14.6 (d))
     return tr('mkbw.refusal.blocked');
   }
 
-  /** Record a WR10 `NoEchoError` seen during init or a page read (never a stop, never a timeout miss). */
-  function recordReadNoEcho(cmd: '02 03 01' | '02 03 03' | '02 0D 01', profileIndex?: number): void {
-    const cur = noEcho.value;
-    const next: NoEchoFlags = {
-      profileActive: cur.profileActive || cmd === '02 03 01',
-      rgbSleep: cur.rgbSleep || cmd === '02 0D 01',
-      profileNames: new Set(cur.profileNames),
-    };
-    if (cmd === '02 03 03' && profileIndex !== undefined) next.profileNames.add(profileIndex);
-    noEcho.value = next;
+  /** Re-check WR10 state from `t.hasAddressFailure(...)` and update Lock 1 grant (DESIGN §14.7 S2F-1). */
+  function recordReadNoEcho(_cmd?: '02 03 01' | '02 03 03' | '02 0D 01', _profileIndex?: number): void {
     syncGrant();
     bump();
   }
 
-  // ------------------------------------------------------------------ Single grant function (§14.3.1 S2PB-1)
+  // ------------------------------------------------------------------ Single grant function (§14.3.1 S2PB-1, §14.4.3 T5)
 
   /**
-   * The ONLY store function that issues or revokes Lock 1's generic write grant (§14.3.1 S2PB-1, V14-3).
+   * The ONLY store function that issues or revokes Lock 1's generic write grant (§14.3.1 S2PB-1, V14-3, T5).
    * Runs only when writes are on (`writesEnabled`), no session stop holds, E checks pass, journal is clear
-   * (after V14-1 storage union), map is clean, and the facts read has ended (kills MW9-38).
+   * (after V14-1 storage union), and the facts read has ended (kills MW9-38).
+   * Before granting, saves every unsaved change of `pageMap` via D2 (T5, kills MW9-39, MW9-40).
    */
   function syncGrant(opts: { allowRetryBoardStop?: boolean } = {}): { ok: boolean; denied?: WriteDenyEntry; error?: string } {
     const t = device.transport;
@@ -1496,15 +1582,34 @@ export const useMkbwStore = defineStore('mkbw', () => {
       ? globalChecks.value.every((c) => (c.id === 'E7' ? unreadableRecord.value === null : c.ok))
       : allGlobalChecksPass.value;
 
-    const canHoldGrant = writesEnabled.value
+    const wantsGrant = writesEnabled.value
       && sessionStop.value === null
       && globalOk
       && !hasBlockingJournal.value
-      && !mem?.dirty
       && factsReadDone.value;
 
-    const kinds = canHoldGrant ? enabledWriteKinds.value : [];
-    if (!canHoldGrant || kinds.length === 0) {
+    if (!wantsGrant) {
+      if (t.hasGenericGrant) t.endGenericWrites();
+      return { ok: false };
+    }
+
+    // T5 (§14.4.3 "The grant saves the map first"): save dirty map changes via D2 BEFORE issuing Lock 1's grant.
+    if (mem?.dirty) {
+      if (!flushDirtyPageEntry(kbKey, activeNoSerial.value)) {
+        if (t.hasGenericGrant) t.endGenericWrites();
+        const f13 = tr('mkbw.storage.stopSaveFailed');
+        enableError.value = f13;
+        bump();
+        return { ok: false, error: f13 };
+      }
+      if (enableError.value === tr('mkbw.storage.stopSaveFailed')) {
+        enableError.value = null;
+      }
+      bump();
+    }
+
+    const kinds = enabledWriteKinds.value;
+    if (kinds.length === 0) {
       if (t.hasGenericGrant) t.endGenericWrites();
       return { ok: false };
     }
@@ -1607,8 +1712,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
         }
       }
       const profilesValid = pCount >= 1 && pCount <= 4
-        && !(base?.hasAddressFailure([0x02, 0x03, 0x00]))
-        && !noEcho.value.profileActive;
+        && !(base?.hasAddressFailure([0x02, 0x03, 0x00]));
 
       let activeProf = device.activeProfile;
       let canReadProfileTagged = false;
@@ -1976,9 +2080,10 @@ export const useMkbwStore = defineStore('mkbw', () => {
       && allGlobalChecksPass.value
       && !hasBlockingJournal.value
     ) {
+      const wasEnabled = writesEnabled.value;
       writesEnabled.value = true;
       const g = syncGrant();
-      if (!g.ok) writesEnabled.value = false;
+      if (!g.ok && !wasEnabled) writesEnabled.value = false;
     } else {
       syncGrant();
     }
@@ -2056,7 +2161,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
       syncGrant();
       bump();
       const kbKey = activeKbKey.value;
-      if (!kbKey || pageMap.get(kbKey)?.dirty) return;
+      if (!kbKey) return;
       if (writesEnabled.value && sessionStop.value === null && allGlobalChecksPass.value && !hasBlockingJournal.value) {
         scheduleFactsTask(async () => {
           const ok = await runFactsRead({ saveBaselineIfMissing: true });
@@ -2065,6 +2170,17 @@ export const useMkbwStore = defineStore('mkbw', () => {
           bump();
         });
       }
+    },
+    { flush: 'sync' },
+  );
+
+  // S2F-1 (§14.7 WR10): re-check WR10/WR1b whenever `t.addressFailures` grows (poll no-echo, page read, step 1).
+  watch(
+    () => device.addressFailureTick,
+    () => {
+      if (!wasConnectedGeneric || device.status !== 'connected' || device.support !== 'generic') return;
+      syncGrant();
+      bump();
     },
     { flush: 'sync' },
   );
@@ -2082,17 +2198,18 @@ export const useMkbwStore = defineStore('mkbw', () => {
     syncUnionFromStorage(kbKey, activeNoSerial.value);
 
     const checks = globalChecks.value;
+    // S2F-5 (§14.11, kills MW6-30, MW6-31): retry after a board stop requires post-click WebHID disconnect + next connection + replug check cleared.
     const retryUpdate = Boolean(
       opts.tryAgainAfterUpdate
-      && unreadableRecord.value === null
-      && boardStop.value !== null
-      && boardStop.value.build !== appBuildVersion()
-      && sessionStop.value === null,
+      && retryAfterUpdateReady.value,
     );
     for (const c of checks) {
       if (c.id === 'E7' && retryUpdate) continue;
       if (!c.ok) {
         // E3 fails here BEFORE grantGenericWrites is ever called, keeping any stored opt-in intact (§14.15).
+        if (c.id === 'E7' && opts.tryAgainAfterUpdate && pendingRetryAfterUpdate.value) {
+          return { ok: false, reason: tr('mkbw.stop.retryReplugPrompt') };
+        }
         return { ok: false, reason: c.reason ?? c.id, ...(c.denyEntry ? { denied: c.denyEntry } : {}) };
       }
     }
@@ -2114,12 +2231,14 @@ export const useMkbwStore = defineStore('mkbw', () => {
       return { ok: false, reason: tr('mkbw.e4.missingLayout') };
     }
 
-    // V14-3: set writesEnabled before calling the single grant function (which always requires writes on); revert if grant or save fails.
+    // V14-3 / T5: set writesEnabled before calling the single grant function (which flushes dirty map first and requires writes on); revert if grant or save fails.
     // Issue lock 1 grant FIRST so a `WritesDeniedError` leaves zero trace (KS1 rule 5, MW9-12).
     writesEnabled.value = true;
     const grantRes = syncGrant({ allowRetryBoardStop: retryUpdate });
     if (!grantRes.ok) {
       writesEnabled.value = false;
+      if (grantRes.error && !grantRes.denied) enableError.value = grantRes.error;
+      bump();
       return {
         ok: false,
         reason: grantRes.error ?? refusalReason(),
@@ -2163,6 +2282,10 @@ export const useMkbwStore = defineStore('mkbw', () => {
       }
     }
 
+    if (retryUpdate && mem.pendingRetry) {
+      mem.pendingRetry.detachListener?.();
+      mem.pendingRetry = null;
+    }
     turnedOffInConnection.value = false;
     writesEnabled.value = true;
     bump();
@@ -2203,8 +2326,60 @@ export const useMkbwStore = defineStore('mkbw', () => {
     const mem = getOrCreatePageEntry(kbKey);
     mem.noserialUnchecked = 0;
     const ok = mutateStoredRecord(kbKey, true, (rec) => { rec.noserialUnchecked = 0; });
-    if (!ok) mem.dirty = true;
+    if (!ok) {
+      mem.dirty = true;
+      mem.noserialUncheckedDirty = true;
+    } else {
+      mem.noserialUncheckedDirty = false;
+    }
     bump();
+  }
+
+  /**
+   * S2F-5 (§14.11, kills MW6-30, MW6-31): arms "Thử ghi lại" after a board stop on a newer build.
+   * Waits for a WebHID `disconnect` event of this device on `navigator.hid` that arrives AFTER this click,
+   * then unlocks the §14.4.1 step 1–4 retry flow on the next connection of that keyboard in this page
+   * (once that connection's replug check clears any blocking journal entries).
+   */
+  function requestRetryAfterUpdate(): boolean {
+    const kbKey = activeKbKey.value;
+    const t = device.transport;
+    if (!kbKey || !canRetryAfterUpdate.value || !device.connected || !t) return false;
+    const mem = getOrCreatePageEntry(kbKey);
+    mem.pendingRetry?.detachListener?.();
+
+    const pending: PendingRetryState = {
+      armedAtConnection: device.connection,
+      vendorId: t.identity.vendorId,
+      productId: t.identity.productId,
+      hidDevice: t instanceof HidTransport ? t.hidDevice : null,
+      unplugged: false,
+      repluggedConnection: null,
+      detachListener: null,
+    };
+
+    if (typeof navigator !== 'undefined' && navigator.hid && typeof navigator.hid.addEventListener === 'function') {
+      const onHidDisconnect = (ev: Event) => {
+        const dev = (ev as unknown as { device?: { vendorId?: number; productId?: number } }).device;
+        if (!dev) return;
+        const matched = pending.hidDevice
+          ? dev === pending.hidDevice
+          : (dev.vendorId === pending.vendorId && dev.productId === pending.productId);
+        if (!matched) return;
+        pending.unplugged = true;
+        pending.detachListener?.();
+        bump();
+      };
+      navigator.hid.addEventListener('disconnect', onHidDisconnect);
+      pending.detachListener = () => {
+        navigator.hid.removeEventListener('disconnect', onHidDisconnect);
+        pending.detachListener = null;
+      };
+    }
+
+    mem.pendingRetry = pending;
+    bump();
+    return true;
   }
 
   /**
@@ -2416,6 +2591,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
     if (kbKey) {
       // §14.4.3 F13: write to page-lifetime memory map FIRST, then localStorage (D2: changes only `stop`).
       const mem = getOrCreatePageEntry(kbKey);
+      mem.pendingRetry?.detachListener?.();
+      mem.pendingRetry = null;
       mem.stop = record;
       saved = mutateStoredRecord(kbKey, activeNoSerial.value, (rec) => {
         rec.stop = cloneJson(record);
@@ -2776,6 +2953,9 @@ export const useMkbwStore = defineStore('mkbw', () => {
     featureChecks,
     enabledWriteKinds,
     canRetryAfterUpdate,
+    pendingRetryAfterUpdate,
+    retryAfterUpdatePrompt,
+    retryAfterUpdateReady,
     // Actions
     canWriteKind,
     canWriteLightArea,
@@ -2793,6 +2973,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     disableWrites,
     dismissNoserialNotice,
     requestDiscardUnreadableRecord,
+    requestRetryAfterUpdate,
     runReplugCheck,
     buildWriteReport,
     tryAutoResume,

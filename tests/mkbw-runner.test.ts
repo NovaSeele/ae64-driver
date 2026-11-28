@@ -21,6 +21,7 @@ import { useDeviceStore } from '../src/stores/device';
 import { GenericSideEffectError, PermanentSyncError, useSyncStore } from '../src/stores/sync';
 import type { GenericJournalStart, GenericWriteLogRecord, SyncJob } from '../src/stores/sync';
 import { useToast } from '../src/components/ui/toast';
+import { advanceUntilSettled } from './helpers/advanceUntil';
 
 const ALL_KINDS: readonly WriteKind[] = [
   'lightBase', 'palette', 'ledPage', 'keymap', 'perf', 'advanced', 'profileSelect', 'profileName', 'rgbSleep',
@@ -600,10 +601,7 @@ describe('runGenericBatch failure modes, F4, KS1 rule 5 (MW9-12), and KS3f b (MW
           verify: async (t) => (await t.getPerformance({ row: 1, col: 0 })).normalPress === 1.5,
         });
 
-        let err: unknown;
-        const p = sync.flush().catch((e: unknown) => { err = e; });
-        for (let i = 0; i < 30 && !err; i++) await vi.advanceTimersByTimeAsync(100);
-        await p;
+        const err = await advanceUntilSettled(sync.flush().catch((e: unknown) => e));
 
         expect(err).toBeInstanceOf(Error);
         expect((err as Error).message).toBe('timeout-stop:perf');
@@ -904,7 +902,7 @@ describe('runGenericBatch failure modes, F4, KS1 rule 5 (MW9-12), and KS3f b (MW
     }
   });
 
-  it('S2A-2 job contract: missing kind, missing/empty targets, missing verify, or static atOnce mismatch refused before step 1 & journalStart (0 frames, no stop, sibling job still commits); runtime frame atOnce mismatch triggers rule (b) session stop', async () => {
+  it('S2A-2 / S2F-2 / S2F-3 (kills MW6-27, MW6-28): static contract failures use plain S2F-3 text with details in write log only; runtime pre-send at-once/kind guard blocks bad frames BEFORE HID boundary (rule (a) on 1st frame, rule (b) on 2nd frame)', async () => {
     const baseValid = (p0: Awaited<ReturnType<GenericMockTransport['getPerformance']>>): SyncJob => ({
       key: 'perf:0:bad',
       group: SAVE_GROUP.PERFORMANCE,
@@ -916,15 +914,16 @@ describe('runGenericBatch failure modes, F4, KS1 rule 5 (MW9-12), and KS3f b (MW
       verify: async (t) => (await t.getPerformance({ row: 1, col: 0 })).normalPress === 1.5,
     });
 
-    const invalidCases: { name: string; build: (p0: Awaited<ReturnType<GenericMockTransport['getPerformance']>>) => SyncJob }[] = [
-      { name: 'missing kind', build: (p0) => ({ ...baseValid(p0), kind: undefined }) },
-      { name: 'missing targets', build: (p0) => ({ ...baseValid(p0), targets: undefined }) },
-      { name: 'empty targets array', build: (p0) => ({ ...baseValid(p0), targets: [] }) },
-      { name: 'empty targets fn', build: (p0) => ({ ...baseValid(p0), targets: () => [] }) },
-      { name: 'missing verify', build: (p0) => ({ ...baseValid(p0), verify: undefined }) },
-      { name: 'static atOnce=true on perf', build: (p0) => ({ ...baseValid(p0), atOnce: true }) },
+    const invalidCases: { name: string; expectDetail: RegExp; build: (p0: Awaited<ReturnType<GenericMockTransport['getPerformance']>>) => SyncJob }[] = [
+      { name: 'missing kind', expectDetail: /kind/, build: (p0) => ({ ...baseValid(p0), kind: undefined }) },
+      { name: 'missing targets', expectDetail: /targets/, build: (p0) => ({ ...baseValid(p0), targets: undefined }) },
+      { name: 'empty targets array', expectDetail: /targets/, build: (p0) => ({ ...baseValid(p0), targets: [] }) },
+      { name: 'empty targets fn', expectDetail: /targets/, build: (p0) => ({ ...baseValid(p0), targets: () => [] }) },
+      { name: 'missing verify', expectDetail: /verify/, build: (p0) => ({ ...baseValid(p0), verify: undefined }) },
+      { name: 'static atOnce=true on perf', expectDetail: /atOnce/, build: (p0) => ({ ...baseValid(p0), atOnce: true }) },
       {
         name: 'static atOnce=false on rgbSleep',
+        expectDetail: /atOnce/,
         build: () => ({
           key: 'settings:rgbSleep',
           kind: 'rgbSleep',
@@ -937,6 +936,14 @@ describe('runGenericBatch failure modes, F4, KS1 rule 5 (MW9-12), and KS3f b (MW
       },
     ];
 
+    const assertPlainContractToast = (text: string, label: string, loc: 'vi' | 'en') => {
+      const expected = loc === 'vi'
+        ? 'Ứng dụng gặp lỗi khi chuẩn bị lần ghi này nên không gửi gì vào bàn phím.'
+        : 'The app made a mistake preparing this write, so nothing was sent to the keyboard.';
+      expect(text, label).toContain(expected);
+      expect(text, `${label} no field names`).not.toMatch(/\b(kind|targets|verify|atOnce)\b/);
+    };
+
     for (const tc of invalidCases) {
       setActivePinia(createPinia());
       const { mock, perf0, perf1 } = await setupGeneric('g60');
@@ -946,16 +953,25 @@ describe('runGenericBatch failure modes, F4, KS1 rule 5 (MW9-12), and KS3f b (MW
       for (const item of [...toast.items.value]) toast.dismiss(item.id);
       sync.setGenericHooks(tracker.hooks);
 
-      // Alone: 0 frames (not even 02 03 01!), 0 journal entries, 0 stops, drop toast shown
-      const framesBefore = mock.frameLog.length;
-      sync.enqueue(tc.build(perf0));
-      await expect(sync.flush(), tc.name).rejects.toThrow();
-      expect(mock.frameLog.length, tc.name).toBe(framesBefore);
-      expect(tracker.entries, tc.name).toHaveLength(0);
-      expect(tracker.refusalStops, tc.name).toHaveLength(0);
-      expect(tracker.boardStops, tc.name).toHaveLength(0);
-      expect(mock.genericStopped, tc.name).toBeNull();
-      expect(toast.items.value.length, tc.name).toBe(1);
+      // Alone: 0 frames (not even 02 03 01!), 0 journal entries, 0 stops, S2F-3 plain toast (vi & en), detail in write log only
+      for (const loc of ['vi', 'en'] as const) {
+        setLocale(loc);
+        for (const item of [...toast.items.value]) toast.dismiss(item.id);
+        const framesBefore = mock.frameLog.length;
+        const logsBefore = tracker.logs.length;
+        sync.enqueue(tc.build(perf0));
+        await expect(sync.flush(), `${tc.name} ${loc}`).rejects.toThrow();
+        expect(mock.frameLog.length, `${tc.name} ${loc}`).toBe(framesBefore);
+        expect(tracker.entries, `${tc.name} ${loc}`).toHaveLength(0);
+        expect(tracker.refusalStops, `${tc.name} ${loc}`).toHaveLength(0);
+        expect(tracker.boardStops, `${tc.name} ${loc}`).toHaveLength(0);
+        expect(mock.genericStopped, `${tc.name} ${loc}`).toBeNull();
+        expect(toast.items.value.length, `${tc.name} ${loc}`).toBe(1);
+        assertPlainContractToast(toast.items.value[0].text, `${tc.name} ${loc}`, loc);
+        expect(tracker.logs.length, `${tc.name} ${loc} log`).toBe(logsBefore + 1);
+        expect(tracker.logs.at(-1)?.detail, `${tc.name} ${loc} detail`).toMatch(tc.expectDetail);
+      }
+      setLocale('vi');
 
       // Mixed with a valid sibling job: invalid job dropped per rule (a), valid sibling committed!
       const startMixed = mock.frameLog.length;
@@ -977,52 +993,166 @@ describe('runGenericBatch failure modes, F4, KS1 rule 5 (MW9-12), and KS3f b (MW
       expect(mock.genericStopped, tc.name).toBeNull();
     }
 
-    // Runtime post-write atOnce mismatch (1): declared atOnce=false (perf) sends an atOnce frame (02 0D 00) -> rule (b) session stop
-    setActivePinia(createPinia());
-    const { mock: mRt1, perf0: pRt1 } = await setupGeneric('g60');
-    const sRt1 = useSyncStore();
-    const trRt1 = makeJournalTracker();
-    sRt1.setGenericHooks(trRt1.hooks);
-    const startRt1 = mRt1.frameLog.length;
-    sRt1.enqueue({
-      key: 'perf:0:rt1',
-      group: SAVE_GROUP.PERFORMANCE,
-      profile: 0,
-      kind: 'perf',
-      atOnce: false,
-      targets: [{ target: 'perf:1,0', before: pRt1 }],
-      label: 'Mismatched perf',
-      write: async (t) => { await t.setRgbSleep(15); },
-      verify: async () => true,
-    });
-    await expect(sRt1.flush()).rejects.toThrow();
-    expect(mRt1.frameLog.slice(startRt1).filter((e) => e.req[0] === 0x02 && e.req[1] === 0x02)).toEqual([]);
-    expect(trRt1.refusalStops).toHaveLength(1);
-    expect(trRt1.boardStops).toHaveLength(0);
-    expect(trRt1.activeEntries()[0].state).toBe('stray');
-    expect(mRt1.genericStopped).not.toBeNull();
+    // S2F-2 (1, kills MW6-27): perf job whose FIRST frame is 02 0D 00 (with EVERY feature allowed in Lock 1 + Lock 2!) ->
+    // 0 frames of 02 0D 00 in mock frame log, rule (a) drop with S2F-3 plain toast, detail in write log, sibling job commits!
+    {
+      setActivePinia(createPinia());
+      const { mock, perf0, perf1 } = await setupGeneric('g60');
+      const sleepBefore = await mock.getRgbSleep(); // populate Lock 2 rgbSleep fact so Lock 1 + Lock 2 allow 02 0D 00!
+      const sync = useSyncStore();
+      const tracker = makeJournalTracker();
+      const toast = useToast();
+      for (const item of [...toast.items.value]) toast.dismiss(item.id);
+      sync.setGenericHooks(tracker.hooks);
 
-    // Runtime post-write atOnce mismatch (2): declared atOnce=true (rgbSleep) sends an onCommit frame (04 02) -> rule (b) session stop
-    setActivePinia(createPinia());
-    const { mock: mRt2, perf0: pRt2 } = await setupGeneric('g60');
-    const sRt2 = useSyncStore();
-    const trRt2 = makeJournalTracker();
-    sRt2.setGenericHooks(trRt2.hooks);
-    const startRt2 = mRt2.frameLog.length;
-    sRt2.enqueue({
-      key: 'settings:rgbSleep',
-      kind: 'rgbSleep',
-      atOnce: true,
-      targets: [{ target: 'rgbSleep', before: 0 }],
-      label: 'Mismatched rgbSleep',
-      write: async (t) => { await t.setPerformance({ row: 1, col: 0 }, { ...pRt2, normalPress: 1.5, normalRelease: 1.5 }); },
-      verify: async () => true,
-    });
-    await expect(sRt2.flush()).rejects.toThrow();
-    expect(mRt2.frameLog.slice(startRt2).filter((e) => e.req[0] === 0x02 && e.req[1] === 0x02)).toEqual([]);
-    expect(trRt2.refusalStops).toHaveLength(1);
-    expect(trRt2.activeEntries()[0].state).toBe('differs');
-    expect(mRt2.genericStopped).not.toBeNull();
+      const startIdx = mock.frameLog.length;
+      sync.enqueue({
+        key: 'perf:0:rt1',
+        group: SAVE_GROUP.PERFORMANCE,
+        profile: 0,
+        kind: 'perf',
+        atOnce: false,
+        targets: [{ target: 'perf:1,0', before: perf0 }],
+        label: 'Bad perf first',
+        write: async (t) => { await t.setRgbSleep(15); },
+        verify: async () => true,
+      });
+      sync.enqueue({
+        key: 'perf:0:sibling',
+        group: SAVE_GROUP.PERFORMANCE,
+        profile: 0,
+        kind: 'perf',
+        targets: [{ target: 'perf:1,1', before: perf1 }],
+        label: 'Good perf sibling',
+        write: async (t) => { await t.setPerformance({ row: 1, col: 1 }, { ...perf1, normalPress: 1.6, normalRelease: 1.6 }); },
+        verify: async (t) => (await t.getPerformance({ row: 1, col: 1 })).normalPress === 1.6,
+      });
+      await expect(sync.flush()).rejects.toThrow();
+
+      const sent = mock.frameLog.slice(startIdx).map((e) => tagOf(e.req));
+      expect(sent).not.toContain('02 0d 00'); // 02 0D 00 NEVER sent (kills MW6-27)!
+      expect(sent.filter((x) => x.startsWith('02 02'))).toEqual(['02 02 02']);
+      expect(await mock.getRgbSleep()).toBe(sleepBefore);
+      expect(tracker.refusalStops).toHaveLength(0);
+      expect(tracker.boardStops).toHaveLength(0);
+      expect(tracker.activeEntries()).toHaveLength(0);
+      expect(mock.genericStopped).toBeNull();
+      expect(toast.items.value).toHaveLength(1);
+      assertPlainContractToast(toast.items.value[0].text, 'S2F-2 perf first', 'vi');
+      const refusedLog = tracker.logs.find((l) => l.result === 'refused');
+      expect(refusedLog?.detail).toMatch(/rgbSleep.*perf/);
+    }
+
+    // S2F-2 (2, kills MW6-27): perf job whose SECOND frame is 02 0D 00 ->
+    // ONLY the first frame (04 02) in mock frame log, 02 0D 00 NOT sent, rule (b) session stop with (b) toast, entry stays stray!
+    {
+      setActivePinia(createPinia());
+      const { mock, perf0 } = await setupGeneric('g60');
+      const sleepBefore = await mock.getRgbSleep();
+      const sync = useSyncStore();
+      const tracker = makeJournalTracker();
+      const toast = useToast();
+      for (const item of [...toast.items.value]) toast.dismiss(item.id);
+      sync.setGenericHooks(tracker.hooks);
+
+      const startIdx = mock.frameLog.length;
+      sync.enqueue({
+        key: 'perf:0:rt2',
+        group: SAVE_GROUP.PERFORMANCE,
+        profile: 0,
+        kind: 'perf',
+        atOnce: false,
+        targets: [{ target: 'perf:1,0', before: perf0 }],
+        label: 'Bad perf second',
+        write: async (t) => {
+          await t.setPerformance({ row: 1, col: 0 }, { ...perf0, normalPress: 1.5, normalRelease: 1.5 });
+          await t.setRgbSleep(15); // 2nd frame refused BEFORE reaching HID boundary!
+        },
+        verify: async () => true,
+      });
+      await expect(sync.flush()).rejects.toThrow(tr('mkbw.stop.refusalSessionToast', { what: 'Bad perf second' }));
+
+      const sent = mock.frameLog.slice(startIdx).map((e) => tagOf(e.req));
+      expect(sent).toEqual(['02 03 01', '04 02']); // ONLY the first write frame; NO 02 0D 00, NO 02 02!
+      expect(await mock.getRgbSleep()).toBe(sleepBefore);
+      expect(tracker.refusalStops).toHaveLength(1);
+      expect(tracker.boardStops).toHaveLength(0);
+      expect(tracker.activeEntries()).toHaveLength(1);
+      expect(tracker.activeEntries()[0].state).toBe('stray');
+      expect(mock.genericStopped).toBe(tr('mkbw.stop.refusalSessionToast', { what: 'Bad perf second' }));
+      expect(tracker.logs.at(-1)?.detail).toMatch(/rgbSleep.*perf/);
+    }
+
+    // S2F-2 (3, kills MW6-27 & MW6-28): rgbSleep job sending 02 03 04 (another at-once kind!) AND rgbSleep sending 04 02 ->
+    // refused BEFORE sending (0 frames in mock frame log), rule (a) on 1st frame, rule (b) on 2nd frame!
+    {
+      setActivePinia(createPinia());
+      const { mock, perf0 } = await setupGeneric('g60');
+      const sleepBefore = await mock.getRgbSleep();
+      const nameBefore = await mock.getProfileName(0); // populate Lock 2 profileName fact so Lock 1 + Lock 2 allow 02 03 04!
+      const sync = useSyncStore();
+      const tracker = makeJournalTracker();
+      const toast = useToast();
+      for (const item of [...toast.items.value]) toast.dismiss(item.id);
+      sync.setGenericHooks(tracker.hooks);
+
+      // 3a. rgbSleep job sending 02 03 04 as 1st frame -> 0 frames sent, rule (a) (kills MW6-28!)
+      const start3a = mock.frameLog.length;
+      sync.enqueue({
+        key: 'settings:rgbSleep:badName',
+        kind: 'rgbSleep',
+        atOnce: true,
+        targets: [{ target: 'rgbSleep', before: sleepBefore }],
+        label: 'Bad rgbSleep name',
+        write: async (t) => { await t.setProfileName(0, 'Hijack'); },
+        verify: async () => true,
+      });
+      await expect(sync.flush()).rejects.toThrow();
+      expect(mock.frameLog.slice(start3a)).toEqual([]); // 0 frames sent!
+      expect(await mock.getProfileName(0)).toBe(nameBefore);
+      expect(tracker.refusalStops).toHaveLength(0);
+      expect(tracker.activeEntries()).toHaveLength(0);
+      expect(mock.genericStopped).toBeNull();
+      assertPlainContractToast(toast.items.value[0].text, 'S2F-2 rgbSleep->profileName', 'vi');
+      expect(tracker.logs.at(-1)?.detail).toMatch(/profileName.*rgbSleep/);
+
+      // 3b. rgbSleep job sending 04 02 as 1st frame -> 0 frames sent, rule (a)
+      for (const item of [...toast.items.value]) toast.dismiss(item.id);
+      const start3b = mock.frameLog.length;
+      sync.enqueue({
+        key: 'settings:rgbSleep:badPerf',
+        kind: 'rgbSleep',
+        atOnce: true,
+        targets: [{ target: 'rgbSleep', before: sleepBefore }],
+        label: 'Bad rgbSleep perf',
+        write: async (t) => { await t.setPerformance({ row: 1, col: 0 }, { ...perf0, normalPress: 1.5, normalRelease: 1.5 }); },
+        verify: async () => true,
+      });
+      await expect(sync.flush()).rejects.toThrow();
+      expect(mock.frameLog.slice(start3b)).toEqual([]);
+      expect(tracker.refusalStops).toHaveLength(0);
+      expect(mock.genericStopped).toBeNull();
+
+      // 3c. rgbSleep job sending valid 02 0D 00 first, then 02 03 04 second -> ONLY 02 0D 00 sent, rule (b) session stop!
+      const start3c = mock.frameLog.length;
+      sync.enqueue({
+        key: 'settings:rgbSleep:secondName',
+        kind: 'rgbSleep',
+        atOnce: true,
+        targets: [{ target: 'rgbSleep', before: sleepBefore }],
+        label: 'Bad rgbSleep 2nd',
+        write: async (t) => {
+          await t.setRgbSleep(20);
+          await t.setProfileName(0, 'Hijack2');
+        },
+        verify: async () => true,
+      });
+      await expect(sync.flush()).rejects.toThrow(tr('mkbw.stop.refusalSessionToast', { what: 'Bad rgbSleep 2nd' }));
+      expect(mock.frameLog.slice(start3c).map((e) => tagOf(e.req))).toEqual(['02 0d 00']);
+      expect(await mock.getProfileName(0)).toBe(nameBefore);
+      expect(tracker.refusalStops).toHaveLength(1);
+      expect(tracker.activeEntries()[0].state).toBe('differs');
+    }
   });
 
   it('S2A-3 (MW6-23): step-1 02 03 01 timeout drops unwritten with drop toast, no stop, no WR7 count (miss still counted); step-1 NoEchoError calls onStep1NoEcho and drops profile jobs with WR10 notice and no stop', async () => {
@@ -1050,9 +1180,7 @@ describe('runGenericBatch failure modes, F4, KS1 rule 5 (MW9-12), and KS3f b (MW
         write: async (t) => { await t.setPerformance({ row: 1, col: 0 }, { ...perf0, normalPress: 1.5, normalRelease: 1.5 }); },
         verify: async (t) => (await t.getPerformance({ row: 1, col: 0 })).normalPress === 1.5,
       });
-      const p = sync.flush().catch((e: unknown) => e);
-      for (let i = 0; i < 20; i++) await vi.advanceTimersByTimeAsync(100);
-      expect(await p).toBeInstanceOf(Error);
+      expect(await advanceUntilSettled(sync.flush().catch((e: unknown) => e))).toBeInstanceOf(Error);
     } finally {
       vi.useRealTimers();
     }

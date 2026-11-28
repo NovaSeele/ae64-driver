@@ -22,7 +22,7 @@ import { useHistoryStore } from './history';
 import { useSettingsStore } from './settings';
 import { useSyncStore } from './sync';
 import { useFirmwareStore } from './firmware';
-import { BaseTransport, GenericIdentityChangedError } from '../protocol/client';
+import { BaseTransport, GenericIdentityChangedError, NoEchoError } from '../protocol/client';
 import { TabLockedError } from '../protocol/tabLock';
 import { clearCalibrationFlag, readCalibrationFlag } from '../data/calibrationFlag';
 import { leaveTakenOver } from '../composables/leaveGate';
@@ -145,6 +145,9 @@ export const useDeviceStore = defineStore('device', () => {
   const packetSeq = ref(0);
   /** Bumped every LATENCY_REFRESH_MS while connected so views of `transport.stats` re-read it. */
   const statsTick = ref(0);
+  /** Bumped whenever `t.addressFailures` grows on a generic connection so MKB-W re-checks WR10/WR1b immediately (DESIGN §14.7 S2F-1). */
+  const addressFailureTick = ref(0);
+  let lastAddressFailureCount = 0;
   /** > 0 while an exclusive job runs; pollers (live travel, LED preview) pause while true. */
   const exclusiveCount = ref(0);
   const exclusiveActive = computed(() => exclusiveCount.value > 0);
@@ -330,6 +333,10 @@ export const useDeviceStore = defineStore('device', () => {
       if (identityErr || hasIdentityChanged(t)) await closeIfIdentityChanged(t, mine, identityErr);
       if (livenessCheck?.t === t) await livenessCheck.promise;
       if (pendingTimeoutClose?.t === t) await pendingTimeoutClose.promise;
+      if (mine === session && transport.value === t && t instanceof BaseTransport && t.addressFailures.size !== lastAddressFailureCount) {
+        lastAddressFailureCount = t.addressFailures.size;
+        addressFailureTick.value++;
+      }
       if (opts.exclusive && mine === session) exclusiveCount.value = Math.max(0, exclusiveCount.value - 1);
       if (what && mine === session) {
         const i = busyWith.lastIndexOf(what);
@@ -481,6 +488,7 @@ export const useDeviceStore = defineStore('device', () => {
     layer0.value = [];
     profileNames.value = [];
     exclusiveCount.value = 0;
+    lastAddressFailureCount = 0;
     resetTimeoutTracker();
     const lost = useSyncStore().reset();
     useHistoryStore().clear();
@@ -573,6 +581,12 @@ export const useDeviceStore = defineStore('device', () => {
           if (consecutiveTimeouts >= GENERIC_TIMEOUT_LIMIT) throw TIMEOUT_LIMIT_EXCEEDED;
           return { ok: false };
         }
+        if (err instanceof NoEchoError) {
+          // S2F-1 (§14.7 WR10): reply without echo is unanswered for the view, never fails connect, and resets the miss run.
+          consecutiveTimeouts = 0;
+          lastStatsRequests = t.stats.requests;
+          return { ok: false };
+        }
         throw err;
       }
     };
@@ -650,6 +664,7 @@ export const useDeviceStore = defineStore('device', () => {
 
     unknown.value = unk;
     latencyMs.value = t.stats.lastLatencyMs;
+    lastAddressFailureCount = t instanceof BaseTransport ? t.addressFailures.size : 0;
     status.value = 'connected';
     // Poll only when 02 03 01 answered at init (R13): otherwise it would time out every 2 s and close after 3.
     if (activeAnswered) watchKeyboardProfile(t);
@@ -1076,11 +1091,16 @@ export const useDeviceStore = defineStore('device', () => {
         if (mine !== session || activeProfile.value !== seen || !idleForProfilePoll()) return;
         if (real !== seen) await profileChangedOnKeyboard(real, 0, seen);
       } catch (err) {
-        if (mine === session && support.value === 'generic' && err instanceof TransportTimeoutError) {
-          profilePollMisses++;
-          if (profilePollMisses >= GENERIC_TIMEOUT_LIMIT) {
-            stopProfilePoll();
-            unknown.value = { ...unknown.value, profiles: true };
+        if (mine === session && support.value === 'generic') {
+          if (err instanceof TransportTimeoutError) {
+            profilePollMisses++;
+            if (profilePollMisses >= GENERIC_TIMEOUT_LIMIT) {
+              stopProfilePoll();
+              unknown.value = { ...unknown.value, profiles: true };
+            }
+          } else if (err instanceof NoEchoError) {
+            // S2F-1 (§14.7 WR10): poll no-echo follows no change and counts no miss; addressFailureTick notifies MKB-W.
+            profilePollMisses = 0;
           }
         }
         // busy or lost: the next tick reads again
@@ -1122,7 +1142,7 @@ export const useDeviceStore = defineStore('device', () => {
 
   return {
     transport, status, error, info, version, features, support, rows, refusal, unknown, boardAllowed, demo, otherTab, retryOtherTab, staleCalibration, retryLeftCalibration, demoSeed, keys, profileCount, activeProfile,
-    profileNames, rtPrecision, layer0, latencyMs, connection, packetSeq, statsTick, exclusiveActive, connected, hidAvailable, model, modelName, displayName, packetEntries, activeProfileName,
+    profileNames, rtPrecision, layer0, latencyMs, connection, packetSeq, statsTick, addressFailureTick, exclusiveActive, connected, hidAvailable, model, modelName, displayName, packetEntries, activeProfileName,
     legend, withTransport, calibrationLocked, watchPackets, onProfileChanged, refreshLayer0, connect, connectDemo, connectGenericMock,
     tryAutoReconnect, disconnect, changeKeyboard, switchDemoModel, switchProfile, renameProfile, holdExclusive, adoptFromFirmware,
     profileChangedOnKeyboard, checkKeyboardProfile,

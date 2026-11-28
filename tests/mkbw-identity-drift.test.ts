@@ -28,6 +28,7 @@ import {
 } from '../src/protocol';
 import type { Bytes } from '../src/protocol';
 import { GenericIdentityChangedError } from '../src/protocol/client';
+import { advanceUntilSettled } from './helpers/advanceUntil';
 import type { DemoSeed } from '../src/protocol/mock';
 import { setLocale } from '../src/i18n/locale';
 import { t as tr } from '../src/i18n/vi';
@@ -479,9 +480,7 @@ describe('GenericIdentityChangedError handler in device.ts (KS3b–KS3g, S2B-3)'
     vi.useFakeTimers();
     try {
       for (let i = 0; i < 3; i++) {
-        const p = device.withTransport((t) => t.getPollingRate()).catch(() => undefined);
-        for (let step = 0; step < 20; step++) await vi.advanceTimersByTimeAsync(100);
-        await p;
+        await advanceUntilSettled(device.withTransport((t) => t.getPollingRate()).catch(() => undefined));
       }
       await vi.advanceTimersByTimeAsync(50);
     } finally {

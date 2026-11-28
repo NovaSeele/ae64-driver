@@ -10,19 +10,21 @@ vi.mock('../src/protocol/constants', async (importOriginal) => {
 });
 
 import {
-  GenericMockTransport, MKBW_RULES_VERSION, SAVE_GROUP, createGenericMock, mmToUm,
+  BaseTransport, GenericMockTransport, MKBW_RULES_VERSION, SAVE_GROUP, createGenericMock, mmToUm,
 } from '../src/protocol';
+import { encodeColors } from '../src/protocol/codec';
 import type { GenericMockName, GenericMockOptions, Performance } from '../src/protocol';
 import { setLocale } from '../src/i18n/locale';
 import { t as tr } from '../src/i18n/vi';
 import { useToast } from '../src/components/ui/toast';
 import { useDeviceStore } from '../src/stores/device';
 import {
-  MKBW_BACKUP_PREFIX, MKBW_BACKUP_SCHEMA, MKBW_RECORD_PREFIX, MKBW_REPORT_SCHEMA, appBuildVersion,
-  ledPageEqual, perfRecordEqual, useMkbwStore,
+  MKBW_BACKUP_PREFIX, MKBW_BACKUP_SCHEMA, MKBW_RECORD_PREFIX, MKBW_REPORT_SCHEMA, advancedRecordEqual,
+  appBuildVersion, ledPageEqual, perfRecordEqual, useMkbwStore,
 } from '../src/stores/mkbw';
 import { useSyncStore } from '../src/stores/sync';
 import { installLocks, removeLocks } from './fake-locks';
+import { advanceUntilSettled } from './helpers/advanceUntil';
 
 function clearToasts(): void {
   const toast = useToast();
@@ -270,7 +272,29 @@ describe('RG6 store parts: stops, WR7 + WR15/C1 timeouts, journal, X1/X2, WR6 at
     expect(m2.writesActive).toBe(false);
   });
 
-  it('canRetryAfterUpdate is true only on a newer build and clears boardStop only when step 4 succeeds', async () => {
+  it('canRetryAfterUpdate is true only on a newer build and clears boardStop only after post-click unplug + replug and step 4', async () => {
+    const listeners = new Map<string, Set<(ev: Event) => void>>();
+    Object.defineProperty(navigator, 'hid', {
+      value: {
+        addEventListener: vi.fn((type: string, fn: (ev: Event) => void) => {
+          let s = listeners.get(type);
+          if (!s) listeners.set(type, (s = new Set()));
+          s.add(fn);
+        }),
+        removeEventListener: vi.fn((type: string, fn: (ev: Event) => void) => {
+          listeners.get(type)?.delete(fn);
+        }),
+        getDevices: vi.fn(async () => []),
+        requestDevice: vi.fn(async () => []),
+      },
+      configurable: true,
+      writable: true,
+    });
+    const emitDisconnect = (vendorId: number, productId: number) => {
+      const ev = { type: 'disconnect', device: { vendorId, productId } } as unknown as Event;
+      for (const fn of [...(listeners.get('disconnect') ?? [])]) fn(ev);
+    };
+
     const kbKey = '00f00001:102030405060708090a0b0c0';
     localStorage.setItem(`${MKBW_RECORD_PREFIX}${kbKey}`, JSON.stringify({
       v: 1,
@@ -294,8 +318,19 @@ describe('RG6 store parts: stops, WR7 + WR15/C1 timeouts, journal, X1/X2, WR6 at
     const device = useDeviceStore();
     const mkbw = useMkbwStore();
     await device.connectGenericMock('g60', { latencyMs: 0 });
+    const mock = device.transport as GenericMockTransport;
     expect(mkbw.boardStop).not.toBeNull();
     expect(mkbw.canRetryAfterUpdate).toBe(true);
+    expect(mkbw.retryAfterUpdateReady).toBe(false);
+
+    // Click "Thử ghi lại" -> unplug (WebHID disconnect) -> replug
+    expect(mkbw.requestRetryAfterUpdate()).toBe(true);
+    expect(mkbw.pendingRetryAfterUpdate).toBe(true);
+    emitDisconnect(mock.identity.vendorId, mock.identity.productId);
+    const replugged = mock.replug({});
+    await device.adoptFromFirmware(replugged, true);
+    expect(mkbw.pendingRetryAfterUpdate).toBe(false);
+    expect(mkbw.retryAfterUpdateReady).toBe(true);
 
     // Without backup (step 2), step 4 fails and stop stays!
     expect(mkbw.enableWrites({ tryAgainAfterUpdate: true }).ok).toBe(false);
@@ -316,9 +351,7 @@ describe('RG6 store parts: stops, WR7 + WR15/C1 timeouts, journal, X1/X2, WR6 at
     vi.useFakeTimers();
     try {
       s1.sync.enqueue(makePerfJob(1, 0, p0, 1.5));
-      const pFlush = s1.sync.flush().catch((e) => e);
-      for (let i = 0; i < 20; i++) await vi.advanceTimersByTimeAsync(100);
-      expect(await pFlush).toBeInstanceOf(Error);
+      expect(await advanceUntilSettled(s1.sync.flush().catch((e) => e))).toBeInstanceOf(Error);
     } finally {
       vi.useRealTimers();
     }
@@ -357,9 +390,7 @@ describe('RG6 store parts: stops, WR7 + WR15/C1 timeouts, journal, X1/X2, WR6 at
         write: async (t) => { await t.setKeycode({ row: 1, col: 0 }, 0x05, 0); },
         verify: async (t) => (await t.getKeycode({ row: 1, col: 0 }, 0)) === 0x05,
       });
-      const pFlush2 = s2Sync.flush().catch((e) => e);
-      for (let i = 0; i < 20; i++) await vi.advanceTimersByTimeAsync(100);
-      expect(await pFlush2).toBeInstanceOf(Error);
+      expect(await advanceUntilSettled(s2Sync.flush().catch((e) => e))).toBeInstanceOf(Error);
     } finally {
       vi.useRealTimers();
     }
@@ -383,9 +414,7 @@ describe('RG6 store parts: stops, WR7 + WR15/C1 timeouts, journal, X1/X2, WR6 at
     vi.useFakeTimers();
     try {
       sync3.enqueue(makePerfJob(1, 0, p0Again, 1.5, 'perf:0:0', 'Hành trình'));
-      const pFlush3 = sync3.flush().catch((e) => e);
-      for (let i = 0; i < 20; i++) await vi.advanceTimersByTimeAsync(100);
-      expect(await pFlush3).toBeInstanceOf(Error);
+      expect(await advanceUntilSettled(sync3.flush().catch((e) => e))).toBeInstanceOf(Error);
     } finally {
       vi.useRealTimers();
     }
@@ -401,9 +430,7 @@ describe('RG6 store parts: stops, WR7 + WR15/C1 timeouts, journal, X1/X2, WR6 at
     vi.useFakeTimers();
     try {
       b1.sync.enqueue(makePerfJob(1, 0, bp0, 1.5));
-      const pf = b1.sync.flush().catch((e) => e);
-      for (let i = 0; i < 20; i++) await vi.advanceTimersByTimeAsync(100);
-      await pf;
+      await advanceUntilSettled(b1.sync.flush().catch((e) => e));
     } finally {
       vi.useRealTimers();
     }
@@ -430,9 +457,7 @@ describe('RG6 store parts: stops, WR7 + WR15/C1 timeouts, journal, X1/X2, WR6 at
     vi.useFakeTimers();
     try {
       bSync2.enqueue(makePerfJob(1, 0, bp0After, 1.8));
-      const pf2 = bSync2.flush().catch((e) => e);
-      for (let i = 0; i < 20; i++) await vi.advanceTimersByTimeAsync(100);
-      await pf2;
+      await advanceUntilSettled(bSync2.flush().catch((e) => e));
     } finally {
       vi.useRealTimers();
     }
@@ -468,9 +493,7 @@ describe('RG6 store parts: stops, WR7 + WR15/C1 timeouts, journal, X1/X2, WR6 at
     vi.useFakeTimers();
     try {
       sync.enqueue(makePerfJob(1, 0, p0, 1.5));
-      const pf = sync.flush().catch((e) => e);
-      for (let i = 0; i < 20; i++) await vi.advanceTimersByTimeAsync(100);
-      await pf;
+      await advanceUntilSettled(sync.flush().catch((e) => e));
     } finally {
       vi.useRealTimers();
     }
@@ -647,9 +670,7 @@ describe('RG6 store parts: stops, WR7 + WR15/C1 timeouts, journal, X1/X2, WR6 at
     vi.useFakeTimers();
     try {
       sTw.sync.enqueue(makePerfJob(1, 0, pTw, 1.5));
-      const pf = sTw.sync.flush().catch((e) => e);
-      for (let i = 0; i < 20; i++) await vi.advanceTimersByTimeAsync(100);
-      await pf;
+      await advanceUntilSettled(sTw.sync.flush().catch((e) => e));
     } finally {
       vi.useRealTimers();
     }
@@ -694,13 +715,17 @@ describe('RG6 store parts: stops, WR7 + WR15/C1 timeouts, journal, X1/X2, WR6 at
     const nextFull = ledsBefore.map((c, i) => (
       i === 0 ? { r: 255, g: 0, b: 0, custom: true } : i < 15 ? { r: 50, g: 60, b: 70, custom: false } : c
     ));
+    const pageCount = Math.ceil(ledsBefore.length / 15);
     sX2.sync.enqueue({
       key: 'light:matrix:0:0',
       group: SAVE_GROUP.LIGHTING,
       profile: 0,
       kind: 'ledPage',
       label: 'LED matrix 0',
-      targets: [{ target: 'ledPage:0,0', before: ledsBefore.slice(0, 15) }],
+      targets: Array.from({ length: pageCount }, (_, page) => ({
+        target: `ledPage:0,${page}`,
+        before: ledsBefore.slice(page * 15, (page + 1) * 15),
+      })),
       write: async (t) => {
         await t.writeLedMatrix(0, nextFull);
       },
@@ -898,9 +923,7 @@ describe('DESIGN v6.13 S2A-1 & S2A-3 end-to-end with mkbw store (MW6-21, MW6-22,
     vi.useFakeTimers();
     try {
       s1.sync.enqueue(makePerfJob(1, 0, p0, 1.5));
-      const pf = s1.sync.flush().catch((e) => e);
-      for (let i = 0; i < 20; i++) await vi.advanceTimersByTimeAsync(100);
-      expect(await pf).toBeInstanceOf(Error);
+      expect(await advanceUntilSettled(s1.sync.flush().catch((e) => e))).toBeInstanceOf(Error);
     } finally {
       vi.useRealTimers();
     }
@@ -1073,9 +1096,7 @@ describe('DESIGN v6.14 S2PB-2, S2PB-4 & D2 (MW9-29, MW9-33, MW9-34)', () => {
     vi.useFakeTimers();
     try {
       s2.sync.enqueue(makePerfJob(1, 0, q10, 1.5));
-      const pf = s2.sync.flush().catch((e) => e);
-      for (let i = 0; i < 20; i++) await vi.advanceTimersByTimeAsync(100);
-      await pf;
+      await advanceUntilSettled(s2.sync.flush().catch((e) => e));
     } finally {
       vi.useRealTimers();
     }
@@ -1172,9 +1193,7 @@ describe('DESIGN v6.15 V14-1: journal union across pages & unique "<conn>:<n>" i
     vi.useFakeTimers();
     try {
       sB.enqueue(makePerfJob(1, 0, pB0, 1.5));
-      const pf = sB.flush().catch((e) => e);
-      for (let i = 0; i < 20; i++) await vi.advanceTimersByTimeAsync(100);
-      await pf;
+      await advanceUntilSettled(sB.flush().catch((e) => e));
     } finally {
       vi.useRealTimers();
     }
@@ -1266,9 +1285,7 @@ describe('DESIGN v6.15 V14-1: journal union across pages & unique "<conn>:<n>" i
         write: async (t) => { await t.setKeycode({ row: 1, col: 0 }, 0x05, 0); },
         verify: async (t) => (await t.getKeycode({ row: 1, col: 0 }, 0)) === 0x05,
       });
-      const pf = sB.flush().catch((e) => e);
-      for (let i = 0; i < 20; i++) await vi.advanceTimersByTimeAsync(100);
-      await pf;
+      await advanceUntilSettled(sB.flush().catch((e) => e));
     } finally {
       vi.useRealTimers();
     }
@@ -1364,5 +1381,730 @@ describe('DESIGN v6.15 V14-1: journal union across pages & unique "<conn>:<n>" i
     mA.refresh();
     expect(mA.journal.map((e) => e.id)).toContain(bEntryP1.id);
     await dA.disconnect({ flush: false });
+  });
+});
+
+describe('DESIGN v6.16 S2F-2 & S2F-3 end-to-end with mkbw store & report', () => {
+  it('S2F-2 + S2F-3: contract refusal shows plain user text (no field names) in toast and records technical detail in writeLog & write report', async () => {
+    const { sync, mkbw, mock } = await connectAndEnable('g60');
+    const p0 = await mock.getPerformance({ row: 1, col: 0 });
+    const sleepBefore = await mock.getRgbSleep();
+    clearToasts();
+
+    const f0 = mock.frameLog.length;
+    sync.enqueue({
+      key: 'perf:0:contract-bad',
+      group: SAVE_GROUP.PERFORMANCE,
+      profile: 0,
+      kind: 'perf',
+      targets: [{ target: 'perf:1,0', before: p0 }],
+      label: 'Travel bad',
+      write: async (t) => { await t.setRgbSleep(25); },
+      verify: async () => true,
+    });
+    await expect(sync.flush()).rejects.toThrow();
+
+    // 0 frames of 02 0D 00 sent; plain S2F-3 toast with no field names; detail present in writeLog & buildWriteReport()
+    expect(mock.frameLog.slice(f0).some((e) => e.req[0] === 0x02 && e.req[1] === 0x0d && e.req[2] === 0x00)).toBe(false);
+    expect(await mock.getRgbSleep()).toBe(sleepBefore);
+    expect(mkbw.sessionStop).toBeNull();
+    expect(mkbw.boardStop).toBeNull();
+    expect(mkbw.writesActive).toBe(true);
+    const toastText = useToast().items.value[0]?.text ?? '';
+    expect(toastText).toContain('Ứng dụng gặp lỗi khi chuẩn bị lần ghi này nên không gửi gì vào bàn phím.');
+    expect(toastText).not.toMatch(/\b(kind|targets|verify|atOnce)\b/);
+
+    const report = mkbw.buildWriteReport();
+    const entry = report.payload.writeLog.find((l) => l.result === 'refused');
+    expect(entry?.detail).toMatch(/rgbSleep.*perf/);
+  });
+
+  it('S2F-2 reviewer probe (kills MW6-27): perf job writing 04 02 (1,0), then setActiveProfile(1) (02 03 02 01), then 04 02 (1,2) sends ONLY 02 03 01 and 04 02 (1,0), keeps board activeProfile=0, and triggers rule (b) sessionStop kind="refused" with (b) toast', async () => {
+    const { sync, mkbw, mock } = await connectAndEnable('g60');
+    const p10 = await mock.getPerformance({ row: 1, col: 0 });
+    const p12 = await mock.getPerformance({ row: 1, col: 2 });
+    const toast = useToast();
+    clearToasts();
+
+    const startIdx = mock.frameLog.length;
+    const label = 'Travel 1,0+switch+1,2';
+    sync.enqueue({
+      key: 'perf:0:probe-mid-switch',
+      group: SAVE_GROUP.PERFORMANCE,
+      profile: 0,
+      kind: 'perf',
+      targets: [
+        { target: 'perf:1,0', before: p10 },
+        { target: 'perf:1,2', before: p12 },
+      ],
+      label,
+      write: async (t) => {
+        await t.setPerformance({ row: 1, col: 0 }, { ...p10, normalPress: 1.5, normalRelease: 1.5 });
+        await t.setActiveProfile(1); // frame 02 03 02 01 -> must be refused BEFORE reaching HID boundary!
+        await t.setPerformance({ row: 1, col: 2 }, { ...p12, normalPress: 1.6, normalRelease: 1.6 });
+      },
+      verify: async () => true,
+    });
+
+    const expectedToast = tr('mkbw.stop.refusalSessionToast', { what: label });
+    await expect(sync.flush()).rejects.toThrow(expectedToast);
+
+    // Exact frames sent on the mock frame log: 02 03 01, 04 02 01 00, and NOTHING else!
+    const sent = mock.frameLog.slice(startIdx).map((e) => e.req);
+    expect(sent).toHaveLength(2);
+    expect(sent[0].slice(0, 3)).toEqual([0x02, 0x03, 0x01]);
+    expect(sent[1].slice(0, 4)).toEqual([0x04, 0x02, 1, 0]);
+
+    // Mock board's active profile is STILL 0 and key 1,2 was NEVER written
+    expect(await mock.getActiveProfile()).toBe(0);
+    expect((await mock.getPerformance({ row: 1, col: 2 })).normalPress).toBe(p12.normalPress);
+
+    // Rule (b): sessionStop.kind === 'refused', (b) toast, stray journal entry, no board stop, no WR7 count
+    expect(mkbw.boardStop).toBeNull();
+    expect(mkbw.sessionStop?.kind).toBe('refused');
+    expect(mkbw.sessionStop?.reason).toBe(expectedToast);
+    expect(mkbw.writesActive).toBe(false);
+    expect(mkbw.timeouts).toEqual({});
+    expect(mkbw.journal).toHaveLength(1);
+    expect(mkbw.journal[0].state).toBe('stray');
+    expect(mock.genericStopped).toBe(expectedToast);
+    expect(toast.items.value).toHaveLength(1);
+    expect(toast.items.value[0].text).toBe(expectedToast);
+    expect(mkbw.buildWriteReport().payload.writeLog.at(-1)?.detail).toMatch(/profileSelect.*perf/);
+  });
+});
+
+describe('DESIGN v6.17 S2F-4 & S2F-5 (MW6-29, MW6-30, MW6-31) + Reviewer T1 & T4 (B10, B22)', () => {
+  it('S2F-4 (kills MW6-29): pre-send target check refuses undeclared target before HID — rule (a) on 1st frame, rule (b) on 2nd frame with software-reconnect replug check, and allows WR11 DKS tuningReset 04 02 write-back', async () => {
+    // 1. Rule (a): perf job for 1,0 whose 1st frame writes 04 02 for 1,2 -> 0 frames of it sent, plain S2F-3 toast, sibling 1,1 commits!
+    {
+      const { sync, mkbw, mock } = await connectAndEnable('g60');
+      const p10 = await mock.getPerformance({ row: 1, col: 0 });
+      const p11 = await mock.getPerformance({ row: 1, col: 1 });
+      const p12 = await mock.getPerformance({ row: 1, col: 2 });
+      clearToasts();
+
+      const startIdx = mock.frameLog.length;
+      sync.enqueue({
+        key: 'perf:0:bad-target-first',
+        group: SAVE_GROUP.PERFORMANCE,
+        profile: 0,
+        kind: 'perf',
+        targets: [{ target: 'perf:1,0', before: p10 }],
+        label: 'Travel 1,0',
+        write: async (t) => {
+          await t.setPerformance({ row: 1, col: 2 }, { ...p12, normalPress: 1.5, normalRelease: 1.5 });
+        },
+        verify: async () => true,
+      });
+      sync.enqueue(makePerfJob(1, 1, p11, 1.4));
+
+      await expect(sync.flush()).rejects.toThrow();
+
+      // 0 frames of 1,2 ever reached the mock frame log; sibling 1,1 wrote and committed!
+      const sent = mock.frameLog.slice(startIdx).map((e) => e.req);
+      expect(sent.some((r) => r[0] === 0x04 && r[1] === 0x02 && r[2] === 1 && r[3] === 2)).toBe(false);
+      expect(sent.some((r) => r[0] === 0x04 && r[1] === 0x02 && r[2] === 1 && r[3] === 1)).toBe(true);
+      expect(sent.filter((r) => r[0] === 0x02 && r[1] === 0x02 && r[2] === SAVE_GROUP.PERFORMANCE)).toHaveLength(1);
+      expect((await mock.getPerformance({ row: 1, col: 2 })).normalPress).toBe(p12.normalPress);
+      expect((await mock.getPerformance({ row: 1, col: 1 })).normalPress).toBe(1.4);
+
+      // No stop, journal empty, plain S2F-3 toast without target/field detail, detail in writeLog/report
+      expect(mkbw.boardStop).toBeNull();
+      expect(mkbw.sessionStop).toBeNull();
+      expect(mkbw.writesActive).toBe(true);
+      expect(mkbw.journal).toHaveLength(0);
+      const toastText = useToast().items.value[0]?.text ?? '';
+      expect(toastText).toContain(tr('mkbw.contract.refused'));
+      expect(toastText).not.toContain('perf:1,2');
+      expect(mkbw.buildWriteReport().payload.writeLog.find((l) => l.result === 'refused')?.detail).toContain('perf:1,2');
+    }
+
+    // 2. Rule (b): perf job for 1,0 whose 2nd frame writes 04 02 for 1,2 -> ONLY 02 03 01 + 04 02 (1,0) sent,
+    //    sessionStop 'refused' with (b) toast, software reconnect -> replug check reads perf:1,0 only, 1,2 never written!
+    {
+      setActivePinia(createPinia());
+      localStorage.clear();
+      const { device, sync, mkbw, mock } = await connectAndEnable('g60');
+      const p10 = await mock.getPerformance({ row: 1, col: 0 });
+      const p12 = await mock.getPerformance({ row: 1, col: 2 });
+      clearToasts();
+
+      const startIdx = mock.frameLog.length;
+      const label = 'Travel 1,0 stray';
+      sync.enqueue({
+        key: 'perf:0:bad-target-second',
+        group: SAVE_GROUP.PERFORMANCE,
+        profile: 0,
+        kind: 'perf',
+        targets: [{ target: 'perf:1,0', before: p10 }],
+        label,
+        write: async (t) => {
+          await t.setPerformance({ row: 1, col: 0 }, { ...p10, normalPress: 1.5, normalRelease: 1.5 });
+          await t.setPerformance({ row: 1, col: 2 }, { ...p12, normalPress: 1.6, normalRelease: 1.6 });
+        },
+        verify: async () => true,
+      });
+
+      const expectedToast = tr('mkbw.stop.refusalSessionToast', { what: label });
+      await expect(sync.flush()).rejects.toThrow(expectedToast);
+
+      const sent = mock.frameLog.slice(startIdx).map((e) => e.req);
+      expect(sent).toHaveLength(2);
+      expect(sent[0].slice(0, 3)).toEqual([0x02, 0x03, 0x01]);
+      expect(sent[1].slice(0, 4)).toEqual([0x04, 0x02, 1, 0]);
+      expect(mkbw.sessionStop?.kind).toBe('refused');
+      expect(mkbw.boardStop).toBeNull();
+      expect(useToast().items.value[0]?.text).toBe(expectedToast);
+      expect(mkbw.journal.map((e) => [e.targets.map((x) => x.target), e.state])).toEqual([[['perf:1,0'], 'stray']]);
+
+      // Software reconnect keeps RAM -> replug check reads perf:1,0 only, and 1,2 was NEVER modified!
+      const reconnected = mock.reconnect({});
+      await device.adoptFromFirmware(reconnected, true);
+      const rc = await mkbw.runReplugCheck();
+      expect(rc.comparisons.map((c) => c.target)).toEqual(['perf:1,0']);
+      expect(rc.stillDifferentCount).toBe(1);
+      expect((await reconnected.getPerformance({ row: 1, col: 2 })).normalPress).toBe(p12.normalPress);
+    }
+
+    // 3. Advanced DKS job on tuningReset quirk writes 06 02 (1,0) and 04 02 (1,0) write-back -> BOTH pass (WR11 targets),
+    //    commits group 5 then group 2, no stop, commits and reads never refused!
+    {
+      setActivePinia(createPinia());
+      localStorage.clear();
+      const { sync, mkbw, mock } = await connectAndEnable('g60', { latencyMs: 0, quirks: { tuningReset: true } });
+      const p10 = await mock.getPerformance({ row: 1, col: 0 });
+      const a10 = await mock.getAdvanced({ row: 1, col: 0 });
+      const nextDks = {
+        mode: 1 as const,
+        row: 1,
+        col: 0,
+        type: 'DKS' as const,
+        keycodes: [0x04, 0, 0, 0] as [number, number, number, number],
+        travels: [1, 0, 0, 0] as [number, number, number, number],
+        deadzones: [1.0, 2.0] as [number, number],
+      };
+
+      const startIdx = mock.frameLog.length;
+      let expectedPerfAfter = p10;
+      sync.enqueue({
+        key: 'adv:0:1,0',
+        group: SAVE_GROUP.ADVANCED,
+        profile: 0,
+        kind: 'advanced',
+        label: 'DKS 1,0',
+        targets: [
+          { target: 'adv:1,0', before: a10 },
+          { target: 'perf:1,0', before: p10 },
+        ],
+        write: async (t) => {
+          await t.setDks({ pos: { row: 1, col: 0 }, keycodes: nextDks.keycodes, travels: nextDks.travels, dbs: nextDks.deadzones });
+          // Read 04 01 after DKS write (must not be refused by pre-send hook!) and write back tuning with latest sensor block
+          const p1 = await t.getPerformance({ row: 1, col: 0 });
+          expectedPerfAfter = {
+            ...p1,
+            mode: p10.mode,
+            normalPress: p10.normalPress,
+            normalRelease: p10.normalRelease,
+            rtFirstTouch: p10.rtFirstTouch,
+            rtPress: p10.rtPress,
+            rtRelease: p10.rtRelease,
+            pressDeadStroke: p10.pressDeadStroke,
+            releaseDeadStroke: p10.releaseDeadStroke,
+          };
+          await t.setPerformance({ row: 1, col: 0 }, expectedPerfAfter);
+        },
+        verify: async (t) => {
+          const gotAdv = await t.getAdvanced({ row: 1, col: 0 });
+          const gotPerf = await t.getPerformance({ row: 1, col: 0 });
+          return advancedRecordEqual(gotAdv, nextDks) && perfRecordEqual(gotPerf, expectedPerfAfter);
+        },
+      });
+
+      await sync.flush();
+      const sent = mock.frameLog.slice(startIdx).map((e) => e.req);
+      expect(sent.some((r) => r[0] === 0x06 && r[1] === 0x02 && r[2] === 1 && r[3] === 0)).toBe(true);
+      expect(sent.some((r) => r[0] === 0x04 && r[1] === 0x02 && r[2] === 1 && r[3] === 0)).toBe(true);
+      const commits = sent.filter((r) => r[0] === 0x02 && r[1] === 0x02).map((r) => r[2]);
+      expect(commits).toEqual([SAVE_GROUP.ADVANCED, SAVE_GROUP.PERFORMANCE]);
+      expect(mkbw.boardStop).toBeNull();
+      expect(mkbw.sessionStop).toBeNull();
+      expect(mkbw.journal).toHaveLength(0);
+    }
+  });
+
+  it('S2F-4 write-frames-only boundary: (a) pre-send hook is invoked ONLY for write frames (never step-1 02 03 01, in-write reads, 04 01 read-back, or 02 02 commits); (b) captured hook itself never throws for reads or commits', async () => {
+    const { sync, mkbw, mock } = await connectAndEnable('g60');
+    const p0 = await mock.getPerformance({ row: 1, col: 0 });
+
+    const origSetBeforeSend = BaseTransport.prototype.setGenericBeforeSend;
+    let capturedHook: ((payload: readonly number[]) => void) | null = null;
+    const hookCalls: { payload: number[]; threw: boolean }[] = [];
+    const hookSpy = vi.spyOn(BaseTransport.prototype, 'setGenericBeforeSend').mockImplementation(function (this: BaseTransport, fn) {
+      if (!fn) return origSetBeforeSend.call(this, null);
+      capturedHook = fn;
+      return origSetBeforeSend.call(this, (payload) => {
+        let threw = false;
+        try {
+          fn(payload);
+        } catch (err) {
+          threw = true;
+          throw err;
+        } finally {
+          hookCalls.push({ payload: Array.from(payload), threw });
+        }
+      });
+    });
+
+    try {
+      // (a1) Normal 1-job perf batch on 1,0: hook sees ONLY the 04 02 write; mock log has step-1 02 03 01, 04 01 read-back, and one 02 02 commit.
+      const startIdx1 = mock.frameLog.length;
+      sync.enqueue(makePerfJob(1, 0, p0, 1.5));
+      await sync.flush();
+
+      expect(hookCalls).toHaveLength(1);
+      expect(hookCalls[0].threw).toBe(false);
+      expect(hookCalls[0].payload.slice(0, 4)).toEqual([0x04, 0x02, 1, 0]);
+
+      const sent1 = mock.frameLog.slice(startIdx1).map((e) => e.req);
+      expect(sent1[0].slice(0, 3)).toEqual([0x02, 0x03, 0x01]);
+      expect(sent1.some((r) => r[0] === 0x04 && r[1] === 0x01 && r[2] === 1 && r[3] === 0)).toBe(true);
+      expect(sent1.filter((r) => r[0] === 0x02 && r[1] === 0x02).map((r) => r[2])).toEqual([SAVE_GROUP.PERFORMANCE]);
+      expect(mkbw.boardStop).toBeNull();
+      expect(mkbw.sessionStop).toBeNull();
+      expect(mkbw.journal).toHaveLength(0);
+      expect((await mock.getPerformance({ row: 1, col: 0 })).normalPress).toBe(1.5);
+
+      // (a2) Perf job that also reads 04 01 inside write(t) while the hook is active: hook STILL sees ONLY 04 02 (kills removing `isWriteCommand(payload) &&` in client.ts)!
+      hookCalls.length = 0;
+      const p1 = await mock.getPerformance({ row: 1, col: 0 });
+      const next2 = { ...p1, normalPress: 1.6, normalRelease: 1.6 };
+      const startIdx2 = mock.frameLog.length;
+      sync.enqueue({
+        key: 'perf:0:1,0-read-in-write',
+        group: SAVE_GROUP.PERFORMANCE,
+        profile: 0,
+        kind: 'perf',
+        label: 'Travel 1,0 (with in-write read)',
+        targets: [{ target: 'perf:1,0', before: p1 }],
+        write: async (t) => {
+          await t.getPerformance({ row: 1, col: 0 });
+          await t.setPerformance({ row: 1, col: 0 }, next2);
+        },
+        verify: async (t) => perfRecordEqual(await t.getPerformance({ row: 1, col: 0 }), next2),
+      });
+      await sync.flush();
+
+      expect(hookCalls).toHaveLength(1);
+      expect(hookCalls[0].threw).toBe(false);
+      expect(hookCalls[0].payload.slice(0, 4)).toEqual([0x04, 0x02, 1, 0]);
+
+      const sent2 = mock.frameLog.slice(startIdx2).map((e) => e.req);
+      expect(sent2[0].slice(0, 3)).toEqual([0x02, 0x03, 0x01]);
+      expect(sent2.filter((r) => r[0] === 0x04 && r[1] === 0x01 && r[2] === 1 && r[3] === 0)).toHaveLength(2);
+      expect(sent2.filter((r) => r[0] === 0x02 && r[1] === 0x02).map((r) => r[2])).toEqual([SAVE_GROUP.PERFORMANCE]);
+      expect(mkbw.boardStop).toBeNull();
+      expect(mkbw.sessionStop).toBeNull();
+      expect(mkbw.journal).toHaveLength(0);
+      expect((await mock.getPerformance({ row: 1, col: 0 })).normalPress).toBe(1.6);
+
+      // (b) Captured hook itself never throws for reads (02 03 01, 04 01) or commits (02 02) (kills refusing frameKind === null || frameKind === 'commit')!
+      expect(capturedHook).not.toBeNull();
+      expect(() => capturedHook!([0x02, 0x03, 0x01])).not.toThrow();
+      expect(() => capturedHook!([0x04, 0x01, 0x01, 0x00])).not.toThrow();
+      expect(() => capturedHook!([0x02, 0x02, 0x02])).not.toThrow();
+    } finally {
+      hookSpy.mockRestore();
+    }
+  });
+
+  it('S2F-4 target formats (kills adv/ledPage/keymap/profileName writeTargetOf mutants): each field mismatch is refused rule (a) with 0 frames and S2F-3 plain text', async () => {
+    // 1. adv:1,0 job sending 06 02 for 1,2 (kills `adv:${a},${b}` -> `adv:${a},0`)
+    {
+      const { sync, mkbw, mock } = await connectAndEnable('g60');
+      const a10 = await mock.getAdvanced({ row: 1, col: 0 });
+      const p11 = await mock.getPerformance({ row: 1, col: 1 });
+      clearToasts();
+
+      const startIdx = mock.frameLog.length;
+      sync.enqueue({
+        key: 'adv:0:bad-col',
+        group: SAVE_GROUP.ADVANCED,
+        profile: 0,
+        kind: 'advanced',
+        label: 'DKS 1,0',
+        targets: [{ target: 'adv:1,0', before: a10 }],
+        write: async (t) => {
+          await t.setDks({ pos: { row: 1, col: 2 }, keycodes: [0x04, 0, 0, 0], travels: [1, 0, 0, 0], dbs: [1.0, 2.0] });
+        },
+        verify: async () => true,
+      });
+      sync.enqueue(makePerfJob(1, 1, p11, 1.4));
+
+      await expect(sync.flush()).rejects.toThrow();
+      const sent = mock.frameLog.slice(startIdx).map((e) => e.req);
+      expect(sent.some((r) => r[0] === 0x06 && r[1] === 0x02)).toBe(false);
+      expect(sent.filter((r) => r[0] === 0x02 && r[1] === 0x02).map((r) => r[2])).toEqual([SAVE_GROUP.PERFORMANCE]);
+      expect(mkbw.boardStop).toBeNull();
+      expect(mkbw.sessionStop).toBeNull();
+      expect(mkbw.journal).toHaveLength(0);
+      expect(useToast().items.value[0]?.text).toContain(tr('mkbw.contract.refused'));
+      expect(mkbw.buildWriteReport().payload.writeLog.find((l) => l.result === 'refused')?.detail).toContain('adv:1,2');
+    }
+
+    // 2. ledPage:0,0 job sending 05 04 for area 0 page 1 (kills `ledPage:${a},${b}` -> `ledPage:${a},0`)
+    {
+      setActivePinia(createPinia());
+      localStorage.clear();
+      const { sync, mkbw, mock } = await connectAndEnable('g60');
+      const leds = await mock.readLedMatrix(0);
+      const p11 = await mock.getPerformance({ row: 1, col: 1 });
+      const page1Recs = leds.slice(15, 30).map((r, i) => (i === 0 ? { r: 255, g: 10, b: 20, custom: true } : r));
+      clearToasts();
+
+      const startIdx = mock.frameLog.length;
+      sync.enqueue({
+        key: 'led:0:bad-page',
+        group: SAVE_GROUP.LIGHTING,
+        profile: 0,
+        kind: 'ledPage',
+        label: 'LED page 0,0',
+        targets: [{ target: 'ledPage:0,0', before: leds.slice(0, 15) }],
+        write: async (t) => {
+          await (t as unknown as { request: (p: number[]) => Promise<Uint8Array> }).request([
+            0x05, 0x04, 0, 1, ...encodeColors(page1Recs),
+          ]);
+        },
+        verify: async () => true,
+      });
+      sync.enqueue(makePerfJob(1, 1, p11, 1.4));
+
+      await expect(sync.flush()).rejects.toThrow();
+      const sent = mock.frameLog.slice(startIdx).map((e) => e.req);
+      expect(sent.some((r) => r[0] === 0x05 && r[1] === 0x04)).toBe(false);
+      expect(sent.filter((r) => r[0] === 0x02 && r[1] === 0x02).map((r) => r[2])).toEqual([SAVE_GROUP.PERFORMANCE]);
+      expect(mkbw.boardStop).toBeNull();
+      expect(mkbw.sessionStop).toBeNull();
+      expect(mkbw.journal).toHaveLength(0);
+      expect(useToast().items.value[0]?.text).toContain(tr('mkbw.contract.refused'));
+      expect(mkbw.buildWriteReport().payload.writeLog.find((l) => l.result === 'refused')?.detail).toContain('ledPage:0,1');
+    }
+
+    // 3. keymap:0:1,0 job sending 03 04 for layer 1 of key 1,0 (kills `keymap:${a}:${b},${c}` -> `keymap:0:${b},${c}`)
+    {
+      setActivePinia(createPinia());
+      localStorage.clear();
+      const { sync, mkbw, mock } = await connectAndEnable('g60');
+      const k0 = await mock.getKeycode({ row: 1, col: 0 }, 0);
+      const p11 = await mock.getPerformance({ row: 1, col: 1 });
+      clearToasts();
+
+      const startIdx = mock.frameLog.length;
+      sync.enqueue({
+        key: 'keymap:0:bad-layer',
+        group: SAVE_GROUP.LAYOUT,
+        profile: 0,
+        kind: 'keymap',
+        label: 'Keymap L0 1,0',
+        targets: [{ target: 'keymap:0:1,0', before: k0 }],
+        write: async (t) => {
+          await t.setKeycode({ row: 1, col: 0 }, 0x04, 1);
+        },
+        verify: async () => true,
+      });
+      sync.enqueue(makePerfJob(1, 1, p11, 1.4));
+
+      await expect(sync.flush()).rejects.toThrow();
+      const sent = mock.frameLog.slice(startIdx).map((e) => e.req);
+      expect(sent.some((r) => r[0] === 0x03 && r[1] === 0x04)).toBe(false);
+      expect(sent.filter((r) => r[0] === 0x02 && r[1] === 0x02).map((r) => r[2])).toEqual([SAVE_GROUP.PERFORMANCE]);
+      expect(mkbw.boardStop).toBeNull();
+      expect(mkbw.sessionStop).toBeNull();
+      expect(mkbw.journal).toHaveLength(0);
+      expect(useToast().items.value[0]?.text).toContain(tr('mkbw.contract.refused'));
+      expect(mkbw.buildWriteReport().payload.writeLog.find((l) => l.result === 'refused')?.detail).toContain('keymap:1:1,0');
+    }
+
+    // 4. profileName:0 job sending 02 03 04 01 ... (kills `profileName:${b}` -> `profileName:0`); mock name 1 unchanged
+    {
+      setActivePinia(createPinia());
+      localStorage.clear();
+      const { sync, mkbw, mock } = await connectAndEnable('g60');
+      const name0Before = await mock.getProfileName(0);
+      const name1Before = await mock.getProfileName(1);
+      const p11 = await mock.getPerformance({ row: 1, col: 1 });
+      clearToasts();
+
+      const startIdx = mock.frameLog.length;
+      sync.enqueue({
+        key: 'profileName:0:bad-idx',
+        profile: 0,
+        kind: 'profileName',
+        atOnce: true,
+        label: 'Profile 1 name',
+        targets: [{ target: 'profileName:0', before: name0Before }],
+        write: async (t) => {
+          await t.setProfileName(1, 'Renamed1');
+        },
+        verify: async () => true,
+      });
+      sync.enqueue(makePerfJob(1, 1, p11, 1.4));
+
+      await expect(sync.flush()).rejects.toThrow();
+      const sent = mock.frameLog.slice(startIdx).map((e) => e.req);
+      expect(sent.some((r) => r[0] === 0x02 && r[1] === 0x03 && r[2] === 0x04)).toBe(false);
+      expect(await mock.getProfileName(1)).toBe(name1Before);
+      expect(sent.filter((r) => r[0] === 0x02 && r[1] === 0x02).map((r) => r[2])).toEqual([SAVE_GROUP.PERFORMANCE]);
+      expect(mkbw.boardStop).toBeNull();
+      expect(mkbw.sessionStop).toBeNull();
+      expect(mkbw.journal).toHaveLength(0);
+      expect(useToast().items.value[0]?.text).toContain(tr('mkbw.contract.refused'));
+      expect(mkbw.buildWriteReport().payload.writeLog.find((l) => l.result === 'refused')?.detail).toContain('profileName:1');
+    }
+  });
+
+  it('S2F-2 at-once kind check independent of S2F-4 (kills disabling atOnce/kind check): perf job declaring ["perf:1,0", "profileSelect"] that sends 02 03 02 01 first sends 0 frames, keeps activeProfile=0, and drops rule (a)', async () => {
+    const { sync, mkbw, mock } = await connectAndEnable('g60');
+    const p10 = await mock.getPerformance({ row: 1, col: 0 });
+    const p11 = await mock.getPerformance({ row: 1, col: 1 });
+    clearToasts();
+
+    const startIdx = mock.frameLog.length;
+    sync.enqueue({
+      key: 'perf:0:atonce-declared-target',
+      group: SAVE_GROUP.PERFORMANCE,
+      profile: 0,
+      kind: 'perf',
+      label: 'Travel 1,0 with profileSelect target',
+      targets: [
+        { target: 'perf:1,0', before: p10 },
+        { target: 'profileSelect', before: 0 },
+      ],
+      write: async (t) => {
+        await t.setActiveProfile(1); // target IS declared, so ONLY the S2F-2 atOnce/kind check refuses it!
+      },
+      verify: async () => true,
+    });
+    sync.enqueue(makePerfJob(1, 1, p11, 1.4));
+
+    await expect(sync.flush()).rejects.toThrow();
+
+    const sent = mock.frameLog.slice(startIdx).map((e) => e.req);
+    expect(sent.some((r) => r[0] === 0x02 && r[1] === 0x03 && r[2] === 0x02)).toBe(false);
+    expect(await mock.getActiveProfile()).toBe(0);
+    // Rule (a): sibling 1,1 committed, no stop, journal empty, S2F-3 plain toast
+    expect(sent.filter((r) => r[0] === 0x02 && r[1] === 0x02).map((r) => r[2])).toEqual([SAVE_GROUP.PERFORMANCE]);
+    expect(mkbw.boardStop).toBeNull();
+    expect(mkbw.sessionStop).toBeNull();
+    expect(mkbw.writesActive).toBe(true);
+    expect(mkbw.journal).toHaveLength(0);
+    expect(useToast().items.value[0]?.text).toContain(tr('mkbw.contract.refused'));
+    expect(mkbw.buildWriteReport().payload.writeLog.find((l) => l.result === 'refused')?.detail).toMatch(/profileSelect.*perf/);
+  });
+
+  it('S2F-5 (kills MW6-30, MW6-31): "Thử ghi lại" after a board stop on a new BUILD_VERSION requires a post-click WebHID disconnect + next connection + replug check, and new backup reads flash values', async () => {
+    const listeners = new Map<string, Set<(ev: Event) => void>>();
+    Object.defineProperty(navigator, 'hid', {
+      value: {
+        addEventListener: vi.fn((type: string, fn: (ev: Event) => void) => {
+          let s = listeners.get(type);
+          if (!s) listeners.set(type, (s = new Set()));
+          s.add(fn);
+        }),
+        removeEventListener: vi.fn((type: string, fn: (ev: Event) => void) => {
+          listeners.get(type)?.delete(fn);
+        }),
+        getDevices: vi.fn(async () => []),
+        requestDevice: vi.fn(async () => []),
+      },
+      configurable: true,
+      writable: true,
+    });
+    const emitDisconnect = (vendorId: number, productId: number) => {
+      const ev = { type: 'disconnect', device: { vendorId, productId } } as unknown as Event;
+      for (const fn of [...(listeners.get('disconnect') ?? [])]) fn(ev);
+    };
+
+    // 1. Trigger a real board stop leaving uncommitted mismatched value in RAM (flash stays at p0) + stray entry in journal,
+    //    then age stop.build to an older BUILD_VERSION to simulate app update.
+    const { sync, mkbw, mock } = await connectAndEnable('g60', { latencyMs: 0, quirks: { mismatchOn: '04 02' } });
+    const p0 = await mock.getPerformance({ row: 1, col: 0 });
+    const kbKey = mkbw.activeKbKey!;
+    const storageKey = `${MKBW_RECORD_PREFIX}${kbKey}`;
+
+    sync.enqueue(makePerfJob(1, 0, p0, 1.5));
+    await expect(sync.flush()).rejects.toThrow();
+    expect(mkbw.boardStop).not.toBeNull();
+    expect(mkbw.journal).toHaveLength(1);
+
+    // Simulate an app update (new page, newer BUILD_VERSION than stop.build) reconnecting without unplugging (RAM still holds dirty value!)
+    const stored = JSON.parse(localStorage.getItem(storageKey)!);
+    stored.stop.build = '0.0.1-old';
+    localStorage.setItem(storageKey, JSON.stringify(stored));
+
+    setActivePinia(createPinia());
+    const d = useDeviceStore();
+    const m = useMkbwStore();
+    const soft1 = mock.reconnect({ quirks: {} });
+    await d.adoptFromFirmware(soft1, true);
+    const dirtyRamPress = (await soft1.getPerformance({ row: 1, col: 0 })).normalPress;
+    expect(dirtyRamPress).not.toBe(p0.normalPress);
+    expect(m.canRetryAfterUpdate).toBe(true);
+    expect(m.pendingRetryAfterUpdate).toBe(false);
+    expect(m.retryAfterUpdateReady).toBe(false);
+
+    // 2. A WebHID disconnect BEFORE clicking "Thử ghi lại" MUST NOT count (kills MW6-31)!
+    emitDisconnect(soft1.identity.vendorId, soft1.identity.productId);
+    expect(m.requestRetryAfterUpdate()).toBe(true);
+    expect(m.pendingRetryAfterUpdate).toBe(true);
+    for (const loc of ['vi', 'en'] as const) {
+      setLocale(loc);
+      const expected = loc === 'vi'
+        ? 'Hãy rút cáp bàn phím rồi cắm lại để bỏ các giá trị chưa lưu, rồi mới bật ghi lại.'
+        : 'Unplug the keyboard and plug it back in to drop any unsaved values, then writes can be turned on again.';
+      expect(m.retryAfterUpdatePrompt).toBe(expected);
+    }
+    setLocale('vi');
+
+    // Software reconnect after pre-click disconnect (no post-click disconnect) -> NOT offered, unplug line stays (kills MW6-30 & MW6-31)!
+    const soft2 = soft1.reconnect({ quirks: {} });
+    await d.adoptFromFirmware(soft2, true);
+    expect(m.pendingRetryAfterUpdate).toBe(true);
+    expect(m.retryAfterUpdatePrompt).toBe(tr('mkbw.stop.retryReplugPrompt'));
+    expect(m.retryAfterUpdateReady).toBe(false);
+    expect(m.enableWrites({ tryAgainAfterUpdate: true }).ok).toBe(false);
+
+    // Non-matching device disconnect + software reconnect -> still NOT offered
+    emitDisconnect(0xdead, 0xbeef);
+    const soft3 = soft2.reconnect({ quirks: {} });
+    await d.adoptFromFirmware(soft3, true);
+    expect(m.pendingRetryAfterUpdate).toBe(true);
+    expect(m.retryAfterUpdateReady).toBe(false);
+
+    // 3. Matching post-click WebHID disconnect + mock.replug() (power cycle reloads RAM from flash!)
+    emitDisconnect(soft3.identity.vendorId, soft3.identity.productId);
+    const replugged = soft3.replug({ quirks: {} });
+    await d.adoptFromFirmware(replugged, true);
+
+    // Before that connection's replug check clears the stray journal entry, retry flow is NOT ready yet!
+    expect(m.pendingRetryAfterUpdate).toBe(false);
+    expect(m.hasBlockingJournal).toBe(true);
+    expect(m.retryAfterUpdateReady).toBe(false);
+    expect(m.enableWrites({ tryAgainAfterUpdate: true }).ok).toBe(false);
+
+    // Replug check reads flash (equals p0) and clears the journal -> NOW retry flow is offered!
+    const rc = await m.runReplugCheck();
+    expect(rc.checkedCount).toBe(1);
+    expect(rc.stillDifferentCount).toBe(0);
+    expect(m.hasBlockingJournal).toBe(false);
+    expect(m.retryAfterUpdateReady).toBe(true);
+
+    // Step 2 backup reads FLASH value (p0.normalPress), NOT pre-unplug dirty RAM value!
+    const exp = await m.takeOptInBackup();
+    expect(exp.backup.perf['1,0'].value.normalPress).toBe(p0.normalPress);
+    expect(exp.backup.perf['1,0'].value.normalPress).not.toBe(dirtyRamPress);
+
+    // Step 4 clears boardStop and turns writes on!
+    expect(m.enableWrites({ tryAgainAfterUpdate: true }).ok).toBe(true);
+    expect(m.boardStop).toBeNull();
+    expect(m.writesActive).toBe(true);
+  });
+
+  it('Reviewer T1 (kills B10): setItem throws once on journalUpdate during a board stop whose own stop save succeeds -> toast has F13 text, and next connection start flushes stray state to localStorage', async () => {
+    const { device, sync, mkbw, mock } = await connectAndEnable('g60', { latencyMs: 0, quirks: { mismatchOn: '04 02' } });
+    const p0 = await mock.getPerformance({ row: 1, col: 0 });
+    const storageKey = `${MKBW_RECORD_PREFIX}${mkbw.activeKbKey!}`;
+    clearToasts();
+
+    const origSetItem = Storage.prototype.setItem;
+    let threwOnStray = false;
+    const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
+      if (k === storageKey && !threwOnStray) {
+        try {
+          const parsed = JSON.parse(v);
+          if (Array.isArray(parsed.journal) && parsed.journal.some((e: { state?: string }) => e.state === 'stray')) {
+            threwOnStray = true;
+            throw new DOMException('quota once on journalUpdate', 'QuotaExceededError');
+          }
+        } catch (err) {
+          if (err instanceof DOMException) throw err;
+        }
+      }
+      return origSetItem.call(this, k, v);
+    });
+
+    try {
+      sync.enqueue(makePerfJob(1, 0, p0, 1.5));
+      await expect(sync.flush()).rejects.toThrow();
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(threwOnStray).toBe(true);
+    // Board stop save SUCCEEDED, while journalUpdate threw so localStorage still has 'writing'
+    const storedAfterStop = JSON.parse(localStorage.getItem(storageKey)!);
+    expect(storedAfterStop.stop).not.toBeNull();
+    expect(storedAfterStop.journal).toHaveLength(1);
+    expect(storedAfterStop.journal[0].state).toBe('writing');
+
+    // Toast MUST include F13 text (kills B10 part 1)
+    expect(useToast().items.value[0]?.text).toContain(tr('mkbw.storage.stopSaveFailed'));
+
+    // Next connection start in the SAME page flushes mem.dirty -> 'stray' reaches localStorage (kills B10 part 2)!
+    const m2 = mock.replug({ quirks: {} });
+    await device.adoptFromFirmware(m2, true);
+    const storedAfterReconnect = JSON.parse(localStorage.getItem(storageKey)!);
+    expect(storedAfterReconnect.journal).toHaveLength(1);
+    expect(storedAfterReconnect.journal[0].state).toBe('stray');
+  });
+
+  it('Reviewer T4 (kills B22): storage throws while saving a board stop, then works again -> reconnect in same page flushes stop to localStorage, and a new Pinia fails E7', async () => {
+    const { device, sync, mkbw, mock } = await connectAndEnable('g60', { latencyMs: 0, quirks: { mismatchOn: '04 02' } });
+    const p0 = await mock.getPerformance({ row: 1, col: 0 });
+    const storageKey = `${MKBW_RECORD_PREFIX}${mkbw.activeKbKey!}`;
+    clearToasts();
+
+    const origSetItem = Storage.prototype.setItem;
+    const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
+      if (k === storageKey) {
+        try {
+          const parsed = JSON.parse(v);
+          if (parsed.stop !== null) {
+            throw new DOMException('quota on stop save', 'QuotaExceededError');
+          }
+        } catch (err) {
+          if (err instanceof DOMException) throw err;
+        }
+      }
+      return origSetItem.call(this, k, v);
+    });
+
+    try {
+      sync.enqueue(makePerfJob(1, 0, p0, 1.5));
+      await expect(sync.flush()).rejects.toThrow();
+    } finally {
+      spy.mockRestore();
+    }
+
+    // Stop is in page memory map, NOT yet in localStorage
+    expect(mkbw.boardStop).not.toBeNull();
+    expect(JSON.parse(localStorage.getItem(storageKey)!).stop).toBeNull();
+    expect(useToast().items.value[0]?.text).toContain(tr('mkbw.storage.stopSaveFailed'));
+
+    // Storage works again; reconnect in the SAME page -> localStorage MUST now hold the stop (kills B22)!
+    const m2 = mock.replug({ quirks: {} });
+    await device.adoptFromFirmware(m2, true);
+    const storedAfterReconnect = JSON.parse(localStorage.getItem(storageKey)!);
+    expect(storedAfterReconnect.stop).not.toBeNull();
+    expect(storedAfterReconnect.stop.kind).toBe('board');
+
+    // A brand-new Pinia app over the same localStorage sees E7 failing (kills B22)!
+    setActivePinia(createPinia());
+    const dNew = useDeviceStore();
+    const mNew = useMkbwStore();
+    await dNew.adoptFromFirmware(m2.replug({ quirks: {} }), true);
+    expect(mNew.boardStop).not.toBeNull();
+    expect(mNew.globalChecks.find((c) => c.id === 'E7')!.ok).toBe(false);
+    expect(mNew.writesActive).toBe(false);
   });
 });

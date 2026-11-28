@@ -631,7 +631,7 @@ describe('RG4 Lock 2 alone (Lock 1 forced open, facts from mock replies only)', 
     await rawRequest(mFactory, [0x03, 0x04, 0, 1, 0, ...le16(0x20ea)]);
   });
 
-  it('WR10 echo checks on generic: noEcho on 02 03 01, 02 03 03 p, 02 0D 01 throws NoEchoError, records no fact, does not count as timeout', async () => {
+  it('WR10 echo checks on generic (S2F-1): noEcho on 02 03 01, 02 03 03 p, 02 0D 01 records addressFailureKey before throwing NoEchoError, records no fact, does not count as timeout', async () => {
     // 1. 02 0D 01 noEcho
     const mSleep = createGenericMock('g60', { latencyMs: 0, quirks: { noEchoOn: '02 0d 01' } });
     await mSleep.getDeviceInfo();
@@ -640,6 +640,8 @@ describe('RG4 Lock 2 alone (Lock 1 forced open, facts from mock replies only)', 
     const t0 = mSleep.stats.timeouts;
     await expect(mSleep.getRgbSleep()).rejects.toThrow(NoEchoError);
     expect(mSleep.stats.timeouts).toBe(t0);
+    expect(mSleep.addressFailures.has('02 0d 01')).toBe(true);
+    expect(mSleep.hasAddressFailure([0x02, 0x0d, 0x01])).toBe(true);
     mSleep.grantGenericWrites(['rgbSleep']);
     const b0 = mSleep.frameLog.length;
     await expect(mSleep.setRgbSleep(10)).rejects.toThrow(UnsafeCommandError); // no fact recorded
@@ -654,12 +656,14 @@ describe('RG4 Lock 2 alone (Lock 1 forced open, facts from mock replies only)', 
     const t1 = mProf.stats.timeouts;
     await expect(mProf.getActiveProfile()).rejects.toThrow(NoEchoError);
     expect(mProf.stats.timeouts).toBe(t1);
+    expect(mProf.addressFailures.has('02 03 01')).toBe(true);
+    expect(mProf.hasAddressFailure([0x02, 0x03, 0x01])).toBe(true);
     mProf.grantGenericWrites(['profileSelect']);
     const b1 = mProf.frameLog.length;
     await expect(mProf.setActiveProfile(1)).rejects.toThrow(UnsafeCommandError); // no activeProfile fact
     expect(mProf.frameLog.length).toBe(b1);
 
-    // 3. 02 03 03 0 noEcho
+    // 3. 02 03 03 0 and 02 03 03 1 noEcho
     const mName = createGenericMock('g60', { latencyMs: 0, quirks: { noEchoOn: '02 03 03 00' } });
     await mName.getDeviceInfo();
     await mName.getProtocolVersion();
@@ -669,10 +673,24 @@ describe('RG4 Lock 2 alone (Lock 1 forced open, facts from mock replies only)', 
     const t2 = mName.stats.timeouts;
     await expect(mName.getProfileName(0)).rejects.toThrow(NoEchoError);
     expect(mName.stats.timeouts).toBe(t2);
+    expect(mName.addressFailures.has('02 03 03 00')).toBe(true);
+    expect(mName.hasAddressFailure([0x02, 0x03, 0x03, 0])).toBe(true);
+    expect(mName.hasAddressFailure([0x02, 0x03, 0x03, 1])).toBe(false);
     mName.grantGenericWrites(['profileName']);
     const b2 = mName.frameLog.length;
     await expect(mName.setProfileName(0, 'Test')).rejects.toThrow(UnsafeCommandError); // no name fact for p=0
     expect(mName.frameLog.length).toBe(b2);
+
+    const mName1 = createGenericMock('g60', { latencyMs: 0, quirks: { noEchoOn: '02 03 03 01' } });
+    await mName1.getDeviceInfo();
+    await mName1.getProtocolVersion();
+    mName1.setSupport('generic');
+    await mName1.getProfileCount();
+    await mName1.getActiveProfile();
+    await expect(mName1.getProfileName(1)).rejects.toThrow(NoEchoError);
+    expect(mName1.addressFailures.has('02 03 03 01')).toBe(true);
+    expect(mName1.hasAddressFailure([0x02, 0x03, 0x03, 1])).toBe(true);
+    expect(mName1.hasAddressFailure([0x02, 0x03, 0x03, 0])).toBe(false);
   });
 });
 

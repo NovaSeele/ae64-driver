@@ -15,7 +15,7 @@
 // - flush() rejects unless everything that was pending has been written and verified.
 import { defineStore } from 'pinia';
 import { ref } from 'vue';
-import { BaseTransport, TransportTimeoutError, UnsafeCommandError, WriteNotAllowedError } from '../protocol';
+import { BaseTransport, FAMILY, TransportTimeoutError, UnsafeCommandError, WriteNotAllowedError } from '../protocol';
 import type { Ae64Transport, SaveGroup } from '../protocol';
 import { GenericIdentityChangedError, NoEchoError, WritesDeniedError } from '../protocol/client';
 import { isAppliedAtOnce, kindOf, readAddressOf, saveGroupOfWrite, writeAddressOf } from '../protocol/genericWrite';
@@ -63,6 +63,14 @@ export class PermanentSyncError extends Error {
   }
 }
 
+/** Internal generic job-contract refusal: carries plain user toast message and technical detail for write log / report only (DESIGN §14.6 S2F-2, S2F-3). */
+class ContractRefusalError extends PermanentSyncError {
+  constructor(readonly detail: string) {
+    super(tr('mkbw.contract.refused'));
+    this.name = 'ContractRefusalError';
+  }
+}
+
 /** Unexpected board side effect on a generic advanced-key write (e.g. calibrate or switch triple changed; DESIGN §14.9 F5). */
 export class GenericSideEffectError extends Error {
   constructor(message: string) {
@@ -88,11 +96,13 @@ export interface GenericJournalStart {
 
 export interface GenericWriteLogRecord {
   t: number;
-  kind: WriteKind;
+  kind: WriteKind | 'unknown';
   target: string;
   written: string[];
   readBack: string[];
   result: 'ok' | 'mismatch' | 'timeout' | 'noEcho' | 'sideEffect' | 'refused' | 'f4' | 'disconnect';
+  /** Technical detail for internal contract refusals — write log & report only, never shown in toasts (DESIGN §14.6 S2F-3). */
+  detail?: string;
 }
 
 export interface GenericBatchFailureInfo {
@@ -229,6 +239,35 @@ const VALID_WRITE_KINDS: ReadonlySet<WriteKind> = new Set([
 
 function isAtOnceKind(kind: WriteKind): boolean {
   return kind === 'profileSelect' || kind === 'profileName' || kind === 'rgbSleep';
+}
+
+/**
+ * Maps a generic write payload to its §14.11 target string, or `null` for commits/reads/unknown frames (DESIGN v6.17 §14.6 S2F-4).
+ */
+export function writeTargetOf(payload: readonly number[]): string | null {
+  const [f, op, a, b, c] = payload;
+  if (f === FAMILY.GLOBAL) {
+    if (op === 0x03 && a === 0x02) return 'profileSelect';
+    if (op === 0x03 && a === 0x04 && b !== undefined) return `profileName:${b}`;
+    if (op === 0x0d && a === 0x00) return 'rgbSleep';
+    return null;
+  }
+  if (f === FAMILY.LAYOUT && op === 0x04 && a !== undefined && b !== undefined && c !== undefined) {
+    return `keymap:${a}:${b},${c}`;
+  }
+  if (f === FAMILY.PERFORMANCE && op === 0x02 && a !== undefined && b !== undefined) {
+    return `perf:${a},${b}`;
+  }
+  if (f === FAMILY.LIGHTING) {
+    if (op === 0x02 && a !== undefined && b === 0x00) return `lightBase:${a}`;
+    if (op === 0x02 && a !== undefined && b === 0x01) return `palette:${a}`;
+    if (op === 0x04 && a !== undefined && b !== undefined) return `ledPage:${a},${b}`;
+    return null;
+  }
+  if (f === FAMILY.ADVANCED && op === 0x02 && a !== undefined && b !== undefined) {
+    return `adv:${a},${b}`;
+  }
+  return null;
 }
 
 export const useSyncStore = defineStore('sync', () => {
@@ -525,6 +564,7 @@ export const useSyncStore = defineStore('sync', () => {
     ): string => {
       markAllOnCommit('stray');
       const reason = messageOf(err);
+      const detail = err instanceof ContractRefusalError ? err.detail : undefined;
       const log: GenericWriteLogRecord = {
         t: Date.now(),
         kind,
@@ -532,6 +572,7 @@ export const useSyncStore = defineStore('sync', () => {
         written: writtenHex,
         readBack: readBackHex,
         result: 'refused',
+        ...(detail !== undefined ? { detail } : {}),
       };
       genericHooks.recordWriteLog?.(log);
       const info: GenericBatchFailureInfo = { kind, label, targets, reason, error: err, log };
@@ -650,14 +691,32 @@ export const useSyncStore = defineStore('sync', () => {
           if (!Array.isArray(rawTargets) || rawTargets.length === 0) missing.push('targets');
           if (typeof e.job.verify !== 'function') missing.push('verify');
           if (missing.length > 0) {
-            const reason = tr('mkbw.contract.invalidJob', { what: missing.join(', ') });
+            const reason = tr('mkbw.contract.refused');
+            genericHooks.recordWriteLog?.({
+              t: Date.now(),
+              kind: kind && VALID_WRITE_KINDS.has(kind) ? kind : 'unknown',
+              target: e.job.key,
+              written: [],
+              readBack: [],
+              result: 'refused',
+              detail: `missing required fields: ${missing.join(', ')}`,
+            });
             problems.push({ label: e.job.label, reason });
             drop(e, `${e.job.label}: ${reason}`, dropped, reason);
             continue;
           }
           const declaredAtOnce = Boolean(e.job.atOnce);
           if (declaredAtOnce !== isAtOnceKind(kind!)) {
-            const reason = tr('mkbw.contract.atOnceMismatch');
+            const reason = tr('mkbw.contract.refused');
+            genericHooks.recordWriteLog?.({
+              t: Date.now(),
+              kind: kind!,
+              target: rawTargets!.map((x) => x.target).join(',') || e.job.key,
+              written: [],
+              readBack: [],
+              result: 'refused',
+              detail: `declared atOnce=${declaredAtOnce} does not match kind ${kind!}`,
+            });
             problems.push({ label: e.job.label, reason });
             drop(e, `${e.job.label}: ${reason}`, dropped, reason);
             continue;
@@ -754,8 +813,6 @@ export const useSyncStore = defineStore('sync', () => {
         // Capture write frames, read-back addresses, save groups and sanitized read-back replies per job.
         let activeCapture: {
           phase: 'write' | 'verify';
-          declaredAtOnce: boolean;
-          atOnceMismatch: boolean;
           lastOut: number[] | null;
           writtenHex: string[];
           readBackHex: string[];
@@ -777,7 +834,6 @@ export const useSyncStore = defineStore('sync', () => {
                 activeCapture.writeCount++;
                 if (!activeCapture.firstWriteKind) activeCapture.firstWriteKind = k;
                 const frameAtOnce = isAppliedAtOnce(copy);
-                if (frameAtOnce !== activeCapture.declaredAtOnce) activeCapture.atOnceMismatch = true;
                 const hex = formatLogFrame(copy);
                 if (hex) activeCapture.writtenHex.push(hex);
                 if (!frameAtOnce) {
@@ -841,8 +897,6 @@ export const useSyncStore = defineStore('sync', () => {
 
             activeCapture = {
               phase: 'write',
-              declaredAtOnce: isAtOnce,
-              atOnceMismatch: false,
               lastOut: null,
               writtenHex: [],
               readBackHex: [],
@@ -907,14 +961,16 @@ export const useSyncStore = defineStore('sync', () => {
                 return true;
               }
 
-              // §14.6 (a), (b), (d): UnsafeCommandError (lock 2) or PermanentSyncError (store refusal)
+              // §14.6 (a), (b), (d): UnsafeCommandError (lock 2) or PermanentSyncError (store refusal, including S2F-2 contract refusals)
               if (err instanceof UnsafeCommandError || err instanceof PermanentSyncError) {
                 if (!duringVerify && cap.writeCount === 0) {
                   // Rule (a): nothing of this job was sent -> drop ONLY this job, remove its journal entry, batch continues!
+                  const detail = err instanceof ContractRefusalError ? err.detail : undefined;
                   if (journalId !== null) genericHooks.journalRemove?.(journalId);
                   genericHooks.recordWriteLog?.({
                     t: Date.now(), kind, target: targetLabel,
                     written: [], readBack: [], result: 'refused',
+                    ...(detail !== undefined ? { detail } : {}),
                   });
                   problems.push({ label: e.job.label, reason });
                   drop(e, `${e.job.label}: ${reason}`, dropped, reason);
@@ -966,18 +1022,40 @@ export const useSyncStore = defineStore('sync', () => {
               return true;
             };
 
-            // 3a. Write
-            let writeRes: void | 'skip';
+            // 3a. Write (S2F-2 & S2F-4: pre-send guard verifies at-once/kind AND target membership BEFORE each write frame reaches HID).
+            let writeRes: void | 'skip' = undefined;
+            let writeFailed = false;
+            let writeErr: unknown = null;
+            const declaredTargets = new Set(targets.map((x) => x.target));
+            if (t instanceof BaseTransport) {
+              t.setGenericBeforeSend((payload) => {
+                const frameKind = kindOf(payload);
+                if (frameKind === null || frameKind === 'commit') return;
+                const frameAtOnce = isAppliedAtOnce(payload);
+                if ((frameAtOnce || isAtOnce) && frameKind !== jobKind) {
+                  throw new ContractRefusalError(
+                    `frame kind ${frameKind} (${frameAtOnce ? 'atOnce' : 'onCommit'}) does not match job kind ${jobKind} (${isAtOnce ? 'atOnce' : 'onCommit'})`,
+                  );
+                }
+                const frameTarget = writeTargetOf(payload);
+                if (frameTarget === null || !declaredTargets.has(frameTarget)) {
+                  throw new ContractRefusalError(
+                    `frame target ${frameTarget ?? 'unknown'} is not in job targets [${[...declaredTargets].join(', ')}]`,
+                  );
+                }
+              });
+            }
             try {
               writeRes = await e.job.write(t);
             } catch (err) {
-              if (failJob(err, false)) return;
-              continue;
+              writeFailed = true;
+              writeErr = err;
+            } finally {
+              if (t instanceof BaseTransport) t.setGenericBeforeSend(null);
             }
-            // S2A-2: every captured write frame's isAppliedAtOnce must match declared atOnce; otherwise rule (b).
-            if (activeCapture.atOnceMismatch) {
-              failJob(new PermanentSyncError(tr('mkbw.contract.atOnceMismatch')), false, 'refused');
-              return;
+            if (writeFailed) {
+              if (failJob(writeErr, false)) return;
+              continue;
             }
             if (writeRes === 'skip') {
               const cap = activeCapture;

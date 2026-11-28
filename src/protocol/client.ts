@@ -283,6 +283,14 @@ export abstract class BaseTransport implements Ae64Transport {
     return this.#identityChanged !== null;
   }
 
+  /** Per-job pre-send guard set by the generic batch runner (DESIGN v6.16 §14.6 S2F-2). */
+  #beforeGenericSend: ((payload: readonly number[]) => void) | null = null;
+
+  /** Registers or clears a pre-send guard checked inside `request()` for generic writes before any frame leaves the transport. */
+  setGenericBeforeSend(hook: ((payload: readonly number[]) => void) | null): void {
+    this.#beforeGenericSend = hook;
+  }
+
   private assertCanGrantGeneric(): void {
     if (this.support !== 'generic') throw new Error('generic write grants are only allowed on generic connections');
     const denied = denylistMatch(
@@ -462,6 +470,9 @@ export abstract class BaseTransport implements Ae64Transport {
         throw new UnsafeCommandError(payload, 'the keyboard is calibrating; only "stop calibration" may be sent');
       }
       const frame = frameOf(payload, this.frameOptions());
+      if (this.support === 'generic' && isWriteCommand(payload) && this.#beforeGenericSend) {
+        this.#beforeGenericSend(payload);
+      }
       if (this.support === 'generic' && payload[0] === FAMILY.GLOBAL && payload[1] === 0x03 && payload[2] === 0x02) {
         // WR8b: a sent 02 03 02 may switch the board even if it times out; drop per-profile facts and clear activeProfile before sending.
         clearProfileFacts(this.#facts);
@@ -611,6 +622,7 @@ export abstract class BaseTransport implements Ae64Transport {
     const d = await this.request(req);
     if (this.support === 'generic') {
       if (d[0] !== FAMILY.GLOBAL || d[1] !== 0x03 || d[2] !== 0x01) {
+        this.#addressFailures.add(addressFailureKey(req));
         throw new NoEchoError(req, Array.from(d.slice(0, 4)));
       }
       const active = d[3];
@@ -631,6 +643,7 @@ export abstract class BaseTransport implements Ae64Transport {
     const req = [FAMILY.GLOBAL, 0x03, 0x03, index];
     const d = await this.request(req);
     if (this.support === 'generic' && (d[0] !== FAMILY.GLOBAL || d[1] !== 0x03 || d[2] !== 0x03 || d[3] !== index)) {
+      this.#addressFailures.add(addressFailureKey(req));
       throw new NoEchoError(req, Array.from(d.slice(0, 4)));
     }
     const name = c.decodeProfileName(d);
@@ -718,6 +731,7 @@ export abstract class BaseTransport implements Ae64Transport {
     const req = [FAMILY.GLOBAL, 0x0d, 0x01];
     const d = await this.request(req);
     if (this.support === 'generic' && (d[0] !== FAMILY.GLOBAL || d[1] !== 0x0d || d[2] !== 0x01)) {
+      this.#addressFailures.add(addressFailureKey(req));
       throw new NoEchoError(req, Array.from(d.slice(0, 4)));
     }
     const minutes = c.read16(d, 3);
