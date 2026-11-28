@@ -197,6 +197,8 @@ export interface CheckFrameOptions {
   readOnly?: boolean;
   /** Default (omitted or `'ae64'`) accepts AE64 rows 1–5 only; `'generic'` accepts rows 0–5 (DESIGN MKB §6.1). */
   rows?: 'ae64' | 'generic';
+  /** Extra gate for every `write: true` rule (DESIGN MKB §14.13 lock 2). Non-null return refuses with that reason. */
+  allow?: (payload: readonly number[]) => string | null;
 }
 
 /** Throws UnsafeCommandError unless the payload is an allowed command with valid arguments. */
@@ -208,6 +210,10 @@ export function checkFrame(payload: readonly number[], opts: CheckFrameOptions =
   const minRow = opts.rows === 'generic' ? 0 : 1;
   const why = rule.check?.(payload, minRow);
   if (why) throw new UnsafeCommandError(payload, why);
+  if (opts.allow && rule.write) {
+    const allowWhy = opts.allow(payload);
+    if (allowWhy) throw new UnsafeCommandError(payload, allowWhy);
+  }
 }
 
 /** Where a firmware session stands (client.ts keeps it per session; DESIGN FW §3.5). */

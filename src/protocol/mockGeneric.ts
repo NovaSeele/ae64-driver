@@ -1,25 +1,35 @@
-// Generic (non-AE64) mock keyboards built from public facts only (DESIGN MKB §15).
+// Generic (non-AE64) mock keyboards built from public facts only (DESIGN MKB §15, §15.1).
 // Each mock supplies a USB identity and byte-level replies (reusing MockTransport's emulation);
 // none presets `support` — the pure classifier (§3.3) decides.
 
 import type { Bytes, Performance, TransportCollection, TransportIdentity } from './types';
 import { BaseTransport, TransportTimeoutError, replyMatches } from './client';
 import { MockTransport } from './mock';
-import { encodeLayoutStyleEntry, encodePerformance, le16, mmToUm } from './codec';
+import { encodeLayoutStyleEntry, encodePerformance, le16, mmToUm, read16 } from './codec';
 import {
-  CONFIG_USAGE, CONFIG_USAGE_PAGE, LED_MATRIX_COLS, RECEIVER_USAGE_PAGE, REPORT_LENGTH,
-  VENDOR_ID, VENDOR_ID_AULA, VENDOR_ID_WUQUE,
+  CONFIG_USAGE, CONFIG_USAGE_PAGE, LED_MATRIX_COLS, LED_RECORDS_PER_PACKET, PALETTE_SIZE,
+  RATIO_UNITS, RECEIVER_USAGE_PAGE, REPORT_LENGTH, VENDOR_ID, VENDOR_ID_AULA, VENDOR_ID_WUQUE,
 } from './constants';
+import { PHYSICAL_KEYS } from './layout';
+import { FW_AXIS } from './switches';
 
+/** The 12 MKB-V generic mocks (pinned by MKB-V tests). */
 export const GENERIC_MOCK_NAMES = [
   'g60', 'g75', 'godd', 'gmiss', 'gsilent', 'gv3',
   'gproto2', 'gboot', 'gtwin', 'gff80', 'gspoof', 'gspoofPro',
 ] as const;
 
-export type GenericMockName = typeof GENERIC_MOCK_NAMES[number];
+/** All 14 generic mocks: the 12 MKB-V mocks plus `gmax` and `g12` added by MKB-W (§15). */
+export const ALL_GENERIC_MOCK_NAMES = [...GENERIC_MOCK_NAMES, 'gmax', 'g12'] as const;
+
+/** The 6 write-capable generic mocks (DESIGN §15.1, §16.3). */
+export const WRITE_MOCK_NAMES = ['g60', 'g75', 'godd', 'gtwin', 'g12', 'gmax'] as const;
+
+export type GenericMockName = typeof ALL_GENERIC_MOCK_NAMES[number];
+export type WriteMockName = typeof WRITE_MOCK_NAMES[number];
 
 export function isGenericMockName(v: unknown): v is GenericMockName {
-  return typeof v === 'string' && (GENERIC_MOCK_NAMES as readonly string[]).includes(v);
+  return typeof v === 'string' && (ALL_GENERIC_MOCK_NAMES as readonly string[]).includes(v);
 }
 
 /** Dev-only `?mock=<name>` lookup (DESIGN MKB §15). Always null outside dev builds (`import.meta.env.DEV`). */
@@ -28,6 +38,112 @@ export function devMockNameFromSearch(search?: string): GenericMockName | null {
   const q = search ?? (typeof window !== 'undefined' ? window.location.search : '');
   const name = new URLSearchParams(q).get('mock');
   return isGenericMockName(name) ? name : null;
+}
+
+/** Frame-level quirks for testing MKB-W recovery, limits, and side effects (DESIGN §15.1). */
+export interface GenericMockQuirks {
+  roundStep?: number;
+  floorRaise?: number;
+  tuningReset?: boolean;
+  sideEffect?: 'calibrate' | 'triple' | 'axis';
+  writeBackDiffers?: boolean;
+  mismatchOn?: string;
+  timeoutOn?: string;
+  timeoutWriteOn?: string;
+  echoOtherOn?: string;
+  shortReplyOn?: { cmd: string; bytes: number };
+  switchProfileAt?: number;
+  hueRecompute?: boolean;
+  effectColours?: boolean;
+  protocol?: string;
+  areas?: number;
+  profiles?: number;
+  range?: { key: string; um: number };
+  seenCode?: { where: 'layer1' | 'factory'; code: number };
+  missing?: string;
+  undecodable?: string;
+  axisOnAssign?: boolean;
+  noEchoOn?: string;
+  serial?: string;
+  disconnectAt?: number;
+  /** On the 2nd and subsequent `01 02` read, report this 8-hex-digit board ID (KS3b). */
+  secondBoard?: string;
+  /** On the 2nd and subsequent `01 01` read, report this `a.b.c.d` protocol version (KS3c). */
+  secondProtocol?: string;
+}
+
+/**
+ * Dev-only `?quirk=<name>[:<arg>]` parser (DESIGN §15.1).
+ * Parsed ONLY when `import.meta.env.DEV` AND `?mock=` selects a valid generic mock.
+ */
+export function devQuirksFromSearch(search?: string): GenericMockQuirks | undefined {
+  if (!import.meta.env.DEV) return undefined;
+  const q = search ?? (typeof window !== 'undefined' ? window.location.search : '');
+  const params = new URLSearchParams(q);
+  if (!isGenericMockName(params.get('mock'))) return undefined;
+  const entries = params.getAll('quirk');
+  if (!entries.length) return undefined;
+  const quirks: GenericMockQuirks = {};
+  for (const raw of entries) {
+    const colon = raw.indexOf(':');
+    const name = colon < 0 ? raw : raw.slice(0, colon);
+    const arg = colon < 0 ? '' : raw.slice(colon + 1);
+    switch (name) {
+      case 'roundStep': { const n = Number(arg); if (Number.isFinite(n) && n > 0) quirks.roundStep = n; break; }
+      case 'floorRaise': { const n = Number(arg); if (Number.isFinite(n) && n > 0) quirks.floorRaise = n; break; }
+      case 'tuningReset': quirks.tuningReset = arg !== 'false'; break;
+      case 'sideEffect':
+        if (arg === 'calibrate' || arg === 'triple' || arg === 'axis') quirks.sideEffect = arg;
+        break;
+      case 'writeBackDiffers': quirks.writeBackDiffers = arg !== 'false'; break;
+      case 'mismatchOn': if (arg) quirks.mismatchOn = arg; break;
+      case 'timeoutOn': if (arg) quirks.timeoutOn = arg; break;
+      case 'timeoutWriteOn': if (arg) quirks.timeoutWriteOn = arg; break;
+      case 'echoOtherOn': if (arg) quirks.echoOtherOn = arg; break;
+      case 'shortReplyOn': {
+        const last = arg.lastIndexOf(':');
+        if (last > 0) {
+          const bytes = Number(arg.slice(last + 1));
+          if (Number.isInteger(bytes) && bytes >= 0) quirks.shortReplyOn = { cmd: arg.slice(0, last), bytes };
+        }
+        break;
+      }
+      case 'switchProfileAt': { const n = Number(arg); if (Number.isInteger(n) && n > 0) quirks.switchProfileAt = n; break; }
+      case 'hueRecompute': quirks.hueRecompute = arg !== 'false'; break;
+      case 'effectColours': quirks.effectColours = arg !== 'false'; break;
+      case 'protocol': if (arg) quirks.protocol = arg; break;
+      case 'areas': { const n = Number(arg); if (Number.isInteger(n) && n >= 0) quirks.areas = n; break; }
+      case 'profiles': { const n = Number(arg); if (Number.isInteger(n) && n >= 0) quirks.profiles = n; break; }
+      case 'range': {
+        const last = arg.lastIndexOf(':');
+        if (last > 0) {
+          const um = Number(arg.slice(last + 1));
+          if (Number.isFinite(um) && um >= 0) quirks.range = { key: arg.slice(0, last), um };
+        }
+        break;
+      }
+      case 'seenCode': {
+        const last = arg.lastIndexOf(':');
+        if (last > 0) {
+          const where = arg.slice(0, last);
+          const code = Number(arg.slice(last + 1));
+          if ((where === 'layer1' || where === 'factory') && Number.isInteger(code)) {
+            quirks.seenCode = { where, code };
+          }
+        }
+        break;
+      }
+      case 'missing': if (arg) quirks.missing = arg; break;
+      case 'undecodable': if (arg) quirks.undecodable = arg; break;
+      case 'axisOnAssign': quirks.axisOnAssign = arg !== 'false'; break;
+      case 'noEchoOn': if (arg) quirks.noEchoOn = arg; break;
+      case 'serial': if (arg) quirks.serial = arg; break;
+      case 'disconnectAt': { const n = Number(arg); if (Number.isInteger(n) && n > 0) quirks.disconnectAt = n; break; }
+      case 'secondBoard': if (arg) quirks.secondBoard = arg; break;
+      case 'secondProtocol': if (arg) quirks.secondProtocol = arg; break;
+    }
+  }
+  return quirks;
 }
 
 interface MockKeyDef {
@@ -66,6 +182,10 @@ interface GenericMockSpec {
   keys: readonly MockKeyDef[];
   /** Optional non-zero layout entries in cols 21–29 (to test R12 padding handling on `godd`). */
   padding?: readonly { row: number; col: number; x: number; y: number; ratio: number }[];
+  /** Seed from `MockTransport` (`max` seed) for `gmax`. */
+  seedFromMax?: boolean;
+  /** Default `tuningReset` flag (true on `gmax`). */
+  defaultTuningReset?: boolean;
   /** Custom reply override (returns null to simulate no answer / timeout; undefined to fall through). */
   overrideReply?: (req: readonly number[]) => number[] | null | undefined;
 }
@@ -178,6 +298,16 @@ const KEYS_ODD: readonly MockKeyDef[] = [
   { row: 3, col: 1, x: 1, y: 2, ratio: 1, code: 0x16 },
   { row: 3, col: 2, x: 2, y: 2, ratio: 1, code: 0x07 },
 ];
+
+const RATIO_CODE = new Map(Object.entries(RATIO_UNITS).map(([code, units]) => [units, Number(code)]));
+const KEYS_MAX: readonly MockKeyDef[] = PHYSICAL_KEYS.map((k) => ({
+  row: k.row,
+  col: k.col,
+  x: k.x,
+  y: k.y,
+  ratio: RATIO_CODE.get(k.w) ?? 1,
+  code: 0x04,
+}));
 
 const ODD_AREAS: readonly MockAreaDef[] = Array.from({ length: 15 }, (_, id) => (
   id === 0 ? { id: 0, modes: 10, rows: 5, cols: 15 }
@@ -340,6 +470,33 @@ const SPECS: Readonly<Record<GenericMockName, GenericMockSpec>> = {
     ],
     keys: KEYS_60,
   },
+  gmax: {
+    vendorId: VENDOR_ID,
+    productId: 0xf00d,
+    productName: 'Mock Max',
+    boardBytes: [0x00, 0xf0, 0x00, 0x0d],
+    protocol: [1, 3, 0, 0],
+    profileCount: 4,
+    rtPrecisionUm: 1,
+    areas: [
+      { id: 0, modes: 19, rows: 6, cols: 15 },
+      { id: 1, modes: 5, rows: 1, cols: 38 },
+    ],
+    keys: KEYS_MAX,
+    seedFromMax: true,
+    defaultTuningReset: true,
+  },
+  g12: {
+    vendorId: VENDOR_ID,
+    productId: 0xf00e,
+    productName: 'Mock 12',
+    boardBytes: [0x00, 0xf0, 0x00, 0x0e],
+    protocol: [1, 2, 1, 0],
+    profileCount: 4,
+    rtPrecisionUm: 10,
+    areas: [{ id: 0, modes: 12, rows: 6, cols: 15 }],
+    keys: KEYS_60,
+  },
 };
 
 export interface GenericMockOptions {
@@ -348,33 +505,382 @@ export interface GenericMockOptions {
   vendorId?: number;
   /** Test-only reply override (returns null for no answer / timeout; undefined to fall through). */
   overrideReply?: (req: readonly number[]) => number[] | null | undefined;
+  /** Frame-level quirks for MKB-W testing (DESIGN §15.1). */
+  quirks?: GenericMockQuirks;
+}
+
+export interface MockFrameLogEntry {
+  req: number[];
+  reply: number[] | null;
 }
 
 const DEFAULT_SERIAL: readonly number[] = [0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80, 0x90, 0xa0, 0xb0, 0xc0];
 const DEFAULT_TIMESTAMP = Array.from('2026112700:00:00', (ch) => ch.charCodeAt(0));
+const DEFAULT_PALETTE: readonly number[] = [
+  [0, 0, 255], [0, 255, 0], [0, 255, 255], [255, 0, 0], [255, 0, 255], [255, 255, 0], [255, 255, 255], [0, 0, 0],
+].flatMap((bgr) => [...bgr, 0]);
+const KEYMAP_COLS = 30;
 
 const posKey = (row: number, col: number): string => `${row}:${col}`;
+const normKey = (key: string): string => key.replace(',', ':').trim();
+
+function parseHexBytes(cmd: string): number[] {
+  return cmd.trim().split(/[\s:]+/).filter(Boolean).map((s) => parseInt(s, 16));
+}
+
+function cmdMatches(req: readonly number[], cmd: string | undefined): boolean {
+  if (!cmd) return false;
+  const bytes = parseHexBytes(cmd);
+  return bytes.length > 0 && bytes.every((b, i) => req[i] === b);
+}
+
+function parseSerialHex(hexStr: string): number[] {
+  const clean = hexStr.replace(/[^0-9a-fA-F]/g, '');
+  const out: number[] = [];
+  for (let i = 0; i < 12; i++) {
+    const pair = clean.slice(i * 2, i * 2 + 2);
+    out.push(pair.length === 2 ? parseInt(pair, 16) : 0);
+  }
+  return out;
+}
+
+function parseProtocolString(str: string): [number, number, number, number] {
+  const parts = str.trim().split('.').map((p) => Number(p) & 0xff);
+  return [parts[0] ?? 1, parts[1] ?? 3, parts[2] ?? 0, parts[3] ?? 0];
+}
+
+function areaLedLen(area: MockAreaDef): number {
+  return area.rows === 1 ? area.cols : area.rows * LED_MATRIX_COLS;
+}
+
+interface MockAxis {
+  calibrate: number;
+  axisV2Id: number;
+  axisRangeMax: number;
+  axisCoefficient: number;
+}
+
+interface MockProfileData {
+  nameBytes: number[];
+  keymap: number[][][];            // [layer 0..3][row 0..5][col 0..29]
+  perf: Map<string, number[]>;     // row:col -> 16 bytes (mode, 7x u16 dists, axis)
+  advanced: Map<string, number[]>; // row:col -> bytes 4.. of 06 01
+  lightBase: Map<number, number[]>;
+  palette: Map<number, number[]>;
+  leds: Map<number, number[][]>;   // area -> [B,G,R,flag][]
+}
+
+interface MockDeviceState {
+  activeProfile: number;
+  rgbSleep: number;
+  systemMode: number;
+  pollingRate: number;
+  shake: boolean;
+  axis: Map<string, MockAxis>;
+  profiles: MockProfileData[];
+}
+
+interface MockBackingStorage {
+  areas: MockAreaDef[];
+  areasDeclaredCount: number;
+  profileCount: number;
+  factoryKeymap: number[][][]; // [layer 0..3][row 0..5][col 0..29]
+  deviceInfo0102: number[];
+  features0103: number[];
+  ram: MockDeviceState;
+  flash: MockDeviceState;
+}
+
+function cloneProfile(p: MockProfileData): MockProfileData {
+  const perf = new Map<string, number[]>();
+  for (const [k, v] of p.perf) perf.set(k, v.slice());
+  const advanced = new Map<string, number[]>();
+  for (const [k, v] of p.advanced) advanced.set(k, v.slice());
+  const lightBase = new Map<number, number[]>();
+  for (const [k, v] of p.lightBase) lightBase.set(k, v.slice());
+  const palette = new Map<number, number[]>();
+  for (const [k, v] of p.palette) palette.set(k, v.slice());
+  const leds = new Map<number, number[][]>();
+  for (const [k, v] of p.leds) leds.set(k, v.map((r) => r.slice()));
+  return {
+    nameBytes: p.nameBytes.slice(),
+    keymap: p.keymap.map((layer) => layer.map((row) => row.slice())),
+    perf,
+    advanced,
+    lightBase,
+    palette,
+    leds,
+  };
+}
+
+function cloneState(s: MockDeviceState): MockDeviceState {
+  const axis = new Map<string, MockAxis>();
+  for (const [k, v] of s.axis) axis.set(k, { ...v });
+  return {
+    activeProfile: s.activeProfile,
+    rgbSleep: s.rgbSleep,
+    systemMode: s.systemMode,
+    pollingRate: s.pollingRate,
+    shake: s.shake,
+    axis,
+    profiles: s.profiles.map(cloneProfile),
+  };
+}
+
+function resolveAreas(spec: GenericMockSpec, quirks: GenericMockQuirks): { areas: MockAreaDef[]; declared: number } {
+  if (quirks.areas === undefined) {
+    return {
+      areas: spec.areas.map((a) => ({ ...a })),
+      declared: spec.areasDeclaredCount ?? spec.areas.length,
+    };
+  }
+  const n = Math.max(0, quirks.areas);
+  const capped = Math.min(n, 15);
+  const out: MockAreaDef[] = [];
+  for (let id = 0; id < capped; id++) {
+    const existing = spec.areas.find((a) => a.id === id);
+    if (existing) out.push({ ...existing });
+    else if (id === 0) out.push({ id: 0, modes: 12, rows: 6, cols: 15 });
+    else if (id === 1) out.push({ id: 1, modes: 6, rows: 1, cols: 20 });
+    else out.push({ id, modes: 4, rows: 1, cols: 10 });
+  }
+  return { areas: out, declared: n };
+}
+
+function buildInitialStorage(spec: GenericMockSpec, quirks: GenericMockQuirks): MockBackingStorage {
+  const { areas, declared } = resolveAreas(spec, quirks);
+  const profileCount = quirks.profiles ?? spec.profileCount ?? 4;
+  const profileSlots = Math.max(4, profileCount);
+  const keysByPos = new Map<string, MockKeyDef>();
+  for (const k of spec.keys) keysByPos.set(posKey(k.row, k.col), k);
+
+  let deviceInfo0102: number[];
+  let features0103 = [0x01, 0x03, 0x02, 0x01, 0x01, 0x00];
+  const axis = new Map<string, MockAxis>();
+  const profiles: MockProfileData[] = [];
+  let factoryKeymap: number[][][];
+
+  if (spec.seedFromMax) {
+    const seed = new MockTransport({ seed: 'max', latencyMs: 0 });
+    const rawInfo = Array.from(seed.handle([0x01, 0x02]));
+    rawInfo.splice(4, 4, ...spec.boardBytes);
+    if (quirks.serial) rawInfo.splice(17, 12, ...parseSerialHex(quirks.serial));
+    deviceInfo0102 = rawInfo;
+    features0103 = Array.from(seed.handle([0x01, 0x03]).slice(0, 6));
+    factoryKeymap = Array.from({ length: 4 }, (_, layer) =>
+      Array.from({ length: 6 }, (_, row) => {
+        if (row === 0) return Array.from({ length: KEYMAP_COLS }, () => 0);
+        const rep = seed.handle([0x03, 0x06, layer, row]);
+        return Array.from({ length: KEYMAP_COLS }, (_, col) => read16(rep, 4 + col * 2));
+      }),
+    );
+    for (let p = 0; p < profileSlots; p++) {
+      seed.handle([0x02, 0x03, 0x02, p % 4]);
+      const nameRep = Array.from(seed.handle([0x02, 0x03, 0x03, p % 4]).slice(4, 36));
+      let end = nameRep.length;
+      while (end > 0 && nameRep[end - 1] === 0) end--;
+      const keymap = Array.from({ length: 4 }, (_, layer) =>
+        Array.from({ length: 6 }, (_, row) => {
+          if (row === 0) return Array.from({ length: KEYMAP_COLS }, () => 0);
+          const rep = seed.handle([0x03, 0x01, layer, row]);
+          return Array.from({ length: KEYMAP_COLS }, (_, col) => read16(rep, 4 + col * 2));
+        }),
+      );
+      const perf = new Map<string, number[]>();
+      const advanced = new Map<string, number[]>();
+      for (const k of spec.keys) {
+        const pk = posKey(k.row, k.col);
+        const pr = seed.handle([0x04, 0x01, k.row, k.col]);
+        perf.set(pk, Array.from(pr.slice(4, 20)));
+        if (p === 0) {
+          axis.set(pk, {
+            calibrate: pr[20],
+            axisV2Id: read16(pr, 21),
+            axisRangeMax: read16(pr, 23),
+            axisCoefficient: read16(pr, 25),
+          });
+        }
+        const ar = seed.handle([0x06, 0x01, k.row, k.col, 0x00]);
+        if (ar[4] !== 0) advanced.set(pk, Array.from(ar.slice(4)));
+      }
+      const lightBase = new Map<number, number[]>();
+      const palette = new Map<number, number[]>();
+      const leds = new Map<number, number[][]>();
+      for (const ar of areas) {
+        const lb = ar.id < 2 ? Array.from(seed.handle([0x05, 0x01, ar.id, 0x00]).slice(4, 10)) : [1, 0, 80, 50, 0, 0];
+        const pal = ar.id < 2 ? Array.from(seed.handle([0x05, 0x01, ar.id, 0x01]).slice(4, 36)) : DEFAULT_PALETTE.slice();
+        lightBase.set(ar.id, lb);
+        palette.set(ar.id, pal);
+        leds.set(ar.id, Array.from({ length: areaLedLen(ar) }, () => [0xc5, 0xe0, 0x3f, 0]));
+      }
+      profiles.push({ nameBytes: nameRep.slice(0, end), keymap, perf, advanced, lightBase, palette, leds });
+    }
+    void seed.close();
+  } else {
+    const serial = quirks.serial ? parseSerialHex(quirks.serial) : (spec.serial ?? DEFAULT_SERIAL);
+    deviceInfo0102 = [
+      0x01, 0x02,
+      spec.typeByte ?? 1, spec.subTypeByte ?? 0,
+      ...spec.boardBytes,
+      1, 0, 0, 0, // firmware
+      1, 0, 0, 0, // pcb
+      spec.runMode ?? 0,
+      ...serial,
+      ...DEFAULT_TIMESTAMP,
+    ];
+    factoryKeymap = Array.from({ length: 4 }, (_, layer) =>
+      Array.from({ length: 6 }, (_, row) =>
+        Array.from({ length: KEYMAP_COLS }, (_, col) => {
+          const k = keysByPos.get(posKey(row, col));
+          return !k ? 0 : layer === 0 ? k.code : 0x0001;
+        }),
+      ),
+    );
+    for (const k of spec.keys) {
+      const rangeMax = k.rangeMax ?? spec.defaultRangeMaxUm ?? 3310;
+      axis.set(posKey(k.row, k.col), {
+        calibrate: 1,
+        axisV2Id: 0x3001,
+        axisRangeMax: rangeMax,
+        axisCoefficient: 20000,
+      });
+    }
+    for (let p = 0; p < profileSlots; p++) {
+      const nameBytes = Array.from(new TextEncoder().encode(`Profile ${p + 1}`));
+      const keymap = factoryKeymap.map((layer) => layer.map((row) => row.slice()));
+      const perf = new Map<string, number[]>();
+      for (const k of spec.keys) {
+        const rangeMax = k.rangeMax ?? spec.defaultRangeMaxUm ?? 3310;
+        const rec: Performance = {
+          mode: 1,
+          normalPress: 2.0,
+          normalRelease: 2.0,
+          rtFirstTouch: 1.0,
+          rtPress: 0.5,
+          rtRelease: 0.5,
+          pressDeadStroke: 0.1,
+          releaseDeadStroke: 0.1,
+          axis: 0,
+          calibrate: 1,
+          axisV2Id: 0x3001,
+          axisRangeMax: rangeMax,
+          axisCoefficient: 20000,
+        };
+        perf.set(posKey(k.row, k.col), encodePerformance({ row: k.row, col: k.col }, rec).slice(4, 20));
+      }
+      const lightBase = new Map<number, number[]>();
+      const palette = new Map<number, number[]>();
+      const leds = new Map<number, number[][]>();
+      for (const ar of areas) {
+        lightBase.set(ar.id, ar.id === 0 ? [3, 1, 80, 50, 0, 0] : [1, 0, 80, 50, 0, 0]);
+        palette.set(ar.id, DEFAULT_PALETTE.slice());
+        leds.set(ar.id, Array.from({ length: areaLedLen(ar) }, () => [0xc5, 0xe0, 0x3f, 0]));
+      }
+      profiles.push({ nameBytes, keymap, perf, advanced: new Map(), lightBase, palette, leds });
+    }
+  }
+
+  // Apply initial state quirks: range, seenCode, undecodable.
+  if (quirks.range) {
+    const k = normKey(quirks.range.key);
+    const ax = axis.get(k);
+    if (ax) ax.axisRangeMax = quirks.range.um;
+  }
+  if (quirks.seenCode && spec.keys.length > 0) {
+    const first = spec.keys[0];
+    if (quirks.seenCode.where === 'layer1') {
+      for (const prof of profiles) prof.keymap[1][first.row][first.col] = quirks.seenCode.code;
+    } else {
+      factoryKeymap[0][first.row][first.col] = quirks.seenCode.code;
+    }
+  }
+  if (quirks.undecodable) {
+    const k = normKey(quirks.undecodable);
+    for (const prof of profiles) prof.advanced.set(k, [0xfe, 0xaa, 0xbb, 0xcc]);
+  }
+
+  const ram: MockDeviceState = {
+    activeProfile: 0,
+    rgbSleep: 0,
+    systemMode: 0,
+    pollingRate: 0,
+    shake: true,
+    axis,
+    profiles,
+  };
+  return {
+    areas,
+    areasDeclaredCount: declared,
+    profileCount,
+    factoryKeymap,
+    deviceInfo0102,
+    features0103,
+    ram,
+    flash: cloneState(ram),
+  };
+}
+
+function isWriteOpcode(req: readonly number[]): boolean {
+  const [f, op, a] = req;
+  if (f === 0x02) {
+    if (op === 0x02) return true;
+    if (op === 0x03 && (a === 0x02 || a === 0x04)) return true;
+    if (op === 0x04 && a === 0x02) return true;
+    if (op === 0x05 && a === 0x02) return true;
+    if (op === 0x06) return true;
+    if (op === 0x0d && a === 0x00) return true;
+    if (op === 0x10 && a === 0x00) return true;
+    return false;
+  }
+  if (f === 0x03 && (op === 0x02 || op === 0x04)) return true;
+  if (f === 0x04 && op === 0x02) return true;
+  if (f === 0x05 && (op === 0x02 || op === 0x04)) return true;
+  if (f === 0x06 && op === 0x02) return true;
+  if (f === 0x07 && (op === 0x02 || op === 0x04)) return true;
+  return false;
+}
+
+function readRecordHeaderLen(req: readonly number[]): number {
+  const [f, op, a] = req;
+  if (f === 0x03 && op === 0x03) return 5;
+  if (f === 0x02 && ((op === 0x03 && a === 0x01) || (op === 0x0d && a === 0x01))) return 3;
+  return 4;
+}
 
 export class GenericMockTransport extends BaseTransport {
   readonly kind = 'mock' as const;
   readonly mockName: GenericMockName;
   readonly productName: string;
   readonly productId: number;
+  /** Every frame that reached the mock HID boundary (`exchange`) and its reply (null on timeout/drop). */
+  readonly frameLog: MockFrameLogEntry[] = [];
+
   private readonly _identity: TransportIdentity;
   private readonly spec: GenericMockSpec;
-  private readonly backing: MockTransport;
+  private readonly opts: GenericMockOptions;
+  private readonly quirks: GenericMockQuirks;
+  private readonly storage: MockBackingStorage;
   private readonly latencyMs: number;
   private readonly keysByPos = new Map<string, MockKeyDef>();
   private readonly liveTravel = new Map<string, { travelUm: number; pressed: boolean }>();
   private replyOverride?: (req: readonly number[]) => number[] | null | undefined;
-  private activeProfile = 0;
   private open = true;
+  private frameCount = 0;
+  private deviceInfoReads = 0;
+  private protocolVersionReads = 0;
+  private hasWritten = false;
+  private pendingWriteBackDiff = false;
 
-  constructor(name: GenericMockName, opts: GenericMockOptions = {}) {
+  constructor(name: GenericMockName, opts: GenericMockOptions = {}, sharedStorage?: MockBackingStorage) {
     super();
     const spec = SPECS[name];
     this.mockName = name;
     this.spec = spec;
+    this.opts = opts;
+    this.quirks = {
+      ...(spec.defaultTuningReset ? { tuningReset: true } : {}),
+      ...(opts.quirks ?? {}),
+    };
     this.latencyMs = opts.latencyMs ?? 2;
     this.replyOverride = opts.overrideReply;
     this.productName = spec.productName;
@@ -385,8 +891,8 @@ export class GenericMockTransport extends BaseTransport {
       productName: spec.productName,
       collections: [CONFIG_COLLECTION, ...(spec.extraCollections ?? [])],
     };
-    this.backing = new MockTransport({ latencyMs: 0 });
     for (const k of spec.keys) this.keysByPos.set(posKey(k.row, k.col), k);
+    this.storage = sharedStorage ?? buildInitialStorage(spec, this.quirks);
   }
 
   override get identity(): TransportIdentity {
@@ -399,7 +905,29 @@ export class GenericMockTransport extends BaseTransport {
 
   async close(): Promise<void> {
     this.open = false;
-    await this.backing.close();
+  }
+
+  /**
+   * Emulates unplugging and replugging the keyboard (DESIGN §15.1):
+   * copies flash back to RAM, drops this connection (`emitDisconnect`), and returns a fresh transport
+   * bound to the same backing device storage.
+   */
+  replug(nextOpts?: Partial<GenericMockOptions>): GenericMockTransport {
+    this.storage.ram = cloneState(this.storage.flash);
+    if (this.open) {
+      this.open = false;
+      this.emitDisconnect();
+    }
+    return new GenericMockTransport(this.mockName, { ...this.opts, ...nextOpts }, this.storage);
+  }
+
+  /**
+   * Opens a new transport on the same backing device WITHOUT copying flash back to RAM
+   * (for testing reconnect without replug, e.g. RG6 case 11).
+   */
+  reconnect(nextOpts?: Partial<GenericMockOptions>): GenericMockTransport {
+    this.open = false;
+    return new GenericMockTransport(this.mockName, { ...this.opts, ...nextOpts }, this.storage);
   }
 
   /** Test helper: override replies dynamically (return null for no answer / timeout; undefined to fall through). */
@@ -409,26 +937,99 @@ export class GenericMockTransport extends BaseTransport {
 
   /** Test helper: simulate hardware profile switch (e.g. Fn profile key mid-export). */
   setHardwareProfile(index: number): void {
-    this.activeProfile = index;
+    this.storage.ram.activeProfile = index;
   }
 
   /** Test helper: simulate a key press on any `(row, col)` of this generic layout (including row 0 on `g75`). */
   simulatePressPos(row: number, col: number, travelMm: number): void {
     const key = this.keysByPos.get(posKey(row, col));
     if (!key) return;
-    const rangeUm = key.rangeMax ?? this.spec.defaultRangeMaxUm ?? 3310;
+    const rangeUm = this.storage.ram.axis.get(posKey(row, col))?.axisRangeMax ?? key.rangeMax ?? this.spec.defaultRangeMaxUm ?? 3310;
     const travelUm = Math.min(Math.max(Math.round(mmToUm(travelMm)), 0), rangeUm);
     this.liveTravel.set(posKey(row, col), { travelUm, pressed: travelUm >= 1000 });
   }
 
   protected exchange(frame: Uint8Array, timeoutMs = 1500): Promise<Bytes> {
-    const reply = this.handleGeneric(Array.from(frame));
+    this.frameCount++;
+    const req = Array.from(frame);
+    if (this.quirks.disconnectAt !== undefined && this.frameCount === this.quirks.disconnectAt) {
+      this.frameLog.push({ req, reply: null });
+      this.open = false;
+      this.emitDisconnect();
+      return Promise.reject(new Error('disconnected'));
+    }
+    if (this.quirks.switchProfileAt !== undefined && this.frameCount === this.quirks.switchProfileAt) {
+      const n = Math.max(1, this.storage.profileCount);
+      this.storage.ram.activeProfile = (this.storage.ram.activeProfile + 1) % n;
+    }
+    const reply = this.handleGeneric(req);
+    this.frameLog.push({ req, reply: reply ? Array.from(reply) : null });
     if (!reply || !replyMatches(frame, reply)) {
       return new Promise((_, reject) => {
         setTimeout(() => reject(new TransportTimeoutError(Array.from(frame.slice(0, 2)))), timeoutMs);
       });
     }
     return new Promise((resolve) => setTimeout(() => resolve(reply), this.latencyMs));
+  }
+
+  private commitGroup(group: number): void {
+    const ram = this.storage.ram;
+    const flash = this.storage.flash;
+    const pIdx = ram.activeProfile;
+    const rp = ram.profiles[pIdx];
+    const fp = flash.profiles[pIdx];
+    if (!rp || !fp) return;
+    if (group === 0 || group === 2) {
+      fp.perf.clear();
+      for (const [k, v] of rp.perf) fp.perf.set(k, v.slice());
+      flash.axis.clear();
+      for (const [k, v] of ram.axis) flash.axis.set(k, { ...v });
+    }
+    if (group === 0 || group === 3) {
+      fp.lightBase.clear();
+      for (const [k, v] of rp.lightBase) fp.lightBase.set(k, v.slice());
+      fp.palette.clear();
+      for (const [k, v] of rp.palette) fp.palette.set(k, v.slice());
+      fp.leds.clear();
+      for (const [k, v] of rp.leds) fp.leds.set(k, v.map((r) => r.slice()));
+    }
+    if (group === 0 || group === 4) {
+      fp.keymap = rp.keymap.map((layer) => layer.map((row) => row.slice()));
+    }
+    if (group === 0 || group === 5) {
+      fp.advanced.clear();
+      for (const [k, v] of rp.advanced) fp.advanced.set(k, v.slice());
+    }
+    if (group === 7) {
+      flash.axis.clear();
+      for (const [k, v] of ram.axis) flash.axis.set(k, { ...v });
+    }
+  }
+
+  private applyReadQuirks(req: number[], reply: Uint8Array): Uint8Array {
+    const q = this.quirks;
+    if (cmdMatches(req, q.echoOtherOn)) {
+      const out = reply.slice();
+      const [f, op, a] = req;
+      if (f === 0x02 && op === 0x03 && a === 0x03) out[3] = (out[3] + 1) & 0xff;
+      else if (f === 0x02 && ((op === 0x03 && a === 0x01) || (op === 0x0d && a === 0x01))) out[2] = (out[2] + 1) & 0xff;
+      else out[2] = (out[2] + 1) & 0xff;
+      return out;
+    }
+    if (cmdMatches(req, q.noEchoOn)) {
+      const out = reply.slice();
+      const [f, op, a] = req;
+      if (f === 0x02 && op === 0x03 && a === 0x03) out[3] = (out[3] ^ 0xff) & 0xff;
+      else out[2] = (out[2] ^ 0xff) & 0xff;
+      return out;
+    }
+    if (q.shortReplyOn && cmdMatches(req, q.shortReplyOn.cmd)) {
+      const out = reply.slice();
+      const cut = readRecordHeaderLen(req) + q.shortReplyOn.bytes;
+      for (let i = cut; i < REPORT_LENGTH; i++) out[i] = 0;
+      return out;
+    }
+    return reply;
   }
 
   private handleGeneric(req: number[]): Uint8Array | null {
@@ -441,102 +1042,347 @@ export class GenericMockTransport extends BaseTransport {
     if (override === null) return null;
     if (override !== undefined) return set(override);
 
-    const [f, op, a = 0, b = 0] = req;
-    const s = this.spec;
+    const q = this.quirks;
+    const isWrite = isWriteOpcode(req);
 
-    if (f === 0x01 && op === 0x01) {
-      return set([0x01, 0x01, ...(s.protocol ?? [1, 3, 0, 0])]);
+    // Read-missing quirks before handling.
+    if (!isWrite && cmdMatches(req, q.missing)) return null;
+    if (!isWrite && this.hasWritten && cmdMatches(req, q.timeoutOn)) return null;
+
+    const reply = this.dispatch(req, set);
+    if (isWrite) {
+      this.hasWritten = true;
+      if (cmdMatches(req, q.timeoutWriteOn)) return null;
+      return reply;
     }
-    if (f === 0x01 && op === 0x02) {
-      const serial = s.serial ?? DEFAULT_SERIAL;
-      return set([
-        0x01, 0x02,
-        s.typeByte ?? 1, s.subTypeByte ?? 0,
-        ...s.boardBytes,
-        1, 0, 0, 0, // firmware
-        1, 0, 0, 0, // pcb
-        s.runMode ?? 0,
-        ...serial,
-        ...DEFAULT_TIMESTAMP,
-      ]);
-    }
-    if (f === 0x02 && op === 0x03) {
-      const count = s.profileCount ?? 4;
-      if (a === 0x00) return set([0x02, 0x03, 0x00, count]);
-      if (a === 0x01) return set([0x02, 0x03, 0x01, this.activeProfile]);
-      if (a === 0x03) return set([0x02, 0x03, 0x03, b, ...new TextEncoder().encode(`Profile ${b + 1}`)]);
-    }
-    if (f === 0x02 && op === 0x08 && a === 0x00) {
-      const count = s.areasDeclaredCount ?? s.areas.length;
-      const body = s.areas.flatMap((ar) => [ar.id, ar.modes, ar.rows, ar.cols]);
-      return set([0x02, 0x08, 0x00, count, ...body]);
-    }
-    if (f === 0x02 && op === 0x0c && a === 0x00) {
-      return set([0x02, 0x0c, 0x00, s.rtPrecisionUm ?? 1, 1]);
-    }
-    if (f === 0x03 && op === 0x05) {
-      const entries: number[] = [];
-      for (let col = 0; col < 30; col++) {
-        const k = this.keysByPos.get(posKey(a, col));
-        const pad = !k ? s.padding?.find((p) => p.row === a && p.col === col) : undefined;
-        const src = k ?? pad;
-        entries.push(...le16(src ? encodeLayoutStyleEntry({ y: src.y, x: src.x, ratio: src.ratio }) : 0));
+    return reply ? this.applyReadQuirks(req, reply) : null;
+  }
+
+  private dispatch(req: number[], set: (bytes: readonly number[]) => Uint8Array): Uint8Array | null {
+    const [f, op, a = 0, b = 0, c2 = 0] = req;
+    const s = this.spec;
+    const q = this.quirks;
+    const ram = this.storage.ram;
+    const flash = this.storage.flash;
+    const prof = ram.profiles[ram.activeProfile] ?? ram.profiles[0];
+    const mismatch = cmdMatches(req, q.mismatchOn);
+
+    // ---------------------------------------------------------------- 01 device
+    if (f === 0x01) {
+      if (op === 0x01) {
+        this.protocolVersionReads++;
+        const protoStr = this.protocolVersionReads >= 2 && q.secondProtocol ? q.secondProtocol : q.protocol;
+        const proto = protoStr ? parseProtocolString(protoStr) : (s.protocol ?? [1, 3, 0, 0]);
+        return set([0x01, 0x01, ...proto]);
       }
-      return set([0x03, 0x05, a, ...entries]);
-    }
-    if (f === 0x03 && (op === 0x01 || op === 0x06)) {
-      const layer = op === 0x01 ? a : (a & 15);
-      const row = b;
-      const codes: number[] = [];
-      for (let col = 0; col < 30; col++) {
-        const k = this.keysByPos.get(posKey(row, col));
-        const code = !k ? 0 : layer === 0 ? k.code : 0x0001;
-        codes.push(...le16(code));
+      if (op === 0x02) {
+        this.deviceInfoReads++;
+        if (this.deviceInfoReads >= 2 && q.secondBoard) {
+          const copy = this.storage.deviceInfo0102.slice();
+          const clean = q.secondBoard.replace(/[^0-9a-fA-F]/g, '').padStart(8, '0');
+          copy.splice(4, 4,
+            parseInt(clean.slice(0, 2), 16), parseInt(clean.slice(2, 4), 16),
+            parseInt(clean.slice(4, 6), 16), parseInt(clean.slice(6, 8), 16));
+          return set(copy);
+        }
+        return set(this.storage.deviceInfo0102);
       }
-      return set([0x03, op, a, b, ...codes]);
+      if (op === 0x03) return set(this.storage.features0103);
     }
-    if (f === 0x03 && op === 0x03) {
-      const k = this.keysByPos.get(posKey(b, req[4] ?? 0));
-      const code = !k ? 0 : a === 0 ? k.code : 0x0001;
-      return set([0x03, 0x03, a, b, req[4] ?? 0, ...le16(code)]);
-    }
-    if (f === 0x04 && op === 0x01) {
-      const k = this.keysByPos.get(posKey(a, b));
-      if (!k) return set([0x04, 0x01, a, b]);
-      const rangeMax = k.rangeMax ?? s.defaultRangeMaxUm ?? 3310;
-      const perf: Performance = {
-        mode: 1,
-        normalPress: 2.0,
-        normalRelease: 2.0,
-        rtFirstTouch: 1.0,
-        rtPress: 0.5,
-        rtRelease: 0.5,
-        pressDeadStroke: 0.1,
-        releaseDeadStroke: 0.1,
-        axis: 0,
-        calibrate: 1,
-        axisV2Id: 0x3001,
-        axisRangeMax: rangeMax,
-        axisCoefficient: 20000,
-      };
-      return set([0x04, 0x01, a, b, ...encodePerformance({ row: a, col: b }, perf).slice(4)]);
-    }
-    if (f === 0x04 && op === 0x03) {
-      const vals: number[] = [];
-      for (let col = 0; col < LED_MATRIX_COLS; col++) {
-        const k = this.keysByPos.get(posKey(b, col));
-        if (!k) { vals.push(0); continue; }
-        const st = this.liveTravel.get(posKey(b, col));
-        const route = st?.travelUm ?? 0;
-        if (a === 0) vals.push(2600 + Math.round(route * 0.45));
-        else if (a === 1) vals.push(route);
-        else if (a === 2) vals.push(1);
-        else if (a === 3) vals.push(st?.pressed ? 1 : 0);
-        else vals.push(0);
+
+    // ---------------------------------------------------------------- 02 global
+    if (f === 0x02) {
+      if (op === 0x02) {
+        this.commitGroup(a);
+        return set(req);
       }
-      return set([0x04, 0x03, a, b, ...vals.flatMap((v) => le16(v))]);
+      if (op === 0x03) {
+        if (a === 0x00) return set([0x02, 0x03, 0x00, this.storage.profileCount]);
+        if (a === 0x01) return set([0x02, 0x03, 0x01, ram.activeProfile]);
+        if (a === 0x02) {
+          // Applied at once: RAM and flash together (WR6).
+          const count = Math.max(1, this.storage.profileCount);
+          const next = mismatch ? ((b + 1) % count) : b;
+          if (next < ram.profiles.length) {
+            ram.activeProfile = next;
+            flash.activeProfile = next;
+          }
+          return set([0x02, 0x03, 0x02, ram.activeProfile]);
+        }
+        if (a === 0x03) {
+          const target = ram.profiles[b];
+          return set([0x02, 0x03, 0x03, b, ...(target?.nameBytes ?? [])]);
+        }
+        if (a === 0x04) {
+          // Applied at once: RAM and flash together (WR6).
+          const raw = req.slice(4, 36);
+          let end = raw.length;
+          while (end > 0 && raw[end - 1] === 0) end--;
+          const stored = raw.slice(0, end);
+          if (mismatch) {
+            if (stored.length > 0) stored[0] = stored[0] === 0x41 ? 0x42 : 0x41;
+            else stored.push(0x3f);
+          }
+          if (ram.profiles[b]) ram.profiles[b].nameBytes = stored.slice();
+          if (flash.profiles[b]) flash.profiles[b].nameBytes = stored.slice();
+          return set(req);
+        }
+      }
+      if (op === 0x04) {
+        if (a === 0x01) return set([0x02, 0x04, 0x01, ram.systemMode]);
+        if (a === 0x02) ram.systemMode = b;
+        return set(req);
+      }
+      if (op === 0x05) {
+        if (a === 0x00) return set([0x02, 0x05, 0x00, 0x06, 0, 1, 2, 3, 4, 5]);
+        if (a === 0x01) return set([0x02, 0x05, 0x01, ram.pollingRate]);
+        if (a === 0x02) ram.pollingRate = b;
+        return set(req);
+      }
+      if (op === 0x08 && a === 0x00) {
+        const body = this.storage.areas.flatMap((ar) => [ar.id, ar.modes, ar.rows, ar.cols]);
+        return set([0x02, 0x08, 0x00, this.storage.areasDeclaredCount, ...body]);
+      }
+      if (op === 0x0c && a === 0x00) {
+        return set([0x02, 0x0c, 0x00, s.rtPrecisionUm ?? 1, 1]);
+      }
+      if (op === 0x0d) {
+        if (a === 0x01) return set([0x02, 0x0d, 0x01, ...le16(ram.rgbSleep)]);
+        if (a === 0x00) {
+          // Applied at once: RAM and flash together (WR6).
+          const val = read16(req, 3);
+          const stored = mismatch ? (val === 120 ? 119 : val + 1) : val;
+          ram.rgbSleep = stored;
+          flash.rgbSleep = stored;
+          return set(req);
+        }
+      }
+      if (op === 0x0e && a === 0x00) return set([0x02, 0x0e, 0x00, 0x10, 0xc0, 0x03]);
+      if (op === 0x10) {
+        if (a === 0x01) return set([0x02, 0x10, 0x01, ram.shake ? 1 : 0]);
+        if (a === 0x00) ram.shake = b === 1;
+        return set(req);
+      }
+      return set(req);
     }
-    return this.backing.handle(req);
+
+    // ---------------------------------------------------------------- 03 layout
+    if (f === 0x03) {
+      if (op === 0x05) {
+        const entries: number[] = [];
+        for (let col = 0; col < 30; col++) {
+          const k = this.keysByPos.get(posKey(a, col));
+          const pad = !k ? s.padding?.find((p) => p.row === a && p.col === col) : undefined;
+          const src = k ?? pad;
+          entries.push(...le16(src ? encodeLayoutStyleEntry({ y: src.y, x: src.x, ratio: src.ratio }) : 0));
+        }
+        return set([0x03, 0x05, a, ...entries]);
+      }
+      if (op === 0x01) {
+        const codes = prof.keymap[a]?.[b] ?? [];
+        return set([0x03, 0x01, a, b, ...codes.flatMap((code) => le16(code))]);
+      }
+      if (op === 0x06) {
+        const layer = a & 15;
+        const codes = this.storage.factoryKeymap[layer]?.[b] ?? [];
+        return set([0x03, 0x06, a, b, ...codes.flatMap((code) => le16(code))]);
+      }
+      if (op === 0x03) {
+        const code = prof.keymap[a]?.[b]?.[c2] ?? 0;
+        return set([0x03, 0x03, a, b, c2, ...le16(code)]);
+      }
+      if (op === 0x04) {
+        const row = prof.keymap[a]?.[b];
+        if (row && c2 < row.length) {
+          const code = read16(req, 5);
+          row[c2] = mismatch ? (code === 0x04 ? 0x05 : 0x04) : code;
+        }
+        return set(req);
+      }
+    }
+
+    // ---------------------------------------------------------------- 04 performance
+    if (f === 0x04) {
+      if (op === 0x01) {
+        const pk = posKey(a, b);
+        const rec = prof.perf.get(pk);
+        const ax = ram.axis.get(pk);
+        if (!rec || !ax) return set([0x04, 0x01, a, b]);
+        return set([0x04, 0x01, a, b, ...rec, ax.calibrate, ...le16(ax.axisV2Id), ...le16(ax.axisRangeMax), ...le16(ax.axisCoefficient)]);
+      }
+      if (op === 0x02) {
+        const pk = posKey(a, b);
+        const old = prof.perf.get(pk);
+        const ax = ram.axis.get(pk);
+        if (old && ax) {
+          const next = req.slice(4, 20);
+          const step = q.roundStep ?? s.rtPrecisionUm ?? 1;
+          // Exception 1: round all 7 distance fields to mock's step (µm), to the nearest.
+          for (let off = 1; off <= 13; off += 2) {
+            let um = read16(next, off);
+            if (step > 1) um = Math.round(um / step) * step;
+            // floorRaise quirk: distances below floorRaise stored as floorRaise (actuation/RT fields).
+            if (q.floorRaise !== undefined && off <= 9 && um < q.floorRaise) um = q.floorRaise;
+            const [lo, hi] = le16(um);
+            next[off] = lo;
+            next[off + 1] = hi;
+          }
+          if (this.pendingWriteBackDiff) {
+            this.pendingWriteBackDiff = false;
+            const curRtp = read16(next, 7);
+            const alt = curRtp + 100 <= ax.axisRangeMax ? curRtp + 100 : Math.max(100, curRtp - 100);
+            const [lo, hi] = le16(alt);
+            next[7] = lo;
+            next[8] = hi;
+          }
+          if (mismatch) {
+            const np = read16(next, 1);
+            const alt = np + step <= ax.axisRangeMax ? np + step : Math.max(step, np - step);
+            const [lo, hi] = le16(alt);
+            next[1] = lo;
+            next[2] = hi;
+          }
+          prof.perf.set(pk, next);
+
+          // Exception 2: drop axis fields outside FW_AXIS while keeping performance fields.
+          const id = read16(req, 21);
+          const rangeMax = read16(req, 23);
+          const coef = read16(req, 25);
+          if (id >= FW_AXIS.idMin && rangeMax >= FW_AXIS.rangeMin && rangeMax <= FW_AXIS.rangeMax && coef >= FW_AXIS.coefMin) {
+            if (id !== ax.axisV2Id) ax.calibrate = 0;
+            ax.axisV2Id = id;
+            ax.axisRangeMax = rangeMax;
+            ax.axisCoefficient = coef;
+          }
+        }
+        return set(req);
+      }
+      if (op === 0x03) {
+        const vals: number[] = [];
+        for (let col = 0; col < LED_MATRIX_COLS; col++) {
+          const k = this.keysByPos.get(posKey(b, col));
+          if (!k) { vals.push(0); continue; }
+          const st = this.liveTravel.get(posKey(b, col));
+          const route = st?.travelUm ?? 0;
+          if (a === 0) vals.push(2600 + Math.round(route * 0.45));
+          else if (a === 1) vals.push(route);
+          else if (a === 2) vals.push(1);
+          else if (a === 3) vals.push(st?.pressed ? 1 : 0);
+          else vals.push(0);
+        }
+        return set([0x04, 0x03, a, b, ...vals.flatMap((v) => le16(v))]);
+      }
+    }
+
+    // ---------------------------------------------------------------- 05 lighting
+    if (f === 0x05) {
+      const area = a;
+      if (op === 0x01 && b === 0x00) return set([0x05, 0x01, area, 0x00, ...(prof.lightBase.get(area) ?? [])]);
+      if (op === 0x01 && b === 0x01) return set([0x05, 0x01, area, 0x01, ...(prof.palette.get(area) ?? [])]);
+      if (op === 0x02 && b === 0x00) {
+        if (prof.lightBase.has(area)) {
+          const next = req.slice(4, 10);
+          if (mismatch) next[2] = (next[2] + 1) % 101;
+          prof.lightBase.set(area, next);
+        }
+        return set(req);
+      }
+      if (op === 0x02 && b === 0x01) {
+        if (prof.palette.has(area)) {
+          const next = req.slice(4, 4 + PALETTE_SIZE * 4);
+          if (q.hueRecompute) {
+            for (let i = 0; i < PALETTE_SIZE; i++) {
+              const o = i * 4;
+              const derived = ((next[o] * 3 + next[o + 1] * 5 + next[o + 2] * 7) & 0xff) || 1;
+              next[o + 3] = derived === next[o + 3] ? ((derived + 1) & 0xff) : derived;
+            }
+          }
+          if (mismatch) next[2] = (next[2] + 1) & 0xff;
+          prof.palette.set(area, next);
+        }
+        return set(req);
+      }
+      if (op === 0x03) {
+        const leds = prof.leds.get(area) ?? [];
+        const body: number[] = [];
+        for (let i = 0; i < LED_RECORDS_PER_PACKET; i++) {
+          const idx = b * LED_RECORDS_PER_PACKET + i;
+          const rec = leds[idx];
+          if (!rec) { body.push(0, 0, 0, 0); continue; }
+          if (q.effectColours && rec[3] === 0x00) { body.push(0, 0, 0, 0); continue; }
+          body.push(...rec);
+        }
+        return set([0x05, 0x03, area, b, ...body]);
+      }
+      if (op === 0x04) {
+        // Exception 3: LED records past the area's count are ignored (stay zeros on read).
+        const leds = prof.leds.get(area);
+        if (leds) {
+          for (let i = 0; i < LED_RECORDS_PER_PACKET; i++) {
+            const idx = b * LED_RECORDS_PER_PACKET + i;
+            if (idx >= leds.length) continue;
+            const rec = req.slice(4 + i * 4, 8 + i * 4);
+            if (mismatch && i === 0) {
+              if (rec[3] === 0xff) rec[2] = (rec[2] + 1) & 0xff;
+              else rec[3] = 0xff;
+            }
+            leds[idx] = rec;
+          }
+        }
+        return set(req);
+      }
+    }
+
+    // ---------------------------------------------------------------- 06 advanced
+    if (f === 0x06) {
+      const pk = posKey(a, b);
+      if (op === 0x01) {
+        return set([0x06, 0x01, a, b, ...(prof.advanced.get(pk) ?? [0])]);
+      }
+      if (op === 0x02) {
+        if (c2 === 0) {
+          if (mismatch) prof.advanced.set(pk, [1, 0x04, 0, 0, 0, 0, 0, 0, 0, 0xff, 0, 0, 0, ...le16(1500), ...le16(3000)]);
+          else prof.advanced.delete(pk);
+        } else {
+          const next = req.slice(4);
+          if (mismatch) {
+            const kOff = c2 === 6 || c2 === 7 ? 3 : 1;
+            next[kOff] = next[kOff] === 0x04 ? 0x05 : 0x04;
+          }
+          prof.advanced.set(pk, next);
+        }
+        // Apply 06 02 side effects on the key's 04 01 record.
+        const perfRec = prof.perf.get(pk);
+        const ax = ram.axis.get(pk);
+        if (perfRec && q.tuningReset) {
+          const wasMode0 = perfRec[0] === 0;
+          const wasNp = read16(perfRec, 1);
+          const resetNp = wasMode0 && wasNp === 2000 ? 1500 : 2000;
+          const resetBytes = [
+            0, ...le16(resetNp), ...le16(resetNp), ...le16(1000),
+            ...le16(500), ...le16(500), ...le16(100), ...le16(100),
+            perfRec[15],
+          ];
+          prof.perf.set(pk, resetBytes);
+        }
+        if (perfRec && (q.axisOnAssign || q.sideEffect === 'axis')) {
+          const cur = prof.perf.get(pk)!;
+          cur[15] = ((cur[15] + 1) & 0xff) || 1;
+        }
+        if (ax && q.sideEffect === 'calibrate') {
+          ax.calibrate = ax.calibrate ? 0 : 1;
+        }
+        if (ax && q.sideEffect === 'triple') {
+          ax.axisV2Id = (ax.axisV2Id + 1) & 0xffff;
+        }
+        if (q.writeBackDiffers) {
+          this.pendingWriteBackDiff = true;
+        }
+        return set(req);
+      }
+    }
+
+    return set([f, op, a, b]);
   }
 }
 

@@ -7,13 +7,21 @@ import type {
   LedRecord, LightingAreas, LightingBase, MacroAction, MacroMeta, PacketLogEntry, PaletteEntry,
   Performance, ProtocolVersion, SaveGroup, SupportLevel, TransportIdentity, TransportStats,
 } from './types';
+import { SAVE_GROUP } from './types';
 import {
   ALLOWED_BOARDS, AXIS_DATA_TYPE, CONFIG_USAGE, CONFIG_USAGE_PAGE, FAMILY, FIRMWARE_FAMILY, LED_MATRIX_COLS, LED_MATRIX_ROWS,
   LED_RECORDS_PER_PACKET, LED_STRIP_COUNT, PRODUCT_ID_MAX, PRODUCT_ID_PRO, REPORT_LENGTH, REQUEST_TIMEOUT_MS, VENDOR_ID,
+  WRITE_DENYLIST,
 } from './constants';
+import type { WriteDenyEntry } from './constants';
 import * as c from './codec';
 import { checkFirmwareFrame, checkFrame, checkGamepadFrame, checkPerformanceWrite, isWriteCommand, UnsafeCommandError } from './safety';
 import type { CheckFrameOptions, FwStep, GamepadStaging } from './safety';
+import {
+  checkGenericWrite, clearProfileFacts, createGenericFacts, denylistMatch, isAppliedAtOnce, kindOf,
+  readAddressOf, readReplyEchoes, saveGroupOfWrite, writeAddressOf,
+} from './genericWrite';
+import type { GenericFacts, GenericWriteMode, RestoreSource, WriteKind } from './genericWrite';
 import { classify, isAe64 } from './classify';
 import { FW_CHUNK, checkFile, chunks, isFwBoard, parseHeader, serialReadable } from './firmware';
 import type { FwCheck, KnownFw } from './firmware';
@@ -49,6 +57,59 @@ export class WriteNotAllowedError extends Error {
     super(t('error.boardNotAllowed'));
     this.name = 'WriteNotAllowedError';
   }
+}
+
+/** Thrown on generic connections when a `02 03 01`, `02 03 03 p`, or `02 0D 01` reply does not echo its address (DESIGN §14.7 WR10). */
+export class NoEchoError extends Error {
+  constructor(readonly command: readonly number[], readonly reply: readonly number[]) {
+    const cmdHex = command.map((b) => (b & 0xff).toString(16).padStart(2, '0')).join(' ');
+    super(`Reply to ${cmdHex} did not echo its address`);
+    this.name = 'NoEchoError';
+  }
+}
+
+/** Thrown by generic write/restore grants when `WRITE_DENYLIST` matches (DESIGN MKB §14.15 KS1). */
+export class WritesDeniedError extends Error {
+  constructor(readonly entry: WriteDenyEntry) {
+    super(`Generic writes denied (${entry.reason}, since ${entry.since})`);
+    this.name = 'WritesDeniedError';
+  }
+}
+
+/**
+ * Thrown on a generic connection when a later `01 02` (board ID or run mode) or `01 01` (major.minor)
+ * disagrees with the classification read captured by `setSupport('generic')` (DESIGN MKB §14.15 KS3b, KS3c).
+ * The transport has already stopped any generic grant and closed itself.
+ */
+export class ProtocolDriftError extends Error {
+  constructor(readonly driftKind: 'board' | 'runMode' | 'protocol', detail: string) {
+    super(`Generic connection identity changed (${driftKind}): ${detail}`);
+    this.name = 'ProtocolDriftError';
+  }
+}
+
+interface GenericGrant {
+  readonly mode: GenericWriteMode;
+  readonly features: ReadonlySet<WriteKind>;
+  /** For restore grants only: exact allowed frames, each at most once. */
+  readonly phaseFrames?: readonly Uint8Array[];
+  readonly usedPhaseIndices?: Set<number>;
+  /** For `'restoreLocal'` only: lifts §14.8 policy limits, never hard bounds. */
+  readonly source?: RestoreSource;
+  /** Commit gate: pending write addresses awaiting an echoed read + `ackReadBack`. */
+  readonly pending: Map<string, { group: SaveGroup; readEchoed: boolean }>;
+  /** Commit gate: save groups with an acknowledged write since their last commit. */
+  readonly ackedGroups: Set<number>;
+}
+
+const GENERIC_COMMIT_GROUPS: ReadonlySet<number> = new Set([
+  SAVE_GROUP.PERFORMANCE, SAVE_GROUP.LIGHTING, SAVE_GROUP.LAYOUT, SAVE_GROUP.ADVANCED,
+]);
+
+function bytesEqual(a: ArrayLike<number>, b: ArrayLike<number>): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
 }
 
 /** Zero-padded 64-byte report. Rejects firmware-family packets and anything not on the safety allow-list. */
@@ -130,6 +191,15 @@ export abstract class BaseTransport implements Ae64Transport {
   #lastInfo: DeviceInfo | null = null;
   #support: SupportLevel | undefined = undefined;
   private lightingAreas: LightingAreas | null = null;
+  /** Transport-owned facts collected only by typed reads on this connection (DESIGN §14.13 WR1, WR8). */
+  #facts: GenericFacts = createGenericFacts();
+  /** Classification board ID (`01 02`) and protocol (`01 01`) captured by `setSupport('generic')` (KS3, KS3b, KS3c). */
+  #classifiedBoardIdHex: string | null = null;
+  #classifiedProtocol: ProtocolVersion | null = null;
+  /** Active generic write or restore grant (DESIGN §14.13 lock 1 + commit gate). */
+  #grant: GenericGrant | null = null;
+  /** Sticky stop reason for normal generic writes on this transport instance. */
+  #genericStopped: string | null = null;
 
   /**
    * Connection support level (DESIGN MKB §3.3):
@@ -151,6 +221,10 @@ export abstract class BaseTransport implements Ae64Transport {
     if (this.#support !== undefined) throw new Error('support is already set for this connection');
     if (support !== 'generic') throw new Error(`unsupported support level: ${String(support)}`);
     this.#support = support;
+    // Snapshot the classification 01 02 / 01 01 reads so lock 1 and generic facts never follow a later read (KS3, KS3b, KS3c).
+    this.#classifiedBoardIdHex = this.#lastInfo ? this.#lastInfo.boardIdHex.toLowerCase() : null;
+    this.#classifiedProtocol = this.protocol ? { ...this.protocol } : null;
+    this.#facts.protocol = this.#classifiedProtocol ? { ...this.#classifiedProtocol } : null;
   }
 
   /** Per-connection LED count for `area` (DESIGN MKB §10.2). */
@@ -159,13 +233,144 @@ export abstract class BaseTransport implements Ae64Transport {
   }
 
   /**
-   * Frame-checking options for this connection: generic is read-only with rows 0–5; any other non-AE64 identity
-   * (pre-G4 gates, non-AE64 1CA6 devices/bootloaders) is read-only with default AE64 rows; AE64 keeps `undefined`.
+   * Frame-checking options for this connection:
+   * - generic with an active grant: `{ rows: 'generic', allow }` (DESIGN §14.13 lock 2);
+   * - generic without a grant: `{ readOnly: true, rows: 'generic' }`;
+   * - any other non-AE64 identity (pre-G4 gates, non-AE64 1CA6 devices/bootloaders): `{ readOnly: true }`;
+   * - AE64 identity: `undefined`.
    */
   protected frameOptions(): CheckFrameOptions | undefined {
-    if (this.support === 'generic') return { readOnly: true, rows: 'generic' };
+    if (this.support === 'generic') {
+      if (this.#grant) return { rows: 'generic', allow: (p) => this.checkGenericAllow(p) };
+      return { readOnly: true, rows: 'generic' };
+    }
     if (!isAe64(this.identity)) return { readOnly: true };
     return undefined;
+  }
+
+  /** Reason generic writes were stopped for this transport's life, or null. */
+  get genericStopped(): string | null {
+    return this.#genericStopped;
+  }
+
+  /** True while this generic transport has an active write or restore grant. */
+  get hasGenericGrant(): boolean {
+    return this.#grant !== null;
+  }
+
+  private assertCanGrantGeneric(): void {
+    if (this.support !== 'generic') throw new Error('generic write grants are only allowed on generic connections');
+    const denied = denylistMatch(
+      WRITE_DENYLIST,
+      { boardIdHex: this.#classifiedBoardIdHex, protocol: this.#classifiedProtocol },
+      import.meta.env.MODE,
+    );
+    if (denied) throw new WritesDeniedError(denied);
+  }
+
+  /** Grants normal generic edits for `features` (DESIGN §14.13 lock 1). Refused on AE64, when denylisted, or after a stop. */
+  grantGenericWrites(features: Iterable<WriteKind>): void {
+    this.assertCanGrantGeneric();
+    if (this.#genericStopped !== null) throw new WriteNotAllowedError();
+    this.#grant = {
+      mode: 'edit',
+      features: new Set(features),
+      pending: new Map(),
+      ackedGroups: new Set(),
+    };
+  }
+
+  /**
+   * Grants a single restore phase (DESIGN §14.13 lock 1). Only frames byte-equal to one of `phaseFrames`
+   * (each at most once) plus commits allowed by the commit gate may pass. Allowed even after `stopGenericWrites`.
+   */
+  grantGenericRestore(
+    kinds: Iterable<WriteKind>,
+    phaseFrames: readonly (readonly number[] | Uint8Array)[],
+    mode: 'restoreLocal' | 'restoreFile',
+    source?: RestoreSource,
+  ): void {
+    this.assertCanGrantGeneric();
+    this.#grant = {
+      mode,
+      features: new Set(kinds),
+      phaseFrames: phaseFrames.map((f) => Uint8Array.from(f)),
+      usedPhaseIndices: new Set(),
+      source: mode === 'restoreLocal' ? source : undefined,
+      pending: new Map(),
+      ackedGroups: new Set(),
+    };
+  }
+
+  /** Permanently stops normal generic writes for the life of this transport and terminates any active grant. */
+  stopGenericWrites(reason: string): void {
+    if (this.support !== 'generic') throw new Error('generic write grants are only allowed on generic connections');
+    this.#genericStopped = reason;
+    this.#grant = null;
+  }
+
+  /** Ends the active generic write or restore grant ("Tắt ghi" or end of restore phase). */
+  endGenericWrites(): void {
+    if (this.support !== 'generic') throw new Error('generic write grants are only allowed on generic connections');
+    this.#grant = null;
+  }
+
+  /**
+   * Acknowledges a read-back for `address` (canonical hex address string or read-back payload) in the commit gate (WR2).
+   * Accepted only if this transport sent a read of that address after the last write to it and received an echoed reply.
+   */
+  ackReadBack(address: string | readonly number[]): void {
+    if (this.support !== 'generic' || !this.#grant) {
+      throw new Error('ackReadBack requires an active generic write grant');
+    }
+    const key = typeof address === 'string' ? address : readAddressOf(address);
+    if (!key) throw new Error('invalid read-back address');
+    const entry = this.#grant.pending.get(key);
+    if (!entry) throw new Error(`no pending write for address ${key}`);
+    if (!entry.readEchoed) throw new Error(`no echoed read-back received for address ${key} since its last write`);
+    this.#grant.pending.delete(key);
+    this.#grant.ackedGroups.add(entry.group);
+  }
+
+  /** Finds an unused matching restore-phase frame index for `payload`, or -1. */
+  private findUnusedPhaseFrame(grant: GenericGrant, payload: readonly number[]): number {
+    if (!grant.phaseFrames || !grant.usedPhaseIndices) return -1;
+    for (let i = 0; i < grant.phaseFrames.length; i++) {
+      if (!grant.usedPhaseIndices.has(i) && bytesEqual(grant.phaseFrames[i], payload)) return i;
+    }
+    return -1;
+  }
+
+  /** Lock 1 generic write gate (DESIGN §14.13). */
+  protected canSendGenericWrite(payload: readonly number[]): boolean {
+    if (this.support !== 'generic') return false;
+    const grant = this.#grant;
+    if (!grant) return false;
+    if (grant.mode === 'edit' && this.#genericStopped !== null) return false;
+    const kind = kindOf(payload);
+    if (kind === null) return false;
+    if (kind === 'commit') return GENERIC_COMMIT_GROUPS.has(payload[2]);
+    if (!grant.features.has(kind)) return false;
+    if (grant.phaseFrames) return this.findUnusedPhaseFrame(grant, payload) >= 0;
+    return true;
+  }
+
+  /** Lock 2 generic write + commit-gate validator (DESIGN §14.8, §14.13). */
+  private checkGenericAllow(payload: readonly number[]): string | null {
+    const grant = this.#grant;
+    if (!grant) return 'write command on a read-only path';
+    const why = checkGenericWrite(payload, this.#facts, grant.features, grant.mode, grant.source);
+    if (why) return why;
+    if (kindOf(payload) === 'commit') {
+      const group = payload[2];
+      if (grant.pending.size > 0) {
+        return `commit group ${group} refused while ${grant.pending.size} write(s) await read-back`;
+      }
+      if (!grant.ackedGroups.has(group)) {
+        return `commit group ${group} refused: no acknowledged write for group ${group} since its last commit`;
+      }
+    }
+    return null;
   }
 
   readonly stats: TransportStats = { lastLatencyMs: 0, avgLatencyMs: 0, requests: 0, timeouts: 0 };
@@ -222,11 +427,26 @@ export abstract class BaseTransport implements Ae64Transport {
         const why = checkGamepadFrame(payload, { boardIdHex: this.boardIdHex, caps: this.gamepad?.caps ?? null, staging: this.gamepadStaging });
         if (why) throw new UnsafeCommandError(payload, why);
       }
-      if (!this.boardAllowed && isWriteCommand(payload)) throw new WriteNotAllowedError();
+      if (!this.boardAllowed && isWriteCommand(payload) && !this.canSendGenericWrite(payload)) {
+        throw new WriteNotAllowedError();
+      }
       if (this.calibrationLock && isWriteCommand(payload) && !isCalibrationControl(payload)) {
         throw new UnsafeCommandError(payload, 'the keyboard is calibrating; only "stop calibration" may be sent');
       }
       const frame = frameOf(payload, this.frameOptions());
+      const grant = this.support === 'generic' ? this.#grant : null;
+      if (grant && isWriteCommand(payload)) {
+        const k = kindOf(payload);
+        if (grant.phaseFrames && k !== null && k !== 'commit') {
+          const idx = this.findUnusedPhaseFrame(grant, payload);
+          if (idx >= 0) grant.usedPhaseIndices!.add(idx);
+        }
+        if (k !== null && k !== 'commit' && !isAppliedAtOnce(payload)) {
+          const addr = writeAddressOf(payload);
+          const group = saveGroupOfWrite(payload);
+          if (addr && group !== null) grant.pending.set(addr, { group, readEchoed: false });
+        }
+      }
       this.log('out', frame);
       const t0 = performance.now();
       let reply: Bytes;
@@ -243,6 +463,20 @@ export abstract class BaseTransport implements Ae64Transport {
       s.lastLatencyMs = ms;
       s.avgLatencyMs = s.requests === 1 ? ms : s.avgLatencyMs * 0.95 + ms * 0.05;
       this.log('in', reply);
+      if (this.support === 'generic') {
+        if (payload[0] === FAMILY.GLOBAL && payload[1] === 0x03 && payload[2] === 0x02) {
+          // Answered profile switch drops per-profile facts immediately (WR8).
+          clearProfileFacts(this.#facts);
+          this.#facts.activeProfile = reply[3];
+        } else if (grant && payload[0] === FAMILY.GLOBAL && payload[1] === 0x02) {
+          grant.ackedGroups.delete(payload[2]);
+        } else if (grant && !isWriteCommand(payload)) {
+          const readAddr = readAddressOf(payload);
+          if (readAddr && grant.pending.has(readAddr) && readReplyEchoes(payload, reply)) {
+            grant.pending.get(readAddr)!.readEchoed = true;
+          }
+        }
+      }
       return reply;
     };
     const result = this.queue.then(run, run);
@@ -251,7 +485,7 @@ export abstract class BaseTransport implements Ae64Transport {
   }
 
   private write(payload: number[]): Promise<Bytes> {
-    if (!this.boardAllowed) return Promise.reject(new WriteNotAllowedError());
+    if (!this.boardAllowed && !this.canSendGenericWrite(payload)) return Promise.reject(new WriteNotAllowedError());
     return this.request(payload);
   }
 
@@ -272,7 +506,22 @@ export abstract class BaseTransport implements Ae64Transport {
   private protocol: ProtocolVersion | null = null;
 
   async getProtocolVersion(): Promise<ProtocolVersion> {
-    this.protocol = c.decodeProtocolVersion(await this.request([FAMILY.DEVICE, 0x01]));
+    const ver = c.decodeProtocolVersion(await this.request([FAMILY.DEVICE, 0x01]));
+    if (this.support === 'generic') {
+      // KS3c: a later 01 01 whose major.minor differs from the classification read stops writes and closes the connection.
+      if (this.#classifiedProtocol !== null && (ver.main !== this.#classifiedProtocol.main || ver.sub !== this.#classifiedProtocol.sub)) {
+        this.#genericStopped = 'protocol-changed';
+        this.#grant = null;
+        await this.close().catch(() => undefined);
+        throw new ProtocolDriftError(
+          'protocol',
+          `${this.#classifiedProtocol.main}.${this.#classifiedProtocol.sub} → ${ver.main}.${ver.sub}`,
+        );
+      }
+      return ver;
+    }
+    this.protocol = ver;
+    this.#facts.protocol = { ...ver };
     return this.protocol;
   }
 
@@ -282,6 +531,24 @@ export abstract class BaseTransport implements Ae64Transport {
   /** `timeoutMs`: a firmware probe waits FW_PROBE_TIMEOUT_MS (or 3 s for the check after `08 01`). */
   async getDeviceInfo(timeoutMs?: number): Promise<DeviceInfo> {
     const info = c.decodeDeviceInfo(await this.request([FAMILY.DEVICE, 0x02], timeoutMs));
+    if (this.support === 'generic') {
+      // KS3b: a later 01 02 with a different board ID or run mode != 0 stops writes and closes the connection.
+      const boardLower = info.boardIdHex.toLowerCase();
+      if (info.runMode !== 0) {
+        this.#genericStopped = 'run-mode-changed';
+        this.#grant = null;
+        await this.close().catch(() => undefined);
+        throw new ProtocolDriftError('runMode', `runMode ${info.runMode}`);
+      }
+      if (this.#classifiedBoardIdHex !== null && boardLower !== this.#classifiedBoardIdHex) {
+        this.#genericStopped = 'board-changed';
+        this.#grant = null;
+        await this.close().catch(() => undefined);
+        throw new ProtocolDriftError('board', `${this.#classifiedBoardIdHex} → ${boardLower}`);
+      }
+      this.#lastInfo = info;
+      return info;
+    }
     this.#lastInfo = info;
     if (info.runMode !== 0) this.#runModeSeen = info.runMode;
     if (isAe64(this.identity)) this.boardAllowed = ALLOWED_BOARDS.includes(info.boardIdHex);
@@ -300,11 +567,26 @@ export abstract class BaseTransport implements Ae64Transport {
   }
 
   async getProfileCount(): Promise<number> {
-    return (await this.request([FAMILY.GLOBAL, 0x03, 0x00]))[3];
+    const count = (await this.request([FAMILY.GLOBAL, 0x03, 0x00]))[3];
+    if (this.support === 'generic') this.#facts.profileCount = count;
+    return count;
   }
 
   async getActiveProfile(): Promise<number> {
-    return (await this.request([FAMILY.GLOBAL, 0x03, 0x01]))[3];
+    const req = [FAMILY.GLOBAL, 0x03, 0x01];
+    const d = await this.request(req);
+    if (this.support === 'generic') {
+      if (d[0] !== FAMILY.GLOBAL || d[1] !== 0x03 || d[2] !== 0x01) {
+        throw new NoEchoError(req, Array.from(d.slice(0, 4)));
+      }
+      const active = d[3];
+      if (this.#facts.activeProfile !== null && this.#facts.activeProfile !== active) {
+        clearProfileFacts(this.#facts);
+      }
+      this.#facts.activeProfile = active;
+      return active;
+    }
+    return d[3];
   }
 
   async setActiveProfile(index: number): Promise<number> {
@@ -312,7 +594,14 @@ export abstract class BaseTransport implements Ae64Transport {
   }
 
   async getProfileName(index: number): Promise<string> {
-    return c.decodeProfileName(await this.request([FAMILY.GLOBAL, 0x03, 0x03, index]));
+    const req = [FAMILY.GLOBAL, 0x03, 0x03, index];
+    const d = await this.request(req);
+    if (this.support === 'generic' && (d[0] !== FAMILY.GLOBAL || d[1] !== 0x03 || d[2] !== 0x03 || d[3] !== index)) {
+      throw new NoEchoError(req, Array.from(d.slice(0, 4)));
+    }
+    const name = c.decodeProfileName(d);
+    if (this.support === 'generic') this.#facts.profileNames.set(index, name);
+    return name;
   }
 
   async setProfileName(index: number, name: string): Promise<void> {
@@ -365,15 +654,32 @@ export abstract class BaseTransport implements Ae64Transport {
 
   async getLightingAreas(): Promise<LightingAreas> {
     this.lightingAreas = c.decodeLightingAreas(await this.request([FAMILY.GLOBAL, 0x08, 0x00]));
+    if (this.support === 'generic') {
+      this.#facts.lightingAreas = {
+        ...this.lightingAreas,
+        areas: this.lightingAreas.areas.map((a) => ({ ...a })),
+        shapes: this.lightingAreas.shapes.map((s) => ({ ...s })),
+        raw: [...this.lightingAreas.raw],
+      };
+    }
     return this.lightingAreas;
   }
 
   async getRtPrecision(): Promise<number> {
-    return (await this.request([FAMILY.GLOBAL, 0x0c, 0x00]))[3] / 1000;
+    const stepUm = (await this.request([FAMILY.GLOBAL, 0x0c, 0x00]))[3];
+    if (this.support === 'generic') this.#facts.stepUm = stepUm;
+    return stepUm / 1000;
   }
 
   async getRgbSleep(): Promise<number> {
-    return c.read16(await this.request([FAMILY.GLOBAL, 0x0d, 0x01]), 3);
+    const req = [FAMILY.GLOBAL, 0x0d, 0x01];
+    const d = await this.request(req);
+    if (this.support === 'generic' && (d[0] !== FAMILY.GLOBAL || d[1] !== 0x0d || d[2] !== 0x01)) {
+      throw new NoEchoError(req, Array.from(d.slice(0, 4)));
+    }
+    const minutes = c.read16(d, 3);
+    if (this.support === 'generic') this.#facts.rgbSleep = minutes;
+    return minutes;
   }
 
   async setRgbSleep(minutes: number): Promise<void> {
@@ -396,15 +702,39 @@ export abstract class BaseTransport implements Ae64Transport {
   // ------------------------------------------------------------------ 03 layout
 
   async getLayoutStyle(row: number): Promise<{ y: number; x: number; ratio: number }[]> {
-    return c.decodeLayoutStyle(await this.request([FAMILY.LAYOUT, 0x05, row]));
+    const entries = c.decodeLayoutStyle(await this.request([FAMILY.LAYOUT, 0x05, row]));
+    if (this.support === 'generic') {
+      this.#facts.layoutRowsRead.add(row);
+      const limit = Math.min(entries.length, LED_MATRIX_COLS);
+      for (let col = 0; col < limit; col++) {
+        const key = `${row},${col}`;
+        if (entries[col].ratio !== 0) this.#facts.keyCells.add(key);
+        else this.#facts.keyCells.delete(key);
+      }
+    }
+    return entries;
   }
 
   async getKeymapRow(layer: number, row: number): Promise<number[]> {
-    return c.decodeKeycodeRow(await this.request([FAMILY.LAYOUT, 0x01, layer, row]));
+    const codes = c.decodeKeycodeRow(await this.request([FAMILY.LAYOUT, 0x01, layer, row]));
+    if (this.support === 'generic') {
+      this.#facts.keymapLayersRead.add(layer);
+      const limit = Math.min(codes.length, LED_MATRIX_COLS);
+      for (let col = 0; col < limit; col++) {
+        this.#facts.keymap.set(`${layer},${row},${col}`, codes[col]);
+        this.#facts.seenCodes.add(codes[col]);
+      }
+    }
+    return codes;
   }
 
   async getKeycode(pos: KeyPos, layer: number): Promise<number> {
-    return c.read16(await this.request([FAMILY.LAYOUT, 0x03, layer, pos.row, pos.col]), 5);
+    const code = c.read16(await this.request([FAMILY.LAYOUT, 0x03, layer, pos.row, pos.col]), 5);
+    if (this.support === 'generic') {
+      this.#facts.keymap.set(`${layer},${pos.row},${pos.col}`, code);
+      this.#facts.seenCodes.add(code);
+    }
+    return code;
   }
 
   async setKeycode(pos: KeyPos, keycode: number, layer: number): Promise<void> {
@@ -412,7 +742,12 @@ export abstract class BaseTransport implements Ae64Transport {
   }
 
   async getDefaultKeymapRow(system: number, layer: number, row: number): Promise<number[]> {
-    return c.decodeKeycodeRow(await this.request([FAMILY.LAYOUT, 0x06, ((system & 15) << 4) | (layer & 15), row]));
+    const codes = c.decodeKeycodeRow(await this.request([FAMILY.LAYOUT, 0x06, ((system & 15) << 4) | (layer & 15), row]));
+    if (this.support === 'generic') {
+      const limit = Math.min(codes.length, LED_MATRIX_COLS);
+      for (let col = 0; col < limit; col++) this.#facts.seenCodes.add(codes[col]);
+    }
+    return codes;
   }
 
   // ------------------------------------------------------------------ 04 performance
@@ -425,24 +760,30 @@ export abstract class BaseTransport implements Ae64Transport {
     // Never record another key's sensor fields as this key's (they feed the write guard below).
     if (d[2] !== pos.row || d[3] !== pos.col) throw new Error(`performance reply for ${d[2]},${d[3]} does not match key ${pos.row},${pos.col}`);
     const p = c.decodePerformance(d);
-    const k = `${pos.row}:${pos.col}`;
-    const seen = this.perfSeen.get(k) ?? [];
-    seen.push({ ...p });
-    // Keep the first read of this connection plus the 7 newest: the key's original record (e.g. its switch before a
-    // switch change) stays restorable by undo however many reads follow.
-    if (seen.length > 8) seen.splice(1, seen.length - 8);
-    this.perfSeen.set(k, seen);
+    if (this.support === 'generic') {
+      this.#facts.perf.set(`${pos.row},${pos.col}`, { ...p });
+    } else {
+      const k = `${pos.row}:${pos.col}`;
+      const seen = this.perfSeen.get(k) ?? [];
+      seen.push({ ...p });
+      // Keep the first read of this connection plus the 7 newest: the key's original record (e.g. its switch before a
+      // switch change) stays restorable by undo however many reads follow.
+      if (seen.length > 8) seen.splice(1, seen.length - 8);
+      this.perfSeen.set(k, seen);
+    }
     return p;
   }
 
   /** Refused unless the key was read first and the sensor fields stay as the device reported them. */
   async setPerformance(pos: KeyPos, p: Performance): Promise<void> {
     const payload = restoreFrames.performance(pos, p);
-    const why = checkPerformanceWrite(p, this.perfSeen.get(`${pos.row}:${pos.col}`) ?? [], {
-      intervalRt: c.supportsIntervalRt(this.protocol),
-      boardIdHex: this.boardIdHex,
-    });
-    if (why) throw new UnsafeCommandError(payload, why);
+    if (this.support !== 'generic') {
+      const why = checkPerformanceWrite(p, this.perfSeen.get(`${pos.row}:${pos.col}`) ?? [], {
+        intervalRt: c.supportsIntervalRt(this.protocol),
+        boardIdHex: isAe64(this.identity) ? this.boardIdHex : undefined,
+      });
+      if (why) throw new UnsafeCommandError(payload, why);
+    }
     await this.write(payload);
   }
 
@@ -458,7 +799,12 @@ export abstract class BaseTransport implements Ae64Transport {
   // ------------------------------------------------------------------ 05 lighting
 
   async getLightingBase(area: number): Promise<LightingBase> {
-    return c.decodeLightingBase(await this.request([FAMILY.LIGHTING, 0x01, area, 0x00]));
+    const base = c.decodeLightingBase(await this.request([FAMILY.LIGHTING, 0x01, area, 0x00]));
+    if (this.support === 'generic') {
+      this.#facts.lightBase.set(area, { ...base });
+      if (base.openMode !== 0) this.#facts.openModes.set(area, base.openMode);
+    }
+    return base;
   }
 
   async setLightingBase(base: LightingBase): Promise<void> {
@@ -466,7 +812,11 @@ export abstract class BaseTransport implements Ae64Transport {
   }
 
   async getPalette(area: number): Promise<PaletteEntry[]> {
-    return c.decodePalette(await this.request([FAMILY.LIGHTING, 0x01, area, 0x01]));
+    const pal = c.decodePalette(await this.request([FAMILY.LIGHTING, 0x01, area, 0x01]));
+    if (this.support === 'generic') {
+      this.#facts.palette.set(area, pal.map((e) => ({ ...e })));
+    }
+    return pal;
   }
 
   async setPalette(area: number, colors: PaletteEntry[]): Promise<void> {
@@ -481,13 +831,16 @@ export abstract class BaseTransport implements Ae64Transport {
       for (const p of pages) {
         if (!(p >= 0 && p * LED_RECORDS_PER_PACKET < n)) continue;
         const recs = c.decodeColors(await this.request([FAMILY.LIGHTING, 0x03, area, p]));
+        if (this.support === 'generic') this.#facts.ledPages.set(`${area},${p}`, recs.map((r) => ({ ...r })));
         for (let i = 0; i < recs.length && p * LED_RECORDS_PER_PACKET + i < n; i++) out[p * LED_RECORDS_PER_PACKET + i] = recs[i];
       }
       return out;
     }
     const out: LedRecord[] = [];
     for (let p = 0; p * LED_RECORDS_PER_PACKET < n; p++) {
-      out.push(...c.decodeColors(await this.request([FAMILY.LIGHTING, 0x03, area, p])));
+      const recs = c.decodeColors(await this.request([FAMILY.LIGHTING, 0x03, area, p]));
+      if (this.support === 'generic') this.#facts.ledPages.set(`${area},${p}`, recs.map((r) => ({ ...r })));
+      out.push(...recs);
     }
     return out.slice(0, n);
   }
@@ -503,7 +856,11 @@ export abstract class BaseTransport implements Ae64Transport {
   // ------------------------------------------------------------------ 06 advanced
 
   async getAdvanced(pos: KeyPos): Promise<AdvancedRecord> {
-    return c.decodeAdvanced(await this.request([FAMILY.ADVANCED, 0x01, pos.row, pos.col, 0x00]));
+    const rec = c.decodeAdvanced(await this.request([FAMILY.ADVANCED, 0x01, pos.row, pos.col, 0x00]));
+    if (this.support === 'generic') {
+      this.#facts.advanced.set(`${pos.row},${pos.col}`, structuredClone(rec));
+    }
+    return rec;
   }
 
   async clearAdvanced(pos: KeyPos): Promise<void> {

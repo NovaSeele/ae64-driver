@@ -41,11 +41,20 @@ function reportByteSize(report: HIDReportInfo): number {
   return bits / 8;
 }
 
-/** Null-safe USB identity extracted from a WebHID device (DESIGN MKB §3.1, N6). */
+/** Forced non-AE64 product ID for `?forceGeneric` in development only (DESIGN MKB §14.1, H2/H4). */
+const FORCE_GENERIC_PID = 0xf0ff;
+
+function forceGenericEnabled(): boolean {
+  if (import.meta.env.MODE !== 'development') return false;
+  if (typeof window === 'undefined') return false;
+  return new URLSearchParams(window.location.search).has('forceGeneric');
+}
+
+/** Null-safe USB identity extracted from a WebHID device (DESIGN MKB §3.1, N6; §14.1 `?forceGeneric` in development only). */
 export function identityFromHid(device: HIDDevice): TransportIdentity {
   return {
     vendorId: device.vendorId,
-    productId: device.productId,
+    productId: forceGenericEnabled() ? FORCE_GENERIC_PID : device.productId,
     productName: device.productName ?? '',
     collections: (device.collections ?? []).map((c) => ({
       usagePage: c.usagePage ?? 0,

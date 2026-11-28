@@ -86,3 +86,24 @@ export const RATIO_UNITS: Readonly<Record<number, number>> = Object.freeze({
 export const POLLING_RATE_HZ: Readonly<Record<number, number>> = Object.freeze({
   0: 8000, 1: 4000, 2: 2000, 3: 1000, 4: 500, 5: 250,
 });
+
+/** Kill-switch entry for generic writes (DESIGN MKB §14.15). */
+export interface WriteDenyEntry {
+  board?: string;
+  /** Protocol version prefix, e.g. `"1.2"` or `"1.2.1.0"`. */
+  protocol?: string;
+  all?: true;
+  reason: string;
+  since: string;
+}
+
+/**
+ * Generic write denylist (DESIGN MKB §14.1, §14.15).
+ * Ships with `notReleased` until §17 H1–H4 pass on real AE64 hardware; skipped only under `development`.
+ */
+export const WRITE_DENYLIST: readonly WriteDenyEntry[] = Object.freeze([
+  Object.freeze({ all: true as const, reason: 'notReleased', since: '0.3.1' }),
+]);
+
+/** Bumped whenever any §14.6–§14.13 write rule changes so stored opt-ins require re-enabling. */
+export const MKBW_RULES_VERSION = 1;
