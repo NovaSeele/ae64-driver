@@ -15,12 +15,22 @@
 // - flush() rejects unless everything that was pending has been written and verified.
 import { defineStore } from 'pinia';
 import { ref } from 'vue';
-import { UnsafeCommandError, WriteNotAllowedError } from '../protocol';
+import { BaseTransport, TransportTimeoutError, UnsafeCommandError, WriteNotAllowedError } from '../protocol';
 import type { Ae64Transport, SaveGroup } from '../protocol';
+import { GenericIdentityChangedError, NoEchoError, WritesDeniedError } from '../protocol/client';
+import { isAppliedAtOnce, kindOf, readAddressOf, saveGroupOfWrite, writeAddressOf } from '../protocol/genericWrite';
+import type { WriteKind } from '../protocol/genericWrite';
+import { isWriteCommand } from '../protocol/safety';
 import { t as tr } from '../i18n/vi';
 import { useToast } from '../components/ui/toast';
 import { useDeviceStore } from './device';
 import { useFlashStore } from './flash';
+
+/** One target record tracked in the generic write journal with its pre-write value (DESIGN §14.11, WR11). */
+export interface GenericJobTarget {
+  target: string;
+  before: unknown;
+}
 
 export interface SyncJob {
   /** Jobs with the same key coalesce (last wins), e.g. `perf:<profile>:<keyId>`. */
@@ -37,6 +47,12 @@ export interface SyncJob {
   onDrop?: (reason: string) => void;
   /** PhysicalKey ids this job writes (per-key data only): flashed on the keyboard view when the job is dropped. */
   keys?: number[];
+  /** Generic write kind for MKB-W journal, timeout tracking, and write logs (DESIGN §14.6, §14.11). */
+  kind?: WriteKind;
+  /** Generic journal targets with pre-write values (DESIGN §14.11, WR11). */
+  targets?: readonly GenericJobTarget[] | (() => readonly GenericJobTarget[]);
+  /** True for commands applied immediately without a save-group commit: `02 03 02`, `02 03 04`, `02 0D 00` (DESIGN §14.6 WR6). */
+  atOnce?: boolean;
 }
 
 /** An error that retrying cannot fix (the job is dropped at once). */
@@ -45,6 +61,70 @@ export class PermanentSyncError extends Error {
     super(message);
     this.name = 'PermanentSyncError';
   }
+}
+
+/** Unexpected board side effect on a generic advanced-key write (e.g. calibrate or switch triple changed; DESIGN §14.9 F5). */
+export class GenericSideEffectError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'GenericSideEffectError';
+  }
+}
+
+export interface GenericJournalStart {
+  profile: number | null;
+  kind: WriteKind;
+  applied: 'onCommit' | 'atOnce';
+  targets: readonly GenericJobTarget[];
+}
+
+export interface GenericWriteLogRecord {
+  t: number;
+  kind: WriteKind;
+  target: string;
+  written: string[];
+  readBack: string[];
+  result: 'ok' | 'mismatch' | 'timeout' | 'noEcho' | 'sideEffect' | 'refused' | 'f4' | 'disconnect';
+}
+
+export interface GenericBatchFailureInfo {
+  kind: WriteKind;
+  label: string;
+  targets: readonly GenericJobTarget[];
+  reason: string;
+  error: unknown;
+  log: GenericWriteLogRecord;
+}
+
+/** Store hooks injected by `stores/mkbw.ts` for journal, baseline, stops, timeouts and write-log integration. */
+export interface GenericBatchHooks {
+  /** Runs before step 2/3 (before any journal entry); throws `WritesDeniedError` / `WriteNotAllowedError` if blocked (KS1 rule 5). */
+  beforeBatch?: (t: Ae64Transport, mode: 'edit' | 'restore') => Promise<void> | void;
+  /** Step 2 (D1): ensure a baseline exists for `profile` before the first profile-tagged write. */
+  ensureBaseline?: (t: Ae64Transport, profile: number) => Promise<void>;
+  /** Step 3: record a `'writing'` journal entry BEFORE the job's write is queued; returns its entry id. */
+  journalStart?: (entry: GenericJournalStart) => number;
+  /** Transition a journal entry's state (`'stray'`, `'uncertain'`, `'differs'`). */
+  journalUpdate?: (id: number, state: 'stray' | 'uncertain' | 'differs') => void;
+  /** Remove a journal entry (never called for `GenericIdentityChangedError`, KS3f b). */
+  journalRemove?: (id: number) => void;
+  /** Append one sanitized entry to the §14.16 write log. */
+  recordWriteLog?: (entry: GenericWriteLogRecord) => void;
+  /** Board stop (mismatch, `NoEchoError`, short record, F5 side effect). */
+  onBoardStop?: (t: Ae64Transport, info: GenericBatchFailureInfo) => void;
+  /** Timeout stop (WR7: 1st timeout of kind on build → session stop; 2nd → board stop). Returns display reason. */
+  onTimeoutStop?: (t: Ae64Transport, info: GenericBatchFailureInfo) => string;
+  /** F4 profile change at step 4 (`beforeCommit`) or step 6 (`afterCommit`): session stop + F4 toast. */
+  onF4Stop?: (t: Ae64Transport, newProfile: number, phase: 'beforeCommit' | 'afterCommit') => string;
+  /** Step 7 (WR15 / C1): reset `timeouts[kind]` to 0 for every kind written in a successful batch. */
+  onBatchSuccess?: (kinds: ReadonlySet<WriteKind>) => void;
+}
+
+export interface GenericBatchOptions {
+  /** `'edit'` (default) for normal queued writes; `'restore'` for §14.12 restore phases. */
+  mode?: 'edit' | 'restore';
+  /** §17 H4b (development only): write and read back, keep the journal entry, send no commit. */
+  skipCommit?: boolean;
 }
 
 export type SyncState = 'saved' | 'pending' | 'writing' | 'error';
@@ -110,6 +190,40 @@ function summarize(problems: Problem[]): string {
   return tr('sync.failedMore', { labels: first, n: problems.length - MAX_LISTED });
 }
 
+/** Sanitizes a frame for the §14.16 write log: excludes `01 02` and `07 xx`; strips profile-name bytes of `02 03 03/04` (MW12-1). */
+function formatLogFrame(bytes: ArrayLike<number>): string | null {
+  const f = bytes[0];
+  const op = bytes[1];
+  if ((f === 0x01 && op === 0x02) || f === 0x07) return null;
+  if (f === 0x02 && op === 0x03 && (bytes[2] === 0x04 || bytes[2] === 0x03)) {
+    let end = Math.min(bytes.length, 36);
+    while (end > 4 && bytes[end - 1] === 0) end--;
+    const len = Math.max(0, end - 4);
+    const hdr = Array.from({ length: Math.min(4, bytes.length) }, (_, i) => bytes[i].toString(16).padStart(2, '0')).join(' ');
+    return `${hdr} <name:${len}B>`;
+  }
+  let end = bytes.length;
+  while (end > 4 && bytes[end - 1] === 0) end--;
+  return Array.from({ length: end }, (_, i) => bytes[i].toString(16).padStart(2, '0')).join(' ');
+}
+
+function inferKindFromKey(key: string): WriteKind | null {
+  if (key.startsWith('perf:')) return 'perf';
+  if (key.startsWith('keymap:')) return 'keymap';
+  if (key.startsWith('light:base:')) return 'lightBase';
+  if (key.startsWith('light:palette:')) return 'palette';
+  if (key.startsWith('light:matrix:')) return 'ledPage';
+  if (key.startsWith('adv:')) return 'advanced';
+  if (key === 'settings:rgbSleep') return 'rgbSleep';
+  if (key.startsWith('profile:select')) return 'profileSelect';
+  if (key.startsWith('profile:name:')) return 'profileName';
+  return null;
+}
+
+function isAtOnceKind(kind: WriteKind | null): boolean {
+  return kind === 'profileSelect' || kind === 'profileName' || kind === 'rgbSleep';
+}
+
 export const useSyncStore = defineStore('sync', () => {
   const state = ref<SyncState>('saved');
   const lastError = ref<string | null>(null);
@@ -130,6 +244,14 @@ export const useSyncStore = defineStore('sync', () => {
   /** Entries of the running batch, and those of them already settled (saved, or dropped): reset() counts the rest as lost. */
   let inFlight: Entry[] = [];
   let inFlightSettled = new Set<Entry>();
+  /** Non-reactive rejection message for silent failures (e.g. `WritesDeniedError`, which leaves no trace; KS1 rule 5). */
+  let lastRejectReason: string | null = null;
+  /** MKB-W store hooks registered for journal, baselines, stops, timeouts and write logs. */
+  let genericHooks: GenericBatchHooks = {};
+
+  function setGenericHooks(hooks: GenericBatchHooks): void {
+    genericHooks = hooks;
+  }
 
   function schedule(delay = SYNC_DEBOUNCE_MS): void {
     if (timer) clearTimeout(timer);
@@ -319,6 +441,566 @@ export const useSyncStore = defineStore('sync', () => {
   }
 
   /**
+   * Runs one batch on a generic connection (DESIGN §14.6 steps 1–7, D1–D9, §14.10, §14.11, §14.13, §14.15).
+   * One attempt per job (no MAX_ATTEMPTS); each job is read back and acknowledged in Lock 2's commit gate immediately
+   * after its write; commits run once per group after every read-back matched; first failure ends the batch with no commit.
+   */
+  async function runGenericBatch(jobs: readonly SyncJob[], opts: GenericBatchOptions = {}): Promise<boolean> {
+    const mode = opts.mode ?? 'edit';
+    const skipCommit = Boolean(opts.skipCommit);
+    const device = useDeviceStore();
+    const entries: Entry[] = jobs.map((job) => ({ job, attempts: 0 }));
+    const problems: Problem[] = [];
+    const dropped: Dropped[] = [];
+    const mine = gen;
+    inFlight = entries;
+    inFlightSettled = new Set();
+    const settled = inFlightSettled;
+    lastRejectReason = null;
+
+    let silentFailure = false;
+    let boardOrSessionStop = false;
+    let stopReason: string | null = null;
+    let identityDrifted = false;
+    let batchEnded = false;
+
+    const guard = {
+      moved: null as number | null,
+      from: device.activeProfile,
+      count: 0,
+      f4Profile: null as number | null,
+    };
+
+    interface WrittenEntry {
+      entry: Entry;
+      journalId: number | null;
+      kind: WriteKind;
+      groups: SaveGroup[];
+    }
+    const writtenOnCommit: WrittenEntry[] = [];
+    const commitGroups: SaveGroup[] = [];
+    const commitGroupSet = new Set<SaveGroup>();
+    const succeededKinds = new Set<WriteKind>();
+    let wroteProfileCount = 0;
+    let lastProfileKind: WriteKind = 'perf';
+
+    const markAllOnCommit = (st: 'stray' | 'uncertain'): void => {
+      for (const w of writtenOnCommit) {
+        if (w.journalId !== null) genericHooks.journalUpdate?.(w.journalId, st);
+      }
+    };
+
+    const ensureTransportStopped = (t: Ae64Transport, reason: string): void => {
+      if (t instanceof BaseTransport && t.support === 'generic') {
+        if (mode === 'edit' && t.genericStopped === null) t.stopGenericWrites(reason);
+        else if (mode === 'restore' && t.hasGenericGrant) t.endGenericWrites();
+      }
+    };
+
+    const stopBatchOnError = (
+      t: Ae64Transport,
+      err: unknown,
+      kind: WriteKind,
+      label: string,
+      target: string,
+      onCommitState: 'stray' | 'uncertain' | null,
+    ): void => {
+      if (err instanceof GenericIdentityChangedError) {
+        identityDrifted = true;
+        throw err;
+      }
+      if (gen !== mine || !t.connected) {
+        batchEnded = true;
+        return;
+      }
+      if (onCommitState) markAllOnCommit(onCommitState);
+      const reason = messageOf(err);
+      const isTimeout = err instanceof TransportTimeoutError;
+      const log: GenericWriteLogRecord = {
+        t: Date.now(),
+        kind,
+        target,
+        written: [],
+        readBack: [],
+        result: isTimeout ? 'timeout' : err instanceof NoEchoError ? 'noEcho' : 'mismatch',
+      };
+      genericHooks.recordWriteLog?.(log);
+      const info: GenericBatchFailureInfo = { kind, label, targets: [], reason, error: err, log };
+      const finalReason = isTimeout
+        ? (genericHooks.onTimeoutStop?.(t, info) ?? reason)
+        : (genericHooks.onBoardStop?.(t, info), reason);
+      ensureTransportStopped(t, finalReason);
+      boardOrSessionStop = true;
+      stopReason = finalReason;
+      problems.push({ label, reason: finalReason });
+      batchEnded = true;
+    };
+
+    const checkProfileAfter = async (t: Ae64Transport, phase: 'beforeCommit' | 'afterCommit'): Promise<boolean> => {
+      const stateOnFail = phase === 'beforeCommit' ? 'stray' : 'uncertain';
+      try {
+        const real = await t.getActiveProfile();
+        if (real === guard.from) return true;
+        markAllOnCommit(stateOnFail);
+        guard.f4Profile = real;
+        const f4Reason = genericHooks.onF4Stop?.(t, real, phase)
+          ?? tr('sync.switchedWhileSaving', { n: real + 1, k: wroteProfileCount });
+        ensureTransportStopped(t, f4Reason);
+        boardOrSessionStop = true;
+        stopReason = f4Reason;
+        batchEnded = true;
+        return false;
+      } catch (err) {
+        stopBatchOnError(t, err, lastProfileKind, tr('device.profile'), 'activeProfile', stateOnFail);
+        return false;
+      }
+    };
+
+    try {
+      await device.withTransport(async (t) => {
+        // Step 0 (KS1 rule 5, MW9-12): grant check BEFORE any journal entry so WritesDeniedError leaves no trace.
+        try {
+          await genericHooks.beforeBatch?.(t, mode);
+        } catch (err) {
+          if (err instanceof GenericIdentityChangedError) {
+            identityDrifted = true;
+            throw err;
+          }
+          if (err instanceof WritesDeniedError) {
+            silentFailure = true;
+            lastRejectReason = messageOf(err);
+            batchEnded = true;
+            return;
+          }
+          const msg = messageOf(err);
+          stopReason = msg;
+          for (const e of entries) {
+            problems.push({ label: e.job.label, reason: msg });
+            drop(e, `${e.job.label}: ${msg}`, isPermanent(err) ? dropped : [], msg);
+          }
+          batchEnded = true;
+          return;
+        }
+
+        // Step 1 (§14.6): before the first profile-tagged job, read 02 03 01.
+        const firstProfileEntry = entries.find((e) => e.job.profile !== undefined);
+        if (firstProfileEntry) {
+          guard.from = device.activeProfile;
+          try {
+            const real = await t.getActiveProfile();
+            if (real !== device.activeProfile) guard.moved = real;
+          } catch (err) {
+            if (err instanceof GenericIdentityChangedError || gen !== mine || !t.connected || err instanceof NoEchoError || err instanceof TransportTimeoutError) {
+              const kind = firstProfileEntry.job.kind ?? inferKindFromKey(firstProfileEntry.job.key) ?? 'perf';
+              stopBatchOnError(t, err, kind, firstProfileEntry.job.label, 'activeProfile', null);
+              return;
+            }
+            const reason = messageOf(err);
+            stopReason = reason;
+            for (const e of entries) {
+              problems.push({ label: e.job.label, reason });
+              drop(e, `${e.job.label}: ${reason}`, dropped, reason);
+            }
+            batchEnded = true;
+            return;
+          }
+        }
+
+        const runnable: Entry[] = [];
+        for (const e of entries) {
+          if (e.job.profile !== undefined && guard.moved !== null) {
+            const reason = tr('sync.keyboardChangedProfile');
+            problems.push({ label: e.job.label, reason });
+            drop(e, `${e.job.label}: ${reason}`, [], reason);
+            guard.count++;
+            continue;
+          }
+          if (e.job.profile !== undefined && e.job.profile !== device.activeProfile) {
+            const reason = tr('sync.otherProfile');
+            problems.push({ label: e.job.label, reason });
+            drop(e, `${e.job.label}: ${reason}`, dropped, reason);
+            continue;
+          }
+          runnable.push(e);
+        }
+        if (!runnable.length) return;
+
+        // Step 2 (§14.6, §14.5 item 2, D1): baseline backup before first profile-tagged write.
+        if (mode === 'edit' && runnable.some((e) => e.job.profile !== undefined) && genericHooks.ensureBaseline) {
+          try {
+            await genericHooks.ensureBaseline(t, device.activeProfile);
+          } catch (err) {
+            if (err instanceof GenericIdentityChangedError) {
+              identityDrifted = true;
+              throw err;
+            }
+            if (gen !== mine || !t.connected) {
+              batchEnded = true;
+              return;
+            }
+            const reason = messageOf(err);
+            stopReason = reason;
+            for (const e of runnable) {
+              problems.push({ label: e.job.label, reason });
+              drop(e, `${e.job.label}: ${reason}`, dropped, reason);
+            }
+            batchEnded = true;
+            return;
+          }
+        }
+
+        // Capture write frames, read-back addresses, save groups and sanitized read-back replies per job.
+        let activeCapture: {
+          phase: 'write' | 'verify';
+          lastOut: number[] | null;
+          writtenHex: string[];
+          readBackHex: string[];
+          writeAddrs: Set<string>;
+          writeGroups: SaveGroup[];
+          writeCount: number;
+          firstWriteKind: WriteKind | null;
+        } | null = null;
+
+        const offPacket = t.onPacketRaw((dir, bytes) => {
+          if (!activeCapture) return;
+          if (dir === 'out') {
+            const copy = Array.from(bytes);
+            activeCapture.lastOut = copy;
+            if (isWriteCommand(copy)) {
+              const k = kindOf(copy);
+              if (k !== null && k !== 'commit') {
+                activeCapture.writeCount++;
+                if (!activeCapture.firstWriteKind) activeCapture.firstWriteKind = k;
+                const hex = formatLogFrame(copy);
+                if (hex) activeCapture.writtenHex.push(hex);
+                if (!isAppliedAtOnce(copy)) {
+                  const addr = writeAddressOf(copy);
+                  if (addr) activeCapture.writeAddrs.add(addr);
+                  const grp = saveGroupOfWrite(copy);
+                  if (grp !== null && !activeCapture.writeGroups.includes(grp)) {
+                    activeCapture.writeGroups.push(grp);
+                  }
+                }
+              }
+            }
+          } else if (dir === 'in' && activeCapture.phase === 'verify' && bytes.length > 0 && activeCapture.lastOut) {
+            const req = activeCapture.lastOut;
+            if (!isWriteCommand(req) && readAddressOf(req) !== null) {
+              const hex = formatLogFrame(bytes);
+              if (hex) activeCapture.readBackHex.push(hex);
+            }
+          }
+        });
+
+        try {
+          // Step 3 (§14.6, D2, D3): per job — journal entry, write, immediate read-back, ackReadBack.
+          for (const e of runnable) {
+            if (gen !== mine || !t.connected) {
+              batchEnded = true;
+              return;
+            }
+            const initialKind: WriteKind = e.job.kind ?? inferKindFromKey(e.job.key) ?? 'perf';
+            const isAtOnce = e.job.atOnce ?? isAtOnceKind(initialKind);
+            const targets = typeof e.job.targets === 'function' ? e.job.targets() : (e.job.targets ?? []);
+            const targetLabel = targets.map((x) => x.target).join(',') || e.job.key;
+
+            // KS3f b / §14.11: record 'writing' entry BEFORE queueing the job's write.
+            const journalId = genericHooks.journalStart?.({
+              profile: e.job.profile ?? null,
+              kind: initialKind,
+              applied: isAtOnce ? 'atOnce' : 'onCommit',
+              targets,
+            }) ?? null;
+
+            activeCapture = {
+              phase: 'write',
+              lastOut: null,
+              writtenHex: [],
+              readBackHex: [],
+              writeAddrs: new Set(),
+              writeGroups: [],
+              writeCount: 0,
+              firstWriteKind: null,
+            };
+
+            const failJob = (err: unknown, duringVerify: boolean, logOverride?: GenericWriteLogRecord['result']): void => {
+              const cap = activeCapture!;
+              activeCapture = null;
+              const kind = e.job.kind ?? cap.firstWriteKind ?? initialKind;
+              const reason = messageOf(err);
+
+              if (err instanceof GenericIdentityChangedError) {
+                // KS3f b (MW9-20): keep 'writing' entry; no stop, no timeout count, no retry, no report; never remove entry.
+                identityDrifted = true;
+                batchEnded = true;
+                throw err;
+              }
+              if (err instanceof WritesDeniedError) {
+                // KS1 rule 5 (MW9-12): WritesDeniedError leaves no trace.
+                if (journalId !== null && cap.writeCount === 0) genericHooks.journalRemove?.(journalId);
+                silentFailure = true;
+                lastRejectReason = reason;
+                batchEnded = true;
+                return;
+              }
+              if (gen !== mine || !t.connected) {
+                // §14.11: interrupted by disconnect keeps 'writing' entry.
+                batchEnded = true;
+                return;
+              }
+
+              const isRefusal = isPermanent(err) && (!duringVerify || cap.writeCount === 0);
+              const isTimeout = err instanceof TransportTimeoutError;
+              const logResult: GenericWriteLogRecord['result'] = logOverride
+                ?? (isRefusal ? 'refused'
+                  : isTimeout ? 'timeout'
+                    : err instanceof NoEchoError ? 'noEcho'
+                      : err instanceof GenericSideEffectError ? 'sideEffect'
+                        : 'mismatch');
+              const log: GenericWriteLogRecord = {
+                t: Date.now(), kind, target: targetLabel,
+                written: cap.writtenHex, readBack: cap.readBackHex, result: logResult,
+              };
+
+              if (isRefusal) {
+                // §14.6: transport refusal sent nothing — ends batch, sets no stop, shows today's drop toast.
+                if (journalId !== null) {
+                  if (cap.writeCount === 0) genericHooks.journalRemove?.(journalId);
+                  else genericHooks.journalUpdate?.(journalId, isAtOnce ? 'differs' : 'stray');
+                }
+                markAllOnCommit('stray');
+                genericHooks.recordWriteLog?.(log);
+                problems.push({ label: e.job.label, reason });
+                drop(e, `${e.job.label}: ${reason}`, dropped, reason);
+                stopReason = reason;
+                batchEnded = true;
+                return;
+              }
+
+              if (journalId !== null) genericHooks.journalUpdate?.(journalId, isAtOnce ? 'differs' : 'stray');
+              markAllOnCommit('stray');
+              genericHooks.recordWriteLog?.(log);
+
+              const info: GenericBatchFailureInfo = { kind, label: e.job.label, targets, reason, error: err, log };
+              const finalReason = isTimeout
+                ? (genericHooks.onTimeoutStop?.(t, info) ?? reason)
+                : (genericHooks.onBoardStop?.(t, info), reason);
+              ensureTransportStopped(t, finalReason);
+              boardOrSessionStop = true;
+              stopReason = finalReason;
+              problems.push({ label: e.job.label, reason: finalReason });
+              drop(e, `${e.job.label}: ${finalReason}`, [], finalReason);
+              batchEnded = true;
+            };
+
+            // 3a. Write
+            let writeRes: void | 'skip';
+            try {
+              writeRes = await e.job.write(t);
+            } catch (err) {
+              failJob(err, false);
+              return;
+            }
+            if (writeRes === 'skip') {
+              const cap = activeCapture;
+              activeCapture = null;
+              if (journalId !== null && cap.writeCount === 0) genericHooks.journalRemove?.(journalId);
+              settled.add(e);
+              continue;
+            }
+
+            // 3b. Immediate read-back (D2, D3)
+            activeCapture.phase = 'verify';
+            if (!e.job.verify) {
+              if (activeCapture.writeCount > 0) {
+                failJob(new Error(tr('sync.verifyMismatch')), true, 'mismatch');
+                return;
+              }
+              activeCapture = null;
+              if (journalId !== null) genericHooks.journalRemove?.(journalId);
+              settled.add(e);
+              continue;
+            }
+
+            let verified: boolean;
+            try {
+              verified = await e.job.verify(t);
+            } catch (err) {
+              failJob(err, true);
+              return;
+            }
+            if (!verified) {
+              failJob(new Error(tr('sync.verifyMismatch')), true, 'mismatch');
+              return;
+            }
+
+            // 3c. Acknowledge every non-at-once write address in Lock 2's commit gate (WR2).
+            const cap = activeCapture;
+            activeCapture = null;
+            if (t instanceof BaseTransport && t.hasGenericGrant && cap.writeAddrs.size > 0) {
+              try {
+                for (const addr of cap.writeAddrs) t.ackReadBack(addr);
+              } catch (err) {
+                activeCapture = cap;
+                failJob(err, true, 'noEcho');
+                return;
+              }
+            }
+
+            const kind = e.job.kind ?? cap.firstWriteKind ?? initialKind;
+            genericHooks.recordWriteLog?.({
+              t: Date.now(), kind, target: targetLabel,
+              written: cap.writtenHex, readBack: cap.readBackHex, result: 'ok',
+            });
+            succeededKinds.add(kind);
+            if (e.job.profile !== undefined) {
+              wroteProfileCount++;
+              lastProfileKind = kind;
+            }
+
+            if (isAtOnce) {
+              // §14.11: an atOnce entry leaves the journal as soon as its read-back matches.
+              if (journalId !== null) genericHooks.journalRemove?.(journalId);
+              settled.add(e);
+            } else {
+              const jobGroups = cap.writeGroups.length > 0
+                ? cap.writeGroups
+                : (e.job.group !== undefined && (!(t instanceof BaseTransport) || !t.hasGenericGrant) ? [e.job.group] : []);
+              writtenOnCommit.push({ entry: e, journalId, kind, groups: jobGroups });
+              for (const g of jobGroups) {
+                if (!commitGroupSet.has(g)) {
+                  commitGroupSet.add(g);
+                  commitGroups.push(g);
+                }
+              }
+            }
+          }
+
+          // H4b (§17): write + read-back without commit, keeping the journal entry.
+          if (skipCommit) {
+            for (const w of writtenOnCommit) settled.add(w.entry);
+            return;
+          }
+
+          // Step 4 (§14.6, §14.10 F4, D4): read 02 03 01 after the last read-back, before commits.
+          if (wroteProfileCount > 0 && !(await checkProfileAfter(t, 'beforeCommit'))) return;
+
+          // Step 5 (§14.6): commit each group once in first-appearance order (advanced: 5 then 2 if tuning wrote back).
+          for (const group of commitGroups) {
+            try {
+              await t.commit(group);
+            } catch (err) {
+              const groupEntry = writtenOnCommit.find((w) => w.groups.includes(group)) ?? writtenOnCommit[0];
+              const kind = groupEntry?.kind ?? 'perf';
+              const label = groupEntry?.entry.job.label ?? `commit:${group}`;
+              if (isPermanent(err)) {
+                markAllOnCommit('stray');
+                const reason = messageOf(err);
+                genericHooks.recordWriteLog?.({ t: Date.now(), kind, target: `commit:${group}`, written: [], readBack: [], result: 'refused' });
+                problems.push({ label, reason });
+                if (groupEntry) drop(groupEntry.entry, `${label}: ${reason}`, dropped, reason);
+                stopReason = reason;
+                batchEnded = true;
+                return;
+              }
+              stopBatchOnError(t, err, kind, label, `commit:${group}`, 'uncertain');
+              return;
+            }
+          }
+
+          // Step 6 (§14.6, §14.10 F4, D4): read 02 03 01 again after commits.
+          if (wroteProfileCount > 0 && !(await checkProfileAfter(t, 'afterCommit'))) return;
+
+          // Step 7 (§14.6, §14.11 WR15/C1): clear the batch's journal entries and reset timeout counts for succeeded kinds.
+          for (const w of writtenOnCommit) {
+            if (w.journalId !== null) genericHooks.journalRemove?.(w.journalId);
+            settled.add(w.entry);
+          }
+          if (succeededKinds.size > 0) genericHooks.onBatchSuccess?.(succeededKinds);
+        } finally {
+          activeCapture = null;
+          offPacket();
+        }
+      }, { exclusive: true });
+    } catch (err) {
+      if (err instanceof GenericIdentityChangedError) {
+        identityDrifted = true;
+      } else if (gen === mine) {
+        if (err instanceof WritesDeniedError) {
+          silentFailure = true;
+          lastRejectReason = messageOf(err);
+        } else {
+          const msg = messageOf(err);
+          stopReason = msg;
+          for (const e of entries) {
+            if (settled.has(e)) continue;
+            problems.push({ label: e.job.label, reason: msg });
+            drop(e, `${e.job.label}: ${msg}`, dropped, msg);
+          }
+        }
+        batchEnded = true;
+      }
+    }
+
+    if (inFlight === entries) inFlight = [];
+    if (gen !== mine || identityDrifted) {
+      // Connection was reset (disconnect or GenericIdentityChangedError close): keep 'writing' entries untouched, settle nothing.
+      for (const e of entries) {
+        if (settled.has(e)) continue;
+        settled.add(e);
+        try { e.job.onDrop?.(tr('sync.lost')); } catch { /* ignore */ }
+      }
+      return false;
+    }
+
+    if (guard.moved !== null) {
+      await device.profileChangedOnKeyboard(guard.moved, guard.count, guard.from);
+      if (gen !== mine) return false;
+    } else if (guard.f4Profile !== null) {
+      await device.profileChangedOnKeyboard(guard.f4Profile, 0, guard.from, stopReason ?? undefined);
+      if (gen !== mine) return false;
+    }
+
+    if (batchEnded) {
+      const dropReason = stopReason ?? (problems[0]?.reason ?? tr('sync.error'));
+      for (const e of entries) {
+        if (settled.has(e)) continue;
+        drop(e, `${e.job.label}: ${dropReason}`, [], dropReason);
+      }
+      // F2 (§14.6): no retry, ever; drop any jobs queued while this batch ran.
+      if (timer) { clearTimeout(timer); timer = null; }
+      for (const e of [...queued.values(), ...failed.values()]) {
+        drop(e, `${e.job.label}: ${dropReason}`, [], dropReason);
+      }
+      queued = new Map();
+      failed = new Map();
+      if (!silentFailure) {
+        if (!boardOrSessionStop) reportDropped(dropped);
+        lastErrorDetail.value = problems.length ? problems.map((p) => `${p.label}: ${p.reason}`).join('; ') : dropReason;
+        lastError.value = stopReason ?? (problems.length ? summarize(problems) : dropReason);
+        lastProblem.value = lastError.value;
+      }
+      state.value = 'saved';
+      return false;
+    }
+
+    reportDropped(dropped);
+    if (problems.length) {
+      lastErrorDetail.value = problems.map((p) => `${p.label}: ${p.reason}`).join('; ');
+      lastError.value = summarize(problems);
+      lastProblem.value = lastError.value;
+      state.value = queued.size ? 'pending' : 'saved';
+      return false;
+    }
+
+    lastError.value = null;
+    lastErrorDetail.value = null;
+    lastProblem.value = null;
+    state.value = queued.size ? 'pending' : 'saved';
+    return true;
+  }
+
+  /**
    * Write everything queued now (also used before profile switches, updates and disconnects).
    * Rejects unless every pending edit — including ones from a batch that was already running — was saved.
    */
@@ -331,7 +1013,7 @@ export const useSyncStore = defineStore('sync', () => {
     if (running) {
       const ok = await running;
       if (queued.size || failed.size) return flush();
-      if (!ok) throw new Error(lastError.value ?? tr('sync.lost'));
+      if (!ok) throw new Error(lastError.value ?? lastRejectReason ?? tr('sync.lost'));
       return;
     }
     if (!queued.size && !failed.size) return;
@@ -339,7 +1021,9 @@ export const useSyncStore = defineStore('sync', () => {
     failed = new Map();
     queued = new Map();
     state.value = 'writing';
-    running = runBatch([...batch.values()]);
+    running = useDeviceStore().support === 'generic'
+      ? useSyncStore().runGenericBatch([...batch.values()].map((e) => e.job))
+      : runBatch([...batch.values()]);
     let ok: boolean;
     try {
       ok = await running;
@@ -347,7 +1031,7 @@ export const useSyncStore = defineStore('sync', () => {
       running = null;
     }
     if (queued.size) schedule();
-    if (!ok) throw new Error(lastError.value ?? tr('sync.lost'));
+    if (!ok) throw new Error(lastError.value ?? lastRejectReason ?? tr('sync.lost'));
   }
 
   /**
@@ -391,6 +1075,7 @@ export const useSyncStore = defineStore('sync', () => {
     lastError.value = null;
     lastErrorDetail.value = null;
     lastProblem.value = null;
+    lastRejectReason = null;
     return lost.length + flying;
   }
 
@@ -421,5 +1106,8 @@ export const useSyncStore = defineStore('sync', () => {
     return running !== null;
   }
 
-  return { state, lastError, lastErrorDetail, lastProblem, enqueue, flush, retry, reset, pendingCount, hold, dropProfile, busy };
+  return {
+    state, lastError, lastErrorDetail, lastProblem, enqueue, flush, retry, reset, pendingCount, hold, dropProfile, busy,
+    runGenericBatch, setGenericHooks,
+  };
 });

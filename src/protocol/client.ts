@@ -107,6 +107,11 @@ const GENERIC_COMMIT_GROUPS: ReadonlySet<number> = new Set([
   SAVE_GROUP.PERFORMANCE, SAVE_GROUP.LIGHTING, SAVE_GROUP.LAYOUT, SAVE_GROUP.ADVANCED,
 ]);
 
+/** Canonical key for WR1b address-failure entries: every byte as two lowercase hex digits, single-space separated (DESIGN §14.7 S1-6). */
+export function addressFailureKey(address: readonly number[]): string {
+  return address.map((b) => (b & 0xff).toString(16).padStart(2, '0')).join(' ');
+}
+
 function bytesEqual(a: ArrayLike<number>, b: ArrayLike<number>): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
@@ -266,6 +271,16 @@ export abstract class BaseTransport implements Ae64Transport {
   /** Read-only set of WR1b fact reads whose reply failed the address-echo check on generic (DESIGN §14.7 S1-3b). */
   get addressFailures(): ReadonlySet<string> {
     return new Set(this.#addressFailures);
+  }
+
+  /** True when the WR1b fact read for `address` (the read's own bytes) failed its address-echo check (DESIGN §14.7 S1-6). */
+  hasAddressFailure(address: readonly number[]): boolean {
+    return this.#addressFailures.has(addressFailureKey(address));
+  }
+
+  /** True once a later generic `01 02` or `01 01` disagrees with the classification read; always false on AE64/demo (DESIGN §14.15 KS3d–KS3g). */
+  get identityChanged(): boolean {
+    return this.#identityChanged !== null;
   }
 
   private assertCanGrantGeneric(): void {
@@ -586,7 +601,7 @@ export abstract class BaseTransport implements Ae64Transport {
     const count = d[3];
     if (this.support === 'generic') {
       if (d[0] === FAMILY.GLOBAL && d[1] === 0x03 && d[2] === 0x00) this.#facts.profileCount = count;
-      else this.#addressFailures.add('02 03 00');
+      else this.#addressFailures.add(addressFailureKey([FAMILY.GLOBAL, 0x03, 0x00]));
     }
     return count;
   }
@@ -683,7 +698,7 @@ export abstract class BaseTransport implements Ae64Transport {
           raw: [...this.lightingAreas.raw],
         };
       } else {
-        this.#addressFailures.add('02 08 00');
+        this.#addressFailures.add(addressFailureKey([FAMILY.GLOBAL, 0x08, 0x00]));
       }
     }
     return this.lightingAreas;
@@ -694,7 +709,7 @@ export abstract class BaseTransport implements Ae64Transport {
     const stepUm = d[3];
     if (this.support === 'generic') {
       if (d[0] === FAMILY.GLOBAL && d[1] === 0x0c && d[2] === 0x00) this.#facts.stepUm = stepUm;
-      else this.#addressFailures.add('02 0c 00');
+      else this.#addressFailures.add(addressFailureKey([FAMILY.GLOBAL, 0x0c, 0x00]));
     }
     return stepUm / 1000;
   }
@@ -742,7 +757,7 @@ export abstract class BaseTransport implements Ae64Transport {
           else this.#facts.keyCells.delete(key);
         }
       } else {
-        this.#addressFailures.add(`03 05 ${row}`);
+        this.#addressFailures.add(addressFailureKey([FAMILY.LAYOUT, 0x05, row]));
       }
     }
     return entries;
@@ -783,7 +798,7 @@ export abstract class BaseTransport implements Ae64Transport {
         const limit = Math.min(codes.length, LED_MATRIX_COLS);
         for (let col = 0; col < limit; col++) this.#facts.seenCodes.add(codes[col]);
       } else {
-        this.#addressFailures.add(`03 06 ${x.toString(16).padStart(2, '0')} ${row}`);
+        this.#addressFailures.add(addressFailureKey([FAMILY.LAYOUT, 0x06, x, row]));
       }
     }
     return codes;

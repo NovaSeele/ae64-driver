@@ -573,7 +573,7 @@ describe('RG4 Lock 2 alone (Lock 1 forced open, facts from mock replies only)', 
     const rowEntries = await mLayout.getLayoutStyle(3);
     expect(rowEntries.length).toBeGreaterThan(0);
     expect(mLayout.stats.timeouts).toBe(tLayout);
-    expect(mLayout.addressFailures.has('03 05 3')).toBe(true);
+    expect(mLayout.addressFailures.has('03 05 03')).toBe(true);
     mLayout.grantGenericWrites(['keymap']);
     mLayout.boardAllowed = true;
     const bLayout = mLayout.frameLog.length;
@@ -612,7 +612,7 @@ describe('RG4 Lock 2 alone (Lock 1 forced open, facts from mock replies only)', 
     // Wrong x byte
     expect((await mFactory.getDefaultKeymapRow(0, 0, 1))[0]).toBe(0x20ea);
     expect(mFactory.stats.timeouts).toBe(tFactory);
-    expect(mFactory.addressFailures.has('03 06 00 1')).toBe(true);
+    expect(mFactory.addressFailures.has('03 06 00 01')).toBe(true);
     mFactory.grantGenericWrites(['keymap']);
     mFactory.boardAllowed = true;
     const bFactory1 = mFactory.frameLog.length;

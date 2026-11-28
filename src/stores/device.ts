@@ -22,7 +22,7 @@ import { useHistoryStore } from './history';
 import { useSettingsStore } from './settings';
 import { useSyncStore } from './sync';
 import { useFirmwareStore } from './firmware';
-import { BaseTransport } from '../protocol/client';
+import { BaseTransport, GenericIdentityChangedError } from '../protocol/client';
 import { TabLockedError } from '../protocol/tabLock';
 import { clearCalibrationFlag, readCalibrationFlag } from '../data/calibrationFlag';
 import { leaveTakenOver } from '../composables/leaveGate';
@@ -226,6 +226,21 @@ export const useDeviceStore = defineStore('device', () => {
     livenessCheck = null;
   }
 
+  function hasIdentityChanged(t: Ae64Transport): boolean {
+    return t instanceof BaseTransport && t.identityChanged;
+  }
+
+  /**
+   * Single KS3g / S2B-3 close helper: acts ONLY when `mine === session && transport.value === t`,
+   * so a late check on an old drifted transport can never reset a newer connection.
+   */
+  async function closeIfIdentityChanged(t: Ae64Transport, mine: number, err?: unknown): Promise<boolean> {
+    if (!(err instanceof GenericIdentityChangedError) && !hasIdentityChanged(t)) return false;
+    if (mine !== session || transport.value !== t) return false;
+    await closeAfterTimeouts(t);
+    return true;
+  }
+
   /** Closes a generic connection after GENERIC_TIMEOUT_LIMIT timeouts in a row (DESIGN MKB §5.2). */
   function closeAfterTimeouts(t: Ae64Transport): Promise<void> {
     if (pendingTimeoutClose?.t === t) return pendingTimeoutClose.promise;
@@ -269,6 +284,7 @@ export const useDeviceStore = defineStore('device', () => {
         } catch {
           alive = false;
         }
+        if (await closeIfIdentityChanged(t, mine)) return;
         if (mine !== session || transport.value !== t) return;
         if (alive) {
           consecutiveTimeouts = 0;
@@ -290,6 +306,10 @@ export const useDeviceStore = defineStore('device', () => {
     const t = transport.value;
     if (!t || status.value !== 'connected') throw new Error(tr('error.notConnected'));
     const mine = session;
+    if (hasIdentityChanged(t)) {
+      await closeIfIdentityChanged(t, mine);
+      throw new Error(tr('error.notConnected'));
+    }
     if (livenessCheck?.t === t) {
       await livenessCheck.promise;
       if (mine !== session || transport.value !== t || status.value !== 'connected') throw new Error(tr('error.notConnected'));
@@ -297,10 +317,17 @@ export const useDeviceStore = defineStore('device', () => {
     if (opts.exclusive) exclusiveCount.value++;
     const what = opts.exclusive ? opts.what : undefined;
     if (what) busyWith.push(what);
+    let identityErr: GenericIdentityChangedError | null = null;
     try {
       // trackGenericIn is the only place that counts generic timeouts (answers reset it, timeouts add to it).
       return await fn(t);
+    } catch (err) {
+      if (err instanceof GenericIdentityChangedError) identityErr = err;
+      throw err;
     } finally {
+      // KS3d–KS3g / S2B-3: close once via closeAfterTimeouts only if this session & transport are still live.
+      // Awaited only when marked, so an unmarked call (every AE64 call) keeps its old timing.
+      if (identityErr || hasIdentityChanged(t)) await closeIfIdentityChanged(t, mine, identityErr);
       if (livenessCheck?.t === t) await livenessCheck.promise;
       if (pendingTimeoutClose?.t === t) await pendingTimeoutClose.promise;
       if (opts.exclusive && mine === session) exclusiveCount.value = Math.max(0, exclusiveCount.value - 1);
@@ -471,7 +498,7 @@ export const useDeviceStore = defineStore('device', () => {
   }
 
   /** Gates G0–G4 and read-only view-mode init for a non-AE64 identity (DESIGN MKB §5.1–§5.3). */
-  async function initGeneric(t: Ae64Transport, isDemo: boolean): Promise<void> {
+  async function initGeneric(t: Ae64Transport, isDemo: boolean, mine: number): Promise<void> {
     demoSeed.value = null;
     const identityName = genericDisplayName(t.identity, null, locale.value);
     // G0: wireless receiver collection — refuse before sending any command.
@@ -616,8 +643,10 @@ export const useDeviceStore = defineStore('device', () => {
         await refuse(t, 'protocol', tr('error.protocolUnknown', { name: boardName }), ver);
         return;
       }
+      if (await closeIfIdentityChanged(t, mine, err)) return;
       throw err;
     }
+    if (await closeIfIdentityChanged(t, mine)) return;
 
     unknown.value = unk;
     latencyMs.value = t.stats.lastLatencyMs;
@@ -641,6 +670,7 @@ export const useDeviceStore = defineStore('device', () => {
     error.value = null;
     connection.value++;
     transport.value = t;
+    const mine = session;
     demo.value = isDemo;
     if (!isDemo) demoSeed.value = null;
     clearPackets();
@@ -652,7 +682,7 @@ export const useDeviceStore = defineStore('device', () => {
     }, LATENCY_REFRESH_MS);
     try {
       if (!isAe64(t.identity)) {
-        await initGeneric(t, isDemo);
+        await initGeneric(t, isDemo, mine);
         return;
       }
       // `01 02` first (DESIGN FW §3.3): a keyboard not running its app gets nothing else.
@@ -687,11 +717,14 @@ export const useDeviceStore = defineStore('device', () => {
       if (!isDemo) rememberDevice(t.identity.vendorId, t.productId);
       if (!boardAllowed.value) useToast().show(tr('device.notAllowed', { board: info.value.boardIdHex.toUpperCase() }), 'warn');
     } catch (err) {
+      if (await closeIfIdentityChanged(t, mine, err)) return;
       reset();
       await t.close().catch(() => undefined);
       status.value = 'error';
       error.value = message(err);
       throw err;
+    } finally {
+      await closeIfIdentityChanged(t, mine);
     }
   }
 
