@@ -90,7 +90,7 @@ export const POLLING_RATE_HZ: Readonly<Record<number, number>> = Object.freeze({
 /** Kill-switch entry for generic writes (DESIGN MKB §14.15). */
 export interface WriteDenyEntry {
   board?: string;
-  /** Protocol version prefix, e.g. `"1.2"` or `"1.2.1.0"`. */
+  /** major.minor only ("1.2"); anything else is malformed and matches every board (KS2b). */
   protocol?: string;
   all?: true;
   reason: string;

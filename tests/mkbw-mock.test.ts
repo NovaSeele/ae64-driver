@@ -159,6 +159,7 @@ describe('write emulation: RAM, flash, commit, replug, at-once, 3 exceptions (§
     await mReconn.getProfileCount();
     mReconn.grantGenericWrites(ALL_KINDS);
     await mReconn.setActiveProfile(0);
+    expect(await mReconn.getActiveProfile()).toBe(0);
     expect((await mReconn.getPerformance({ row: 1, col: 0 })).normalPress).toBe(1.4);
     await mReconn.setActiveProfile(2);
 

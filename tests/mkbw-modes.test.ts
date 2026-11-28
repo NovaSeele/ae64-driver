@@ -197,9 +197,9 @@ describe('RG10 item 1 & KS1: ?forceGeneric and WritesDeniedError under all modes
   });
 });
 
-// ------------------------------------------------------------------ KS3, KS3b, KS3c: Transport's own classification reads & drift
+// ------------------------------------------------------------------ KS3, KS3b–KS3f: Transport's own classification reads & identity-changed mark
 
-describe('KS3 + KS3b + KS3c: lock 1 uses classification reads and closes on drift (MW9-15, MW9-16, MW9-17)', () => {
+describe('KS3 + KS3b–KS3f: lock 1 uses classification reads and marks transport on drift (MW9-15, MW9-16, MW9-17, MW9-18)', () => {
   it('KS3: board entry for mock own board refuses both grants with WritesDeniedError regardless of caller-supplied values (MW9-15)', async () => {
     const denyEntry: WriteDenyEntry = { board: '00f00001', reason: 'killed-board', since: '0.3.2' };
     vi.doMock('../src/protocol/constants', async (importOriginal) => {
@@ -229,9 +229,9 @@ describe('KS3 + KS3b + KS3c: lock 1 uses classification reads and closes on drif
     expect(() => mUnread.grantGenericWrites(['rgbSleep'])).toThrow(WritesDeniedError);
   });
 
-  it('KS3b: second 01 02 reporting another board stops grant, closes connection, keeps classification board, 0 write frames after (MW9-16)', async () => {
+  it('KS3b/KS3d–KS3f: second 01 02 with another board or runMode!=0 ends grant, marks transport without closing, blocks all later grants & frames, keeps classification board (MW9-16, MW9-18)', async () => {
     const denyFirst: WriteDenyEntry = { board: '00f00001', reason: 'first-board-denied', since: '0.3.2' };
-    // 1. With board entry for the first board: second 01 02 reports 00f00099 (not denied) -> closes & lock 1 still sees 00f00001
+    // 1. Board entry for first board (00f00001), second 01 02 reports 00f00099 -> GenericIdentityChangedError; lock 1 still sees 00f00001
     vi.doMock('../src/protocol/constants', async (importOriginal) => {
       const orig = await importOriginal<typeof import('../src/protocol/constants')>();
       return { ...orig, WRITE_DENYLIST: [denyFirst] };
@@ -245,14 +245,14 @@ describe('KS3 + KS3b + KS3c: lock 1 uses classification reads and closes on drif
     await mDenied.getProtocolVersion();
     mDenied.setSupport('generic');
 
-    await expect(mDenied.getDeviceInfo()).rejects.toThrow(modClient.ProtocolDriftError);
-    expect(mDenied.connected).toBe(false);
+    await expect(mDenied.getDeviceInfo()).rejects.toThrow(modClient.GenericIdentityChangedError);
+    expect(mDenied.connected).toBe(true); // transport does not close itself; store closes it (KS3d)
     expect(mDenied.hasGenericGrant).toBe(false);
     // Lock 1 still matches the classification board 00f00001, NOT 00f00099 (kills MW9-16!)
     expect(() => mDenied.grantGenericWrites(['rgbSleep'])).toThrow(modClient.WritesDeniedError);
     expect(() => mDenied.grantGenericRestore(['rgbSleep'], [], 'restoreLocal')).toThrow(modClient.WritesDeniedError);
 
-    // 2. With empty denylist and active grant: second 01 02 reporting another board ends grant, closes, 0 write frames after
+    // 2. Empty denylist + active grant: second 01 02 reporting another board ends grant, marks transport, blocks BOTH grants & every later frame (01 02 included)
     vi.doMock('../src/protocol/constants', async (importOriginal) => {
       const orig = await importOriginal<typeof import('../src/protocol/constants')>();
       return { ...orig, WRITE_DENYLIST: [] };
@@ -269,15 +269,82 @@ describe('KS3 + KS3b + KS3c: lock 1 uses classification reads and closes on drif
     mActive.grantGenericWrites(['rgbSleep']);
     expect(mActive.hasGenericGrant).toBe(true);
 
-    await expect(mActive.getDeviceInfo()).rejects.toThrow(modClient.ProtocolDriftError);
+    let err: unknown;
+    try { await mActive.getDeviceInfo(); } catch (e) { err = e; }
+    expect(err).toBeInstanceOf(modClient.GenericIdentityChangedError);
+    expect((err as InstanceType<typeof modClient.GenericIdentityChangedError>).kind).toBe('board');
+    expect(mActive.connected).toBe(true);
     expect(mActive.hasGenericGrant).toBe(false);
-    expect(mActive.genericStopped).not.toBeNull();
-    expect(mActive.connected).toBe(false);
-    const beforeWrite = mActive.frameLog.length;
-    await expect(mActive.setRgbSleep(10)).rejects.toThrow();
-    expect(mActive.frameLog.length).toBe(beforeWrite);
+    expect(mActive.genericStopped).toBeNull(); // v6.10: drift mark is separate from genericStopped
+    expect(mActive.runModeSeen).toBeNull();
+    expect((mActive as unknown as { boardIdHex?: string }).boardIdHex).toBe('00f00001');
+    expect(mActive.support).toBe('generic');
+    // Both grantGenericWrites and grantGenericRestore must throw after identity changed (KS3d)
+    expect(() => mActive.grantGenericWrites(['rgbSleep'])).toThrow(modClient.GenericIdentityChangedError);
+    expect(() => mActive.grantGenericRestore(['rgbSleep'], [], 'restoreLocal')).toThrow(modClient.GenericIdentityChangedError);
+    // Every later frame (getActiveProfile, getDeviceInfo, writes, raw) throws GenericIdentityChangedError (not UnsafeCommandError), 0 frames, stats unchanged (KS3e, KS3f a, MW9-19)
+    const { UnsafeCommandError } = await import('../src/protocol/safety');
+    const framesBefore = mActive.frameLog.length;
+    const reqsBefore = mActive.stats.requests;
+    const timeoutsBefore = mActive.stats.timeouts;
+    let activeProfErr: unknown;
+    try { await mActive.getActiveProfile(); } catch (e) { activeProfErr = e; }
+    expect(activeProfErr).toBeInstanceOf(modClient.GenericIdentityChangedError);
+    expect(activeProfErr).not.toBeInstanceOf(UnsafeCommandError);
+    await expect(mActive.getDeviceInfo()).rejects.toThrow(modClient.GenericIdentityChangedError);
+    await expect(mActive.setRgbSleep(10)).rejects.toThrow(modClient.GenericIdentityChangedError);
+    await expect(mActive.raw([0x01, 0x02])).rejects.toThrow(modClient.GenericIdentityChangedError);
+    expect(mActive.frameLog.length).toBe(framesBefore);
+    expect(mActive.stats.requests).toBe(reqsBefore);
+    expect(mActive.stats.timeouts).toBe(timeoutsBefore);
 
-    // 3. Same board & runMode 0 on second 01 02 -> connection and grant stay open
+    // 3. Later 01 02 with runMode = 255: throws GenericIdentityChangedError('runMode'), keeps runModeSeen === null and boardIdHex (KS3e), blocks all later frames with 0 frames & stats unchanged (KS3f a, MW9-19)
+    let infoCalls = 0;
+    const mBoot = modMock.createGenericMock('g60', {
+      latencyMs: 0,
+      overrideReply: (req) => {
+        if (req[0] === 0x01 && req[1] === 0x02) {
+          infoCalls++;
+          if (infoCalls >= 2) {
+            return [
+              0x01, 0x02, 1, 0, 0x00, 0xf0, 0x00, 0x01, 1, 0, 0, 0, 1, 0, 0, 0, 255,
+              0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80, 0x90, 0xa0, 0xb0, 0xc0,
+            ];
+          }
+        }
+        return undefined;
+      },
+    });
+    await mBoot.getDeviceInfo();
+    await mBoot.getProtocolVersion();
+    mBoot.setSupport('generic');
+    mBoot.grantGenericWrites(['rgbSleep']);
+    let bootErr: unknown;
+    try { await mBoot.getDeviceInfo(); } catch (e) { bootErr = e; }
+    expect(bootErr).toBeInstanceOf(modClient.GenericIdentityChangedError);
+    expect((bootErr as InstanceType<typeof modClient.GenericIdentityChangedError>).kind).toBe('runMode');
+    expect(mBoot.runModeSeen).toBeNull(); // KS3e: compare ran before assigning #runModeSeen
+    expect((mBoot as unknown as { boardIdHex?: string }).boardIdHex).toBe('00f00001');
+    expect(mBoot.support).toBe('generic');
+    expect(mBoot.genericStopped).toBeNull();
+    expect(mBoot.connected).toBe(true);
+    expect(() => mBoot.grantGenericWrites(['rgbSleep'])).toThrow(modClient.GenericIdentityChangedError);
+    expect(() => mBoot.grantGenericRestore(['rgbSleep'], [], 'restoreLocal')).toThrow(modClient.GenericIdentityChangedError);
+    const bootFramesBefore = mBoot.frameLog.length;
+    const bootReqsBefore = mBoot.stats.requests;
+    const bootTimeoutsBefore = mBoot.stats.timeouts;
+    let bootProfErr: unknown;
+    try { await mBoot.getActiveProfile(); } catch (e) { bootProfErr = e; }
+    expect(bootProfErr).toBeInstanceOf(modClient.GenericIdentityChangedError);
+    expect(bootProfErr).not.toBeInstanceOf(UnsafeCommandError);
+    await expect(mBoot.getDeviceInfo()).rejects.toThrow(modClient.GenericIdentityChangedError);
+    await expect(mBoot.setRgbSleep(10)).rejects.toThrow(modClient.GenericIdentityChangedError);
+    await expect(mBoot.raw([0x01, 0x02])).rejects.toThrow(modClient.GenericIdentityChangedError);
+    expect(mBoot.frameLog.length).toBe(bootFramesBefore);
+    expect(mBoot.stats.requests).toBe(bootReqsBefore);
+    expect(mBoot.stats.timeouts).toBe(bootTimeoutsBefore);
+
+    // 4. Same board & runMode 0 on second 01 02 -> changes nothing, grants & writes still work
     const mSame = modMock.createGenericMock('g60', { latencyMs: 0 });
     await mSame.getDeviceInfo();
     await mSame.getProtocolVersion();
@@ -291,9 +358,9 @@ describe('KS3 + KS3b + KS3c: lock 1 uses classification reads and closes on drif
     expect(await mSame.getRgbSleep()).toBe(20);
   });
 
-  it('KS3c: second 01 01 reporting another major.minor stops grant, closes connection, keeps classification protocol (MW9-17)', async () => {
+  it('KS3c/KS3d–KS3f: second 01 01 with another major.minor ends grant, marks transport without closing, blocks all later grants & frames, keeps classification protocol (MW9-17, MW9-18)', async () => {
     const deny12: WriteDenyEntry = { protocol: '1.2', reason: 'proto-12-denied', since: '0.3.2' };
-    // 1. Protocol entry for 1.2 on g12 (1.2.1.0); second 01 01 reports 1.3.0.0 -> closes & lock 1 still sees 1.2
+    // 1. Protocol entry for 1.2 on g12 (1.2.1.0); second 01 01 reports 1.3.0.0 -> GenericIdentityChangedError; lock 1 still sees 1.2
     vi.doMock('../src/protocol/constants', async (importOriginal) => {
       const orig = await importOriginal<typeof import('../src/protocol/constants')>();
       return { ...orig, WRITE_DENYLIST: [deny12] };
@@ -307,14 +374,14 @@ describe('KS3 + KS3b + KS3c: lock 1 uses classification reads and closes on drif
     expect(await mDenied.getProtocolVersion()).toEqual({ main: 1, sub: 2, hardware: 1, software: 0 });
     mDenied.setSupport('generic');
 
-    await expect(mDenied.getProtocolVersion()).rejects.toThrow(modClient.ProtocolDriftError);
-    expect(mDenied.connected).toBe(false);
+    await expect(mDenied.getProtocolVersion()).rejects.toThrow(modClient.GenericIdentityChangedError);
+    expect(mDenied.connected).toBe(true);
     expect(mDenied.hasGenericGrant).toBe(false);
     // Lock 1 still matches the classification protocol 1.2, NOT 1.3 (kills MW9-17!)
     expect(() => mDenied.grantGenericWrites(['rgbSleep'])).toThrow(modClient.WritesDeniedError);
     expect(() => mDenied.grantGenericRestore(['rgbSleep'], [], 'restoreLocal')).toThrow(modClient.WritesDeniedError);
 
-    // 2. With empty denylist and active grant: second 01 01 changing major.minor ends grant, closes, 0 writes after
+    // 2. Empty denylist + active grant: second 01 01 changing major.minor ends grant, marks transport, blocks BOTH grants & every later frame
     vi.doMock('../src/protocol/constants', async (importOriginal) => {
       const orig = await importOriginal<typeof import('../src/protocol/constants')>();
       return { ...orig, WRITE_DENYLIST: [] };
@@ -330,14 +397,21 @@ describe('KS3 + KS3b + KS3c: lock 1 uses classification reads and closes on drif
     await mActive.getRgbSleep();
     mActive.grantGenericWrites(['rgbSleep']);
 
-    await expect(mActive.getProtocolVersion()).rejects.toThrow(modClient.ProtocolDriftError);
+    let err: unknown;
+    try { await mActive.getProtocolVersion(); } catch (e) { err = e; }
+    expect(err).toBeInstanceOf(modClient.GenericIdentityChangedError);
+    expect((err as InstanceType<typeof modClient.GenericIdentityChangedError>).kind).toBe('protocol');
+    expect(mActive.connected).toBe(true);
     expect(mActive.hasGenericGrant).toBe(false);
-    expect(mActive.connected).toBe(false);
+    expect(() => mActive.grantGenericWrites(['rgbSleep'])).toThrow(modClient.GenericIdentityChangedError);
+    expect(() => mActive.grantGenericRestore(['rgbSleep'], [], 'restoreLocal')).toThrow(modClient.GenericIdentityChangedError);
+
     const beforeWrite = mActive.frameLog.length;
-    await expect(mActive.setRgbSleep(10)).rejects.toThrow();
+    await expect(mActive.setRgbSleep(10)).rejects.toThrow(modClient.GenericIdentityChangedError);
+    await expect(mActive.getProtocolVersion()).rejects.toThrow(modClient.GenericIdentityChangedError);
     expect(mActive.frameLog.length).toBe(beforeWrite);
 
-    // 3. Same major.minor (e.g. 1.2.9.9 on 1.2.1.0) -> connection and grant stay open
+    // 3. Same major.minor (e.g. 1.2.9.9 on 1.2.1.0) -> changes nothing, grants & writes still work
     const mSame = modMock.createGenericMock('g12', { latencyMs: 0, quirks: { secondProtocol: '1.2.9.9' } });
     await mSame.getDeviceInfo();
     await mSame.getProtocolVersion();
@@ -347,6 +421,8 @@ describe('KS3 + KS3b + KS3c: lock 1 uses classification reads and closes on drif
     expect(await mSame.getProtocolVersion()).toEqual({ main: 1, sub: 2, hardware: 9, software: 9 });
     expect(mSame.connected).toBe(true);
     expect(mSame.hasGenericGrant).toBe(true);
+    await mSame.setRgbSleep(25);
+    expect(await mSame.getRgbSleep()).toBe(25);
   });
 });
 
