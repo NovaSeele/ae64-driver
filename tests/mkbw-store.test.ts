@@ -2883,6 +2883,9 @@ describe('DESIGN v6.20–v6.23 S2F-R1, S2F-R3, S2F-R4, N1 & Reviewer T6/T8', () 
     const mock = await createBareGenericLock2Mock();
     const p0 = await mock.getPerformance({ row: 1, col: 0 });
     const base0 = await mock.getLightingBase(0);
+    const pal0 = await mock.getPalette(0);
+    const leds0 = await mock.readLedMatrix(0);
+    await mock.getAdvanced({ row: 1, col: 0 });
     mock.grantGenericWrites(ALL_KINDS);
     mock.setGenericBeforeSend(() => undefined);
     try {
@@ -2916,6 +2919,14 @@ describe('DESIGN v6.20–v6.23 S2F-R1, S2F-R3, S2F-R4, N1 & Reviewer T6/T8', () 
       const fLight = mock.frameLog.length;
       await expect(mock.setLightingBase(base0)).rejects.toBeInstanceOf(UnsafeCommandError);
       expect(mock.frameLog.slice(fLight).some((e) => e.req[0] === 0x05 && e.req[1] === 0x02)).toBe(false);
+      const fPal = mock.frameLog.length;
+      await expect(mock.setPalette(0, pal0)).rejects.toBeInstanceOf(UnsafeCommandError);
+      expect(mock.frameLog.slice(fPal).some((e) => e.req[0] === 0x05 && e.req[1] === 0x02)).toBe(false);
+      await mock.getLightingAreas();
+      expect(mock.ledCount(0)).toBeGreaterThan(0);
+      const fLed = mock.frameLog.length;
+      await expect(mock.writeLedMatrix(0, leds0)).rejects.toBeInstanceOf(UnsafeCommandError);
+      expect(mock.frameLog.slice(fLed).some((e) => e.req[0] === 0x05 && e.req[1] === 0x04)).toBe(false);
 
       // 02 0C 00 -> refuses perf
       mock.setReplyOverride((req) => (req[0] === 0x02 && req[1] === 0x0c && req[2] === 0x00
@@ -2927,6 +2938,10 @@ describe('DESIGN v6.20–v6.23 S2F-R1, S2F-R3, S2F-R4, N1 & Reviewer T6/T8', () 
       await expect(mock.setPerformance({ row: 1, col: 0 }, { ...p0, normalPress: 1.5, normalRelease: 1.5 }))
         .rejects.toBeInstanceOf(UnsafeCommandError);
       expect(mock.frameLog.slice(fPerf).some((e) => e.req[0] === 0x04 && e.req[1] === 0x02)).toBe(false);
+      const fAdv = mock.frameLog.length;
+      await expect(mock.setDks({ pos: { row: 1, col: 0 }, keycodes: [0x04, 0, 0, 0], travels: [0x01, 0, 0, 0], dbs: [1.5, 1.5] }))
+        .rejects.toBeInstanceOf(UnsafeCommandError);
+      expect(mock.frameLog.slice(fAdv).some((e) => e.req[0] === 0x06 && e.req[1] === 0x02)).toBe(false);
 
       // 03 05 03 -> refuses keymap
       mock.setReplyOverride((req) => (req[0] === 0x03 && req[1] === 0x05 && req[2] === 3
@@ -3678,5 +3693,389 @@ describe('DESIGN v6.20–v6.23 S2F-R1, S2F-R3, S2F-R4, N1 & Reviewer T6/T8', () 
     expect(mkbw.sessionStop).toBeNull();
     expect(mkbw.journal).toHaveLength(0);
     expect(mkbw.writesActive).toBe(true);
+  });
+});
+
+describe('Reviewer G4 (S2F-R3 per-target rules)', () => {
+  async function connectAndEnableFast(name: GenericMockName = 'g60', opts: GenericMockOptions = { latencyMs: 0 }) {
+    vi.useFakeTimers();
+    try {
+      return await advanceUntilSettled(connectAndEnable(name, opts), { stepMs: 1 });
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+
+  function spySavedJournalTargets(storageKey: string) {
+    const targets: string[] = [];
+    const origSetItem = Storage.prototype.setItem;
+    const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
+      if (k === storageKey) {
+        try {
+          const parsed = JSON.parse(v) as { journal?: { targets?: { target: string }[] }[] };
+          for (const entry of parsed.journal ?? []) {
+            for (const tg of entry.targets ?? []) targets.push(tg.target);
+          }
+        } catch {
+          // ignore
+        }
+      }
+      return origSetItem.call(this, k, v);
+    });
+    return { targets, restore: () => spy.mockRestore() };
+  }
+
+  it('R67: profileName job for p after no-echo on 02 03 03 p drops unwritten before journalStart while next job runs', async () => {
+    const { device, sync, mkbw, mock } = await connectAndEnableFast('g60');
+    // Switch to profile 1 so both p=0 and p=1 are in profileNamesRead while active profile is 1
+    vi.useFakeTimers();
+    try {
+      mock.setHardwareProfile(1);
+      device.activeProfile = 1;
+      await advanceUntilSettled(mkbw.waitForFactsRead(), { stepMs: 1 });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(mkbw.featureChecks.profileName.ok).toBe(true);
+    expect(mkbw.canWriteProfileName(0)).toBe(true);
+    expect(mkbw.canWriteProfileName(1)).toBe(true);
+
+    // Record no-echo on 02 03 03 00 only; active profile 1's row stays ON
+    mock.setReplyOverride((req) => (req[0] === 0x02 && req[1] === 0x03 && req[2] === 0x03 && req[3] === 0
+      ? [0x02, 0x03, 0x03, 0x01, 0x41]
+      : undefined));
+    await device.withTransport((t) => t.getProfileName(0)).catch(() => undefined);
+    mock.setReplyOverride(undefined);
+
+    expect(mock.hasAddressFailure([0x02, 0x03, 0x03, 0])).toBe(true);
+    expect(mkbw.featureChecks.profileName.ok).toBe(true);
+    expect(mkbw.canWriteProfileName(0)).toBe(false);
+
+    const expectedReason = tr('mkbw.feat.noEcho', { cmd: '02 03 03' });
+    const droppedBad = vi.fn();
+    const journalSpy = spySavedJournalTargets(`${MKBW_RECORD_PREFIX}${mkbw.activeKbKey!}`);
+    const startIdx = mock.frameLog.length;
+    clearToasts();
+
+    let flushErr: unknown;
+    try {
+      sync.enqueue({
+        key: 'profile:name:0',
+        profile: 1,
+        kind: 'profileName',
+        atOnce: true,
+        label: 'Profile 1 name',
+        targets: [{ target: 'profileName:0', before: 'Profile 1' }],
+        write: async (t) => { await t.setProfileName(0, 'ShouldNotSend'); },
+        verify: async (t) => (await t.getProfileName(0)) === 'ShouldNotSend',
+        onDrop: droppedBad,
+      });
+      sync.enqueue({
+        key: 'profile:name:1',
+        profile: 1,
+        kind: 'profileName',
+        atOnce: true,
+        label: 'Profile 2 name',
+        targets: [{ target: 'profileName:1', before: 'Profile 2' }],
+        write: async (t) => { await t.setProfileName(1, 'Profile Two'); },
+        verify: async (t) => (await t.getProfileName(1)) === 'Profile Two',
+      });
+
+      try { await sync.flush(); } catch (err) { flushErr = err; }
+    } finally {
+      journalSpy.restore();
+    }
+
+    const slice = mock.frameLog.slice(startIdx);
+    expect(journalSpy.targets).not.toContain('profileName:0');
+    expect(journalSpy.targets).toContain('profileName:1');
+    expect(flushErr).toBeInstanceOf(Error);
+    expect((flushErr as Error).message).toContain(expectedReason);
+    expect(droppedBad).toHaveBeenCalledTimes(1);
+    expect(droppedBad.mock.calls[0][0]).toContain(expectedReason);
+    expect(slice.some((e) => e.req[0] === 0x02 && e.req[1] === 0x03 && e.req[2] === 0x04 && e.req[3] === 0)).toBe(false);
+    expect(slice.some((e) => e.req[0] === 0x02 && e.req[1] === 0x03 && e.req[2] === 0x04 && e.req[3] === 1)).toBe(true);
+    expect(await mock.getProfileName(1)).toBe('Profile Two');
+    expect(mkbw.boardStop).toBeNull();
+    expect(mkbw.sessionStop).toBeNull();
+    expect(mkbw.writesActive).toBe(true);
+    expect(mkbw.journal).toHaveLength(0);
+  });
+
+  it('R68: profileName job for a profile name never read drops unwritten before journalStart while next job runs', async () => {
+    const { sync, mkbw, mock } = await connectAndEnableFast('g60', { quirks: { profiles: 2 } });
+    expect(mkbw.featureChecks.profileName.ok).toBe(true);
+    expect(mkbw.canWriteProfileName(0)).toBe(true);
+    expect(mkbw.canWriteProfileName(3)).toBe(false);
+    expect(mock.hasAddressFailure([0x02, 0x03, 0x03, 3])).toBe(false);
+
+    const expectedReason = tr('mkbw.feat.profileNameMissing');
+    const droppedBad = vi.fn();
+    const journalSpy = spySavedJournalTargets(`${MKBW_RECORD_PREFIX}${mkbw.activeKbKey!}`);
+    const startIdx = mock.frameLog.length;
+    clearToasts();
+
+    let flushErr: unknown;
+    try {
+      sync.enqueue({
+        key: 'profile:name:3',
+        profile: 0,
+        kind: 'profileName',
+        atOnce: true,
+        label: 'Profile 4 name',
+        targets: [{ target: 'profileName:3', before: 'Profile 4' }],
+        write: async (t) => { await t.setProfileName(3, 'ShouldNotSend'); },
+        verify: async (t) => (await t.getProfileName(3)) === 'ShouldNotSend',
+        onDrop: droppedBad,
+      });
+      sync.enqueue({
+        key: 'profile:name:0',
+        profile: 0,
+        kind: 'profileName',
+        atOnce: true,
+        label: 'Profile 1 name',
+        targets: [{ target: 'profileName:0', before: 'Profile 1' }],
+        write: async (t) => { await t.setProfileName(0, 'Profile One'); },
+        verify: async (t) => (await t.getProfileName(0)) === 'Profile One',
+      });
+
+      try { await sync.flush(); } catch (err) { flushErr = err; }
+    } finally {
+      journalSpy.restore();
+    }
+
+    const slice = mock.frameLog.slice(startIdx);
+    expect(journalSpy.targets).not.toContain('profileName:3');
+    expect(journalSpy.targets).toContain('profileName:0');
+    expect(flushErr).toBeInstanceOf(Error);
+    expect((flushErr as Error).message).toContain(expectedReason);
+    expect(droppedBad).toHaveBeenCalledTimes(1);
+    expect(droppedBad.mock.calls[0][0]).toContain(expectedReason);
+    expect(slice.some((e) => e.req[0] === 0x02 && e.req[1] === 0x03 && e.req[2] === 0x04 && e.req[3] === 3)).toBe(false);
+    expect(slice.some((e) => e.req[0] === 0x02 && e.req[1] === 0x03 && e.req[2] === 0x04 && e.req[3] === 0)).toBe(true);
+    expect(await mock.getProfileName(0)).toBe('Profile One');
+    expect(mkbw.boardStop).toBeNull();
+    expect(mkbw.sessionStop).toBeNull();
+    expect(mkbw.writesActive).toBe(true);
+    expect(mkbw.journal).toHaveLength(0);
+  });
+
+  it('R69: lightBase and palette jobs for a non-writable area drop unwritten before journalStart while next job runs', async () => {
+    const { sync, mkbw, mock } = await connectAndEnableFast('g60');
+    expect(mkbw.featureChecks.lightBase.ok).toBe(true);
+    expect(mkbw.featureChecks.palette.ok).toBe(true);
+    expect(mkbw.canWriteLightArea(0)).toBe(true);
+    expect(mkbw.canWriteLightArea(1)).toBe(false);
+
+    const base0 = await mock.getLightingBase(0);
+    const pal0 = await mock.getPalette(0);
+    const nextBase0 = { ...base0, brightness: base0.brightness === 50 ? 60 : 50 };
+
+    const expectedReason = tr('mkbw.feat.lightingMissing');
+    const droppedBase = vi.fn();
+    const droppedPal = vi.fn();
+    const journalSpy = spySavedJournalTargets(`${MKBW_RECORD_PREFIX}${mkbw.activeKbKey!}`);
+    const startIdx = mock.frameLog.length;
+    clearToasts();
+
+    let flushErr: unknown;
+    try {
+      sync.enqueue({
+        key: 'light:base:1',
+        group: SAVE_GROUP.LIGHTING,
+        profile: 0,
+        kind: 'lightBase',
+        label: 'Light Base 1',
+        targets: [{ target: 'lightBase:1', before: { ...base0, area: 1 } }],
+        write: async (t) => { await t.setLightingBase({ ...base0, area: 1 }); },
+        verify: async () => true,
+        onDrop: droppedBase,
+      });
+      sync.enqueue({
+        key: 'light:palette:1',
+        group: SAVE_GROUP.LIGHTING,
+        profile: 0,
+        kind: 'palette',
+        label: 'Palette 1',
+        targets: [{ target: 'palette:1', before: pal0 }],
+        write: async (t) => { await t.setPalette(1, pal0); },
+        verify: async () => true,
+        onDrop: droppedPal,
+      });
+      sync.enqueue({
+        key: 'light:base:0',
+        group: SAVE_GROUP.LIGHTING,
+        profile: 0,
+        kind: 'lightBase',
+        label: 'Light Base 0',
+        targets: [{ target: 'lightBase:0', before: base0 }],
+        write: async (t) => { await t.setLightingBase(nextBase0); },
+        verify: async (t) => (await t.getLightingBase(0)).brightness === nextBase0.brightness,
+      });
+
+      try { await sync.flush(); } catch (err) { flushErr = err; }
+    } finally {
+      journalSpy.restore();
+    }
+
+    const slice = mock.frameLog.slice(startIdx);
+    expect(journalSpy.targets).not.toContain('lightBase:1');
+    expect(journalSpy.targets).not.toContain('palette:1');
+    expect(journalSpy.targets).toContain('lightBase:0');
+    expect(flushErr).toBeInstanceOf(Error);
+    expect((flushErr as Error).message).toContain(expectedReason);
+    expect(droppedBase).toHaveBeenCalledTimes(1);
+    expect(droppedBase.mock.calls[0][0]).toContain(expectedReason);
+    expect(droppedPal).toHaveBeenCalledTimes(1);
+    expect(droppedPal.mock.calls[0][0]).toContain(expectedReason);
+    expect(slice.some((e) => e.req[0] === 0x05 && e.req[1] === 0x02 && e.req[2] === 1)).toBe(false);
+    expect(slice.some((e) => e.req[0] === 0x05 && e.req[1] === 0x02 && e.req[2] === 0 && e.req[3] === 0)).toBe(true);
+    expect(slice.filter((e) => e.req[0] === 0x02 && e.req[1] === 0x02 && e.req[2] === SAVE_GROUP.LIGHTING)).toHaveLength(1);
+    expect((await mock.getLightingBase(0)).brightness).toBe(nextBase0.brightness);
+    expect(mkbw.boardStop).toBeNull();
+    expect(mkbw.sessionStop).toBeNull();
+    expect(mkbw.writesActive).toBe(true);
+    expect(mkbw.journal).toHaveLength(0);
+  });
+
+  it('R70: ledPage job for a non-matrix lighting area (g75 strip area 1) drops unwritten before journalStart while next job runs', async () => {
+    const { sync, mkbw, mock } = await connectAndEnableFast('g75');
+    expect(mkbw.featureChecks.ledPage.ok).toBe(true);
+    expect(mkbw.canWriteLightArea(1)).toBe(true);
+    expect(mkbw.canWriteLedArea(1)).toBe(false);
+    expect(mkbw.canWriteLedArea(0)).toBe(true);
+
+    const leds0 = await mock.readLedMatrix(0);
+    const nextLeds0 = leds0.map((c, i) => (i === 0 ? { r: 255, g: 0, b: 0, custom: true } : c));
+    const pageCount = Math.ceil(leds0.length / 15);
+
+    const expectedReason = tr('mkbw.feat.ledMatrixMissing');
+    const droppedBad = vi.fn();
+    const journalSpy = spySavedJournalTargets(`${MKBW_RECORD_PREFIX}${mkbw.activeKbKey!}`);
+    const startIdx = mock.frameLog.length;
+    clearToasts();
+
+    let flushErr: unknown;
+    try {
+      sync.enqueue({
+        key: 'light:matrix:1:0',
+        group: SAVE_GROUP.LIGHTING,
+        profile: 0,
+        kind: 'ledPage',
+        label: 'LED Strip 1',
+        targets: [{ target: 'ledPage:1,0', before: [] }],
+        write: async (t) => {
+          await t.writeLedMatrix(1, Array.from({ length: 20 }, () => ({ r: 255, g: 0, b: 0, custom: true })));
+        },
+        verify: async () => true,
+        onDrop: droppedBad,
+      });
+      sync.enqueue({
+        key: 'light:matrix:0:0',
+        group: SAVE_GROUP.LIGHTING,
+        profile: 0,
+        kind: 'ledPage',
+        label: 'LED Matrix 0',
+        targets: Array.from({ length: pageCount }, (_, page) => ({
+          target: `ledPage:0,${page}`,
+          before: leds0.slice(page * 15, (page + 1) * 15),
+        })),
+        write: async (t) => { await t.writeLedMatrix(0, nextLeds0); },
+        verify: async (t) => ledPageEqual(await t.readLedMatrix(0), nextLeds0),
+      });
+
+      try { await sync.flush(); } catch (err) { flushErr = err; }
+    } finally {
+      journalSpy.restore();
+    }
+
+    const slice = mock.frameLog.slice(startIdx);
+    expect(journalSpy.targets).not.toContain('ledPage:1,0');
+    expect(journalSpy.targets).toContain('ledPage:0,0');
+    expect(flushErr).toBeInstanceOf(Error);
+    expect((flushErr as Error).message).toContain(expectedReason);
+    expect(droppedBad).toHaveBeenCalledTimes(1);
+    expect(droppedBad.mock.calls[0][0]).toContain(expectedReason);
+    expect(slice.some((e) => e.req[0] === 0x05 && e.req[1] === 0x04 && e.req[2] === 1)).toBe(false);
+    expect(slice.some((e) => e.req[0] === 0x05 && e.req[1] === 0x04 && e.req[2] === 0)).toBe(true);
+    expect(slice.filter((e) => e.req[0] === 0x02 && e.req[1] === 0x02 && e.req[2] === SAVE_GROUP.LIGHTING)).toHaveLength(1);
+    expect(ledPageEqual(await mock.readLedMatrix(0), nextLeds0)).toBe(true);
+    expect(mkbw.boardStop).toBeNull();
+    expect(mkbw.sessionStop).toBeNull();
+    expect(mkbw.writesActive).toBe(true);
+    expect(mkbw.journal).toHaveLength(0);
+  });
+
+  it('R71: advanced job with a read-only key drops unwritten before journalStart while next job runs', async () => {
+    const { sync, mkbw, mock } = await connectAndEnableFast('g60', { quirks: { undecodable: '1,0' } });
+    expect(mkbw.featureChecks.advanced.ok).toBe(true);
+    expect(mkbw.isAdvancedKeyReadOnly(1, 0)).toBe(true);
+    expect(mkbw.isAdvancedKeyReadOnly(1, 1)).toBe(false);
+
+    const a10 = await mock.getAdvanced({ row: 1, col: 0 });
+    const p10 = await mock.getPerformance({ row: 1, col: 0 });
+    const a11 = await mock.getAdvanced({ row: 1, col: 1 });
+    const p11 = await mock.getPerformance({ row: 1, col: 1 });
+
+    const expectedReason = tr('mkbw.feat.advMissing');
+    const droppedBad = vi.fn();
+    const journalSpy = spySavedJournalTargets(`${MKBW_RECORD_PREFIX}${mkbw.activeKbKey!}`);
+    const startIdx = mock.frameLog.length;
+    clearToasts();
+
+    let flushErr: unknown;
+    try {
+      sync.enqueue({
+        key: 'adv:0:1,0',
+        group: SAVE_GROUP.ADVANCED,
+        profile: 0,
+        kind: 'advanced',
+        label: 'Advanced 1,0',
+        targets: [
+          { target: 'adv:1,0', before: a10 },
+          { target: 'perf:1,0', before: p10 },
+        ],
+        write: async (t) => {
+          await t.setDks({ pos: { row: 1, col: 0 }, keycodes: [0x04, 0, 0, 0], travels: [0x01, 0, 0, 0], dbs: [1.5, 1.5] });
+        },
+        verify: async () => true,
+        onDrop: droppedBad,
+      });
+      sync.enqueue({
+        key: 'adv:0:1,1',
+        group: SAVE_GROUP.ADVANCED,
+        profile: 0,
+        kind: 'advanced',
+        label: 'Advanced 1,1',
+        targets: [
+          { target: 'adv:1,1', before: a11 },
+          { target: 'perf:1,1', before: p11 },
+        ],
+        write: async (t) => {
+          await t.setDks({ pos: { row: 1, col: 1 }, keycodes: [0x04, 0, 0, 0], travels: [0x01, 0, 0, 0], dbs: [1.5, 1.5] });
+        },
+        verify: async (t) => (await t.getAdvanced({ row: 1, col: 1 })).type === 'DKS',
+      });
+
+      try { await sync.flush(); } catch (err) { flushErr = err; }
+    } finally {
+      journalSpy.restore();
+    }
+
+    const slice = mock.frameLog.slice(startIdx);
+    expect(journalSpy.targets).not.toContain('adv:1,0');
+    expect(journalSpy.targets).toContain('adv:1,1');
+    expect(flushErr).toBeInstanceOf(Error);
+    expect((flushErr as Error).message).toContain(expectedReason);
+    expect(droppedBad).toHaveBeenCalledTimes(1);
+    expect(droppedBad.mock.calls[0][0]).toContain(expectedReason);
+    expect(slice.some((e) => e.req[0] === 0x06 && e.req[1] === 0x02 && e.req[2] === 1 && e.req[3] === 0)).toBe(false);
+    expect(slice.some((e) => e.req[0] === 0x06 && e.req[1] === 0x02 && e.req[2] === 1 && e.req[3] === 1)).toBe(true);
+    expect(slice.filter((e) => e.req[0] === 0x02 && e.req[1] === 0x02 && e.req[2] === SAVE_GROUP.ADVANCED)).toHaveLength(1);
+    expect((await mock.getAdvanced({ row: 1, col: 1 })).type).toBe('DKS');
+    expect(mkbw.boardStop).toBeNull();
+    expect(mkbw.sessionStop).toBeNull();
+    expect(mkbw.writesActive).toBe(true);
+    expect(mkbw.journal).toHaveLength(0);
   });
 });

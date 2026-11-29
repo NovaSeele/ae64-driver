@@ -937,3 +937,109 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
     }
   });
 });
+
+describe('Reviewer G3 (S2F-R2 noserial map: R45, R48, R50, R52)', () => {
+  const serialHex = '00'.repeat(12);
+  const storageKey = `${MKBW_RECORD_PREFIX}00f00001:noserial`;
+  const baseRecord = (over: Record<string, unknown>) => JSON.stringify({
+    v: 1,
+    rulesVersion: 0,
+    optIn: null,
+    stop: null,
+    journal: [],
+    baselines: {},
+    timeouts: {},
+    noserialUnchecked: {},
+    noserialOpen: {},
+    ...over,
+  });
+
+  it('R45: replayed fold skips an id no longer stored in noserialOpen', async () => {
+    localStorage.setItem(storageKey, baseRecord({ noserialOpen: { c: 1 } }));
+    const d = useDeviceStore();
+    const m = useMkbwStore();
+    const origSetItem = Storage.prototype.setItem;
+    const failSave = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
+      if (k === storageKey) throw new DOMException('quota', 'QuotaExceededError');
+      return origSetItem.call(this, k, v);
+    });
+    try {
+      await d.connectGenericMock('g60', { latencyMs: 0, quirks: { serial: serialHex } });
+      expect(m.noserialUncheckedCount).toBe(1);
+    } finally {
+      failSave.mockRestore();
+    }
+
+    // Another page removes open.c and unchecked.c (c finalized 0)
+    localStorage.setItem(storageKey, baseRecord({ noserialOpen: {}, noserialUnchecked: {} }));
+
+    // A reconnects in the same page with storage working -> replayed fold skips c
+    const nextMock = createGenericMock('g60', { latencyMs: 0, quirks: { serial: serialHex } });
+    await d.adoptFromFirmware(nextMock, true);
+    const stored = JSON.parse(localStorage.getItem(storageKey)!);
+    expect(stored.noserialUnchecked).toEqual({});
+    expect(stored.noserialOpen).toEqual({});
+    expect(m.noserialUncheckedCount).toBe(0);
+    expect(m.noserialUncheckedNotice).toBeNull();
+  });
+
+  it('R48: stored count of 0 in noserialUnchecked fails E7 with bad-noserialUnchecked-entry and stays byte-equal', async () => {
+    const raw = baseRecord({ noserialUnchecked: { c: 0 } });
+    localStorage.setItem(storageKey, raw);
+    const d = useDeviceStore();
+    const m = useMkbwStore();
+    await d.connectGenericMock('g60', { latencyMs: 0, quirks: { serial: serialHex } });
+
+    const e7 = m.globalChecks.find((c) => c.id === 'E7')!;
+    expect(e7.ok).toBe(false);
+    expect(m.unreadableRecord?.kind).toBe('corrupt');
+    expect(m.unreadableRecord?.why).toBe('bad-noserialUnchecked-entry');
+    expect(localStorage.getItem(storageKey)).toBe(raw);
+  });
+
+  it('R50: with storage unreadable (getItem throws ioError), view still replays pending fold', async () => {
+    localStorage.setItem(storageKey, baseRecord({ noserialOpen: { c: 1 } }));
+    const d = useDeviceStore();
+    const m = useMkbwStore();
+    const origSetItem = Storage.prototype.setItem;
+    const failSave = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
+      if (k === storageKey) throw new DOMException('quota', 'QuotaExceededError');
+      return origSetItem.call(this, k, v);
+    });
+    try {
+      await d.connectGenericMock('g60', { latencyMs: 0, quirks: { serial: serialHex } });
+      expect(m.noserialUncheckedCount).toBe(1);
+    } finally {
+      failSave.mockRestore();
+    }
+
+    const failRead = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new DOMException('blocked', 'SecurityError');
+    });
+    try {
+      m.refresh();
+      expect(m.noserialUncheckedCount).toBe(1);
+      expect(m.noserialUncheckedShown).toEqual({ c: 1 });
+      expect(m.noserialUncheckedNotice).toBe(tr('mkbw.noserial.unchecked', { k: 1 }));
+    } finally {
+      failRead.mockRestore();
+    }
+  });
+
+  it('R52: dismissNoserialNotice removes only the ids in the map passed', async () => {
+    localStorage.setItem(storageKey, baseRecord({ noserialUnchecked: { a: 2, b: 3 } }));
+    const d = useDeviceStore();
+    const m = useMkbwStore();
+    await d.connectGenericMock('g60', { latencyMs: 0, quirks: { serial: serialHex } });
+
+    expect(m.noserialUncheckedShown).toEqual({ a: 2, b: 3 });
+    expect(m.noserialUncheckedCount).toBe(5);
+
+    m.dismissNoserialNotice({ a: 2 });
+    const stored = JSON.parse(localStorage.getItem(storageKey)!);
+    expect(stored.noserialUnchecked).toEqual({ b: 3 });
+    expect(m.noserialUncheckedShown).toEqual({ b: 3 });
+    expect(m.noserialUncheckedCount).toBe(3);
+    expect(m.noserialUncheckedNotice).toBe(tr('mkbw.noserial.unchecked', { k: 3 }));
+  });
+});
