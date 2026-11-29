@@ -186,7 +186,7 @@ describe('RG9 global eligibility checks E1–E7 (DESIGN v6.12 §14.3, §14.15)',
         journal: [],
         baselines: {},
         timeouts: {},
-        noserialUnchecked: 0,
+        noserialUnchecked: {},
         noserialOpen: {},
       }));
 
@@ -295,7 +295,7 @@ describe('RG9 global eligibility checks E1–E7 (DESIGN v6.12 §14.3, §14.15)',
       journal: [],
       baselines: {},
       timeouts: {},
-      noserialUnchecked: 0,
+      noserialUnchecked: {},
       noserialOpen: {},
     }));
     mkbw.refresh();
@@ -399,7 +399,7 @@ describe('RG9 global eligibility checks E1–E7 (DESIGN v6.12 §14.3, §14.15)',
       journal: [],
       baselines: {},
       timeouts: {},
-      noserialUnchecked: 0,
+      noserialUnchecked: {},
       noserialOpen: {},
     }));
     const device = useDeviceStore();
@@ -565,7 +565,7 @@ describe('RG9 per-feature checks, S1-3b / WR1b, WR10, rulesVersion & F13', () =>
       journal: [],
       baselines: {},
       timeouts: {},
-      noserialUnchecked: 0,
+      noserialUnchecked: {},
       noserialOpen: {},
     }));
     const device = useDeviceStore();
@@ -750,7 +750,7 @@ describe('DESIGN v6.14 S2PB-1, D1, S2PB-3 & S2PB-5 (MW9-24..28, MW9-30..32)', ()
         journal: [],
         baselines: {},
         timeouts: {},
-        noserialUnchecked: 0,
+        noserialUnchecked: {},
         noserialOpen: {},
       }));
     };
@@ -984,7 +984,7 @@ describe('DESIGN v6.14 S2PB-1, D1, S2PB-3 & S2PB-5 (MW9-24..28, MW9-30..32)', ()
       const storageKey = `${MKBW_RECORD_PREFIX}${kbKey}`;
       localStorage.setItem(storageKey, JSON.stringify({
         v: 1, rulesVersion: 0, optIn: null, stop: null, journal: [],
-        baselines: {}, timeouts: {}, noserialUnchecked: 1, noserialOpen: {},
+        baselines: {}, timeouts: {}, noserialUnchecked: { 'c-seed': 1 }, noserialOpen: {},
       }));
       const d = useDeviceStore();
       const s = useSyncStore();
@@ -999,7 +999,7 @@ describe('DESIGN v6.14 S2PB-1, D1, S2PB-3 & S2PB-5 (MW9-24..28, MW9-30..32)', ()
         return origSetItem.call(this, k, v);
       });
       try {
-        m.dismissNoserialNotice(); // dirty map, no stop, grant still held
+        m.dismissNoserialNotice(m.noserialUncheckedShown); // dirty map, no stop, grant still held
         mock.setHardwareProfile(1);
         d.activeProfile = 1; // syncGrant fails save -> grant ended, writesEnabled stays true!
         await m.waitForFactsRead();
@@ -1040,7 +1040,7 @@ describe('DESIGN v6.14 S2PB-1, D1, S2PB-3 & S2PB-5 (MW9-24..28, MW9-30..32)', ()
           id: 'c-seed:1', profile: 0, kind: 'perf', applied: 'onCommit', state: 'stray',
           targets: [{ target: 'perf:1,0', before: {} }, { target: 'perf:1,1', before: {} }],
         }],
-        baselines: {}, timeouts: {}, noserialUnchecked: 0, noserialOpen: {},
+        baselines: {}, timeouts: {}, noserialUnchecked: {}, noserialOpen: {},
       }));
       const d = useDeviceStore();
       const s = useSyncStore();
@@ -1067,7 +1067,7 @@ describe('DESIGN v6.14 S2PB-1, D1, S2PB-3 & S2PB-5 (MW9-24..28, MW9-30..32)', ()
       localStorage.setItem(`${MKBW_RECORD_PREFIX}${kbKey}`, JSON.stringify({
         v: 1, rulesVersion: MKBW_RULES_VERSION,
         optIn: { at: '2026-11-28T00:00:00.000Z', build: appBuildVersion() },
-        stop: null, journal: [], baselines: {}, timeouts: {}, noserialUnchecked: 0, noserialOpen: {},
+        stop: null, journal: [], baselines: {}, timeouts: {}, noserialUnchecked: {}, noserialOpen: {},
       }));
       const d = useDeviceStore();
       const s = useSyncStore();
@@ -1153,9 +1153,9 @@ describe('DESIGN v6.14 S2PB-1, D1, S2PB-3 & S2PB-5 (MW9-24..28, MW9-30..32)', ()
     const cases: { label: string; raw: string; newer: boolean }[] = [
       { label: 'v:2 with board stop', raw: JSON.stringify({ v: 2, stop: sampleStop, journal: [], extra: { newField: 1 } }), newer: true },
       { label: 'truncated JSON with secret name', raw: `${JSON.stringify({ v: 1, stop: sampleStop, journal: [], secret: 'TopSecretNameXYZ' }).slice(0, 50)}`, newer: false },
-      { label: 'v:1 missing noserialOpen', raw: JSON.stringify({ v: 1, rulesVersion: MKBW_RULES_VERSION, optIn: null, stop: null, journal: [], baselines: {}, timeouts: {}, noserialUnchecked: 0 }), newer: false },
-      { label: 'v:1 unknown field', raw: JSON.stringify({ v: 1, rulesVersion: MKBW_RULES_VERSION, optIn: null, stop: null, journal: [], baselines: {}, timeouts: {}, noserialUnchecked: 0, noserialOpen: {}, rogue: 1 }), newer: false },
-      { label: 'v:1 journal entry without targets', raw: JSON.stringify({ v: 1, rulesVersion: MKBW_RULES_VERSION, optIn: null, stop: null, journal: [{ id: 'c-seed:1', profile: 0, kind: 'perf', applied: 'onCommit', state: 'stray' }], baselines: {}, timeouts: {}, noserialUnchecked: 0, noserialOpen: {} }), newer: false },
+      { label: 'v:1 missing noserialOpen', raw: JSON.stringify({ v: 1, rulesVersion: MKBW_RULES_VERSION, optIn: null, stop: null, journal: [], baselines: {}, timeouts: {}, noserialUnchecked: {} }), newer: false },
+      { label: 'v:1 unknown field', raw: JSON.stringify({ v: 1, rulesVersion: MKBW_RULES_VERSION, optIn: null, stop: null, journal: [], baselines: {}, timeouts: {}, noserialUnchecked: {}, noserialOpen: {}, rogue: 1 }), newer: false },
+      { label: 'v:1 journal entry without targets', raw: JSON.stringify({ v: 1, rulesVersion: MKBW_RULES_VERSION, optIn: null, stop: null, journal: [{ id: 'c-seed:1', profile: 0, kind: 'perf', applied: 'onCommit', state: 'stray' }], baselines: {}, timeouts: {}, noserialUnchecked: {}, noserialOpen: {} }), newer: false },
     ];
 
     for (const tc of cases) {
@@ -1788,12 +1788,19 @@ describe('Reviewer T2 & T3 (mutants B17 & B18)', () => {
         verify: async (t) => perfRecordEqual(await t.getPerformance({ row: 1, col: 0 }), { ...p1, normalPress: 1.5, normalRelease: 1.5 }),
       });
 
-      await expect(s.flush()).rejects.toThrow();
+      clearToasts();
+      await expect(s.flush()).rejects.toThrow(tr('mkbw.feat.notRead'));
 
-      // RGB sleep (global) WAS sent, while 0 perf (04 02) frames reached the mock frame log (kills B17)!
+      // S2F-R3 (v6.21): RGB sleep (global) WAS written & read back, perf job dropped unwritten with not-read reason, 0 perf frames, NO stop!
       const sent = mock.frameLog.slice(startIdx).map((e) => e.req);
       expect(sent.some((r) => r[0] === 0x02 && r[1] === 0x0d && r[2] === 0x00)).toBe(true);
       expect(sent.some((r) => r[0] === 0x04 && r[1] === 0x02)).toBe(false);
+      expect(sent.some((r) => r[0] === 0x02 && r[1] === 0x02)).toBe(false);
+      expect(m.sessionStop).toBeNull();
+      expect(m.boardStop).toBeNull();
+      expect(m.writesActive).toBe(true);
+      expect(m.journal).toHaveLength(0);
+      expect(useToast().items.value[0]?.text).toContain(tr('mkbw.feat.notRead'));
     } finally {
       releaseFacts();
       layoutSpy.mockRestore();
@@ -1805,7 +1812,7 @@ describe('Reviewer T2 & T3 (mutants B17 & B18)', () => {
   it('Reviewer T3 (kills B18): another page writes a v:2 record into localStorage -> "Tắt ghi" AND a replug-check journal removal leave the stored text byte-equal', async () => {
     const v2Raw = JSON.stringify({
       v: 2, rulesVersion: MKBW_RULES_VERSION, optIn: null, stop: null,
-      journal: [], baselines: {}, timeouts: {}, noserialUnchecked: 0, noserialOpen: {},
+      journal: [], baselines: {}, timeouts: {}, noserialUnchecked: {}, noserialOpen: {},
     });
 
     // Part A: writes on -> another page writes v:2 -> "Tắt ghi" leaves stored text byte-equal (kills B18)
@@ -1926,5 +1933,33 @@ describe('Reviewer T2 & T3 (mutants B17 & B18)', () => {
       setSpy.mockRestore();
       setLocale('vi');
     }
+  });
+
+  it('Reviewer T7 (kills S13): after 3 no-echo polls on 02 03 01, clearing the override + setHardwareProfile(1) + 4th checkKeyboardProfile() still sends 02 03 01 and follows activeProfile to 1', async () => {
+    const d = useDeviceStore();
+    await d.connectGenericMock('g60', { latencyMs: 0 });
+    const mock = d.transport as GenericMockTransport;
+    expect(d.activeProfile).toBe(0);
+    expect(d.unknown.profiles).toBe(false);
+
+    // 3 consecutive no-echo replies on 02 03 01 MUST NOT count misses or stop the profile poll!
+    mock.setReplyOverride((req) => (req[0] === 0x02 && req[1] === 0x03 && req[2] === 0x01
+      ? [0x02, 0x03, 0x00, 0x04]
+      : undefined));
+    for (let i = 0; i < 3; i++) {
+      await d.checkKeyboardProfile();
+    }
+    expect(d.unknown.profiles).toBe(false);
+    expect(d.activeProfile).toBe(0);
+
+    // Clear override, move hardware to profile 1, run 4th checkKeyboardProfile() -> 02 03 01 sent & activeProfile follows to 1!
+    mock.setReplyOverride(undefined);
+    mock.setHardwareProfile(1);
+    const f0 = mock.frameLog.length;
+    await d.checkKeyboardProfile();
+
+    const pollFrames = mock.frameLog.slice(f0).filter((e) => e.req[0] === 0x02 && e.req[1] === 0x03 && e.req[2] === 0x01);
+    expect(pollFrames.length).toBeGreaterThanOrEqual(1);
+    expect(d.activeProfile).toBe(1);
   });
 });

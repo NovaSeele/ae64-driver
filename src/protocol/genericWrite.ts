@@ -699,7 +699,42 @@ function checkRgbSleep(payload: readonly number[], facts: GenericFacts): string 
 }
 
 /**
- * Pure Lock-2 validator for generic writes (DESIGN MKB §14.8, §14.13).
+ * S2F-R1 (§14.7): Lock 2 refuses at once any write kind turned off by an address failure recorded on this connection,
+ * regardless of what Lock 1's grant still holds. `03 06 x r` stays with W3's seen-code rule.
+ */
+function checkAddressFailures(
+  payload: readonly number[],
+  kind: WriteKind,
+  addressFailures: ReadonlySet<string>,
+): string | null {
+  if (addressFailures.size === 0) return null;
+  if (PROFILE_TAGGED_KINDS.has(kind)) {
+    if (addressFailures.has('02 03 00')) return 'profile count (02 03 00) failed address check on this connection';
+    if (addressFailures.has('02 03 01')) return 'active profile (02 03 01) failed address echo on this connection';
+  }
+  if (kind === 'profileName' && isByte(payload[3])) {
+    const key = `02 03 03 ${payload[3].toString(16).padStart(2, '0')}`;
+    if (addressFailures.has(key)) return `profile name (${key}) failed address echo on this connection`;
+  }
+  if (kind === 'rgbSleep' && addressFailures.has('02 0d 01')) {
+    return 'RGB sleep (02 0d 01) failed address echo on this connection';
+  }
+  if ((kind === 'lightBase' || kind === 'palette' || kind === 'ledPage') && addressFailures.has('02 08 00')) {
+    return 'lighting areas (02 08 00) failed address check on this connection';
+  }
+  if ((kind === 'perf' || kind === 'advanced') && addressFailures.has('02 0c 00')) {
+    return 'RT precision step (02 0c 00) failed address check on this connection';
+  }
+  if (kind === 'keymap' || kind === 'perf' || kind === 'advanced') {
+    for (const addr of addressFailures) {
+      if (addr.startsWith('03 05 ')) return `layout row (${addr}) failed address check on this connection`;
+    }
+  }
+  return null;
+}
+
+/**
+ * Pure Lock-2 validator for generic writes (DESIGN MKB §14.7 S2F-R1, §14.8, §14.13).
  * Returns `null` when allowed, or a refusal reason string.
  */
 export function checkGenericWrite(
@@ -708,6 +743,7 @@ export function checkGenericWrite(
   features: ReadonlySet<WriteKind>,
   mode: GenericWriteMode,
   source?: RestoreSource,
+  addressFailures?: ReadonlySet<string>,
 ): string | null {
   const kind = kindOf(payload);
   if (kind === null) return 'command is never allowed on a generic keyboard';
@@ -719,6 +755,10 @@ export function checkGenericWrite(
     return null;
   }
   if (!features.has(kind)) return `write kind '${kind}' is not enabled in this grant`;
+  if (addressFailures) {
+    const addrErr = checkAddressFailures(payload, kind, addressFailures);
+    if (addrErr) return addrErr;
+  }
   if (PROFILE_TAGGED_KINDS.has(kind)) {
     const profErr = checkProfileReady(facts);
     if (profErr) return profErr;

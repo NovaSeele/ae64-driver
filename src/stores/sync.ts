@@ -118,7 +118,13 @@ export interface GenericBatchFailureInfo {
 export interface GenericBatchHooks {
   /** Runs before step 2/3 (before any journal entry); never grants (S2PB-1). Throws `WritesDeniedError` / refusal if blocked. */
   beforeBatch?: (t: Ae64Transport, mode: 'edit' | 'restore', jobs: readonly SyncJob[]) => Promise<void> | void;
-  /** S2PB-3 (§14.13): maps a generic refusal to the real reason (1–7), never the AE64 `error.boardNotAllowed` text. */
+  /**
+   * S2F-R3 (§14.6, edit batches only): runs right before each job's `journalStart`.
+   * Checks ONLY the feature row (`featureChecks[kind]`) and per-target row rules (never writes-on or §14.13 list).
+   * Returns `null` if the job may run, or the row's/target's own reason string to drop the job unwritten (rule (a)).
+   */
+  checkJobRow?: (kind: WriteKind, targets: readonly GenericJobTarget[]) => string | null;
+  /** S2PB-3 (§14.13): maps a generic refusal to the real reason (1–8), never the AE64 `error.boardNotAllowed` text. */
   refusalReason?: (kind?: WriteKind) => string;
   /** Step 2 (D1): ensure a baseline exists for `profile` before the first profile-tagged write. */
   ensureBaseline?: (t: Ae64Transport, profile: number) => Promise<void>;
@@ -865,6 +871,21 @@ export const useSyncStore = defineStore('sync', () => {
             const { entry: e, kind: jobKind, targets, isAtOnce } = v;
             const targetLabel = targets.map((x) => x.target).join(',') || e.job.key;
 
+            // S2F-R3 (§14.6, edit batches only, kills MW6-38, MW6-39, MW6-41): ask the store's rows right before journalStart.
+            // A stale job whose feature row or target rule turned off is dropped unwritten as rule (a), 0 frames, no journal entry, no stop.
+            if (mode === 'edit' && genericHooks.checkJobRow) {
+              const rowReason = genericHooks.checkJobRow(jobKind, targets);
+              if (rowReason !== null) {
+                genericHooks.recordWriteLog?.({
+                  t: Date.now(), kind: jobKind, target: targetLabel,
+                  written: [], readBack: [], result: 'refused',
+                });
+                problems.push({ label: e.job.label, reason: rowReason });
+                drop(e, `${e.job.label}: ${rowReason}`, dropped, rowReason);
+                continue;
+              }
+            }
+
             // KS3f b / §14.11 / S2PB-4: persist 'writing' entry BEFORE queueing the job's first frame.
             // If saving fails (JournalSaveError), send nothing, do not keep this entry, mark earlier jobs stray, and stop session.
             let journalId: string | null;
@@ -1032,7 +1053,14 @@ export const useSyncStore = defineStore('sync', () => {
             if (t instanceof BaseTransport) {
               t.setGenericBeforeSend((payload) => {
                 const frameKind = kindOf(payload);
-                if (frameKind === null || frameKind === 'commit') return;
+                if (frameKind === null) return;
+                // S2F-R4 (§14.6, kills MW6-42): a job never sends 02 02; step 5 commits every group the batch wrote.
+                if (frameKind === 'commit') {
+                  const grp = (payload[2] ?? 0).toString(16).padStart(2, '0');
+                  throw new ContractRefusalError(
+                    `job ${jobKind} attempted to send commit 02 02 ${grp} while job check is installed`,
+                  );
+                }
                 const frameAtOnce = isAppliedAtOnce(payload);
                 if ((frameAtOnce || isAtOnce) && frameKind !== jobKind) {
                   throw new ContractRefusalError(

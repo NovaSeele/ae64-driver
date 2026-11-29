@@ -491,11 +491,13 @@ describe('RG4 Lock 2 alone (Lock 1 forced open, facts from mock replies only)', 
     const bCount = mCount.frameLog.length;
     await expect(mCount.setActiveProfile(1)).rejects.toThrow(UnsafeCommandError); // profileCount fact unset -> refused, 0 frames
     expect(mCount.frameLog.length).toBe(bCount);
-    // Correct reply records the fact while addressFailures retains the earlier failure entry
+    // Correct reply does NOT clear addressFailures, so under v6.20 S2F-R1 Lock 2 keeps refusing with 0 frames
     corruptCount = false;
     expect(await mCount.getProfileCount()).toBe(4);
     expect(mCount.addressFailures.has('02 03 00')).toBe(true);
-    await mCount.setActiveProfile(1);
+    const bCount2 = mCount.frameLog.length;
+    await expect(mCount.setActiveProfile(1)).rejects.toThrow(UnsafeCommandError);
+    expect(mCount.frameLog.length).toBe(bCount2);
 
     // 2. 02 08 00 (lighting areas): wrong byte 2 -> returned as today, fact unset, lighting write refused with 0 frames
     let corruptAreas = true;
@@ -527,7 +529,9 @@ describe('RG4 Lock 2 alone (Lock 1 forced open, facts from mock replies only)', 
     expect(mAreas.frameLog.length).toBe(bAreas);
     corruptAreas = false;
     await mAreas.getLightingAreas();
-    await mAreas.setLightingBase({ ...base, brightness: 50 });
+    const bAreas2 = mAreas.frameLog.length;
+    await expect(mAreas.setLightingBase({ ...base, brightness: 50 })).rejects.toThrow(UnsafeCommandError);
+    expect(mAreas.frameLog.length).toBe(bAreas2);
 
     // 3. 02 0C 00 (RT step): wrong byte 2 -> returned as today, stepUm unset, perf write refused with 0 frames
     let corruptStep = true;
@@ -559,7 +563,9 @@ describe('RG4 Lock 2 alone (Lock 1 forced open, facts from mock replies only)', 
     expect(mStep.frameLog.length).toBe(bStep);
     corruptStep = false;
     await mStep.getRtPrecision();
-    await rawRequest(mStep, encodePerformance({ row: 1, col: 0 }, { ...perfStep, normalPress: 1.5, normalRelease: 1.5 }));
+    const bStep2 = mStep.frameLog.length;
+    await expect(rawRequest(mStep, encodePerformance({ row: 1, col: 0 }, { ...perfStep, normalPress: 1.5, normalRelease: 1.5 }))).rejects.toThrow(UnsafeCommandError);
+    expect(mStep.frameLog.length).toBe(bStep2);
 
     // 4. 03 05 row (layout style): row 3 answered with row 2's byte -> returned as today, row 3 keyCells unset, keymap write to row 3 refused (kills MW6-19)
     let corruptRow = true;
@@ -592,11 +598,34 @@ describe('RG4 Lock 2 alone (Lock 1 forced open, facts from mock replies only)', 
     expect(mLayout.frameLog.length).toBe(bLayout);
     corruptRow = false;
     await mLayout.getLayoutStyle(3);
-    await rawRequest(mLayout, [0x03, 0x04, 0, 3, 0, ...le16(0x05)]);
-    // An earlier echoed fact is NOT overwritten by a later mismatched read
-    corruptRow = true;
-    await mLayout.getLayoutStyle(3);
-    await rawRequest(mLayout, [0x03, 0x04, 0, 3, 0, ...le16(0x06)]);
+    const bLayout2 = mLayout.frameLog.length;
+    await expect(rawRequest(mLayout, [0x03, 0x04, 0, 3, 0, ...le16(0x05)])).rejects.toThrow(UnsafeCommandError);
+    expect(mLayout.frameLog.length).toBe(bLayout2);
+    // On a clean connection, a good row-3 read allows 03 04; a later bad row-3 read adds '03 05 03' and Lock 2 immediately refuses (S2F-R1)
+    let corruptRowLater = false;
+    const mLayout2 = createGenericMock('g60', {
+      latencyMs: 0,
+      overrideReply: (req) => {
+        if (corruptRowLater && req[0] === 0x03 && req[1] === 0x05 && req[2] === 3) return [0x03, 0x05, 2, 0x04, 0x00];
+        return undefined;
+      },
+    });
+    await mLayout2.getDeviceInfo();
+    await mLayout2.getProtocolVersion();
+    mLayout2.setSupport('generic');
+    await mLayout2.getProfileCount();
+    await mLayout2.getActiveProfile();
+    await mLayout2.getKeymapRow(0, 3);
+    await mLayout2.getLayoutStyle(3);
+    mLayout2.grantGenericWrites(['keymap']);
+    mLayout2.setGenericBeforeSend(() => {});
+    mLayout2.boardAllowed = true;
+    await rawRequest(mLayout2, [0x03, 0x04, 0, 3, 0, ...le16(0x05)]);
+    corruptRowLater = true;
+    await mLayout2.getLayoutStyle(3);
+    const bLayout3 = mLayout2.frameLog.length;
+    await expect(rawRequest(mLayout2, [0x03, 0x04, 0, 3, 0, ...le16(0x06)])).rejects.toThrow(UnsafeCommandError);
+    expect(mLayout2.frameLog.length).toBe(bLayout3);
 
     // 5. 03 06 x row (default/factory keymap): wrong byte 2 (x) OR wrong byte 3 (row) -> code NOT recorded in seenCodes
     let corruptFactory: 'x' | 'row' | null = 'x';

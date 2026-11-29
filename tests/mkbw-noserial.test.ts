@@ -115,13 +115,13 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
     expect(storedDuringA.baselines).toEqual({});
     expect(storedDuringA.optIn).toBeNull();
 
-    // Disconnect A -> ONLY the count (1) is stored in noserialUnchecked
+    // Disconnect A -> ONLY the per-connection count (1) is stored in noserialUnchecked (DESIGN v6.20 §14.4.2 S2F-R2)
     await device.disconnect({ flush: false });
     const storedAfterA = JSON.parse(localStorage.getItem(`${MKBW_RECORD_PREFIX}00f00001:noserial`)!);
     expect(storedAfterA.journal).toEqual([]);
     expect(storedAfterA.baselines).toEqual({});
     expect(storedAfterA.optIn).toBeNull();
-    expect(storedAfterA.noserialUnchecked).toBe(1);
+    expect(Object.values(storedAfterA.noserialUnchecked)).toEqual([1]);
 
     // Keyboard B (another noserial g60) connects in the SAME Pinia page!
     const mockB1 = createGenericMock('g60', { latencyMs: 0, quirks: { serial: serialHex } });
@@ -158,7 +158,7 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
     expect(mNew.timeouts.perf?.count).toBe(1);
 
     // Dismissing clears the count notice
-    mNew.dismissNoserialNotice();
+    mNew.dismissNoserialNotice(mNew.noserialUncheckedShown);
     expect(mNew.noserialUncheckedCount).toBe(0);
     expect(mNew.noserialUncheckedNotice).toBeNull();
 
@@ -232,7 +232,7 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
       }],
       baselines: { 0: 'fake-backup-id' },
       timeouts: {},
-      noserialUnchecked: 0,
+      noserialUnchecked: {},
       noserialOpen: {},
     }));
 
@@ -283,13 +283,13 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
     expect(storedLive.baselines).toEqual({});
     expect(storedLive.rulesVersion).toBe(0);
 
-    // After disconnect, localStorage still has NO optIn, NO journal, NO baselines (only noserialUnchecked: 1 + timeouts)
+    // After disconnect, localStorage still has NO optIn, NO journal, NO baselines (only noserialUnchecked: { [conn]: 1 } + timeouts)
     await device.disconnect({ flush: false });
     const storedAfter = JSON.parse(localStorage.getItem(storageKey)!);
     expect(storedAfter.optIn).toBeNull();
     expect(storedAfter.journal).toEqual([]);
     expect(storedAfter.baselines).toEqual({});
-    expect(storedAfter.noserialUnchecked).toBe(1);
+    expect(Object.values(storedAfter.noserialUnchecked)).toEqual([1]);
 
     // Fresh Pinia ("new page") sees no opt-in and no journal
     setActivePinia(createPinia());
@@ -353,10 +353,10 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
     expect(m2.journal).toEqual([]);
     const storedAfterReload = JSON.parse(localStorage.getItem(storageKey)!);
     expect(storedAfterReload.noserialOpen).toEqual({});
-    expect(storedAfterReload.noserialUnchecked).toBe(1);
+    expect(Object.values(storedAfterReload.noserialUnchecked)).toEqual([1]);
 
     // 2. Clean batch on noserial removes its noserialOpen entry cleanly
-    m2.dismissNoserialNotice();
+    m2.dismissNoserialNotice(m2.noserialUncheckedShown);
     await m2.takeOptInBackup();
     expect(m2.enableWrites().ok).toBe(true);
     const s2 = useSyncStore();
@@ -371,7 +371,7 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
     await s2.flush();
     const storedAfterClean = JSON.parse(localStorage.getItem(storageKey)!);
     expect(storedAfterClean.noserialOpen).toEqual({});
-    expect(storedAfterClean.noserialUnchecked).toBe(0);
+    expect(storedAfterClean.noserialUnchecked).toEqual({});
 
     // 3. S2PB-4 on noserial: setItem throwing when saving noserialOpen before first frame sends 0 write frames and sets storage session stop
     const realSet = Storage.prototype.setItem;
@@ -405,7 +405,7 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
         journal: [],
         baselines: {},
         timeouts: {},
-        noserialUnchecked: 1,
+        noserialUnchecked: { 'c-seed': 1 },
         noserialOpen: {},
       }));
     };
@@ -430,7 +430,8 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
           if (blockRecordSave) throw new DOMException('quota on record', 'QuotaExceededError');
           try {
             const parsed = JSON.parse(v);
-            events.push(`save:noserialUnchecked=${parsed.noserialUnchecked}`);
+            const sum = Object.values(parsed.noserialUnchecked as Record<string, number>).reduce((a, b) => a + b, 0);
+            events.push(`save:noserialUnchecked=${sum}`);
           } catch {
             // ignore
           }
@@ -443,10 +444,10 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
       });
 
       try {
-        m.dismissNoserialNotice();
+        m.dismissNoserialNotice(m.noserialUncheckedShown);
         expect(m.boardStop).toBeNull();
         expect(m.sessionStop).toBeNull();
-        expect(JSON.parse(localStorage.getItem(storageKey)!).noserialUnchecked).toBe(1);
+        expect(JSON.parse(localStorage.getItem(storageKey)!).noserialUnchecked).toEqual({ 'c-seed': 1 });
 
         await m.takeOptInBackup();
 
@@ -479,7 +480,7 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
         expect(m.enableError).toBeNull();
         expect(m.writesActive).toBe(true);
         expect(mock.hasGenericGrant).toBe(true);
-        expect(JSON.parse(localStorage.getItem(storageKey)!).noserialUnchecked).toBe(0);
+        expect(JSON.parse(localStorage.getItem(storageKey)!).noserialUnchecked).toEqual({});
         expect(events).toEqual(['save:noserialUnchecked=0', 'grant']);
       } finally {
         setSpy.mockRestore();
@@ -512,7 +513,8 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
           if (blockRecordSave) throw new DOMException('quota on record', 'QuotaExceededError');
           try {
             const parsed = JSON.parse(v);
-            events.push(`save:noserialUnchecked=${parsed.noserialUnchecked}`);
+            const sum = Object.values(parsed.noserialUnchecked as Record<string, number>).reduce((a, b) => a + b, 0);
+            events.push(`save:noserialUnchecked=${sum}`);
           } catch {
             // ignore
           }
@@ -534,12 +536,12 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
 
       try {
         // Dismiss notice while record save throws -> map dirty, NO stop, grant STILL held!
-        m.dismissNoserialNotice();
+        m.dismissNoserialNotice(m.noserialUncheckedShown);
         expect(m.boardStop).toBeNull();
         expect(m.sessionStop).toBeNull();
         expect(mock.hasGenericGrant).toBe(true);
         expect(m.writesEnabled).toBe(true);
-        expect(JSON.parse(localStorage.getItem(storageKey)!).noserialUnchecked).toBe(1);
+        expect(JSON.parse(localStorage.getItem(storageKey)!).noserialUnchecked).toEqual({ 'c-seed': 1 });
 
         // Profile change runs syncGrant synchronously while save throws again -> grant ends, writesEnabled stays true, card shows F13!
         mock.setHardwareProfile(1);
@@ -578,7 +580,7 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
         releaseFacts();
         await m.waitForFactsRead();
 
-        expect(JSON.parse(localStorage.getItem(storageKey)!).noserialUnchecked).toBe(0);
+        expect(JSON.parse(localStorage.getItem(storageKey)!).noserialUnchecked).toEqual({});
         expect(mock.hasGenericGrant).toBe(true);
         expect(m.writesActive).toBe(true);
         expect(m.enableError).toBeNull();
@@ -591,6 +593,371 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
         setLocale('vi');
         await m.waitForFactsRead();
       }
+    }
+  });
+
+  it('S2F-R2 (WR5 v6.20, kills MWR5-4..MWR5-8): reviewer probes 1–3, double fold, shown 2 grown to 3 survives dismiss, finalize 0 removes fold key, and number in noserialUnchecked fails E7', async () => {
+    const serialHex = '00'.repeat(12);
+    const storageKey = `${MKBW_RECORD_PREFIX}00f00001:noserial`;
+    const baseRecord = (over: Record<string, unknown>) => JSON.stringify({
+      v: 1,
+      rulesVersion: 0,
+      optIn: null,
+      stop: null,
+      journal: [],
+      baselines: {},
+      timeouts: {},
+      noserialUnchecked: {},
+      noserialOpen: {},
+      ...over,
+    });
+    const sumMap = (m: Record<string, number>) => Object.values(m).reduce((a, b) => a + b, 0);
+
+    // Reviewer Probe 1 (kills MWR5-4): A's finalize save throws with 1 open value -> B finalizes 3 under its own id ->
+    // A reconnects with storage working -> stored sum is 4 and notice shows 4!
+    {
+      setActivePinia(createPinia());
+      localStorage.clear();
+      const d = useDeviceStore();
+      const s = useSyncStore();
+      const m = useMkbwStore();
+      await d.connectGenericMock('g60', { latencyMs: 0, quirks: { serial: serialHex, timeoutOn: '04 01' } });
+      const mockA = d.transport as GenericMockTransport;
+      await m.takeOptInBackup();
+      expect(m.enableWrites().ok).toBe(true);
+      const p0 = await mockA.getPerformance({ row: 1, col: 0 });
+
+      vi.useFakeTimers();
+      try {
+        s.enqueue({
+          key: 'perf:0:0', group: SAVE_GROUP.PERFORMANCE, profile: 0, kind: 'perf', label: 'Travel A',
+          targets: [{ target: 'perf:1,0', before: p0 }],
+          write: async (t) => { await t.setPerformance({ row: 1, col: 0 }, { ...p0, normalPress: 1.5, normalRelease: 1.5 }); },
+          verify: async (t) => perfRecordEqual(await t.getPerformance({ row: 1, col: 0 }), { ...p0, normalPress: 1.5, normalRelease: 1.5 }),
+        });
+        await advanceUntilSettled(s.flush().catch((e) => e));
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(m.journal).toHaveLength(1);
+
+      // Block record saves during A's disconnect so A's finalize throws with 1 open value
+      const origSetItem = Storage.prototype.setItem;
+      const failSave = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
+        if (k === storageKey) throw new DOMException('quota', 'QuotaExceededError');
+        return origSetItem.call(this, k, v);
+      });
+      await d.disconnect({ flush: false });
+      failSave.mockRestore();
+
+      // Page B finalizes 3 under its own connection id 'conn-B'
+      localStorage.setItem(storageKey, baseRecord({ noserialUnchecked: { 'conn-B': 3 }, noserialOpen: {} }));
+
+      // Page A reconnects (SAME Pinia page!) with storage working -> replays finalize(connA, 1) on top of { 'conn-B': 3 }!
+      const nextMock = createGenericMock('g60', { latencyMs: 0, quirks: { serial: serialHex } });
+      await d.adoptFromFirmware(nextMock, true);
+      const stored = JSON.parse(localStorage.getItem(storageKey)!);
+      expect(stored.noserialUnchecked['conn-B']).toBe(3);
+      expect(Object.keys(stored.noserialUnchecked)).toHaveLength(2);
+      expect(sumMap(stored.noserialUnchecked)).toBe(4);
+      expect(m.noserialUncheckedCount).toBe(4);
+      expect(m.noserialUncheckedNotice).toBe(tr('mkbw.noserial.unchecked', { k: 4 }));
+    }
+
+    // Reviewer Probe 2 (kills MWR5-5): stored { x: 2 } -> A shows 2 and dismiss save throws ->
+    // B finalizes { y: 2 } -> A reconnects -> stored map is { y: 2 }, sum 2!
+    {
+      setActivePinia(createPinia());
+      localStorage.clear();
+      localStorage.setItem(storageKey, baseRecord({ noserialUnchecked: { x: 2 } }));
+      const d = useDeviceStore();
+      const m = useMkbwStore();
+      await d.connectGenericMock('g60', { latencyMs: 0, quirks: { serial: serialHex } });
+      const shownA = m.noserialUncheckedShown;
+      expect(shownA).toEqual({ x: 2 });
+      expect(m.noserialUncheckedCount).toBe(2);
+
+      const origSetItem = Storage.prototype.setItem;
+      const failSave = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
+        if (k === storageKey) throw new DOMException('quota', 'QuotaExceededError');
+        return origSetItem.call(this, k, v);
+      });
+      m.dismissNoserialNotice(shownA);
+      failSave.mockRestore();
+
+      // B finalizes { y: 2 } into localStorage (alongside existing x: 2)
+      localStorage.setItem(storageKey, baseRecord({ noserialUnchecked: { x: 2, y: 2 } }));
+
+      // A reconnects with storage working -> replays dismiss({ x: 2 }) removing x only, keeping y: 2!
+      const nextMock = createGenericMock('g60', { latencyMs: 0, quirks: { serial: serialHex } });
+      await d.adoptFromFirmware(nextMock, true);
+      const stored = JSON.parse(localStorage.getItem(storageKey)!);
+      expect(stored.noserialUnchecked).toEqual({ y: 2 });
+      expect(m.noserialUncheckedCount).toBe(2);
+      expect(m.noserialUncheckedNotice).toBe(tr('mkbw.noserial.unchecked', { k: 2 }));
+    }
+
+    // Reviewer Probe 3 (kills MWR5-6): A's fold save throws while storage has noserialOpen: { c: 1 } ->
+    // c's page saves noserialOpen: { c: 4 } and closes without finalize -> A's next save stores unchecked[c] = 4 and no open[c]!
+    {
+      setActivePinia(createPinia());
+      localStorage.clear();
+      localStorage.setItem(storageKey, baseRecord({ noserialOpen: { c: 1 } }));
+      const d = useDeviceStore();
+      const m = useMkbwStore();
+      const origSetItem = Storage.prototype.setItem;
+      const failSave = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
+        if (k === storageKey) throw new DOMException('quota', 'QuotaExceededError');
+        return origSetItem.call(this, k, v);
+      });
+      await d.connectGenericMock('g60', { latencyMs: 0, quirks: { serial: serialHex } });
+      expect(m.noserialUncheckedCount).toBe(1);
+      failSave.mockRestore();
+
+      // c's page updates noserialOpen[c] to 4 and closes without finalize
+      localStorage.setItem(storageKey, baseRecord({ noserialOpen: { c: 4 } }));
+
+      // A's next save (opt-in -> enableWrites flushes dirty pageMap via D2) replays fold({ c: 1 }) against stored open[c] = 4!
+      await m.takeOptInBackup();
+      expect(m.enableWrites().ok).toBe(true);
+      const stored = JSON.parse(localStorage.getItem(storageKey)!);
+      expect(stored.noserialUnchecked).toEqual({ c: 4 });
+      expect(stored.noserialOpen).toEqual({});
+      expect(m.noserialUncheckedCount).toBe(4);
+    }
+
+    // Double fold of the same connection id (2, then 3) -> 3, NOT 5 (kills MWR5-7)
+    {
+      setActivePinia(createPinia());
+      localStorage.clear();
+      localStorage.setItem(storageKey, baseRecord({ noserialOpen: { c: 2 } }));
+      const d1 = useDeviceStore();
+      const m1 = useMkbwStore();
+      await d1.connectGenericMock('g60', { latencyMs: 0, quirks: { serial: serialHex } });
+      expect(JSON.parse(localStorage.getItem(storageKey)!).noserialUnchecked).toEqual({ c: 2 });
+      expect(m1.noserialUncheckedCount).toBe(2);
+
+      // c is still running and saves noserialOpen[c] = 3 while unchecked[c] is already 2
+      localStorage.setItem(storageKey, baseRecord({ noserialUnchecked: { c: 2 }, noserialOpen: { c: 3 } }));
+      const mNext = createGenericMock('g60', { latencyMs: 0, quirks: { serial: serialHex } });
+      await d1.adoptFromFirmware(mNext, true);
+      const stored = JSON.parse(localStorage.getItem(storageKey)!);
+      expect(stored.noserialUnchecked).toEqual({ c: 3 });
+      expect(stored.noserialOpen).toEqual({});
+      expect(m1.noserialUncheckedCount).toBe(3);
+    }
+
+    // Shown 2 for c that grew to 3 before dismiss -> c stays at 3 and notice shows 3 next time (kills MWR5-8; immediate AND replayed)
+    {
+      // (a) Immediate dismiss
+      setActivePinia(createPinia());
+      localStorage.clear();
+      localStorage.setItem(storageKey, baseRecord({ noserialUnchecked: { c: 2 } }));
+      const d = useDeviceStore();
+      const m = useMkbwStore();
+      await d.connectGenericMock('g60', { latencyMs: 0, quirks: { serial: serialHex } });
+      const shownImmediate = m.noserialUncheckedShown;
+      expect(shownImmediate).toEqual({ c: 2 });
+      expect(m.noserialUncheckedCount).toBe(2);
+
+      // Value for c grows from 2 to 3 in storage before dismiss (caller passes the map it rendered: { c: 2 })
+      localStorage.setItem(storageKey, baseRecord({ noserialUnchecked: { c: 3 } }));
+      m.dismissNoserialNotice(shownImmediate);
+      expect(JSON.parse(localStorage.getItem(storageKey)!).noserialUnchecked).toEqual({ c: 3 });
+      expect(m.noserialUncheckedShown).toEqual({ c: 3 });
+      expect(m.noserialUncheckedCount).toBe(3);
+      expect(m.noserialUncheckedNotice).toBe(tr('mkbw.noserial.unchecked', { k: 3 }));
+
+      // (b) Replayed failed-save dismiss
+      setActivePinia(createPinia());
+      localStorage.clear();
+      localStorage.setItem(storageKey, baseRecord({ noserialUnchecked: { c: 2 } }));
+      const d2 = useDeviceStore();
+      const m2 = useMkbwStore();
+      await d2.connectGenericMock('g60', { latencyMs: 0, quirks: { serial: serialHex } });
+      const shownReplayed = m2.noserialUncheckedShown;
+      expect(shownReplayed).toEqual({ c: 2 });
+      expect(m2.noserialUncheckedCount).toBe(2);
+
+      const origSetItem = Storage.prototype.setItem;
+      const failSave = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
+        if (k === storageKey) throw new DOMException('quota', 'QuotaExceededError');
+        return origSetItem.call(this, k, v);
+      });
+      m2.dismissNoserialNotice(shownReplayed);
+      failSave.mockRestore();
+
+      localStorage.setItem(storageKey, baseRecord({ noserialUnchecked: { c: 3 } }));
+      const nextMock = createGenericMock('g60', { latencyMs: 0, quirks: { serial: serialHex } });
+      await d2.adoptFromFirmware(nextMock, true);
+      expect(JSON.parse(localStorage.getItem(storageKey)!).noserialUnchecked).toEqual({ c: 3 });
+      expect(m2.noserialUncheckedCount).toBe(3);
+    }
+
+    // Connection ending with 0 open entries removes the noserialUnchecked[connId] key another page's fold put there
+    {
+      setActivePinia(createPinia());
+      localStorage.clear();
+      const d = useDeviceStore();
+      const s = useSyncStore();
+      const m = useMkbwStore();
+      await d.connectGenericMock('g60', { latencyMs: 0, quirks: { serial: serialHex } });
+      const mockA = d.transport as GenericMockTransport;
+      await m.takeOptInBackup();
+      expect(m.enableWrites().ok).toBe(true);
+      const p0 = await mockA.getPerformance({ row: 1, col: 0 });
+      const next0 = { ...p0, normalPress: 1.5, normalRelease: 1.5 };
+      let foldedConnId = '';
+
+      s.enqueue({
+        key: 'perf:0:0', group: SAVE_GROUP.PERFORMANCE, profile: 0, kind: 'perf', label: 'Travel Clean',
+        targets: [{ target: 'perf:1,0', before: p0 }],
+        write: async (t) => {
+          // Simulate another page folding this live connection's noserialOpen[connId] while the batch runs!
+          const cur = JSON.parse(localStorage.getItem(storageKey)!);
+          const ids = Object.keys(cur.noserialOpen);
+          expect(ids).toHaveLength(1);
+          foldedConnId = ids[0];
+          cur.noserialUnchecked[foldedConnId] = cur.noserialOpen[foldedConnId];
+          delete cur.noserialOpen[foldedConnId];
+          localStorage.setItem(storageKey, JSON.stringify(cur));
+          await t.setPerformance({ row: 1, col: 0 }, next0);
+        },
+        verify: async (t) => perfRecordEqual(await t.getPerformance({ row: 1, col: 0 }), next0),
+      });
+      await s.flush();
+      expect(foldedConnId).not.toBe('');
+      // Folded key is still present before disconnect
+      expect(JSON.parse(localStorage.getItem(storageKey)!).noserialUnchecked[foldedConnId]).toBe(1);
+
+      // Disconnect with 0 open entries -> finalize deletes noserialUnchecked[foldedConnId]!
+      await d.disconnect({ flush: false });
+      const afterDisconnect = JSON.parse(localStorage.getItem(storageKey)!);
+      expect(afterDisconnect.noserialUnchecked).toEqual({});
+      expect(afterDisconnect.noserialOpen).toEqual({});
+    }
+
+    // Stored record with a number in noserialUnchecked (legacy dev format) -> fails E7 and stays byte-equal (no v bump)
+    for (const numVal of [0, 2]) {
+      setActivePinia(createPinia());
+      localStorage.clear();
+      const raw = baseRecord({ noserialUnchecked: numVal });
+      localStorage.setItem(storageKey, raw);
+      const d = useDeviceStore();
+      const m = useMkbwStore();
+      await d.connectGenericMock('g60', { latencyMs: 0, quirks: { serial: serialHex } });
+      const e7 = m.globalChecks.find((c) => c.id === 'E7')!;
+      expect(e7.ok, `num=${numVal}`).toBe(false);
+      expect(m.unreadableRecord?.kind).toBe('corrupt');
+      expect(m.unreadableRecord?.why).toBe('bad-noserialUnchecked');
+      expect(localStorage.getItem(storageKey)).toBe(raw);
+    }
+  });
+
+  it('Reviewer T9 (kills S24, S2F-R2 schema): noserial with writes on, failed dismiss save + failed profile-change facts read -> retryFactsRead while storage throws keeps writesEnabled=true & gives item 4 F13 text; with storage back saves {} first then grants', async () => {
+    const serialHex = '00'.repeat(12);
+    const storageKey = `${MKBW_RECORD_PREFIX}00f00001:noserial`;
+    localStorage.setItem(storageKey, JSON.stringify({
+      v: 1,
+      rulesVersion: 0,
+      optIn: null,
+      stop: null,
+      journal: [],
+      baselines: {},
+      timeouts: {},
+      noserialUnchecked: { 'c-seed': 1 },
+      noserialOpen: {},
+    }));
+
+    const d = useDeviceStore();
+    const s = useSyncStore();
+    const m = useMkbwStore();
+    await d.connectGenericMock('g60', { latencyMs: 0, quirks: { serial: serialHex } });
+    const mock = d.transport as GenericMockTransport;
+    await m.takeOptInBackup();
+    expect(m.enableWrites().ok).toBe(true);
+    expect(mock.hasGenericGrant).toBe(true);
+    expect(m.writesEnabled).toBe(true);
+
+    const origSetItem = Storage.prototype.setItem;
+    let blockRecordSave = true;
+    const events: string[] = [];
+    const setSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
+      if (k === storageKey) {
+        if (blockRecordSave) throw new DOMException('quota on record', 'QuotaExceededError');
+        const parsed = JSON.parse(v);
+        const sum = Object.values(parsed.noserialUnchecked as Record<string, number>).reduce((a, b) => a + b, 0);
+        events.push(`save:noserialUnchecked=${sum}`);
+      }
+      return origSetItem.call(this, k, v);
+    });
+    const grantSpy = vi.spyOn(mock, 'grantGenericWrites').mockImplementation(function (this: GenericMockTransport, kinds) {
+      events.push('grant');
+      return GenericMockTransport.prototype.grantGenericWrites.call(this, kinds);
+    });
+
+    try {
+      // 1. Dismiss notice while save throws -> dirty map, no stop, grant still held
+      m.dismissNoserialNotice(m.noserialUncheckedShown);
+      expect(m.boardStop).toBeNull();
+      expect(m.sessionStop).toBeNull();
+      expect(mock.hasGenericGrant).toBe(true);
+      expect(m.writesEnabled).toBe(true);
+
+      // 2. Make next profile-change facts read fail (timeout on 04 01 for 1,1) so "Đọc lại" (factsReadError) shows
+      mock.setReplyOverride((req) => (req[0] === 0x04 && req[1] === 0x01 && req[2] === 1 && req[3] === 1 ? null : undefined));
+      vi.useFakeTimers();
+      try {
+        mock.setHardwareProfile(1);
+        d.activeProfile = 1;
+        await advanceUntilSettled(m.waitForFactsRead());
+      } finally {
+        vi.useRealTimers();
+      }
+      mock.setReplyOverride(undefined);
+      expect(m.factsReadError).not.toBeNull();
+      expect(mock.hasGenericGrant).toBe(false);
+      expect(m.writesEnabled).toBe(true);
+
+      // 3. "Đọc lại" (retryFactsRead) with storage STILL throwing -> writesEnabled STAYS true (kills S24!), no grant,
+      //    and a refused edit gives item 4's F13 text (NEVER item 3's "writes off" text!)
+      expect(await m.retryFactsRead()).toBe(true);
+      expect(m.factsReadError).toBeNull();
+      expect(m.writesEnabled).toBe(true); // Kills S24!
+      expect(mock.hasGenericGrant).toBe(false);
+      expect(m.enableError).toBe(tr('mkbw.storage.stopSaveFailed'));
+
+      const rgb0 = await mock.getRgbSleep();
+      const expectedF13 = tr('mkbw.storage.stopSaveFailed');
+      const writesOffText = tr('mkbw.refusal.writesOff');
+      clearToasts();
+      const f0 = mock.frameLog.length;
+      s.enqueue({
+        key: 'settings:rgbSleep', kind: 'rgbSleep', atOnce: true, label: 'RGB sleep',
+        targets: [{ target: 'rgbSleep', before: rgb0 }],
+        write: async (t) => { await t.setRgbSleep(15); },
+        verify: async (t) => (await t.getRgbSleep()) === 15,
+      });
+      await expect(s.flush()).rejects.toThrow(expectedF13);
+      expect(m.refusalReason('rgbSleep')).toBe(expectedF13);
+      expect(m.refusalReason('rgbSleep')).not.toBe(writesOffText);
+      expect(useToast().items.value.at(-1)?.text).toContain(expectedF13);
+      expect(mock.frameLog.slice(f0).some((e) => e.req[0] === 0x02 && e.req[1] === 0x0d && e.req[2] === 0x00)).toBe(false);
+
+      // 4. With storage back, "Đọc lại" (retryFactsRead) saves noserialUnchecked: {} FIRST, THEN grants!
+      events.length = 0;
+      blockRecordSave = false;
+      expect(await m.retryFactsRead()).toBe(true);
+      expect(JSON.parse(localStorage.getItem(storageKey)!).noserialUnchecked).toEqual({});
+      expect(mock.hasGenericGrant).toBe(true);
+      expect(m.writesActive).toBe(true);
+      expect(m.enableError).toBeNull();
+      expect(events).toEqual(['save:noserialUnchecked=0', 'grant']);
+    } finally {
+      mock.setReplyOverride(undefined);
+      setSpy.mockRestore();
+      grantSpy.mockRestore();
+      vi.useRealTimers();
     }
   });
 });

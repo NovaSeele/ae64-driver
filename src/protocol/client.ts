@@ -416,11 +416,11 @@ export abstract class BaseTransport implements Ae64Transport {
     return true;
   }
 
-  /** Lock 2 generic write + commit-gate validator (DESIGN §14.8, §14.13). */
+  /** Lock 2 generic write + commit-gate validator (DESIGN §14.7 S2F-R1, §14.8, §14.13). */
   private checkGenericAllow(payload: readonly number[]): string | null {
     const grant = this.#grant;
     if (!grant) return 'write command on a read-only path';
-    const why = checkGenericWrite(payload, this.#facts, grant.features, grant.mode, grant.source);
+    const why = checkGenericWrite(payload, this.#facts, grant.features, grant.mode, grant.source, this.#addressFailures);
     if (why) return why;
     if (kindOf(payload) === 'commit') {
       const group = payload[2];

@@ -2,7 +2,7 @@
 // records with strict validation & per-field D2 saves, page-lifetime memory map (F13), backups/baselines (§14.5),
 // stops/timeouts with WR15/C1, persistent/noserial journal (§14.11, WR5, S2PB-4, S2PB-6), generic refusal
 // reasons (§14.13 S2PB-3), write-log data (§14.16), and sync runner hooks.
-// DESIGN MKB v6.18 §14.1–§14.16.
+// DESIGN MKB v6.23 §14.1–§14.16.
 import { defineStore } from 'pinia';
 import { computed, ref, shallowRef, watch } from 'vue';
 import {
@@ -129,7 +129,7 @@ export interface MkbwJournalEntry {
   state: JournalState;
 }
 
-/** Per-keyboard stored record under `ae64:mkbw:<key>` (DESIGN v6.14 §14.4.2; every field always written). */
+/** Per-keyboard stored record under `ae64:mkbw:<key>` (DESIGN v6.20 §14.4.2; every field always written). */
 export interface MkbwRecord {
   v: 1;
   rulesVersion: number;
@@ -138,7 +138,9 @@ export interface MkbwRecord {
   journal: MkbwJournalEntry[];
   baselines: Record<number, string>;
   timeouts: Partial<Record<WriteKind, MkbwTimeoutCount>>;
-  noserialUnchecked: number;
+  /** WR5, S2F-R2: per-connection unchecked target counts (values >= 1); `{}` unless noserial. */
+  noserialUnchecked: Record<string, number>;
+  /** WR5, S2PB-6: per-connection live open target counts; `{}` unless noserial. */
   noserialOpen: Record<string, number>;
 }
 
@@ -303,7 +305,7 @@ function emptyRecord(): MkbwRecord {
     journal: [],
     baselines: {},
     timeouts: {},
-    noserialUnchecked: 0,
+    noserialUnchecked: {},
     noserialOpen: {},
   };
 }
@@ -467,7 +469,13 @@ function parseStoredRecord(raw: string): ParseRecordResult {
     timeouts[k as WriteKind] = { build: v.build, count: v.count };
   }
 
-  if (!isNonNegInt(parsed.noserialUnchecked)) return fail('corrupt', 'bad-noserialUnchecked');
+  // S2F-R2 (§14.4.2): noserialUnchecked is `{ [conn]: number }` with integer values >= 1; a number in this field fails E7.
+  if (!isPlainObject(parsed.noserialUnchecked)) return fail('corrupt', 'bad-noserialUnchecked');
+  const noserialUnchecked: Record<string, number> = {};
+  for (const [k, v] of Object.entries(parsed.noserialUnchecked)) {
+    if (!k || typeof v !== 'number' || !Number.isInteger(v) || v < 1) return fail('corrupt', 'bad-noserialUnchecked-entry');
+    noserialUnchecked[k] = v;
+  }
 
   if (!isPlainObject(parsed.noserialOpen)) return fail('corrupt', 'bad-noserialOpen');
   const noserialOpen: Record<string, number> = {};
@@ -486,7 +494,7 @@ function parseStoredRecord(raw: string): ParseRecordResult {
       journal,
       baselines,
       timeouts,
-      noserialUnchecked: parsed.noserialUnchecked,
+      noserialUnchecked,
       noserialOpen,
     },
   };
@@ -750,17 +758,62 @@ interface PendingRetryState {
   detachListener: (() => void) | null;
 }
 
+type NoserialOp =
+  | { type: 'fold'; entries: Record<string, number> }
+  | { type: 'finalize'; connId: string; count: number }
+  | { type: 'dismiss'; shown: Record<string, number> };
+
+/**
+ * Replays one `noserial` operation in-place onto `rec` (DESIGN v6.20–v6.21 §14.4.2, §14.4.3 S2F-R2).
+ * Kills MWR5-4..MWR5-8: never writes an absolute total, takes max on fold, removes only shown ids with stored <= shown.
+ */
+function applyNoserialOp(rec: MkbwRecord, op: NoserialOp, storageReadable = true): void {
+  switch (op.type) {
+    case 'fold': {
+      for (const [cid, seen] of Object.entries(op.entries)) {
+        const storedOpen = rec.noserialOpen[cid];
+        if (storedOpen === undefined && storageReadable) continue;
+        const prevUnchecked = rec.noserialUnchecked[cid] ?? 0;
+        const next = Math.max(prevUnchecked, storedOpen ?? 0, seen);
+        if (next >= 1) rec.noserialUnchecked[cid] = next;
+        delete rec.noserialOpen[cid];
+      }
+      break;
+    }
+    case 'finalize': {
+      if (op.count >= 1) rec.noserialUnchecked[op.connId] = op.count;
+      else delete rec.noserialUnchecked[op.connId];
+      delete rec.noserialOpen[op.connId];
+      break;
+    }
+    case 'dismiss': {
+      for (const [cid, shownVal] of Object.entries(op.shown)) {
+        const cur = rec.noserialUnchecked[cid];
+        if (cur !== undefined && cur <= shownVal) {
+          delete rec.noserialUnchecked[cid];
+        }
+      }
+      break;
+    }
+  }
+}
+
+function sumNoserialMap(map: Readonly<Record<string, number>>): number {
+  let total = 0;
+  for (const v of Object.values(map)) total += v;
+  return total;
+}
+
 interface PageMemoryEntry {
   stop: MkbwStopRecord | null;
   journal: MkbwJournalEntry[];
   timeouts: Partial<Record<WriteKind, MkbwTimeoutCount>>;
-  noserialUnchecked: number;
   noserialOpen: Record<string, number>;
-  /** True when `noserialUnchecked` in memory was updated (fold/finalize/dismiss) and not yet saved to storage (T5). */
-  noserialUncheckedDirty: boolean;
-  /** `noserialOpen` connection ids already folded/finalized in memory that still need removal from storage on flush. */
-  noserialClearedOpenIds: Set<string>;
-  /** True when a later save failed in this page (F13 §14.4.3, T5): must flush before writes resume or grant runs. */
+  /** Ordered unsaved `noserial` operations (fold / finalize / dismiss) replayed on the stored record (S2F-R2). */
+  noserialOps: NoserialOp[];
+  /** True when a non-op save failed (`stop`, `timeouts`, `journal`, live `noserialOpen`). */
+  metaDirty: boolean;
+  /** True when any page-lifetime map change has not yet reached `localStorage` (`metaDirty || noserialOps.length > 0`; F13, T5). */
   dirty: boolean;
   /** S2PB-5 / V14-2: pending discard armed on a corrupt record; applied only after a WebHID `disconnect` event + next connection. */
   pendingDiscard: PendingDiscardState | null;
@@ -802,6 +855,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
   let wasConnectedGeneric = false;
   let activeConnId = '';
   let connEntrySeq = 0;
+  let connNoserialHadOpen = false;
   let factsReadSeq = 0;
   let pendingFactsRead: Promise<void> | null = null;
   let pendingLaterSaveFailed = false;
@@ -836,10 +890,9 @@ export const useMkbwStore = defineStore('mkbw', () => {
         stop: null,
         journal: [],
         timeouts: {},
-        noserialUnchecked: 0,
         noserialOpen: {},
-        noserialUncheckedDirty: false,
-        noserialClearedOpenIds: new Set(),
+        noserialOps: [],
+        metaDirty: false,
         dirty: false,
         pendingDiscard: null,
         pendingRetry: null,
@@ -847,6 +900,25 @@ export const useMkbwStore = defineStore('mkbw', () => {
       pageMap.set(kbKey, mem);
     }
     return mem;
+  }
+
+  /**
+   * S2F-R2 (§14.4.3): records one `noserial` operation (fold/finalize/dismiss) in order and attempts a D2 save
+   * replaying all queued operations onto the freshly read stored record. Success clears `noserialOps`.
+   */
+  function applyAndPersistNoserialOp(kbKey: string, op: NoserialOp): boolean {
+    const mem = getOrCreatePageEntry(kbKey);
+    mem.noserialOps.push(op);
+    const ok = mutateStoredRecord(kbKey, true, (rec) => {
+      for (const pending of mem.noserialOps) applyNoserialOp(rec, pending, true);
+    });
+    if (ok) {
+      mem.noserialOps = [];
+      mem.dirty = mem.metaDirty;
+    } else {
+      mem.dirty = true;
+    }
+    return ok;
   }
 
   /**
@@ -922,7 +994,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
       base.journal = []; // WR5: never store journal entries for noserial
       base.baselines = {}; // WR5: never store baselines for noserial
     } else {
-      base.noserialUnchecked = 0;
+      base.noserialUnchecked = {};
       base.noserialOpen = {};
     }
 
@@ -930,8 +1002,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
   }
 
   /**
-   * Flushes unsaved page-lifetime map changes to `localStorage` via the D2 save (§14.4.3, T5, kills MW9-39, MW9-40).
-   * Preserves other pages' stops/counts/entries while applying `noserial` dismiss/fold/finalize changes faithfully.
+   * Flushes unsaved page-lifetime map changes to `localStorage` via the D2 save (§14.4.3, T5, S2F-R2, kills MW9-39, MW9-40, MWR5-4..MWR5-8).
+   * Replays queued `noserial` operations in order on the freshly read record and writes only the keys they touch — never an absolute total.
    */
   function flushDirtyPageEntry(kbKey: string, noSerial: boolean): boolean {
     const mem = pageMap.get(kbKey);
@@ -947,27 +1019,26 @@ export const useMkbwStore = defineStore('mkbw', () => {
         }
       }
       if (noSerial) {
-        for (const cid of mem.noserialClearedOpenIds) delete rec.noserialOpen[cid];
         for (const [cid, cnt] of Object.entries(mem.noserialOpen)) {
           if (cnt > 0) rec.noserialOpen[cid] = cnt;
         }
-        rec.noserialUnchecked = mem.noserialUncheckedDirty
-          ? mem.noserialUnchecked
-          : Math.max(rec.noserialUnchecked, mem.noserialUnchecked);
+        for (const op of mem.noserialOps) {
+          applyNoserialOp(rec, op, true);
+        }
       } else {
         // Union-append unsaved map entries into storage by id (mem's fresher states win; other pages' entries stay).
         rec.journal = unionJournalEntries(mem.journal, rec.journal);
       }
     });
     if (ok) {
+      mem.metaDirty = false;
+      mem.noserialOps = [];
       mem.dirty = false;
-      mem.noserialUncheckedDirty = false;
-      mem.noserialClearedOpenIds.clear();
     }
     return ok;
   }
 
-  /** Reads merged record for `kbKey`, consulting `pageMap` BEFORE `localStorage` (§14.4.3, WR5, S2PB-5). */
+  /** Reads merged record for `kbKey`, consulting `pageMap` BEFORE `localStorage` (§14.4.3, WR5, S2PB-5, S2F-R2). */
   function readEffectiveRecord(kbKey: string, noSerial: boolean): { record: MkbwRecord; unreadable: MkbwUnreadableRecord | null } {
     const inspected = inspectStoredRecord(kbKey);
     const mem = pageMap.get(kbKey);
@@ -995,9 +1066,15 @@ export const useMkbwStore = defineStore('mkbw', () => {
     mergeTimeouts(mem?.timeouts);
 
     if (noSerial) {
-      const storedOpenFiltered: Record<string, number> = {};
-      for (const [cid, cnt] of Object.entries(stored?.noserialOpen ?? {})) {
-        if (!mem?.noserialClearedOpenIds.has(cid)) storedOpenFiltered[cid] = cnt;
+      const storageReadable = inspected.status !== 'ioError';
+      const view: MkbwRecord = stored ? cloneJson(stored) : emptyRecord();
+      if (mem) {
+        for (const [cid, cnt] of Object.entries(mem.noserialOpen)) {
+          if (cnt > 0) view.noserialOpen[cid] = cnt;
+        }
+        for (const op of mem.noserialOps) {
+          applyNoserialOp(view, op, storageReadable);
+        }
       }
       return {
         unreadable: null,
@@ -1009,10 +1086,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
           journal: [...(mem?.journal ?? [])], // WR5: current connection only
           baselines: {}, // WR5: live in connNoserialBaselines for current connection only
           timeouts,
-          noserialUnchecked: mem?.noserialUncheckedDirty
-            ? mem.noserialUnchecked
-            : Math.max(mem?.noserialUnchecked ?? 0, stored?.noserialUnchecked ?? 0),
-          noserialOpen: { ...storedOpenFiltered, ...(mem?.noserialOpen ?? {}) },
+          noserialUnchecked: view.noserialUnchecked,
+          noserialOpen: view.noserialOpen,
         },
       };
     }
@@ -1032,7 +1107,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
         journal,
         baselines: { ...(stored?.baselines ?? {}) },
         timeouts,
-        noserialUnchecked: 0,
+        noserialUnchecked: {},
         noserialOpen: {},
       },
     };
@@ -1109,33 +1184,19 @@ export const useMkbwStore = defineStore('mkbw', () => {
 
     if (noSerial) {
       mem.journal = []; // WR5: never carry over noserial journal across connections
-      // S2PB-6 (MWR5-3): fold every stored & in-memory `noserialOpen` count into `noserialUnchecked` at connection start.
-      const storedOpenFiltered: Record<string, number> = {};
-      for (const [cid, cnt] of Object.entries(stored?.noserialOpen ?? {})) {
-        if (!mem.noserialClearedOpenIds.has(cid)) storedOpenFiltered[cid] = cnt;
+      // S2PB-6 / S2F-R2 (MWR5-3, MWR5-6, MWR5-7): fold remaining noserialOpen entries into noserialUnchecked by connection id.
+      const view: MkbwRecord = stored ? cloneJson(stored) : emptyRecord();
+      for (const [cid, cnt] of Object.entries(mem.noserialOpen)) {
+        if (cnt > 0) view.noserialOpen[cid] = cnt;
       }
-      const combinedOpen: Record<string, number> = { ...storedOpenFiltered, ...mem.noserialOpen };
-      const foldedIds = Object.keys(combinedOpen);
-      const folded = Object.values(combinedOpen).reduce((s, n) => s + n, 0);
-      const baseUnchecked = mem.noserialUncheckedDirty
-        ? mem.noserialUnchecked
-        : Math.max(mem.noserialUnchecked, stored?.noserialUnchecked ?? 0);
+      for (const op of mem.noserialOps) applyNoserialOp(view, op, postFlush.status !== 'ioError');
       mem.noserialOpen = {};
-      if (folded > 0) {
-        const nextTotal = baseUnchecked + folded;
-        mem.noserialUnchecked = nextTotal;
-        const ok = mutateStoredRecord(kbKey, true, (rec) => {
-          const storedOpenSum = Object.values(rec.noserialOpen).reduce((s, n) => s + n, 0);
-          rec.noserialUnchecked = Math.max(rec.noserialUnchecked + storedOpenSum, nextTotal);
-          rec.noserialOpen = {};
-        });
-        if (!ok) {
-          mem.dirty = true;
-          mem.noserialUncheckedDirty = true;
-          for (const id of foldedIds) mem.noserialClearedOpenIds.add(id);
-        }
-      } else {
-        mem.noserialUnchecked = baseUnchecked;
+      const toFold: Record<string, number> = {};
+      for (const [cid, cnt] of Object.entries(view.noserialOpen)) {
+        if (cnt > 0) toFold[cid] = cnt;
+      }
+      if (Object.keys(toFold).length > 0) {
+        applyAndPersistNoserialOp(kbKey, { type: 'fold', entries: toFold });
       }
     } else if (stored) {
       mem.journal = unionJournalEntries(mem.journal, stored.journal);
@@ -1159,25 +1220,19 @@ export const useMkbwStore = defineStore('mkbw', () => {
   function finalizeNoserialConnection(): void {
     const kbKey = activeKbKey.value;
     const connId = activeConnId;
-    if (!kbKey || !activeNoSerial.value) return;
+    if (!kbKey || !activeNoSerial.value || !connId) return;
     const mem = getOrCreatePageEntry(kbKey);
     const count = countOpenTargets(mem.journal);
-    if (count > 0) {
-      mem.noserialUnchecked += count;
-      delete mem.noserialOpen[connId];
-      const ok = mutateStoredRecord(kbKey, true, (rec) => {
-        const openForConn = rec.noserialOpen[connId] ?? count;
-        delete rec.noserialOpen[connId];
-        rec.noserialUnchecked += openForConn;
-      });
-      if (!ok) {
-        mem.dirty = true;
-        mem.noserialUncheckedDirty = true;
-        if (connId) mem.noserialClearedOpenIds.add(connId);
-      }
-    } else if (connId) {
-      delete mem.noserialOpen[connId];
+    const hadMemOpen = mem.noserialOpen[connId] !== undefined;
+    delete mem.noserialOpen[connId];
+    const inspected = inspectStoredRecord(kbKey);
+    const storedHasConn = inspected.status === 'ok'
+      && (connId in inspected.record.noserialUnchecked || connId in inspected.record.noserialOpen);
+    // S2F-R2 (§14.4.2): set noserialUnchecked[connId] to exact own count (0 deletes the key) and remove noserialOpen[connId].
+    if (count > 0 || connNoserialHadOpen || hadMemOpen || storedHasConn) {
+      applyAndPersistNoserialOp(kbKey, { type: 'finalize', connId, count });
     }
+    connNoserialHadOpen = false;
     mem.journal = [];
     connNoserialBaselines.clear();
   }
@@ -1197,6 +1252,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     lastReplugCheck.value = null;
     pendingLaterSaveFailed = false;
     pendingFactsRead = null;
+    connNoserialHadOpen = false;
     factsReadSeq++;
     connNoserialBaselines.clear();
   }
@@ -1232,7 +1288,12 @@ export const useMkbwStore = defineStore('mkbw', () => {
   const timeouts = computed<Partial<Record<WriteKind, MkbwTimeoutCount>>>(() => currentRecord.value?.timeouts ?? {});
   const storedOptIn = computed<MkbwOptIn | null>(() => currentRecord.value?.optIn ?? null);
   const storedRulesVersion = computed<number>(() => currentRecord.value?.rulesVersion ?? 0);
-  const noserialUncheckedCount = computed<number>(() => (activeNoSerial.value ? (currentRecord.value?.noserialUnchecked ?? 0) : 0));
+  /** Pure map rendered by the `noserial` card notice; pass this snapshot to `dismissNoserialNotice(shown)` (§14.4.2 S2F-R2). */
+  const noserialUncheckedShown = computed<Readonly<Record<string, number>>>(() => {
+    if (!activeNoSerial.value || unreadableRecord.value !== null) return {};
+    return { ...(currentRecord.value?.noserialUnchecked ?? {}) };
+  });
+  const noserialUncheckedCount = computed<number>(() => sumNoserialMap(noserialUncheckedShown.value));
   const noserialUncheckedNotice = computed<string | null>(() => (
     noserialUncheckedCount.value > 0 ? tr('mkbw.noserial.unchecked', { k: noserialUncheckedCount.value }) : null
   ));
@@ -1355,6 +1416,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
    */
   const featureChecks = computed<Record<WriteKind, FeatureCheckResult>>(() => {
     void rev.value;
+    void device.addressFailureTick;
     const t = device.transport;
     const base = t instanceof BaseTransport ? t : null;
     const cf = connFacts.value;
@@ -1518,6 +1580,118 @@ export const useMkbwStore = defineStore('mkbw', () => {
   }
 
   /**
+   * S2F-R3 (§14.6, edit batches only, kills MW6-38, MW6-39, MW6-41): checks ONLY `featureChecks[kind]` and the
+   * per-target row rules (profileName echo/read, lighting/matrix area, non-read-only advanced key).
+   * NEVER reads `writesEnabled`/`writesActive` ("Tắt ghi" mid-batch finishes the running batch, S2PB-2)
+   * and NEVER calls `refusalReason` (the batch's own journal entries would trigger item 5).
+   */
+  function checkJobRow(kind: WriteKind, targets: readonly GenericJobTarget[]): string | null {
+    const row = featureChecks.value[kind];
+    if (!row.ok) return row.reason ?? tr('mkbw.feat.notRead');
+
+    const t = device.transport;
+    const base = t instanceof BaseTransport ? t : null;
+    const cf = connFacts.value;
+    const pf = profileFactsReady.value ? profileFacts.value : null;
+
+    const contractRefused = tr('mkbw.contract.refused');
+    const parseU8 = (s: string): number | null => {
+      if (!/^(?:0|[1-9]\d*)$/.test(s)) return null;
+      const n = Number(s);
+      return Number.isInteger(n) && n >= 0 && n <= 255 ? n : null;
+    };
+
+    if (kind === 'profileName') {
+      for (const tg of targets) {
+        if (!tg.target.startsWith('profileName:')) continue;
+        const p = parseU8(tg.target.slice(12));
+        if (p === null || p > 3) return contractRefused;
+        if (base?.hasAddressFailure([0x02, 0x03, 0x03, p])) {
+          return tr('mkbw.feat.noEcho', { cmd: '02 03 03' });
+        }
+        if (!cf || !cf.profileNamesRead.has(p)) {
+          return tr('mkbw.feat.profileNameMissing');
+        }
+      }
+    } else if (kind === 'lightBase' || kind === 'palette') {
+      const prefix = `${kind}:`;
+      for (const tg of targets) {
+        if (!tg.target.startsWith(prefix)) continue;
+        const area = parseU8(tg.target.slice(prefix.length));
+        if (area === null) return contractRefused;
+        if (!pf || !pf.writableLightAreas.has(area)) {
+          return tr('mkbw.feat.lightingMissing');
+        }
+      }
+    } else if (kind === 'ledPage') {
+      for (const tg of targets) {
+        if (!tg.target.startsWith('ledPage:')) continue;
+        const parts = tg.target.slice(8).split(',');
+        if (parts.length !== 2) return contractRefused;
+        const area = parseU8(parts[0]);
+        const page = parseU8(parts[1]);
+        if (area === null || page === null) return contractRefused;
+        if (!pf || !pf.writableMatrixAreas.has(area)) {
+          return tr('mkbw.feat.ledMatrixMissing');
+        }
+      }
+    } else if (kind === 'advanced') {
+      for (const tg of targets) {
+        if (tg.target.startsWith('adv:')) {
+          const parts = tg.target.slice(4).split(',');
+          if (parts.length !== 2) return contractRefused;
+          const r = parseU8(parts[0]);
+          const c = parseU8(parts[1]);
+          if (r === null || c === null) return contractRefused;
+          const cell = `${r},${c}`;
+          if (!pf || pf.readOnlyAdvancedKeys.has(cell)) {
+            return tr('mkbw.feat.advMissing');
+          }
+        } else if (tg.target.startsWith('perf:')) {
+          const parts = tg.target.slice(5).split(',');
+          if (parts.length !== 2 || parseU8(parts[0]) === null || parseU8(parts[1]) === null) {
+            return contractRefused;
+          }
+        }
+      }
+    } else if (kind === 'perf') {
+      for (const tg of targets) {
+        if (!tg.target.startsWith('perf:')) continue;
+        const parts = tg.target.slice(5).split(',');
+        if (parts.length !== 2 || parseU8(parts[0]) === null || parseU8(parts[1]) === null) {
+          return contractRefused;
+        }
+      }
+    } else if (kind === 'keymap') {
+      for (const tg of targets) {
+        if (!tg.target.startsWith('keymap:')) continue;
+        const rest = tg.target.slice(7);
+        const colon = rest.indexOf(':');
+        if (colon < 0) return contractRefused;
+        const layer = parseU8(rest.slice(0, colon));
+        const coords = rest.slice(colon + 1).split(',');
+        if (layer === null || layer > 3 || coords.length !== 2 || parseU8(coords[0]) === null || parseU8(coords[1]) === null) {
+          return contractRefused;
+        }
+      }
+    } else if (kind === 'profileSelect') {
+      for (const tg of targets) {
+        if (tg.target.startsWith('profileSelect') && tg.target !== 'profileSelect') {
+          return contractRefused;
+        }
+      }
+    } else if (kind === 'rgbSleep') {
+      for (const tg of targets) {
+        if (tg.target.startsWith('rgbSleep') && tg.target !== 'rgbSleep') {
+          return contractRefused;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  /**
    * S2PB-3 / T5 (§14.13 "What a refusal tells the user"): exact 8-item priority order for generic refusals.
    * NEVER returns `error.boardNotAllowed` (which stays AE64 / `ae64-unlisted` only; kills MW9-28).
    */
@@ -1556,10 +1730,10 @@ export const useMkbwStore = defineStore('mkbw', () => {
     return tr('mkbw.refusal.blocked');
   }
 
-  /** Re-check WR10 state from `t.hasAddressFailure(...)` and update Lock 1 grant (DESIGN §14.7 S2F-1). */
+  /** Re-check WR10 state from `t.hasAddressFailure(...)` and update Lock 1 grant (DESIGN §14.7 S2F-1, S2F-R1). */
   function recordReadNoEcho(_cmd?: '02 03 01' | '02 03 03' | '02 0D 01', _profileIndex?: number): void {
-    syncGrant();
     bump();
+    syncGrant();
   }
 
   // ------------------------------------------------------------------ Single grant function (§14.3.1 S2PB-1, §14.4.3 T5)
@@ -2174,13 +2348,13 @@ export const useMkbwStore = defineStore('mkbw', () => {
     { flush: 'sync' },
   );
 
-  // S2F-1 (§14.7 WR10): re-check WR10/WR1b whenever `t.addressFailures` grows (poll no-echo, page read, step 1).
+  // S2F-1 / S2F-R1 (§14.7 WR10, kills MW6-35): rows recompute FIRST (`bump()`), then `syncGrant()` narrows Lock 1 to match.
   watch(
     () => device.addressFailureTick,
     () => {
       if (!wasConnectedGeneric || device.status !== 'connected' || device.support !== 'generic') return;
-      syncGrant();
       bump();
+      syncGrant();
     },
     { flush: 'sync' },
   );
@@ -2320,18 +2494,16 @@ export const useMkbwStore = defineStore('mkbw', () => {
     bump();
   }
 
-  function dismissNoserialNotice(): void {
+  function dismissNoserialNotice(shown: Readonly<Record<string, number>>): void {
     const kbKey = activeKbKey.value;
     if (!kbKey || !activeNoSerial.value) return;
-    const mem = getOrCreatePageEntry(kbKey);
-    mem.noserialUnchecked = 0;
-    const ok = mutateStoredRecord(kbKey, true, (rec) => { rec.noserialUnchecked = 0; });
-    if (!ok) {
-      mem.dirty = true;
-      mem.noserialUncheckedDirty = true;
-    } else {
-      mem.noserialUncheckedDirty = false;
+    // S2F-R2 (§14.4.2, §14.4.3, kills MWR5-5, MWR5-8): remove ONLY ids in `shown` and ONLY while stored value <= shown[id].
+    const clean: Record<string, number> = {};
+    for (const [cid, val] of Object.entries(shown)) {
+      if (cid && typeof val === 'number' && Number.isInteger(val) && val >= 1) clean[cid] = val;
     }
+    if (Object.keys(clean).length === 0) return;
+    applyAndPersistNoserialOp(kbKey, { type: 'dismiss', shown: clean });
     bump();
   }
 
@@ -2433,7 +2605,11 @@ export const useMkbwStore = defineStore('mkbw', () => {
 
   function handleLaterSaveFailure(t: Ae64Transport | null, deferToast: boolean): void {
     const kbKey = activeKbKey.value;
-    if (kbKey) getOrCreatePageEntry(kbKey).dirty = true;
+    if (kbKey) {
+      const mem = getOrCreatePageEntry(kbKey);
+      mem.metaDirty = true;
+      mem.dirty = true;
+    }
     if (deferToast) {
       pendingLaterSaveFailed = true;
       return;
@@ -2483,6 +2659,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
       }
       mem.journal = [...mem.journal, newEntry];
       mem.noserialOpen[connId] = nextCount;
+      connNoserialHadOpen = true;
       bump();
       return id;
     }
@@ -2597,7 +2774,10 @@ export const useMkbwStore = defineStore('mkbw', () => {
       saved = mutateStoredRecord(kbKey, activeNoSerial.value, (rec) => {
         rec.stop = cloneJson(record);
       });
-      if (!saved) mem.dirty = true;
+      if (!saved) {
+        mem.metaDirty = true;
+        mem.dirty = true;
+      }
     }
     const anyFailed = consumeLaterSaveFailed(saved);
     bump();
@@ -2627,7 +2807,10 @@ export const useMkbwStore = defineStore('mkbw', () => {
         mem.timeouts[info.kind] = { build, count: nextCount };
         rec.timeouts[info.kind] = { build, count: nextCount };
       });
-      if (!saved) mem.dirty = true;
+      if (!saved) {
+        mem.metaDirty = true;
+        mem.dirty = true;
+      }
     }
 
     if (count >= 2) {
@@ -2895,6 +3078,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
         throw new PermanentSyncError(refusalReason(firstKind));
       }
     },
+    checkJobRow,
     refusalReason,
     async ensureBaseline(t, profile) {
       if (hasBaseline(profile)) return;
@@ -2934,6 +3118,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     storedOptIn,
     storedRulesVersion,
     hasValidStoredOptIn,
+    noserialUncheckedShown,
     noserialUncheckedCount,
     noserialUncheckedNotice,
     optInBackupTaken,
@@ -2962,6 +3147,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     canWriteLedArea,
     canWriteProfileName,
     isAdvancedKeyReadOnly,
+    checkJobRow,
     refusalReason,
     recordReadNoEcho,
     takeOptInBackup,
