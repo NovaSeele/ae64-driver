@@ -36,6 +36,9 @@ import { useSyncStore } from '../src/stores/sync';
 import { installLocks, removeLocks } from './fake-locks';
 import { advanceUntilSettled } from './helpers/advanceUntil';
 
+/** Reviewer N-G1: a lock-2 refusal counts only when it came from the failed-address check, not another lock-2 rule. */
+const isAddressRefusal = (err: unknown): boolean => err instanceof UnsafeCommandError && /failed address/.test(err.reason);
+
 function clearToasts(): void {
   const toast = useToast();
   for (const item of [...toast.items.value]) toast.dismiss(item.id);
@@ -2868,7 +2871,7 @@ describe('DESIGN v6.20–v6.23 S2F-R1, S2F-R3, S2F-R4, N1 & Reviewer T6/T8', () 
     try {
       const startIdx = mock.frameLog.length;
       await expect(mock.setPerformance({ row: 1, col: 0 }, { ...p0, normalPress: 1.5, normalRelease: 1.5 }))
-        .rejects.toBeInstanceOf(UnsafeCommandError);
+        .rejects.toSatisfy(isAddressRefusal);
       expect(mock.frameLog.slice(startIdx).some((e) => e.req[0] === 0x04 && e.req[1] === 0x02)).toBe(false);
       // rgbSleep is NOT profile-tagged, so 02 03 01 does not refuse it
       await expect(mock.setRgbSleep(15)).resolves.toBeUndefined();
@@ -2896,7 +2899,7 @@ describe('DESIGN v6.20–v6.23 S2F-R1, S2F-R3, S2F-R4, N1 & Reviewer T6/T8', () 
       await expect(mock.getProfileName(0)).rejects.toThrow();
       mock.setReplyOverride(undefined);
       const fName = mock.frameLog.length;
-      await expect(mock.setProfileName(0, 'X')).rejects.toBeInstanceOf(UnsafeCommandError);
+      await expect(mock.setProfileName(0, 'X')).rejects.toSatisfy(isAddressRefusal);
       expect(mock.frameLog.slice(fName).some((e) => e.req[0] === 0x02 && e.req[1] === 0x03 && e.req[2] === 0x04)).toBe(false);
       await expect(mock.setProfileName(1, 'Y')).resolves.toBeUndefined();
 
@@ -2907,7 +2910,7 @@ describe('DESIGN v6.20–v6.23 S2F-R1, S2F-R3, S2F-R4, N1 & Reviewer T6/T8', () 
       await expect(mock.getRgbSleep()).rejects.toThrow();
       mock.setReplyOverride(undefined);
       const fRgb = mock.frameLog.length;
-      await expect(mock.setRgbSleep(20)).rejects.toBeInstanceOf(UnsafeCommandError);
+      await expect(mock.setRgbSleep(20)).rejects.toSatisfy(isAddressRefusal);
       expect(mock.frameLog.slice(fRgb).some((e) => e.req[0] === 0x02 && e.req[1] === 0x0d && e.req[2] === 0x00)).toBe(false);
 
       // 02 08 00 -> refuses lightBase
@@ -2917,15 +2920,15 @@ describe('DESIGN v6.20–v6.23 S2F-R1, S2F-R3, S2F-R4, N1 & Reviewer T6/T8', () 
       await mock.getLightingAreas();
       mock.setReplyOverride(undefined);
       const fLight = mock.frameLog.length;
-      await expect(mock.setLightingBase(base0)).rejects.toBeInstanceOf(UnsafeCommandError);
+      await expect(mock.setLightingBase(base0)).rejects.toSatisfy(isAddressRefusal);
       expect(mock.frameLog.slice(fLight).some((e) => e.req[0] === 0x05 && e.req[1] === 0x02)).toBe(false);
       const fPal = mock.frameLog.length;
-      await expect(mock.setPalette(0, pal0)).rejects.toBeInstanceOf(UnsafeCommandError);
+      await expect(mock.setPalette(0, pal0)).rejects.toSatisfy(isAddressRefusal);
       expect(mock.frameLog.slice(fPal).some((e) => e.req[0] === 0x05 && e.req[1] === 0x02)).toBe(false);
       await mock.getLightingAreas();
       expect(mock.ledCount(0)).toBeGreaterThan(0);
       const fLed = mock.frameLog.length;
-      await expect(mock.writeLedMatrix(0, leds0)).rejects.toBeInstanceOf(UnsafeCommandError);
+      await expect(mock.writeLedMatrix(0, leds0)).rejects.toSatisfy(isAddressRefusal);
       expect(mock.frameLog.slice(fLed).some((e) => e.req[0] === 0x05 && e.req[1] === 0x04)).toBe(false);
 
       // 02 0C 00 -> refuses perf
@@ -2936,11 +2939,11 @@ describe('DESIGN v6.20–v6.23 S2F-R1, S2F-R3, S2F-R4, N1 & Reviewer T6/T8', () 
       mock.setReplyOverride(undefined);
       const fPerf = mock.frameLog.length;
       await expect(mock.setPerformance({ row: 1, col: 0 }, { ...p0, normalPress: 1.5, normalRelease: 1.5 }))
-        .rejects.toBeInstanceOf(UnsafeCommandError);
+        .rejects.toSatisfy(isAddressRefusal);
       expect(mock.frameLog.slice(fPerf).some((e) => e.req[0] === 0x04 && e.req[1] === 0x02)).toBe(false);
       const fAdv = mock.frameLog.length;
       await expect(mock.setDks({ pos: { row: 1, col: 0 }, keycodes: [0x04, 0, 0, 0], travels: [0x01, 0, 0, 0], dbs: [1.5, 1.5] }))
-        .rejects.toBeInstanceOf(UnsafeCommandError);
+        .rejects.toSatisfy(isAddressRefusal);
       expect(mock.frameLog.slice(fAdv).some((e) => e.req[0] === 0x06 && e.req[1] === 0x02)).toBe(false);
 
       // 03 05 03 -> refuses keymap
@@ -2950,7 +2953,7 @@ describe('DESIGN v6.20–v6.23 S2F-R1, S2F-R3, S2F-R4, N1 & Reviewer T6/T8', () 
       await mock.getLayoutStyle(3);
       mock.setReplyOverride(undefined);
       const fKm = mock.frameLog.length;
-      await expect(mock.setKeycode({ row: 1, col: 0 }, 0x05, 0)).rejects.toBeInstanceOf(UnsafeCommandError);
+      await expect(mock.setKeycode({ row: 1, col: 0 }, 0x05, 0)).rejects.toSatisfy(isAddressRefusal);
       expect(mock.frameLog.slice(fKm).some((e) => e.req[0] === 0x03 && e.req[1] === 0x04)).toBe(false);
     } finally {
       mock.setGenericBeforeSend(null);
@@ -2981,17 +2984,17 @@ describe('DESIGN v6.20–v6.23 S2F-R1, S2F-R3, S2F-R4, N1 & Reviewer T6/T8', () 
       try {
         const f0 = mock.frameLog.length;
         await expect(mock.setPerformance(pos, { ...p3, normalPress: 1.5, normalRelease: 1.5 }))
-          .rejects.toBeInstanceOf(UnsafeCommandError);
+          .rejects.toSatisfy(isAddressRefusal);
         expect(mock.frameLog.slice(f0).some((e) => e.req[0] === 0x04 && e.req[1] === 0x02)).toBe(false);
 
         const f1 = mock.frameLog.length;
         await expect(mock.setDks({ pos, keycodes: [0x04, 0, 0, 0], travels: [0x01, 0, 0, 0], dbs: [1.5, 1.5] }))
-          .rejects.toBeInstanceOf(UnsafeCommandError);
+          .rejects.toSatisfy(isAddressRefusal);
         expect(mock.frameLog.slice(f1).some((e) => e.req[0] === 0x06 && e.req[1] === 0x02)).toBe(false);
 
         const f2 = mock.frameLog.length;
         await expect(mock.setKeycode(pos, 0x05, 0))
-          .rejects.toBeInstanceOf(UnsafeCommandError);
+          .rejects.toSatisfy(isAddressRefusal);
         expect(mock.frameLog.slice(f2).some((e) => e.req[0] === 0x03 && e.req[1] === 0x04)).toBe(false);
       } finally {
         mock.setGenericBeforeSend(null);
@@ -3017,12 +3020,12 @@ describe('DESIGN v6.20–v6.23 S2F-R1, S2F-R3, S2F-R4, N1 & Reviewer T6/T8', () 
       try {
         const f0 = mock.frameLog.length;
         await expect(mock.setPerformance(pos, { ...p0, normalPress: 1.5, normalRelease: 1.5 }))
-          .rejects.toBeInstanceOf(UnsafeCommandError);
+          .rejects.toSatisfy(isAddressRefusal);
         expect(mock.frameLog.slice(f0).some((e) => e.req[0] === 0x04 && e.req[1] === 0x02)).toBe(false);
 
         const f1 = mock.frameLog.length;
         await expect(mock.setDks({ pos, keycodes: [0x04, 0, 0, 0], travels: [0x01, 0, 0, 0], dbs: [1.5, 1.5] }))
-          .rejects.toBeInstanceOf(UnsafeCommandError);
+          .rejects.toSatisfy(isAddressRefusal);
         expect(mock.frameLog.slice(f1).some((e) => e.req[0] === 0x06 && e.req[1] === 0x02)).toBe(false);
 
         await expect(mock.setKeycode(pos, 0x05, 0)).resolves.toBeUndefined();

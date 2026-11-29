@@ -33,6 +33,9 @@ type PayloadKey =
   | 'profileName1'
   | 'rgbSleep';
 
+/** Reviewer N-G1: a lock-2 refusal counts only when it came from the failed-address check, not another lock-2 rule. */
+const isAddressRefusal = (err: unknown): boolean => err instanceof UnsafeCommandError && /failed address/.test(err.reason);
+
 function buildFixture() {
   const curPerf: Performance = {
     mode: 1,
@@ -231,19 +234,19 @@ describe('Reviewer G2 (S2F-R1 Lock-2 address failures across edit, restoreLocal,
         );
 
         const fPerf = mock.frameLog.length;
-        await expect(mock.setPerformance({ row: 1, col: 0 }, nextPerf), `${mode} perf`).rejects.toBeInstanceOf(UnsafeCommandError);
+        await expect(mock.setPerformance({ row: 1, col: 0 }, nextPerf), `${mode} perf`).rejects.toSatisfy(isAddressRefusal);
         expect(mock.frameLog.slice(fPerf).some((e) => e.req[0] === 0x04 && e.req[1] === 0x02)).toBe(false);
 
         const fBase = mock.frameLog.length;
-        await expect(mock.setLightingBase(base0), `${mode} lightBase`).rejects.toBeInstanceOf(UnsafeCommandError);
+        await expect(mock.setLightingBase(base0), `${mode} lightBase`).rejects.toSatisfy(isAddressRefusal);
         expect(mock.frameLog.slice(fBase).some((e) => e.req[0] === 0x05 && e.req[1] === 0x02)).toBe(false);
 
         const fPal = mock.frameLog.length;
-        await expect(mock.setPalette(0, pal0), `${mode} palette`).rejects.toBeInstanceOf(UnsafeCommandError);
+        await expect(mock.setPalette(0, pal0), `${mode} palette`).rejects.toSatisfy(isAddressRefusal);
         expect(mock.frameLog.slice(fPal).some((e) => e.req[0] === 0x05 && e.req[1] === 0x02)).toBe(false);
 
         const fLed = mock.frameLog.length;
-        await expect(mock.writeLedMatrix(0, leds0), `${mode} ledPage`).rejects.toBeInstanceOf(UnsafeCommandError);
+        await expect(mock.writeLedMatrix(0, leds0), `${mode} ledPage`).rejects.toSatisfy(isAddressRefusal);
         expect(mock.frameLog.slice(fLed).some((e) => e.req[0] === 0x05 && e.req[1] === 0x04)).toBe(false);
 
         // Unrelated kind (rgbSleep) is still allowed in the same restore grant
