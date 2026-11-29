@@ -30,12 +30,12 @@ const hex4 = (n: number): string => (n & 0xffff).toString(16).toUpperCase().padS
 export function genericDisplayName(
   identity: Pick<TransportIdentity, 'vendorId' | 'productId' | 'productName'>,
   boardIdHex?: string | null,
-  locale: 'vi' | 'en' = 'vi',
+  locale: 'vi' | 'en' | 'zh' = 'vi',
 ): string {
   const board = boardIdHex?.toLowerCase();
   if (board && Object.hasOwn(PUBLIC_BOARD_NAMES, board)) return PUBLIC_BOARD_NAMES[board];
   const product = sanitiseProductName(identity.productName ?? '');
   if (product) return product;
-  const prefix = locale === 'en' ? 'Keyboard' : 'Bàn phím';
+  const prefix = locale === 'en' ? 'Keyboard' : locale === 'zh' ? '键盘' : 'Bàn phím';
   return `${prefix} ${hex4(identity.vendorId)}:${hex4(identity.productId)}`;
 }

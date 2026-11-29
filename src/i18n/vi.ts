@@ -16,6 +16,7 @@ import { profilesVi } from './profiles';
 import { typingVi } from './typing';
 import { applyPlurals, locale } from './locale';
 import { en } from './en';
+import { zh } from './zh';
 
 export const base = {
   'app.name': 'AE64 Control',
@@ -231,6 +232,7 @@ export const base = {
   'lang.switch': 'Ngôn ngữ / Language',
   'lang.vi': 'Tiếng Việt',
   'lang.en': 'English',
+  'lang.zh': '简体中文',
 
   // update
   'update.desktopHint': 'Để cập nhật, cài bản setup.exe mới hơn.',
@@ -343,7 +345,7 @@ export type MessageKey = keyof typeof vi;
 /** Look up a string; `{name}` placeholders come from params, `{n|# one|# other}` picks a plural form (see locale.ts). */
 export function t(key: MessageKey, params?: Record<string, string | number>): string {
   const current = locale.value;
-  const table = current === 'en' ? (en as unknown as Record<string, string>) : (vi as unknown as Record<string, string>);
+  const table = current === 'zh' ? (zh as unknown as Record<string, string>) : current === 'en' ? (en as unknown as Record<string, string>) : (vi as unknown as Record<string, string>);
   const s: string = table[key] ?? (vi as unknown as Record<string, string>)[key] ?? key;
   return params ? applyPlurals(s, params).replace(/\{(\w+)\}/g, (_, k: string) => String(params[k] ?? `{${k}}`)) : s;
 }
