@@ -12,6 +12,7 @@ import viSentences from '../src/data/typing/vi-sentences.txt?raw';
 const RAW: Record<TextLang, Record<Content, string>> = {
   en: { words: enWords, sentences: enSentences },
   vi: { words: viWords, sentences: viSentences },
+  zh: { words: enWords, sentences: enSentences },
 };
 const LANGS: TextLang[] = ['en', 'vi'];
 const CONTENTS: Content[] = ['words', 'sentences'];

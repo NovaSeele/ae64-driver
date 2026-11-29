@@ -228,6 +228,7 @@ const baseEn: Record<keyof typeof base, string> = {
   'lang.switch': 'Language / Ngôn ngữ',
   'lang.vi': 'Tiếng Việt',
   'lang.en': 'English',
+  'lang.zh': '简体中文',
 
   // update
   'update.desktopHint': 'To update, install the newer setup.exe.',
