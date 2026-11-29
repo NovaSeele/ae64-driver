@@ -15,7 +15,7 @@ import type {
   SupportLevel, WriteDenyEntry,
 } from '../protocol';
 import { NoEchoError, WritesDeniedError } from '../protocol/client';
-import { denylistMatch } from '../protocol/genericWrite';
+import { denylistMatch, failedAddressFor, formatFailedAddress, kindOf } from '../protocol/genericWrite';
 import type { WriteKind } from '../protocol/genericWrite';
 import { serialReadable } from '../protocol/firmware';
 import { FW_AXIS } from '../protocol/switches';
@@ -1400,17 +1400,12 @@ export const useMkbwStore = defineStore('mkbw', () => {
   const allGlobalChecksPass = computed<boolean>(() => globalChecks.value.every((c) => c.ok));
   const firstFailedGlobalCheck = computed<GlobalCheckResult | null>(() => globalChecks.value.find((c) => !c.ok) ?? null);
 
-  /** S1-3b / WR1b: checks ONLY `t.hasAddressFailure([0x03, 0x05, row])`, never returned layout values (MW6-20). */
-  function failedLayoutRowCmd(t: Ae64Transport | null): string | null {
-    if (!(t instanceof BaseTransport)) return null;
-    for (const row of GENERIC_ROWS) {
-      if (t.hasAddressFailure([0x03, 0x05, row])) return `03 05 ${hex2(row)}`;
-    }
-    return null;
-  }
+  const EMPTY_ADDRESS_FAILURES: ReadonlySet<string> = new Set();
 
   /**
-   * Per-feature eligibility checks (§14.3.1, §14.7 WR1b / S1-3b / WR10, S2PB-1, D1).
+   * Per-feature eligibility checks (§14.3.1, §14.6 S2F-R5, §14.7 WR1b / S1-3b / WR10, S2PB-1, D1).
+   * S2F-R5: every row checks `failedAddressFor` FIRST (before profile count, step, not-read, missing facts),
+   * and formats the address with `formatFailedAddress` so every row matches Lock 2 and rule-(a) drop text.
    * Fail-closed: until the facts read has ended for this connection (and for the active profile for profile-tagged
    * kinds), every feature that needs it is off with `mkbw.feat.notRead` (kills MW9-24, MW9-27).
    */
@@ -1419,26 +1414,23 @@ export const useMkbwStore = defineStore('mkbw', () => {
     void device.addressFailureTick;
     const t = device.transport;
     const base = t instanceof BaseTransport ? t : null;
+    const addrFailures = base ? base.addressFailures : EMPTY_ADDRESS_FAILURES;
     const cf = connFacts.value;
     const pf = profileFactsReady.value ? profileFacts.value : null;
     const notRead = tr('mkbw.feat.notRead');
 
-    // Shared profile-tagged gate (V7, R10, WR1b, WR10 / S2F-1, MW9-8)
-    let profileReason: string | null = null;
-    if (base?.hasAddressFailure([0x02, 0x03, 0x00])) {
-      profileReason = tr('mkbw.feat.noEcho', { cmd: '02 03 00' });
-    } else if (base?.hasAddressFailure([0x02, 0x03, 0x01])) {
-      profileReason = tr('mkbw.feat.noEcho', { cmd: '02 03 01' });
-    } else if (device.unknown.profiles || device.profileCount < 1 || device.profileCount > 4) {
-      profileReason = tr('mkbw.feat.profiles', { n: reportedProfileCount.value ?? tr('mkb.common.unknown') });
-    }
+    const addrReason = (kind: WriteKind, nameProfile?: number): string | null => {
+      const addr = failedAddressFor(kind, addrFailures, nameProfile);
+      return addr ? tr('mkbw.feat.noEcho', { cmd: formatFailedAddress(addr) }) : null;
+    };
 
-    const layoutFailCmd = failedLayoutRowCmd(t);
+    // Shared profile-count gate (V7, R10, MW9-8) — checked AFTER failedAddressFor per S2F-R5 (kills MW6-48).
+    const profileCountReason: string | null = (device.unknown.profiles || device.profileCount < 1 || device.profileCount > 4)
+      ? tr('mkbw.feat.profiles', { n: reportedProfileCount.value ?? tr('mkb.common.unknown') })
+      : null;
 
-    // Travel / perf (§14.3.1, MW9-6, MW6-20, MW9-24, MW9-27)
-    let perfReason: string | null = profileReason;
-    if (!perfReason && layoutFailCmd) perfReason = tr('mkbw.feat.noEcho', { cmd: layoutFailCmd });
-    if (!perfReason && base?.hasAddressFailure([0x02, 0x0c, 0x00])) perfReason = tr('mkbw.feat.noEcho', { cmd: '02 0C 00' });
+    // Travel / perf (§14.3.1, MW9-6, MW6-20, MW9-24, MW9-27, S2F-R5)
+    let perfReason: string | null = addrReason('perf') ?? profileCountReason;
     const stepUm = device.unknown.rtPrecision ? 0 : Math.round(device.rtPrecision * 1000);
     if (!perfReason && (device.unknown.rtPrecision || stepUm < 1 || stepUm > 100)) {
       perfReason = tr('mkbw.feat.noStep');
@@ -1447,53 +1439,50 @@ export const useMkbwStore = defineStore('mkbw', () => {
     if (!perfReason && pf!.perfMissing) perfReason = tr('mkbw.feat.perfMissing');
     if (!perfReason && pf!.perfRangeBad) perfReason = tr('mkbw.feat.perfRange');
 
-    // Advanced (requires Travel's checks + 06 01 answers in active profile)
-    let advReason: string | null = perfReason;
+    // Advanced (failedAddressFor first, then Travel's checks + 06 01 answers in active profile)
+    let advReason: string | null = addrReason('advanced') ?? perfReason;
     if (!advReason && !pf) advReason = notRead;
     if (!advReason && pf!.advMissing) advReason = tr('mkbw.feat.advMissing');
 
     // Keymap
-    let keymapReason: string | null = profileReason;
-    if (!keymapReason && layoutFailCmd) keymapReason = tr('mkbw.feat.noEcho', { cmd: layoutFailCmd });
+    let keymapReason: string | null = addrReason('keymap') ?? profileCountReason;
     if (!keymapReason && !pf) keymapReason = notRead;
     if (!keymapReason && pf!.keymapMissing) keymapReason = tr('mkbw.feat.keymapMissing');
 
     // Lighting base & palette
-    let lightReason: string | null = profileReason;
-    if (!lightReason && base?.hasAddressFailure([0x02, 0x08, 0x00])) lightReason = tr('mkbw.feat.noEcho', { cmd: '02 08 00' });
+    let lightReason: string | null = addrReason('lightBase') ?? profileCountReason;
     if (!lightReason && !pf) lightReason = notRead;
     if (!lightReason && pf!.lightingTruncated) lightReason = tr('mkbw.feat.lightingTruncated');
     if (!lightReason && pf!.writableLightAreas.size === 0) lightReason = tr('mkbw.feat.lightingMissing');
 
+    const paletteReason: string | null = addrReason('palette') ?? lightReason;
+
     // Per-key LED colours (matrix areas only)
-    let ledReason: string | null = lightReason;
+    let ledReason: string | null = addrReason('ledPage') ?? lightReason;
     if (!ledReason && !pf) ledReason = notRead;
     if (!ledReason && pf!.writableMatrixAreas.size === 0) ledReason = tr('mkbw.feat.ledMatrixMissing');
 
     // Profile select (profile-tagged: off until active profile facts read ends)
-    let profileSelectReason: string | null = profileReason;
+    let profileSelectReason: string | null = addrReason('profileSelect') ?? profileCountReason;
     if (!profileSelectReason && !pf) profileSelectReason = notRead;
 
-    // Profile name (connection-wide once 02 03 03 p answered with echo; S2F-1: active profile's own reason only)
-    let profileNameReason: string | null = profileReason;
-    if (!profileNameReason && base?.hasAddressFailure([0x02, 0x03, 0x03, device.activeProfile])) {
-      profileNameReason = tr('mkbw.feat.noEcho', { cmd: '02 03 03' });
-    } else if (!profileNameReason && (!cf || !pf)) {
+    // Profile name (connection-wide once 02 03 03 p answered with echo; S2F-1 / S2F-R5: active profile's own reason only)
+    let profileNameReason: string | null = addrReason('profileName', device.activeProfile) ?? profileCountReason;
+    if (!profileNameReason && (!cf || !pf)) {
       profileNameReason = notRead;
     } else if (!profileNameReason && !cf!.profileNamesRead.has(device.activeProfile) && device.profileCount > 0) {
       profileNameReason = tr('mkbw.feat.profileNameMissing');
     }
 
-    // RGB sleep (global: stays for connection once facts read has run; does NOT require profileReason!)
-    let rgbSleepReason: string | null = null;
-    if (base?.hasAddressFailure([0x02, 0x0d, 0x01])) rgbSleepReason = tr('mkbw.feat.noEcho', { cmd: '02 0D 01' });
-    else if (!cf) rgbSleepReason = notRead;
-    else if (!cf.rgbSleepAnswered) rgbSleepReason = tr('mkbw.feat.rgbSleepMissing');
+    // RGB sleep (global: stays for connection once facts read has run; does NOT require profileCountReason)
+    let rgbSleepReason: string | null = addrReason('rgbSleep');
+    if (!rgbSleepReason && !cf) rgbSleepReason = notRead;
+    else if (!rgbSleepReason && !cf!.rgbSleepAnswered) rgbSleepReason = tr('mkbw.feat.rgbSleepMissing');
 
     const make = (kind: WriteKind, reason: string | null): FeatureCheckResult => ({ kind, ok: reason === null, reason });
     return {
       lightBase: make('lightBase', lightReason),
-      palette: make('palette', lightReason),
+      palette: make('palette', paletteReason),
       ledPage: make('ledPage', ledReason),
       keymap: make('keymap', keymapReason),
       perf: make('perf', perfReason),
@@ -1572,7 +1561,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     return canWriteKind('profileName')
       && connFacts.value !== null
       && connFacts.value.profileNamesRead.has(profileIndex)
-      && !base?.hasAddressFailure([0x02, 0x03, 0x03, profileIndex]);
+      && !(base && failedAddressFor('profileName', base.addressFailures, profileIndex) !== null);
   }
 
   function isAdvancedKeyReadOnly(row: number, col: number): boolean {
@@ -1606,8 +1595,9 @@ export const useMkbwStore = defineStore('mkbw', () => {
         if (!tg.target.startsWith('profileName:')) continue;
         const p = parseU8(tg.target.slice(12));
         if (p === null || p > 3) return contractRefused;
-        if (base?.hasAddressFailure([0x02, 0x03, 0x03, p])) {
-          return tr('mkbw.feat.noEcho', { cmd: '02 03 03' });
+        const failedAddr = base ? failedAddressFor('profileName', base.addressFailures, p) : null;
+        if (failedAddr) {
+          return tr('mkbw.feat.noEcho', { cmd: formatFailedAddress(failedAddr) });
         }
         if (!cf || !cf.profileNamesRead.has(p)) {
           return tr('mkbw.feat.profileNameMissing');
@@ -1689,6 +1679,19 @@ export const useMkbwStore = defineStore('mkbw', () => {
     }
 
     return null;
+  }
+
+  /**
+   * S2F-R5 (§14.6): maps a Lock-2-refused write payload to its WR10 address-failure text using the shared
+   * `failedAddressFor` + `formatFailedAddress`, or `null` if Lock 2 did not refuse for an address failure.
+   */
+  function addressFailureText(payload: readonly number[]): string | null {
+    const t = device.transport;
+    if (!(t instanceof BaseTransport)) return null;
+    const kind = kindOf(payload);
+    if (kind === null || kind === 'commit') return null;
+    const addr = failedAddressFor(kind, t.addressFailures, kind === 'profileName' ? payload[3] : undefined);
+    return addr ? tr('mkbw.feat.noEcho', { cmd: formatFailedAddress(addr) }) : null;
   }
 
   /**
@@ -3079,6 +3082,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
       }
     },
     checkJobRow,
+    addressFailureText,
     refusalReason,
     async ensureBaseline(t, profile) {
       if (hasBaseline(profile)) return;
@@ -3148,6 +3152,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     canWriteProfileName,
     isAdvancedKeyReadOnly,
     checkJobRow,
+    addressFailureText,
     refusalReason,
     recordReadNoEcho,
     takeOptInBackup,

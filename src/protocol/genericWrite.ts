@@ -699,38 +699,95 @@ function checkRgbSleep(payload: readonly number[], facts: GenericFacts): string 
 }
 
 /**
- * S2F-R1 (§14.7): Lock 2 refuses at once any write kind turned off by an address failure recorded on this connection,
- * regardless of what Lock 1's grant still holds. `03 06 x r` stays with W3's seen-code rule.
+ * The failed `03 05 r` key with the lowest row, rows beyond GENERIC_ROWS included (row 10 = `03 05 0a`, DESIGN v6.24
+ * §14.6 / RG6). Keys come from addressFailureKey (two hex digits); an unparsable row sorts last but still counts.
+ */
+function lowestFailedLayoutRow(addressFailures: ReadonlySet<string>): string | null {
+  let bestKey: string | null = null;
+  let bestRow = Infinity;
+  for (const addr of addressFailures) {
+    if (!addr.startsWith('03 05 ')) continue;
+    const rowStr = addr.slice(6);
+    const row = /^[0-9a-f]{2}$/i.test(rowStr) ? parseInt(rowStr, 16) : Infinity;
+    if (bestKey === null || row < bestRow) {
+      bestRow = row;
+      bestKey = addr;
+    }
+  }
+  return bestKey;
+}
+
+/**
+ * S2F-R5 (§14.6): single shared address-failure table & walk order for Lock 2, `featureChecks`, `checkJobRow`,
+ * rule-(a) drop text (`addressFailureText`), and the §14.12 restore check.
+ * Returns the first failed address key (lowercase hex, as stored in `t.addressFailures`) that turns `kind` off, or `null`.
+ */
+export function failedAddressFor(
+  kind: WriteKind,
+  addressFailures: ReadonlySet<string>,
+  nameProfile?: number,
+): string | null {
+  if (addressFailures.size === 0) return null;
+  if (kind === 'rgbSleep') {
+    return addressFailures.has('02 0d 01') ? '02 0d 01' : null;
+  }
+  // All other kinds are profile-tagged: 02 03 00, then 02 03 01 first.
+  if (addressFailures.has('02 03 00')) return '02 03 00';
+  if (addressFailures.has('02 03 01')) return '02 03 01';
+  switch (kind) {
+    case 'perf':
+    case 'advanced': {
+      const row = lowestFailedLayoutRow(addressFailures);
+      if (row) return row;
+      return addressFailures.has('02 0c 00') ? '02 0c 00' : null;
+    }
+    case 'keymap':
+      return lowestFailedLayoutRow(addressFailures);
+    case 'lightBase':
+    case 'palette':
+    case 'ledPage':
+      return addressFailures.has('02 08 00') ? '02 08 00' : null;
+    case 'profileName': {
+      if (isByte(nameProfile)) {
+        const key = `02 03 03 ${nameProfile.toString(16).padStart(2, '0')}`;
+        if (addressFailures.has(key)) return key;
+      }
+      return null;
+    }
+    case 'profileSelect':
+      return null;
+  }
+}
+
+/**
+ * S2F-R5 (§14.6): formats a failed address key from `t.addressFailures` for user-visible WR10 notices —
+ * upper-case hex, dropping `p` for profile-name reads (`02 03 03`, `02 0C 00`, `02 0D 01`, `03 05 0A`).
+ */
+export function formatFailedAddress(addr: string): string {
+  const upper = addr.toUpperCase();
+  if (upper.startsWith('02 03 03 ')) return '02 03 03';
+  return upper;
+}
+
+/**
+ * S2F-R1 / S2F-R5 (§14.6, §14.7): Lock 2 refuses at once any write kind turned off by an address failure
+ * recorded on this connection, using `failedAddressFor` so Lock 2 and the store rows agree on order and reason.
  */
 function checkAddressFailures(
   payload: readonly number[],
   kind: WriteKind,
   addressFailures: ReadonlySet<string>,
 ): string | null {
-  if (addressFailures.size === 0) return null;
-  if (PROFILE_TAGGED_KINDS.has(kind)) {
-    if (addressFailures.has('02 03 00')) return 'profile count (02 03 00) failed address check on this connection';
-    if (addressFailures.has('02 03 01')) return 'active profile (02 03 01) failed address echo on this connection';
-  }
-  if (kind === 'profileName' && isByte(payload[3])) {
-    const key = `02 03 03 ${payload[3].toString(16).padStart(2, '0')}`;
-    if (addressFailures.has(key)) return `profile name (${key}) failed address echo on this connection`;
-  }
-  if (kind === 'rgbSleep' && addressFailures.has('02 0d 01')) {
-    return 'RGB sleep (02 0d 01) failed address echo on this connection';
-  }
-  if ((kind === 'lightBase' || kind === 'palette' || kind === 'ledPage') && addressFailures.has('02 08 00')) {
-    return 'lighting areas (02 08 00) failed address check on this connection';
-  }
-  if ((kind === 'perf' || kind === 'advanced') && addressFailures.has('02 0c 00')) {
-    return 'RT precision step (02 0c 00) failed address check on this connection';
-  }
-  if (kind === 'keymap' || kind === 'perf' || kind === 'advanced') {
-    for (const addr of addressFailures) {
-      if (addr.startsWith('03 05 ')) return `layout row (${addr}) failed address check on this connection`;
-    }
-  }
-  return null;
+  const addr = failedAddressFor(kind, addressFailures, kind === 'profileName' ? payload[3] : undefined);
+  if (!addr) return null;
+  if (addr === '02 03 00') return 'profile count (02 03 00) failed address check on this connection';
+  if (addr === '02 03 01') return 'active profile (02 03 01) failed address echo on this connection';
+  if (addr.startsWith('02 03 03 ')) return `profile name (${addr.toUpperCase()}) failed address echo on this connection`;
+  if (addr === '02 0d 01') return 'RGB sleep (02 0D 01) failed address echo on this connection';
+  if (addr === '02 08 00') return 'lighting areas (02 08 00) failed address check on this connection';
+  if (addr === '02 0c 00') return 'RT precision step (02 0C 00) failed address check on this connection';
+  // failedAddressFor returns nothing else: what is left is a layout row `03 05 r`.
+  return `layout row (${addr.toUpperCase()}) failed address check on this connection`;
 }
 
 /**

@@ -124,6 +124,8 @@ export interface GenericBatchHooks {
    * Returns `null` if the job may run, or the row's/target's own reason string to drop the job unwritten (rule (a)).
    */
   checkJobRow?: (kind: WriteKind, targets: readonly GenericJobTarget[]) => string | null;
+  /** S2F-R5 (§14.6): maps a Lock-2-refused write payload to its WR10 address-failure text, or `null` if not an address failure. */
+  addressFailureText?: (payload: readonly number[]) => string | null;
   /** S2PB-3 (§14.13): maps a generic refusal to the real reason (1–8), never the AE64 `error.boardNotAllowed` text. */
   refusalReason?: (kind?: WriteKind) => string;
   /** Step 2 (D1): ensure a baseline exists for `profile` before the first profile-tagged write. */
@@ -237,6 +239,12 @@ function formatLogFrame(bytes: ArrayLike<number>): string | null {
   let end = bytes.length;
   while (end > 4 && bytes[end - 1] === 0) end--;
   return Array.from({ length: end }, (_, i) => bytes[i].toString(16).padStart(2, '0')).join(' ');
+}
+
+/** Sanitizes a Lock-2 `UnsafeCommandError` into write-log/report `detail` (frame hex + Lock 2 reason, never leaked to toasts; §14.6 S2F-R5). */
+function unsafeDetail(err: UnsafeCommandError): string {
+  const frameHex = formatLogFrame(err.payload);
+  return frameHex ? `${frameHex}: ${err.reason}` : err.reason;
 }
 
 const VALID_WRITE_KINDS: ReadonlySet<WriteKind> = new Set([
@@ -570,7 +578,11 @@ export const useSyncStore = defineStore('sync', () => {
     ): string => {
       markAllOnCommit('stray');
       const reason = messageOf(err);
-      const detail = err instanceof ContractRefusalError ? err.detail : undefined;
+      const detail = err instanceof ContractRefusalError
+        ? err.detail
+        : err instanceof UnsafeCommandError
+          ? unsafeDetail(err)
+          : undefined;
       const log: GenericWriteLogRecord = {
         t: Date.now(),
         kind,
@@ -982,19 +994,28 @@ export const useSyncStore = defineStore('sync', () => {
                 return true;
               }
 
-              // §14.6 (a), (b), (d): UnsafeCommandError (lock 2) or PermanentSyncError (store refusal, including S2F-2 contract refusals)
+              // §14.6 (a), (b), (d), S2F-R5: UnsafeCommandError (lock 2) or PermanentSyncError (store refusal, including S2F-2 contract refusals)
               if (err instanceof UnsafeCommandError || err instanceof PermanentSyncError) {
                 if (!duringVerify && cap.writeCount === 0) {
                   // Rule (a): nothing of this job was sent -> drop ONLY this job, remove its journal entry, batch continues!
-                  const detail = err instanceof ContractRefusalError ? err.detail : undefined;
+                  // S2F-R5 (§14.6): Lock 2 refusal never puts raw `err.message` ("Blocked unsafe command ...") in toast/problems/lastError.
+                  let dropReason: string;
+                  let detail: string | undefined;
+                  if (err instanceof UnsafeCommandError) {
+                    dropReason = genericHooks.addressFailureText?.(err.payload) ?? tr('mkbw.contract.refused');
+                    detail = unsafeDetail(err);
+                  } else {
+                    dropReason = reason;
+                    detail = err instanceof ContractRefusalError ? err.detail : undefined;
+                  }
                   if (journalId !== null) genericHooks.journalRemove?.(journalId);
                   genericHooks.recordWriteLog?.({
                     t: Date.now(), kind, target: targetLabel,
                     written: [], readBack: [], result: 'refused',
                     ...(detail !== undefined ? { detail } : {}),
                   });
-                  problems.push({ label: e.job.label, reason });
-                  drop(e, `${e.job.label}: ${reason}`, dropped, reason);
+                  problems.push({ label: e.job.label, reason: dropReason });
+                  drop(e, `${e.job.label}: ${dropReason}`, dropped, dropReason);
                   return false;
                 }
                 // Rule (b): part of its job was sent -> session stop, entries stay stray, no WR7 count.
