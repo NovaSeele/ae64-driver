@@ -1610,7 +1610,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
         const area = parseU8(tg.target.slice(prefix.length));
         if (area === null) return contractRefused;
         if (!pf || !pf.writableLightAreas.has(area)) {
-          return tr('mkbw.feat.lightingMissing');
+          return tr('mkbw.light.areaReadOnly');
         }
       }
     } else if (kind === 'ledPage') {
@@ -1621,8 +1621,11 @@ export const useMkbwStore = defineStore('mkbw', () => {
         const area = parseU8(parts[0]);
         const page = parseU8(parts[1]);
         if (area === null || page === null) return contractRefused;
-        if (!pf || !pf.writableMatrixAreas.has(area)) {
-          return tr('mkbw.feat.ledMatrixMissing');
+        if (!pf || !pf.writableLightAreas.has(area)) {
+          return tr('mkbw.light.areaReadOnly');
+        }
+        if (!pf.writableMatrixAreas.has(area)) {
+          return tr('mkbw.led.areaReadOnly');
         }
       }
     } else if (kind === 'advanced') {
@@ -1635,7 +1638,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
           if (r === null || c === null) return contractRefused;
           const cell = `${r},${c}`;
           if (!pf || pf.readOnlyAdvancedKeys.has(cell)) {
-            return tr('mkbw.feat.advMissing');
+            return tr('mkbw.adv.keyReadOnly');
           }
         } else if (tg.target.startsWith('perf:')) {
           const parts = tg.target.slice(5).split(',');

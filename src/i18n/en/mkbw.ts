@@ -29,6 +29,9 @@ export const mkbwEn: Record<keyof typeof mkbwVi, string> = {
   'mkbw.feat.lightingTruncated': 'The lighting areas list (02 08 00) is truncated or has no supported area.',
   'mkbw.feat.lightingMissing': 'Could not read lighting base or palette (05 01) from the keyboard.',
   'mkbw.feat.ledMatrixMissing': 'No writable LED matrix area was found or not all colour pages (05 03) answered.',
+  'mkbw.adv.keyReadOnly': 'This key is read-only here: its advanced-key data (06 01) could not be read, or the key it pairs with is not in the layout.',
+  'mkbw.light.areaReadOnly': 'This light area is read-only here: its lighting base or palette (05 01) could not be read.',
+  'mkbw.led.areaReadOnly': 'Per-key colours of this area are read-only here: it is a light strip with unknown positions, or not all its colour pages (05 03) could be read.',
   'mkbw.feat.rgbSleepMissing': 'The keyboard did not answer RGB sleep (02 0D 01).',
   'mkbw.feat.profileNameMissing': 'Could not read profile names (02 03 03) with address echo.',
 

@@ -3888,7 +3888,7 @@ describe('Reviewer G4 (S2F-R3 per-target rules)', () => {
     expect(mkbw.journal).toHaveLength(0);
   });
 
-  it('R69: lightBase and palette jobs for a non-writable area drop unwritten before journalStart while next job runs', async () => {
+  it('R69 (RG6 v6.24, kills MW6-44): lightBase and palette jobs for a non-writable area drop unwritten with mkbw.light.areaReadOnly before journalStart while next job runs', async () => {
     const { sync, mkbw, mock } = await connectAndEnableFast('g60');
     expect(mkbw.featureChecks.lightBase.ok).toBe(true);
     expect(mkbw.featureChecks.palette.ok).toBe(true);
@@ -3899,7 +3899,8 @@ describe('Reviewer G4 (S2F-R3 per-target rules)', () => {
     const pal0 = await mock.getPalette(0);
     const nextBase0 = { ...base0, brightness: base0.brightness === 50 ? 60 : 50 };
 
-    const expectedReason = tr('mkbw.feat.lightingMissing');
+    const expectedReason = tr('mkbw.light.areaReadOnly');
+    const rowReason = tr('mkbw.feat.lightingMissing');
     const droppedBase = vi.fn();
     const droppedPal = vi.fn();
     const journalSpy = spySavedJournalTargets(`${MKBW_RECORD_PREFIX}${mkbw.activeKbKey!}`);
@@ -3952,10 +3953,15 @@ describe('Reviewer G4 (S2F-R3 per-target rules)', () => {
     expect(journalSpy.targets).toContain('lightBase:0');
     expect(flushErr).toBeInstanceOf(Error);
     expect((flushErr as Error).message).toContain(expectedReason);
+    expect((flushErr as Error).message).not.toContain(rowReason);
+    expect(useToast().items.value[0]?.text).toContain(expectedReason);
+    expect(useToast().items.value[0]?.text).not.toContain(rowReason);
     expect(droppedBase).toHaveBeenCalledTimes(1);
     expect(droppedBase.mock.calls[0][0]).toContain(expectedReason);
+    expect(droppedBase.mock.calls[0][0]).not.toContain(rowReason);
     expect(droppedPal).toHaveBeenCalledTimes(1);
     expect(droppedPal.mock.calls[0][0]).toContain(expectedReason);
+    expect(droppedPal.mock.calls[0][0]).not.toContain(rowReason);
     expect(slice.some((e) => e.req[0] === 0x05 && e.req[1] === 0x02 && e.req[2] === 1)).toBe(false);
     expect(slice.some((e) => e.req[0] === 0x05 && e.req[1] === 0x02 && e.req[2] === 0 && e.req[3] === 0)).toBe(true);
     expect(slice.filter((e) => e.req[0] === 0x02 && e.req[1] === 0x02 && e.req[2] === SAVE_GROUP.LIGHTING)).toHaveLength(1);
@@ -3966,7 +3972,7 @@ describe('Reviewer G4 (S2F-R3 per-target rules)', () => {
     expect(mkbw.journal).toHaveLength(0);
   });
 
-  it('R70: ledPage job for a non-matrix lighting area (g75 strip area 1) drops unwritten before journalStart while next job runs', async () => {
+  it('R70 (RG6 v6.24, kills MW6-44): ledPage job for a non-matrix lighting area (g75 strip area 1) drops unwritten with mkbw.led.areaReadOnly before journalStart while next job runs', async () => {
     const { sync, mkbw, mock } = await connectAndEnableFast('g75');
     expect(mkbw.featureChecks.ledPage.ok).toBe(true);
     expect(mkbw.canWriteLightArea(1)).toBe(true);
@@ -3977,7 +3983,8 @@ describe('Reviewer G4 (S2F-R3 per-target rules)', () => {
     const nextLeds0 = leds0.map((c, i) => (i === 0 ? { r: 255, g: 0, b: 0, custom: true } : c));
     const pageCount = Math.ceil(leds0.length / 15);
 
-    const expectedReason = tr('mkbw.feat.ledMatrixMissing');
+    const expectedReason = tr('mkbw.led.areaReadOnly');
+    const rowReason = tr('mkbw.feat.ledMatrixMissing');
     const droppedBad = vi.fn();
     const journalSpy = spySavedJournalTargets(`${MKBW_RECORD_PREFIX}${mkbw.activeKbKey!}`);
     const startIdx = mock.frameLog.length;
@@ -4022,8 +4029,12 @@ describe('Reviewer G4 (S2F-R3 per-target rules)', () => {
     expect(journalSpy.targets).toContain('ledPage:0,0');
     expect(flushErr).toBeInstanceOf(Error);
     expect((flushErr as Error).message).toContain(expectedReason);
+    expect((flushErr as Error).message).not.toContain(rowReason);
+    expect(useToast().items.value[0]?.text).toContain(expectedReason);
+    expect(useToast().items.value[0]?.text).not.toContain(rowReason);
     expect(droppedBad).toHaveBeenCalledTimes(1);
     expect(droppedBad.mock.calls[0][0]).toContain(expectedReason);
+    expect(droppedBad.mock.calls[0][0]).not.toContain(rowReason);
     expect(slice.some((e) => e.req[0] === 0x05 && e.req[1] === 0x04 && e.req[2] === 1)).toBe(false);
     expect(slice.some((e) => e.req[0] === 0x05 && e.req[1] === 0x04 && e.req[2] === 0)).toBe(true);
     expect(slice.filter((e) => e.req[0] === 0x02 && e.req[1] === 0x02 && e.req[2] === SAVE_GROUP.LIGHTING)).toHaveLength(1);
@@ -4034,7 +4045,7 @@ describe('Reviewer G4 (S2F-R3 per-target rules)', () => {
     expect(mkbw.journal).toHaveLength(0);
   });
 
-  it('R71: advanced job with a read-only key drops unwritten before journalStart while next job runs', async () => {
+  it('R71 (RG6 v6.24, kills MW6-44): advanced job with a read-only key drops unwritten with mkbw.adv.keyReadOnly before journalStart while next job runs', async () => {
     const { sync, mkbw, mock } = await connectAndEnableFast('g60', { quirks: { undecodable: '1,0' } });
     expect(mkbw.featureChecks.advanced.ok).toBe(true);
     expect(mkbw.isAdvancedKeyReadOnly(1, 0)).toBe(true);
@@ -4045,7 +4056,8 @@ describe('Reviewer G4 (S2F-R3 per-target rules)', () => {
     const a11 = await mock.getAdvanced({ row: 1, col: 1 });
     const p11 = await mock.getPerformance({ row: 1, col: 1 });
 
-    const expectedReason = tr('mkbw.feat.advMissing');
+    const expectedReason = tr('mkbw.adv.keyReadOnly');
+    const rowReason = tr('mkbw.feat.advMissing');
     const droppedBad = vi.fn();
     const journalSpy = spySavedJournalTargets(`${MKBW_RECORD_PREFIX}${mkbw.activeKbKey!}`);
     const startIdx = mock.frameLog.length;
@@ -4095,8 +4107,12 @@ describe('Reviewer G4 (S2F-R3 per-target rules)', () => {
     expect(journalSpy.targets).toContain('adv:1,1');
     expect(flushErr).toBeInstanceOf(Error);
     expect((flushErr as Error).message).toContain(expectedReason);
+    expect((flushErr as Error).message).not.toContain(rowReason);
+    expect(useToast().items.value[0]?.text).toContain(expectedReason);
+    expect(useToast().items.value[0]?.text).not.toContain(rowReason);
     expect(droppedBad).toHaveBeenCalledTimes(1);
     expect(droppedBad.mock.calls[0][0]).toContain(expectedReason);
+    expect(droppedBad.mock.calls[0][0]).not.toContain(rowReason);
     expect(slice.some((e) => e.req[0] === 0x06 && e.req[1] === 0x02 && e.req[2] === 1 && e.req[3] === 0)).toBe(false);
     expect(slice.some((e) => e.req[0] === 0x06 && e.req[1] === 0x02 && e.req[2] === 1 && e.req[3] === 1)).toBe(true);
     expect(slice.filter((e) => e.req[0] === 0x02 && e.req[1] === 0x02 && e.req[2] === SAVE_GROUP.ADVANCED)).toHaveLength(1);
@@ -4106,6 +4122,233 @@ describe('Reviewer G4 (S2F-R3 per-target rules)', () => {
     expect(mkbw.writesActive).toBe(true);
     expect(mkbw.journal).toHaveLength(0);
   });
+
+  it('RG6 v6.24 (kills MW6-44): gmax adv:1,2 undecodable drops unwritten with mkbw.adv.keyReadOnly (never mkbw.feat.advMissing), 0 frames, no stop', async () => {
+    const { sync, mkbw, mock } = await connectAndEnableFast('gmax', { quirks: { undecodable: '1,2' } });
+    expect(mkbw.featureChecks.advanced.ok).toBe(true);
+    expect(mkbw.isAdvancedKeyReadOnly(1, 2)).toBe(true);
+
+    const a12 = await mock.getAdvanced({ row: 1, col: 2 });
+    const p12 = await mock.getPerformance({ row: 1, col: 2 });
+    const expectedVi = tr('mkbw.adv.keyReadOnly');
+    const rowVi = tr('mkbw.feat.advMissing');
+    const dropped = vi.fn();
+    const startIdx = mock.frameLog.length;
+    clearToasts();
+
+    sync.enqueue({
+      key: 'adv:0:1,2',
+      group: SAVE_GROUP.ADVANCED,
+      profile: 0,
+      kind: 'advanced',
+      label: 'Advanced 1,2',
+      targets: [
+        { target: 'adv:1,2', before: a12 },
+        { target: 'perf:1,2', before: p12 },
+      ],
+      write: async (t) => {
+        await t.setDks({ pos: { row: 1, col: 2 }, keycodes: [0x04, 0, 0, 0], travels: [0x01, 0, 0, 0], dbs: [1.5, 1.5] });
+      },
+      verify: async () => true,
+      onDrop: dropped,
+    });
+
+    let err: unknown;
+    try { await sync.flush(); } catch (e) { err = e; }
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toContain(expectedVi);
+    expect((err as Error).message).not.toContain(rowVi);
+    expect(useToast().items.value[0]?.text).toContain(expectedVi);
+    expect(useToast().items.value[0]?.text).not.toContain(rowVi);
+    expect(dropped).toHaveBeenCalledTimes(1);
+    expect(dropped.mock.calls[0][0]).toContain(expectedVi);
+    expect(mock.frameLog.slice(startIdx).filter((e) => isWriteCommand(e.req))).toHaveLength(0);
+    expect(mkbw.boardStop).toBeNull();
+    expect(mkbw.sessionStop).toBeNull();
+    expect(mkbw.journal).toHaveLength(0);
+
+    // Verify exact DESIGN v6.24 en text too
+    setLocale('en');
+    expect(mkbw.checkJobRow('advanced', [{ target: 'adv:1,2', before: a12 }]))
+      .toBe('This key is read-only here: its advanced-key data (06 01) could not be read, or the key it pairs with is not in the layout.');
+  });
+
+  it('RG6 v6.24 (kills MW6-44): g60 with areas: 3 drops lightBase (and ledPage) for area 2 with mkbw.light.areaReadOnly (never lightingMissing or led.areaReadOnly), 0 frames, no stop', async () => {
+    const { sync, mkbw, mock } = await connectAndEnableFast('g60', { quirks: { areas: 3 } });
+    expect(mkbw.featureChecks.lightBase.ok).toBe(true);
+    expect(mkbw.canWriteLightArea(0)).toBe(true);
+    expect(mkbw.canWriteLightArea(1)).toBe(true);
+    expect(mkbw.canWriteLightArea(2)).toBe(false);
+
+    const base0 = await mock.getLightingBase(0);
+    const expectedVi = tr('mkbw.light.areaReadOnly');
+    const rowLightVi = tr('mkbw.feat.lightingMissing');
+    const ledReadOnlyVi = tr('mkbw.led.areaReadOnly');
+    const droppedLight = vi.fn();
+    const droppedLed = vi.fn();
+    const startIdx = mock.frameLog.length;
+    clearToasts();
+
+    sync.enqueue({
+      key: 'light:base:2',
+      group: SAVE_GROUP.LIGHTING,
+      profile: 0,
+      kind: 'lightBase',
+      label: 'Light Base 2',
+      targets: [{ target: 'lightBase:2', before: { ...base0, area: 2 } }],
+      write: async (t) => { await t.setLightingBase({ ...base0, area: 2 }); },
+      verify: async () => true,
+      onDrop: droppedLight,
+    });
+    sync.enqueue({
+      key: 'light:matrix:2:0',
+      group: SAVE_GROUP.LIGHTING,
+      profile: 0,
+      kind: 'ledPage',
+      label: 'LED Area 2',
+      targets: [{ target: 'ledPage:2,0', before: [] }],
+      write: async (t) => {
+        await t.writeLedMatrix(2, Array.from({ length: 15 }, () => ({ r: 255, g: 0, b: 0, custom: true })));
+      },
+      verify: async () => true,
+      onDrop: droppedLed,
+    });
+
+    let err: unknown;
+    try { await sync.flush(); } catch (e) { err = e; }
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toContain(expectedVi);
+    expect((err as Error).message).not.toContain(rowLightVi);
+    expect((err as Error).message).not.toContain(ledReadOnlyVi);
+    expect(droppedLight).toHaveBeenCalledTimes(1);
+    expect(droppedLight.mock.calls[0][0]).toContain(expectedVi);
+    expect(droppedLed).toHaveBeenCalledTimes(1);
+    expect(droppedLed.mock.calls[0][0]).toContain(expectedVi);
+    expect(droppedLed.mock.calls[0][0]).not.toContain(ledReadOnlyVi);
+    expect(mock.frameLog.slice(startIdx).filter((e) => isWriteCommand(e.req))).toHaveLength(0);
+    expect(mkbw.boardStop).toBeNull();
+    expect(mkbw.sessionStop).toBeNull();
+    expect(mkbw.journal).toHaveLength(0);
+
+    // Verify exact DESIGN v6.24 en texts for light.areaReadOnly & led.areaReadOnly
+    setLocale('en');
+    expect(mkbw.checkJobRow('lightBase', [{ target: 'lightBase:2', before: base0 }]))
+      .toBe('This light area is read-only here: its lighting base or palette (05 01) could not be read.');
+    expect(mkbw.checkJobRow('ledPage', [{ target: 'ledPage:1,0', before: [] }]))
+      .toBe('Per-key colours of this area are read-only here: it is a light strip with unknown positions, or not all its colour pages (05 03) could be read.');
+  });
+
+  it.each([
+    ['base', '05 01 01 00'],
+    ['palette', '05 01 01 01'],
+  ] as const)(
+    'RG6 v6.24 reviewer real-area case (%s missing %s, kills MW6-44): g75 area 1 exists in 02 08 00 -> lightBase/palette/ledPage for area 1 drop with mkbw.light.areaReadOnly while area 0 commits',
+    async (_which, missingCmd) => {
+      vi.useFakeTimers();
+      let ctx!: Awaited<ReturnType<typeof connectAndEnable>>;
+      try {
+        ctx = await advanceUntilSettled(
+          connectAndEnable('g75', {
+            latencyMs: 0,
+            quirks: { missing: missingCmd },
+          }),
+          { stepMs: 50, maxSteps: 1000 },
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+      const { sync, mkbw, mock } = ctx;
+      // Area 1 EXISTS in 02 08 00, but one 05 01 01 sub-read got no reply -> unwritable because of the read, not the area count!
+      const areas = await mock.getLightingAreas();
+      expect(areas.shapes.map((s) => s.id)).toEqual([0, 1]);
+      expect(mkbw.featureChecks.lightBase.ok).toBe(true);
+      expect(mkbw.featureChecks.palette.ok).toBe(true);
+      expect(mkbw.featureChecks.ledPage.ok).toBe(true);
+      expect(mkbw.canWriteLightArea(0)).toBe(true);
+      expect(mkbw.canWriteLightArea(1)).toBe(false);
+      expect(mkbw.canWriteLedArea(1)).toBe(false);
+
+      const base0 = await mock.getLightingBase(0);
+      const pal0 = await mock.getPalette(0);
+      const nextBase0 = { ...base0, brightness: base0.brightness === 50 ? 60 : 50 };
+      const expectedReason = tr('mkbw.light.areaReadOnly');
+      const rowLightReason = tr('mkbw.feat.lightingMissing');
+      const ledReadOnlyReason = tr('mkbw.led.areaReadOnly');
+      const droppedBase = vi.fn();
+      const droppedPal = vi.fn();
+      const droppedLed = vi.fn();
+      const startIdx = mock.frameLog.length;
+      clearToasts();
+
+      sync.enqueue({
+        key: 'light:base:1',
+        group: SAVE_GROUP.LIGHTING,
+        profile: 0,
+        kind: 'lightBase',
+        label: 'Light Base 1',
+        targets: [{ target: 'lightBase:1', before: { ...base0, area: 1 } }],
+        write: async (t) => { await t.setLightingBase({ ...base0, area: 1 }); },
+        verify: async () => true,
+        onDrop: droppedBase,
+      });
+      sync.enqueue({
+        key: 'light:palette:1',
+        group: SAVE_GROUP.LIGHTING,
+        profile: 0,
+        kind: 'palette',
+        label: 'Palette 1',
+        targets: [{ target: 'palette:1', before: pal0 }],
+        write: async (t) => { await t.setPalette(1, pal0); },
+        verify: async () => true,
+        onDrop: droppedPal,
+      });
+      sync.enqueue({
+        key: 'light:matrix:1:0',
+        group: SAVE_GROUP.LIGHTING,
+        profile: 0,
+        kind: 'ledPage',
+        label: 'LED Strip 1',
+        targets: [{ target: 'ledPage:1,0', before: [] }],
+        write: async (t) => {
+          await t.writeLedMatrix(1, Array.from({ length: 20 }, () => ({ r: 255, g: 0, b: 0, custom: true })));
+        },
+        verify: async () => true,
+        onDrop: droppedLed,
+      });
+      sync.enqueue({
+        key: 'light:base:0',
+        group: SAVE_GROUP.LIGHTING,
+        profile: 0,
+        kind: 'lightBase',
+        label: 'Light Base 0',
+        targets: [{ target: 'lightBase:0', before: base0 }],
+        write: async (t) => { await t.setLightingBase(nextBase0); },
+        verify: async (t) => (await t.getLightingBase(0)).brightness === nextBase0.brightness,
+      });
+
+      let err: unknown;
+      try { await sync.flush(); } catch (e) { err = e; }
+      expect(err).toBeInstanceOf(Error);
+      expect((err as Error).message).toContain(expectedReason);
+      expect((err as Error).message).not.toContain(rowLightReason);
+      expect((err as Error).message).not.toContain(ledReadOnlyReason);
+      for (const fn of [droppedBase, droppedPal, droppedLed]) {
+        expect(fn).toHaveBeenCalledTimes(1);
+        expect(fn.mock.calls[0][0]).toContain(expectedReason);
+        expect(fn.mock.calls[0][0]).not.toContain(rowLightReason);
+        expect(fn.mock.calls[0][0]).not.toContain(ledReadOnlyReason);
+      }
+      const slice = mock.frameLog.slice(startIdx);
+      expect(slice.some((e) => e.req[0] === 0x05 && (e.req[1] === 0x02 || e.req[1] === 0x04) && e.req[2] === 1)).toBe(false);
+      expect(slice.some((e) => e.req[0] === 0x05 && e.req[1] === 0x02 && e.req[2] === 0 && e.req[3] === 0)).toBe(true);
+      expect(slice.some((e) => e.req[0] === 0x05 && e.req[1] === 0x01 && e.req[2] === 0 && e.req[3] === 0)).toBe(true);
+      expect(slice.filter((e) => e.req[0] === 0x02 && e.req[1] === 0x02 && e.req[2] === SAVE_GROUP.LIGHTING)).toHaveLength(1);
+      expect((await mock.getLightingBase(0)).brightness).toBe(nextBase0.brightness);
+      expect(mkbw.boardStop).toBeNull();
+      expect(mkbw.sessionStop).toBeNull();
+      expect(mkbw.journal).toHaveLength(0);
+    },
+  );
 });
 
 describe('DESIGN v6.24 S2F-R5: Lock-2 rule (a) drop text, failedAddressFor order, upper-case formatter & row priority (MW6-45..MW6-48)', () => {

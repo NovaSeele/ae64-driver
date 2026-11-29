@@ -27,6 +27,9 @@ export const mkbwVi = {
   'mkbw.feat.lightingTruncated': 'Danh sách vùng đèn (02 08 00) bị cắt bớt hoặc không có vùng hợp lệ.',
   'mkbw.feat.lightingMissing': 'Không đọc được cài đặt đèn hoặc bảng màu (05 01) của bàn phím.',
   'mkbw.feat.ledMatrixMissing': 'Không có vùng ma trận đèn hợp lệ hoặc không đọc đủ các trang màu (05 03).',
+  'mkbw.adv.keyReadOnly': 'Phím này chỉ xem được: không đọc được dữ liệu phím nâng cao (06 01) của nó, hoặc phím ghép với nó không có trong sơ đồ phím.',
+  'mkbw.light.areaReadOnly': 'Vùng đèn này chỉ xem được: không đọc được cài đặt đèn hoặc bảng màu (05 01) của vùng này.',
+  'mkbw.led.areaReadOnly': 'Màu từng phím của vùng này chỉ xem được: đây là dải đèn chưa rõ vị trí, hoặc không đọc đủ các trang màu (05 03) của vùng.',
   'mkbw.feat.rgbSleepMissing': 'Bàn phím không trả lời thời gian tắt đèn (02 0D 01).',
   'mkbw.feat.profileNameMissing': 'Không đọc được tên profile (02 03 03) kèm địa chỉ.',
 
