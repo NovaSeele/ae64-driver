@@ -393,7 +393,7 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
     expect(m2.journal).toEqual([]);
   });
 
-  it('DESIGN v6.18 T5 (kills MW9-39, MW9-40): syncGrant flushes dirty pageMap via D2 BEFORE granting (step 4 "Bật ghi" AND mid-connection profile change + §14.13 item 4 F13 text)', async () => {
+  describe('DESIGN v6.18 T5 (kills MW9-39, MW9-40): syncGrant flushes dirty pageMap via D2 BEFORE granting', () => {
     const serialHex = '00'.repeat(12);
     const storageKey = `${MKBW_RECORD_PREFIX}00f00001:noserial`;
     const seedUnchecked = () => {
@@ -410,10 +410,7 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
       }));
     };
 
-    // Case 1 (step 4 "Bật ghi"): dismiss notice while save throws -> dirty, no stop;
-    // storage still failing -> "Bật ghi" refuses with F13 text, no grant, 0 write frames (kills MW9-39);
-    // storage working again -> "Bật ghi" writes noserialUnchecked=0 FIRST, then grants (kills MW9-40)!
-    {
+    it('step 4 "Bật ghi": dirty map refuses with F13 while storage throws (MW9-39), then saves {} first and grants (MW9-40)', async () => {
       seedUnchecked();
       const d = useDeviceStore();
       const s = useSyncStore();
@@ -472,7 +469,7 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
         await expect(s.flush()).rejects.toThrow();
         expect(mock.frameLog.slice(f1).some((e) => e.req[0] === 0x04 && e.req[1] === 0x02)).toBe(false);
 
-        // Storage working again -> "Bật ghi" saves noserialUnchecked=0 FIRST, THEN grants (kills MW9-40)!
+        // Storage working again -> "Bật ghi" saves noserialUnchecked={} FIRST, THEN grants (kills MW9-40)!
         events.length = 0;
         blockRecordSave = false;
         const okRes = m.enableWrites();
@@ -486,15 +483,9 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
         setSpy.mockRestore();
         grantSpy.mockRestore();
       }
-    }
+    });
 
-    // Case 2 (mid-connection §14.13 item 4): writes on by step 4 & grant held -> dismiss notice while save throws
-    // (dirty map, no stop, grant STILL held) -> profile change runs syncGrant and save throws again -> grant ends,
-    // writesEnabled stays true, card shows F13, refused edit gives item 4's F13 text (NEVER item 8's!) ->
-    // storage works again -> that profile's facts read ending saves noserialUnchecked=0 FIRST, then restores grant!
-    {
-      setActivePinia(createPinia());
-      localStorage.clear();
+    it('mid-connection profile change + §14.13 item 4 F13 text, then facts read ending saves {} first and restores grant', async () => {
       seedUnchecked();
       const d = useDeviceStore();
       const s = useSyncStore();
@@ -593,10 +584,10 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
         setLocale('vi');
         await m.waitForFactsRead();
       }
-    }
+    });
   });
 
-  it('S2F-R2 (WR5 v6.20, kills MWR5-4..MWR5-8): reviewer probes 1–3, double fold, shown 2 grown to 3 survives dismiss, finalize 0 removes fold key, and number in noserialUnchecked fails E7', async () => {
+  describe('S2F-R2 (WR5 v6.20, kills MWR5-4..MWR5-8)', () => {
     const serialHex = '00'.repeat(12);
     const storageKey = `${MKBW_RECORD_PREFIX}00f00001:noserial`;
     const baseRecord = (over: Record<string, unknown>) => JSON.stringify({
@@ -613,11 +604,7 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
     });
     const sumMap = (m: Record<string, number>) => Object.values(m).reduce((a, b) => a + b, 0);
 
-    // Reviewer Probe 1 (kills MWR5-4): A's finalize save throws with 1 open value -> B finalizes 3 under its own id ->
-    // A reconnects with storage working -> stored sum is 4 and notice shows 4!
-    {
-      setActivePinia(createPinia());
-      localStorage.clear();
+    it('Reviewer Probe 1 (kills MWR5-4): A finalize throws with 1 open value -> B finalizes 3 -> A reconnects -> stored sum is 4', async () => {
       const d = useDeviceStore();
       const s = useSyncStore();
       const m = useMkbwStore();
@@ -662,13 +649,9 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
       expect(sumMap(stored.noserialUnchecked)).toBe(4);
       expect(m.noserialUncheckedCount).toBe(4);
       expect(m.noserialUncheckedNotice).toBe(tr('mkbw.noserial.unchecked', { k: 4 }));
-    }
+    });
 
-    // Reviewer Probe 2 (kills MWR5-5): stored { x: 2 } -> A shows 2 and dismiss save throws ->
-    // B finalizes { y: 2 } -> A reconnects -> stored map is { y: 2 }, sum 2!
-    {
-      setActivePinia(createPinia());
-      localStorage.clear();
+    it('Reviewer Probe 2 (kills MWR5-5): stored { x: 2 }, dismiss save throws, B finalizes { y: 2 } -> A reconnects -> { y: 2 }', async () => {
       localStorage.setItem(storageKey, baseRecord({ noserialUnchecked: { x: 2 } }));
       const d = useDeviceStore();
       const m = useMkbwStore();
@@ -695,13 +678,9 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
       expect(stored.noserialUnchecked).toEqual({ y: 2 });
       expect(m.noserialUncheckedCount).toBe(2);
       expect(m.noserialUncheckedNotice).toBe(tr('mkbw.noserial.unchecked', { k: 2 }));
-    }
+    });
 
-    // Reviewer Probe 3 (kills MWR5-6): A's fold save throws while storage has noserialOpen: { c: 1 } ->
-    // c's page saves noserialOpen: { c: 4 } and closes without finalize -> A's next save stores unchecked[c] = 4 and no open[c]!
-    {
-      setActivePinia(createPinia());
-      localStorage.clear();
+    it('Reviewer Probe 3 (kills MWR5-6): A fold throws on open[c]=1, c saves open[c]=4 -> A next save stores unchecked[c]=4', async () => {
       localStorage.setItem(storageKey, baseRecord({ noserialOpen: { c: 1 } }));
       const d = useDeviceStore();
       const m = useMkbwStore();
@@ -724,12 +703,9 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
       expect(stored.noserialUnchecked).toEqual({ c: 4 });
       expect(stored.noserialOpen).toEqual({});
       expect(m.noserialUncheckedCount).toBe(4);
-    }
+    });
 
-    // Double fold of the same connection id (2, then 3) -> 3, NOT 5 (kills MWR5-7)
-    {
-      setActivePinia(createPinia());
-      localStorage.clear();
+    it('Double fold of same connection id (2, then 3) -> 3, not 5 (kills MWR5-7)', async () => {
       localStorage.setItem(storageKey, baseRecord({ noserialOpen: { c: 2 } }));
       const d1 = useDeviceStore();
       const m1 = useMkbwStore();
@@ -745,13 +721,10 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
       expect(stored.noserialUnchecked).toEqual({ c: 3 });
       expect(stored.noserialOpen).toEqual({});
       expect(m1.noserialUncheckedCount).toBe(3);
-    }
+    });
 
-    // Shown 2 for c that grew to 3 before dismiss -> c stays at 3 and notice shows 3 next time (kills MWR5-8; immediate AND replayed)
-    {
+    it('Shown 2 for c that grew to 3 survives dismiss — immediate and replayed (kills MWR5-8)', async () => {
       // (a) Immediate dismiss
-      setActivePinia(createPinia());
-      localStorage.clear();
       localStorage.setItem(storageKey, baseRecord({ noserialUnchecked: { c: 2 } }));
       const d = useDeviceStore();
       const m = useMkbwStore();
@@ -792,12 +765,9 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
       await d2.adoptFromFirmware(nextMock, true);
       expect(JSON.parse(localStorage.getItem(storageKey)!).noserialUnchecked).toEqual({ c: 3 });
       expect(m2.noserialUncheckedCount).toBe(3);
-    }
+    });
 
-    // Connection ending with 0 open entries removes the noserialUnchecked[connId] key another page's fold put there
-    {
-      setActivePinia(createPinia());
-      localStorage.clear();
+    it('Connection ending with 0 open entries removes the noserialUnchecked key another page folded', async () => {
       const d = useDeviceStore();
       const s = useSyncStore();
       const m = useMkbwStore();
@@ -835,23 +805,24 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
       const afterDisconnect = JSON.parse(localStorage.getItem(storageKey)!);
       expect(afterDisconnect.noserialUnchecked).toEqual({});
       expect(afterDisconnect.noserialOpen).toEqual({});
-    }
+    });
 
-    // Stored record with a number in noserialUnchecked (legacy dev format) -> fails E7 and stays byte-equal (no v bump)
-    for (const numVal of [0, 2]) {
-      setActivePinia(createPinia());
-      localStorage.clear();
-      const raw = baseRecord({ noserialUnchecked: numVal });
-      localStorage.setItem(storageKey, raw);
-      const d = useDeviceStore();
-      const m = useMkbwStore();
-      await d.connectGenericMock('g60', { latencyMs: 0, quirks: { serial: serialHex } });
-      const e7 = m.globalChecks.find((c) => c.id === 'E7')!;
-      expect(e7.ok, `num=${numVal}`).toBe(false);
-      expect(m.unreadableRecord?.kind).toBe('corrupt');
-      expect(m.unreadableRecord?.why).toBe('bad-noserialUnchecked');
-      expect(localStorage.getItem(storageKey)).toBe(raw);
-    }
+    it('Stored record with a number in noserialUnchecked fails E7 and stays byte-equal', async () => {
+      for (const numVal of [0, 2]) {
+        setActivePinia(createPinia());
+        localStorage.clear();
+        const raw = baseRecord({ noserialUnchecked: numVal });
+        localStorage.setItem(storageKey, raw);
+        const d = useDeviceStore();
+        const m = useMkbwStore();
+        await d.connectGenericMock('g60', { latencyMs: 0, quirks: { serial: serialHex } });
+        const e7 = m.globalChecks.find((c) => c.id === 'E7')!;
+        expect(e7.ok, `num=${numVal}`).toBe(false);
+        expect(m.unreadableRecord?.kind).toBe('corrupt');
+        expect(m.unreadableRecord?.why).toBe('bad-noserialUnchecked');
+        expect(localStorage.getItem(storageKey)).toBe(raw);
+      }
+    });
   });
 
   it('Reviewer T9 (kills S24, S2F-R2 schema): noserial with writes on, failed dismiss save + failed profile-change facts read -> retryFactsRead while storage throws keeps writesEnabled=true & gives item 4 F13 text; with storage back saves {} first then grants', async () => {
@@ -874,7 +845,12 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
     const m = useMkbwStore();
     await d.connectGenericMock('g60', { latencyMs: 0, quirks: { serial: serialHex } });
     const mock = d.transport as GenericMockTransport;
-    await m.takeOptInBackup();
+    vi.useFakeTimers();
+    try {
+      await advanceUntilSettled(m.takeOptInBackup(), { stepMs: 1 });
+    } finally {
+      vi.useRealTimers();
+    }
     expect(m.enableWrites().ok).toBe(true);
     expect(mock.hasGenericGrant).toBe(true);
     expect(m.writesEnabled).toBe(true);

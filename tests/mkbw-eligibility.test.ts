@@ -479,17 +479,16 @@ describe('RG9 per-feature checks, S1-3b / WR1b, WR10, rulesVersion & F13', () =>
     expect(m2.canWriteLedArea(1)).toBe(false);
   });
 
-  it('missing 02 0D 01 turns RGB sleep off; undecodable 06 01 marks only that key read-only; WR10 noEcho turns off feature with no stop', async () => {
-    // Missing 02 0D 01
+  it('missing 02 0D 01 turns RGB sleep off while perf stays on', async () => {
     const d1 = useDeviceStore();
     const m1 = useMkbwStore();
     await d1.connectGenericMock('g60', { latencyMs: 0, quirks: { missing: '02 0D 01' } });
     await m1.probeFeatures();
     expect(m1.featureChecks.rgbSleep.ok).toBe(false);
     expect(m1.featureChecks.perf.ok).toBe(true);
+  });
 
-    // Undecodable 06 01 on key 1,0
-    setActivePinia(createPinia());
+  it('undecodable 06 01 marks only that key read-only while advanced stays on', async () => {
     const d2 = useDeviceStore();
     const m2 = useMkbwStore();
     await d2.connectGenericMock('g60', { latencyMs: 0, quirks: { undecodable: '1,0' } });
@@ -497,9 +496,9 @@ describe('RG9 per-feature checks, S1-3b / WR1b, WR10, rulesVersion & F13', () =>
     expect(m2.featureChecks.advanced.ok).toBe(true);
     expect(m2.isAdvancedKeyReadOnly(1, 0)).toBe(true);
     expect(m2.isAdvancedKeyReadOnly(1, 1)).toBe(false);
+  });
 
-    // WR10 noEchoOn 02 0D 01: RGB sleep off with WR10 notice, NO stop, NO timeout miss
-    setActivePinia(createPinia());
+  it('WR10 noEchoOn 02 0D 01 turns RGB sleep off with notice, NO stop, NO timeout miss', async () => {
     const d3 = useDeviceStore();
     const m3 = useMkbwStore();
     await d3.connectGenericMock('g60', { latencyMs: 0, quirks: { noEchoOn: '02 0D 01' } });
@@ -739,50 +738,51 @@ describe('DESIGN v6.14 S2PB-1, D1, S2PB-3 & S2PB-5 (MW9-24..28, MW9-30..32)', ()
     expect(m2t.frameLog.length).toBe(f0);
   });
 
-  it('S2PB-1: each feature-wide fact failing on reconnect keeps that kind out of the grant; auto-resume read timeout sets factsReadError with retryFactsRead ("Đọc lại") and 0 write frames', async () => {
-    const kbKey = '00f00001:102030405060708090a0b0c0';
-    const seedOptIn = (key = kbKey) => {
-      localStorage.setItem(`${MKBW_RECORD_PREFIX}${key}`, JSON.stringify({
-        v: 1,
-        rulesVersion: MKBW_RULES_VERSION,
-        optIn: { at: '2026-11-28T00:00:00.000Z', build: appBuildVersion() },
-        stop: null,
-        journal: [],
-        baselines: {},
-        timeouts: {},
-        noserialUnchecked: {},
-        noserialOpen: {},
-      }));
-    };
+  const factCases: { label: string; mock: 'g60' | 'godd'; key: string; quirks: Record<string, unknown>; excluded: string[] }[] = [
+    { label: 'g60 missing 02 0C 00', mock: 'g60', key: '00f00001:102030405060708090a0b0c0', quirks: { missing: '02 0C 00' }, excluded: ['perf', 'advanced'] },
+    { label: 'g60 range 6000', mock: 'g60', key: '00f00001:102030405060708090a0b0c0', quirks: { range: { key: '1,1', um: 6000 } }, excluded: ['perf', 'advanced'] },
+    { label: 'godd truncated lighting (profiles 4)', mock: 'godd', key: '00f00003:102030405060708090a0b0c0', quirks: { profiles: 4 }, excluded: ['lightBase', 'palette', 'ledPage'] },
+    { label: 'g60 missing 02 0D 01', mock: 'g60', key: '00f00001:102030405060708090a0b0c0', quirks: { missing: '02 0D 01' }, excluded: ['rgbSleep'] },
+    { label: 'g60 noEchoOn 02 0D 01', mock: 'g60', key: '00f00001:102030405060708090a0b0c0', quirks: { noEchoOn: '02 0D 01' }, excluded: ['rgbSleep'] },
+    { label: 'g60 noEchoOn 02 03 03 00', mock: 'g60', key: '00f00001:102030405060708090a0b0c0', quirks: { noEchoOn: '02 03 03 00' }, excluded: ['profileName'] },
+    { label: 'godd count-6 profiles', mock: 'godd', key: '00f00003:102030405060708090a0b0c0', quirks: {}, excluded: ['lightBase', 'palette', 'ledPage', 'keymap', 'perf', 'advanced', 'profileSelect', 'profileName'] },
+  ];
 
-    // 1. Each feature-wide fact fails in turn on reconnect -> excluded from grant
-    const factCases: { mock: 'g60' | 'godd'; key: string; quirks: Record<string, unknown>; excluded: string[] }[] = [
-      { mock: 'g60', key: kbKey, quirks: { missing: '02 0C 00' }, excluded: ['perf', 'advanced'] },
-      { mock: 'g60', key: kbKey, quirks: { range: { key: '1,1', um: 6000 } }, excluded: ['perf', 'advanced'] },
-      { mock: 'godd', key: '00f00003:102030405060708090a0b0c0', quirks: { profiles: 4 }, excluded: ['lightBase', 'palette', 'ledPage'] },
-      { mock: 'g60', key: kbKey, quirks: { missing: '02 0D 01' }, excluded: ['rgbSleep'] },
-      { mock: 'g60', key: kbKey, quirks: { noEchoOn: '02 0D 01' }, excluded: ['rgbSleep'] },
-      { mock: 'g60', key: kbKey, quirks: { noEchoOn: '02 03 03 00' }, excluded: ['profileName'] },
-      { mock: 'godd', key: '00f00003:102030405060708090a0b0c0', quirks: {}, excluded: ['lightBase', 'palette', 'ledPage', 'keymap', 'perf', 'advanced', 'profileSelect', 'profileName'] },
-    ];
-    for (const tc of factCases) {
-      localStorage.clear();
-      seedOptIn(tc.key);
-      setActivePinia(createPinia());
-      const d = useDeviceStore();
-      const m = useMkbwStore();
-      await d.connectGenericMock(tc.mock, { latencyMs: 0, quirks: tc.quirks });
-      await m.waitForFactsRead();
-      expect(m.writesActive, JSON.stringify(tc.quirks)).toBe(true);
-      for (const ex of tc.excluded) {
-        expect(m.enabledWriteKinds, `${tc.mock} ${ex}`).not.toContain(ex);
-      }
+  it.each(factCases)('S2PB-1: failing feature-wide fact ($label) on reconnect keeps excluded kinds out of grant', async (tc) => {
+    localStorage.setItem(`${MKBW_RECORD_PREFIX}${tc.key}`, JSON.stringify({
+      v: 1,
+      rulesVersion: MKBW_RULES_VERSION,
+      optIn: { at: '2026-11-28T00:00:00.000Z', build: appBuildVersion() },
+      stop: null,
+      journal: [],
+      baselines: {},
+      timeouts: {},
+      noserialUnchecked: {},
+      noserialOpen: {},
+    }));
+    const d = useDeviceStore();
+    const m = useMkbwStore();
+    await d.connectGenericMock(tc.mock, { latencyMs: 0, quirks: tc.quirks });
+    await m.waitForFactsRead();
+    expect(m.writesActive, tc.label).toBe(true);
+    for (const ex of tc.excluded) {
+      expect(m.enabledWriteKinds, `${tc.mock} ${ex}`).not.toContain(ex);
     }
+  });
 
-    // 2. Auto-resume facts read fails on a 04 01 timeout -> writes off, factsReadError set (vi & en), NO stop, 0 write frames; retryFactsRead recovers
-    localStorage.clear();
-    seedOptIn();
-    setActivePinia(createPinia());
+  it('S2PB-1: auto-resume read timeout sets factsReadError with retryFactsRead ("Đọc lại") and 0 write frames', async () => {
+    const kbKey = '00f00001:102030405060708090a0b0c0';
+    localStorage.setItem(`${MKBW_RECORD_PREFIX}${kbKey}`, JSON.stringify({
+      v: 1,
+      rulesVersion: MKBW_RULES_VERSION,
+      optIn: { at: '2026-11-28T00:00:00.000Z', build: appBuildVersion() },
+      stop: null,
+      journal: [],
+      baselines: {},
+      timeouts: {},
+      noserialUnchecked: {},
+      noserialOpen: {},
+    }));
     const d = useDeviceStore();
     const m = useMkbwStore();
     const s = useSyncStore();
@@ -892,7 +892,7 @@ describe('DESIGN v6.14 S2PB-1, D1, S2PB-3 & S2PB-5 (MW9-24..28, MW9-30..32)', ()
     inProfile1 = false;
   });
 
-  it('S2PB-3 / T5 (kills MW9-28): all 8 §14.13 refusal reasons appear in exact order (vi & en) and NEVER show error.boardNotAllowed on generic', async () => {
+  describe('S2PB-3 / T5 (kills MW9-28): all 8 §14.13 refusal reasons in exact order (vi & en), never error.boardNotAllowed on generic', () => {
     const assertToastNotBoardNotAllowed = (expected: string, label: string) => {
       const items = useToast().items.value;
       expect(items.length, label).toBeGreaterThan(0);
@@ -901,8 +901,7 @@ describe('DESIGN v6.14 S2PB-1, D1, S2PB-3 & S2PB-5 (MW9-24..28, MW9-30..32)', ()
       expect(text, label).not.toContain(tr('error.boardNotAllowed'));
     };
 
-    // 1. E check fails (E2 unsupported protocol)
-    {
+    it('item 1: E check fails (E2 unsupported protocol)', async () => {
       const d = useDeviceStore();
       const s = useSyncStore();
       const m = useMkbwStore();
@@ -914,12 +913,9 @@ describe('DESIGN v6.14 S2PB-1, D1, S2PB-3 & S2PB-5 (MW9-24..28, MW9-30..32)', ()
       const exp = tr('mkbw.e2.unsupported', { name: 'Mock 60', version: '1.4.0.0' });
       expect(m.refusalReason('perf')).toBe(exp);
       assertToastNotBoardNotAllowed(exp, 'item 1 E2');
-    }
+    });
 
-    // 2. Session stop
-    {
-      setActivePinia(createPinia());
-      localStorage.clear();
+    it('item 2: Session stop (vi & en)', async () => {
       const d = useDeviceStore();
       const s = useSyncStore();
       const m = useMkbwStore();
@@ -952,12 +948,9 @@ describe('DESIGN v6.14 S2PB-1, D1, S2PB-3 & S2PB-5 (MW9-24..28, MW9-30..32)', ()
         assertToastNotBoardNotAllowed(exp, `item 2 ${loc}`);
       }
       setLocale('vi');
-    }
+    });
 
-    // 3. Writes off (no opt-in)
-    {
-      setActivePinia(createPinia());
-      localStorage.clear();
+    it('item 3: Writes off (no opt-in, vi & en)', async () => {
       const d = useDeviceStore();
       const s = useSyncStore();
       const m = useMkbwStore();
@@ -973,12 +966,9 @@ describe('DESIGN v6.14 S2PB-1, D1, S2PB-3 & S2PB-5 (MW9-24..28, MW9-30..32)', ()
         assertToastNotBoardNotAllowed(exp, `item 3 ${loc}`);
       }
       setLocale('vi');
-    }
+    });
 
-    // 4. Page map holds unsaved changes the browser did not let the store save (§14.4.3, T5)
-    {
-      setActivePinia(createPinia());
-      localStorage.clear();
+    it('item 4: Page map holds unsaved changes (§14.4.3, T5, vi & en)', async () => {
       const serialHex = '00'.repeat(12);
       const kbKey = '00f00001:noserial';
       const storageKey = `${MKBW_RECORD_PREFIX}${kbKey}`;
@@ -1025,12 +1015,9 @@ describe('DESIGN v6.14 S2PB-1, D1, S2PB-3 & S2PB-5 (MW9-24..28, MW9-30..32)', ()
         failSave.mockRestore();
         setLocale('vi');
       }
-    }
+    });
 
-    // 5. Journal blocks (with stored opt-in)
-    {
-      setActivePinia(createPinia());
-      localStorage.clear();
+    it('item 5: Journal blocks (with stored opt-in, vi & en)', async () => {
       const kbKey = '00f00001:102030405060708090a0b0c0';
       localStorage.setItem(`${MKBW_RECORD_PREFIX}${kbKey}`, JSON.stringify({
         v: 1, rulesVersion: MKBW_RULES_VERSION,
@@ -1057,12 +1044,9 @@ describe('DESIGN v6.14 S2PB-1, D1, S2PB-3 & S2PB-5 (MW9-24..28, MW9-30..32)', ()
         assertToastNotBoardNotAllowed(exp, `item 5 ${loc}`);
       }
       setLocale('vi');
-    }
+    });
 
-    // 6. Facts read has not ended (stored opt-in, facts read failed / not done)
-    {
-      setActivePinia(createPinia());
-      localStorage.clear();
+    it('item 6: Facts read has not ended (stored opt-in, vi & en)', async () => {
       const kbKey = '00f00001:102030405060708090a0b0c0';
       localStorage.setItem(`${MKBW_RECORD_PREFIX}${kbKey}`, JSON.stringify({
         v: 1, rulesVersion: MKBW_RULES_VERSION,
@@ -1094,12 +1078,9 @@ describe('DESIGN v6.14 S2PB-1, D1, S2PB-3 & S2PB-5 (MW9-24..28, MW9-30..32)', ()
         assertToastNotBoardNotAllowed(exp, `item 6 ${loc}`);
       }
       setLocale('vi');
-    }
+    });
 
-    // 7. Kind's feature is off (perf off due to rangeMax 6000)
-    {
-      setActivePinia(createPinia());
-      localStorage.clear();
+    it('item 7: Kind feature is off (perf off due to rangeMax 6000)', async () => {
       const d = useDeviceStore();
       const s = useSyncStore();
       const m = useMkbwStore();
@@ -1113,12 +1094,9 @@ describe('DESIGN v6.14 S2PB-1, D1, S2PB-3 & S2PB-5 (MW9-24..28, MW9-30..32)', ()
       const exp = tr('mkbw.feat.perfRange');
       expect(m.refusalReason('perf')).toBe(exp);
       assertToastNotBoardNotAllowed(exp, 'item 7 feature off');
-    }
+    });
 
-    // 8. Store and Lock 1 disagree (items 1–7 all pass, Lock 1 narrowed behind store's back -> Lock 1 throws WriteNotAllowedError -> translated to item 8, NEVER error.boardNotAllowed!)
-    {
-      setActivePinia(createPinia());
-      localStorage.clear();
+    it('item 8: Store and Lock 1 disagree (Lock 1 narrowed -> item 8 text, NEVER error.boardNotAllowed, vi & en)', async () => {
       const d = useDeviceStore();
       const s = useSyncStore();
       const m = useMkbwStore();
@@ -1140,78 +1118,75 @@ describe('DESIGN v6.14 S2PB-1, D1, S2PB-3 & S2PB-5 (MW9-24..28, MW9-30..32)', ()
         assertToastNotBoardNotAllowed(exp, `item 8 ${loc}`);
       }
       setLocale('vi');
-    }
+    });
   });
 
-  it('S2PB-5 P5 (kills MW9-30, MW9-31, MW9-32): v:2 record, truncated JSON, missing field, unknown field, and journal without targets each fail E7 and stay byte-equal across connect/step2/edit/reconnect; discard removes corrupt record ONLY after replug', async () => {
-    const KEY = `${MKBW_RECORD_PREFIX}00f00001:102030405060708090a0b0c0`;
-    const sampleStop = {
-      at: '2026-11-28T00:00:00.000Z', build: '9.9.9', kind: 'board', reason: 'mismatch',
-      job: { kind: 'perf', targets: [] },
-      frames: { t: 1, kind: 'perf', target: 'perf:1,0', written: [], readBack: [], result: 'mismatch' },
-    };
-    const cases: { label: string; raw: string; newer: boolean }[] = [
-      { label: 'v:2 with board stop', raw: JSON.stringify({ v: 2, stop: sampleStop, journal: [], extra: { newField: 1 } }), newer: true },
-      { label: 'truncated JSON with secret name', raw: `${JSON.stringify({ v: 1, stop: sampleStop, journal: [], secret: 'TopSecretNameXYZ' }).slice(0, 50)}`, newer: false },
-      { label: 'v:1 missing noserialOpen', raw: JSON.stringify({ v: 1, rulesVersion: MKBW_RULES_VERSION, optIn: null, stop: null, journal: [], baselines: {}, timeouts: {}, noserialUnchecked: {} }), newer: false },
-      { label: 'v:1 unknown field', raw: JSON.stringify({ v: 1, rulesVersion: MKBW_RULES_VERSION, optIn: null, stop: null, journal: [], baselines: {}, timeouts: {}, noserialUnchecked: {}, noserialOpen: {}, rogue: 1 }), newer: false },
-      { label: 'v:1 journal entry without targets', raw: JSON.stringify({ v: 1, rulesVersion: MKBW_RULES_VERSION, optIn: null, stop: null, journal: [{ id: 'c-seed:1', profile: 0, kind: 'perf', applied: 'onCommit', state: 'stray' }], baselines: {}, timeouts: {}, noserialUnchecked: {}, noserialOpen: {} }), newer: false },
-    ];
+  const p5Key = `${MKBW_RECORD_PREFIX}00f00001:102030405060708090a0b0c0`;
+  const p5SampleStop = {
+    at: '2026-11-28T00:00:00.000Z', build: '9.9.9', kind: 'board', reason: 'mismatch',
+    job: { kind: 'perf', targets: [] },
+    frames: { t: 1, kind: 'perf', target: 'perf:1,0', written: [], readBack: [], result: 'mismatch' },
+  };
+  const p5Cases: { label: string; raw: string; newer: boolean }[] = [
+    { label: 'v:2 with board stop', raw: JSON.stringify({ v: 2, stop: p5SampleStop, journal: [], extra: { newField: 1 } }), newer: true },
+    { label: 'truncated JSON with secret name', raw: `${JSON.stringify({ v: 1, stop: p5SampleStop, journal: [], secret: 'TopSecretNameXYZ' }).slice(0, 50)}`, newer: false },
+    { label: 'v:1 missing noserialOpen', raw: JSON.stringify({ v: 1, rulesVersion: MKBW_RULES_VERSION, optIn: null, stop: null, journal: [], baselines: {}, timeouts: {}, noserialUnchecked: {} }), newer: false },
+    { label: 'v:1 unknown field', raw: JSON.stringify({ v: 1, rulesVersion: MKBW_RULES_VERSION, optIn: null, stop: null, journal: [], baselines: {}, timeouts: {}, noserialUnchecked: {}, noserialOpen: {}, rogue: 1 }), newer: false },
+    { label: 'v:1 journal entry without targets', raw: JSON.stringify({ v: 1, rulesVersion: MKBW_RULES_VERSION, optIn: null, stop: null, journal: [{ id: 'c-seed:1', profile: 0, kind: 'perf', applied: 'onCommit', state: 'stray' }], baselines: {}, timeouts: {}, noserialUnchecked: {}, noserialOpen: {} }), newer: false },
+  ];
 
-    for (const tc of cases) {
-      localStorage.clear();
-      localStorage.setItem(KEY, tc.raw);
-      setActivePinia(createPinia());
-      const d = useDeviceStore();
-      const s = useSyncStore();
-      const m = useMkbwStore();
-      await d.connectGenericMock('g60', { latencyMs: 0 });
-      const mock = d.transport as GenericMockTransport;
+  it.each(p5Cases)('S2PB-5 P5 ($label) (kills MW9-30, MW9-31): fails E7 and stays byte-equal across connect/step2/edit/reconnect', async (tc) => {
+    localStorage.setItem(p5Key, tc.raw);
+    const d = useDeviceStore();
+    const s = useSyncStore();
+    const m = useMkbwStore();
+    await d.connectGenericMock('g60', { latencyMs: 0 });
+    const mock = d.transport as GenericMockTransport;
 
-      // E7 fails with exact text (vi & en)
-      setLocale('vi');
-      const e7Vi = m.globalChecks.find((c) => c.id === 'E7')!;
-      expect(e7Vi.ok, tc.label).toBe(false);
-      expect(e7Vi.reason, tc.label).toBe(tc.newer ? tr('mkbw.e7.newerVersion') : tr('mkbw.e7.unreadable'));
-      setLocale('en');
-      const e7En = m.globalChecks.find((c) => c.id === 'E7')!;
-      expect(e7En.reason, tc.label).toBe(tc.newer ? tr('mkbw.e7.newerVersion') : tr('mkbw.e7.unreadable'));
-      setLocale('vi');
+    // E7 fails with exact text (vi & en)
+    setLocale('vi');
+    const e7Vi = m.globalChecks.find((c) => c.id === 'E7')!;
+    expect(e7Vi.ok, tc.label).toBe(false);
+    expect(e7Vi.reason, tc.label).toBe(tc.newer ? tr('mkbw.e7.newerVersion') : tr('mkbw.e7.unreadable'));
+    setLocale('en');
+    const e7En = m.globalChecks.find((c) => c.id === 'E7')!;
+    expect(e7En.reason, tc.label).toBe(tc.newer ? tr('mkbw.e7.newerVersion') : tr('mkbw.e7.unreadable'));
+    setLocale('vi');
 
-      // Discard is NEVER offered for newer v, ONLY for corrupt
-      expect(m.canDiscardUnreadableRecord, tc.label).toBe(!tc.newer);
-      if (tc.newer) expect(m.requestDiscardUnreadableRecord(), tc.label).toBe(false);
+    // Discard is NEVER offered for newer v, ONLY for corrupt
+    expect(m.canDiscardUnreadableRecord, tc.label).toBe(!tc.newer);
+    if (tc.newer) expect(m.requestDiscardUnreadableRecord(), tc.label).toBe(false);
 
-      // Report holds { bytes, why } ONLY — NEVER raw text / secret profile name
-      const report = m.buildWriteReport();
-      expect(report.payload.storedRecord?.bytes, tc.label).toBe(new TextEncoder().encode(tc.raw).length);
-      expect(report.payload.storedRecord?.why, tc.label).toBeTruthy();
-      expect(report.json, tc.label).not.toContain('TopSecretNameXYZ');
+    // Report holds { bytes, why } ONLY — NEVER raw text / secret profile name
+    const report = m.buildWriteReport();
+    expect(report.payload.storedRecord?.bytes, tc.label).toBe(new TextEncoder().encode(tc.raw).length);
+    expect(report.payload.storedRecord?.why, tc.label).toBeTruthy();
+    expect(report.json, tc.label).not.toContain('TopSecretNameXYZ');
 
-      // Stored text stays byte-equal through connect, step 2, enableWrites, an edit, and a reconnect (kills MW9-31)!
-      expect(localStorage.getItem(KEY), `${tc.label} connect`).toBe(tc.raw);
-      await m.takeOptInBackup().catch(() => undefined);
-      expect(localStorage.getItem(KEY), `${tc.label} step2`).toBe(tc.raw);
-      expect(m.enableWrites().ok, tc.label).toBe(false);
-      expect(localStorage.getItem(KEY), `${tc.label} enable`).toBe(tc.raw);
+    // Stored text stays byte-equal through connect, step 2, enableWrites, an edit, and a reconnect (kills MW9-31)!
+    expect(localStorage.getItem(p5Key), `${tc.label} connect`).toBe(tc.raw);
+    await m.takeOptInBackup().catch(() => undefined);
+    expect(localStorage.getItem(p5Key), `${tc.label} step2`).toBe(tc.raw);
+    expect(m.enableWrites().ok, tc.label).toBe(false);
+    expect(localStorage.getItem(p5Key), `${tc.label} enable`).toBe(tc.raw);
 
-      const p0 = await mock.getPerformance({ row: 1, col: 0 });
-      const f0 = mock.frameLog.length;
-      s.enqueue(perfJobForElig(1, 0, p0, 1.5));
-      await expect(s.flush()).rejects.toThrow();
-      expect(mock.frameLog.length, `${tc.label} edit 0 frames`).toBe(f0);
-      expect(localStorage.getItem(KEY), `${tc.label} edit`).toBe(tc.raw);
+    const p0 = await mock.getPerformance({ row: 1, col: 0 });
+    const f0 = mock.frameLog.length;
+    s.enqueue(perfJobForElig(1, 0, p0, 1.5));
+    await expect(s.flush()).rejects.toThrow();
+    expect(mock.frameLog.length, `${tc.label} edit 0 frames`).toBe(f0);
+    expect(localStorage.getItem(p5Key), `${tc.label} edit`).toBe(tc.raw);
 
-      const mRe = mock.replug({});
-      setActivePinia(createPinia());
-      const d2 = useDeviceStore();
-      const m2 = useMkbwStore();
-      await d2.adoptFromFirmware(mRe, true);
-      expect(m2.globalChecks.find((c) => c.id === 'E7')!.ok, `${tc.label} reconnect`).toBe(false);
-      expect(localStorage.getItem(KEY), `${tc.label} reconnect`).toBe(tc.raw);
-    }
+    const mRe = mock.replug({});
+    setActivePinia(createPinia());
+    const d2 = useDeviceStore();
+    const m2 = useMkbwStore();
+    await d2.adoptFromFirmware(mRe, true);
+    expect(m2.globalChecks.find((c) => c.id === 'E7')!.ok, `${tc.label} reconnect`).toBe(false);
+    expect(localStorage.getItem(p5Key), `${tc.label} reconnect`).toBe(tc.raw);
+  });
 
-    // Discard path on a corrupt record: removes ONLY after WebHID disconnect + next connection in same page (kills MW9-32, MW9-37)!
+  it('S2PB-5 P5 discard (kills MW9-32, MW9-37): removes corrupt record ONLY after matching WebHID disconnect + next connection', async () => {
     const hidListeners = new Map<string, Set<(ev: Event) => void>>();
     const fakeHid = {
       addEventListener: vi.fn((type: string, fn: (ev: Event) => void) => {
@@ -1232,9 +1207,7 @@ describe('DESIGN v6.14 S2PB-1, D1, S2PB-3 & S2PB-5 (MW9-24..28, MW9-30..32)', ()
     };
 
     const corruptRaw = '{"v":1,"stop":';
-    localStorage.clear();
-    localStorage.setItem(KEY, corruptRaw);
-    setActivePinia(createPinia());
+    localStorage.setItem(p5Key, corruptRaw);
     const d = useDeviceStore();
     const m = useMkbwStore();
     await d.connectGenericMock('g60', { latencyMs: 0 });
@@ -1244,13 +1217,13 @@ describe('DESIGN v6.14 S2PB-1, D1, S2PB-3 & S2PB-5 (MW9-24..28, MW9-30..32)', ()
     expect(m.requestDiscardUnreadableRecord()).toBe(true);
     expect(m.pendingDiscardUnreadable).toBe(true);
     // STILL byte-equal in localStorage BEFORE unplug/replug (kills MW9-32)!
-    expect(localStorage.getItem(KEY)).toBe(corruptRaw);
+    expect(localStorage.getItem(p5Key)).toBe(corruptRaw);
     expect(m.globalChecks.find((c) => c.id === 'E7')!.ok).toBe(false);
 
     // Software reconnect WITHOUT WebHID disconnect event -> record MUST stay byte-equal (kills MW9-37)!
     const soft = mock.reconnect({});
     await d.adoptFromFirmware(soft, true);
-    expect(localStorage.getItem(KEY)).toBe(corruptRaw);
+    expect(localStorage.getItem(p5Key)).toBe(corruptRaw);
     expect(m.globalChecks.find((c) => c.id === 'E7')!.ok).toBe(false);
     expect(m.pendingDiscardUnreadable).toBe(true);
 
@@ -1258,14 +1231,14 @@ describe('DESIGN v6.14 S2PB-1, D1, S2PB-3 & S2PB-5 (MW9-24..28, MW9-30..32)', ()
     emitHidDisconnect(0xdead, 0xbeef);
     const soft2 = soft.reconnect({});
     await d.adoptFromFirmware(soft2, true);
-    expect(localStorage.getItem(KEY)).toBe(corruptRaw);
+    expect(localStorage.getItem(p5Key)).toBe(corruptRaw);
     expect(m.globalChecks.find((c) => c.id === 'E7')!.ok).toBe(false);
 
     // Matching WebHID disconnect event for g60 + mock.replug() in the SAME page -> record removed, E7 passes, steps 1–4 work!
     emitHidDisconnect(soft2.identity.vendorId, soft2.identity.productId);
     const replugged = soft2.replug({});
     await d.adoptFromFirmware(replugged, true);
-    expect(localStorage.getItem(KEY)).toBeNull();
+    expect(localStorage.getItem(p5Key)).toBeNull();
     expect(m.unreadableRecord).toBeNull();
     expect(m.globalChecks.find((c) => c.id === 'E7')!.ok).toBe(true);
     await m.takeOptInBackup();
@@ -1725,19 +1698,25 @@ describe('Reviewer T2 & T3 (mutants B17 & B18)', () => {
     const d = useDeviceStore();
     const s = useSyncStore();
     const m = useMkbwStore();
-    await d.connectGenericMock('g60', { latencyMs: 0 });
-    const mock = d.transport as GenericMockTransport;
-    await m.takeOptInBackup();
-    expect(m.enableWrites().ok).toBe(true);
+    let mock!: GenericMockTransport;
+    vi.useFakeTimers();
+    try {
+      await advanceUntilSettled(d.connectGenericMock('g60', { latencyMs: 0 }), { stepMs: 1 });
+      mock = d.transport as GenericMockTransport;
+      await advanceUntilSettled(m.takeOptInBackup(), { stepMs: 1 });
+      expect(m.enableWrites().ok).toBe(true);
 
-    // Visit profile 1 once so profile 1 already has a baseline (prevents step-2 ensureBaseline during the mixed batch), then return to profile 0.
-    mock.setHardwareProfile(1);
-    d.activeProfile = 1;
-    await m.waitForFactsRead();
-    expect(m.hasBaseline(1)).toBe(true);
-    mock.setHardwareProfile(0);
-    d.activeProfile = 0;
-    await m.waitForFactsRead();
+      // Visit profile 1 once so profile 1 already has a baseline (prevents step-2 ensureBaseline during the mixed batch), then return to profile 0.
+      mock.setHardwareProfile(1);
+      d.activeProfile = 1;
+      await advanceUntilSettled(m.waitForFactsRead(), { stepMs: 1 });
+      expect(m.hasBaseline(1)).toBe(true);
+      mock.setHardwareProfile(0);
+      d.activeProfile = 0;
+      await advanceUntilSettled(m.waitForFactsRead(), { stepMs: 1 });
+    } finally {
+      vi.useRealTimers();
+    }
 
     // Pause profile 1's upcoming case-3 facts read BEFORE its first HID frame so mock.queue stays free!
     let releaseFacts!: () => void;
@@ -1805,7 +1784,12 @@ describe('Reviewer T2 & T3 (mutants B17 & B18)', () => {
       releaseFacts();
       layoutSpy.mockRestore();
       grantSpy.mockRestore();
-      await m.waitForFactsRead();
+      vi.useFakeTimers();
+      try {
+        await advanceUntilSettled(m.waitForFactsRead(), { stepMs: 1 });
+      } finally {
+        vi.useRealTimers();
+      }
     }
   });
 
