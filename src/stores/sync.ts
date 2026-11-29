@@ -1022,11 +1022,13 @@ export const useSyncStore = defineStore('sync', () => {
               return true;
             };
 
-            // 3a. Write (S2F-2 & S2F-4: pre-send guard verifies at-once/kind AND target membership BEFORE each write frame reaches HID).
-            let writeRes: void | 'skip' = undefined;
-            let writeFailed = false;
-            let writeErr: unknown = null;
+            // 3a–3c (S2F-2, S2F-4, S2F-6): install the pre-send guard right after journalStart saves and remove it
+            // in ONE finally covering write + verify + ackReadBack on every exit (match, throw, disconnect, skip).
             const declaredTargets = new Set(targets.map((x) => x.target));
+            let jobOutcome:
+              | { kind: 'ok'; cap: NonNullable<typeof activeCapture> }
+              | { kind: 'skip'; cap: NonNullable<typeof activeCapture> }
+              | { kind: 'fail'; err: unknown; duringVerify: boolean; logOverride?: GenericWriteLogRecord['result'] };
             if (t instanceof BaseTransport) {
               t.setGenericBeforeSend((payload) => {
                 const frameKind = kindOf(payload);
@@ -1046,51 +1048,74 @@ export const useSyncStore = defineStore('sync', () => {
               });
             }
             try {
-              writeRes = await e.job.write(t);
-            } catch (err) {
-              writeFailed = true;
-              writeErr = err;
+              // 3a. Write
+              let writeRes: void | 'skip' = undefined;
+              let writeFailed = false;
+              let writeErr: unknown = null;
+              try {
+                writeRes = await e.job.write(t);
+              } catch (err) {
+                writeFailed = true;
+                writeErr = err;
+              }
+              if (writeFailed) {
+                jobOutcome = { kind: 'fail', err: writeErr, duringVerify: false };
+              } else if (writeRes === 'skip') {
+                const skipped = activeCapture;
+                activeCapture = null;
+                jobOutcome = { kind: 'skip', cap: skipped };
+              } else {
+                // 3b. Immediate read-back (D2, D3; verify write frames are covered by the same send-path check, S2F-6)
+                activeCapture.phase = 'verify';
+                let verified = false;
+                let verifyFailed = false;
+                let verifyErr: unknown = null;
+                try {
+                  verified = await e.job.verify!(t);
+                } catch (err) {
+                  verifyFailed = true;
+                  verifyErr = err;
+                }
+                if (verifyFailed) {
+                  jobOutcome = { kind: 'fail', err: verifyErr, duringVerify: true };
+                } else if (!verified) {
+                  jobOutcome = { kind: 'fail', err: new Error(tr('sync.verifyMismatch')), duringVerify: true, logOverride: 'mismatch' };
+                } else {
+                  // 3c. Acknowledge every non-at-once write address in Lock 2's commit gate (WR2).
+                  const doneCap = activeCapture;
+                  activeCapture = null;
+                  if (t instanceof BaseTransport && t.hasGenericGrant && doneCap.writeAddrs.size > 0) {
+                    let ackErr: unknown = null;
+                    try {
+                      for (const addr of doneCap.writeAddrs) t.ackReadBack(addr);
+                    } catch (err) {
+                      ackErr = err;
+                    }
+                    if (ackErr !== null) {
+                      activeCapture = doneCap;
+                      jobOutcome = { kind: 'fail', err: ackErr, duringVerify: true, logOverride: 'noEcho' };
+                    } else {
+                      jobOutcome = { kind: 'ok', cap: doneCap };
+                    }
+                  } else {
+                    jobOutcome = { kind: 'ok', cap: doneCap };
+                  }
+                }
+              }
             } finally {
               if (t instanceof BaseTransport) t.setGenericBeforeSend(null);
             }
-            if (writeFailed) {
-              if (failJob(writeErr, false)) return;
+
+            if (jobOutcome.kind === 'fail') {
+              if (failJob(jobOutcome.err, jobOutcome.duringVerify, jobOutcome.logOverride)) return;
               continue;
             }
-            if (writeRes === 'skip') {
-              const cap = activeCapture;
-              activeCapture = null;
-              if (journalId !== null && cap.writeCount === 0) genericHooks.journalRemove?.(journalId);
+            if (jobOutcome.kind === 'skip') {
+              if (journalId !== null && jobOutcome.cap.writeCount === 0) genericHooks.journalRemove?.(journalId);
               settled.add(e);
               continue;
             }
-
-            // 3b. Immediate read-back (D2, D3)
-            activeCapture.phase = 'verify';
-            let verified: boolean;
-            try {
-              verified = await e.job.verify!(t);
-            } catch (err) {
-              if (failJob(err, true)) return;
-              continue;
-            }
-            if (!verified) {
-              failJob(new Error(tr('sync.verifyMismatch')), true, 'mismatch');
-              return;
-            }
-
-            // 3c. Acknowledge every non-at-once write address in Lock 2's commit gate (WR2).
-            const cap = activeCapture;
-            activeCapture = null;
-            if (t instanceof BaseTransport && t.hasGenericGrant && cap.writeAddrs.size > 0) {
-              try {
-                for (const addr of cap.writeAddrs) t.ackReadBack(addr);
-              } catch (err) {
-                activeCapture = cap;
-                failJob(err, true, 'noEcho');
-                return;
-              }
-            }
+            const cap = jobOutcome.cap;
 
             genericHooks.recordWriteLog?.({
               t: Date.now(), kind: jobKind, target: targetLabel,

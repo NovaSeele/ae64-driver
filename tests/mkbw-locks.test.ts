@@ -117,6 +117,7 @@ describe('RG4 Lock 1 alone (Lock 2 replaced by allow-everything)', () => {
     const phaseBFrame = [0x03, 0x04, 0, 1, 1, ...le16(0x06)];
 
     mock.grantGenericRestore(['keymap'], [phaseAFrame], 'restoreLocal');
+    mock.setGenericBeforeSend(() => {});
 
     // Frame outside phaseFrames -> refused, 0 sent
     const beforeOut = mock.frameLog.length;
@@ -180,6 +181,7 @@ describe('RG4 Lock 2 alone (Lock 1 forced open, facts from mock replies only)', 
     const mock = createGenericMock('g60', { latencyMs: 0 });
     const { perf } = await hydrateG60(mock);
     mock.grantGenericWrites(ALL_KINDS);
+    mock.setGenericBeforeSend(() => {});
     mock.boardAllowed = true; // Lock 1 forced open so Lock 2 / commit gate alone enforces
 
     // 1. Commit with no acknowledged write -> refused, 0 frames sent
@@ -234,6 +236,7 @@ describe('RG4 Lock 2 alone (Lock 1 forced open, facts from mock replies only)', 
     const keyB = { row: 1, col: 1 };
     const perfB = await mock.getPerformance(keyB);
     mock.grantGenericWrites(ALL_KINDS);
+    mock.setGenericBeforeSend(() => {});
     mock.boardAllowed = true; // Lock 1 forced open so Lock 2 / commit gate alone enforces
 
     const commitFrames = () => mock.frameLog.filter((e) => e.req[0] === 0x02 && e.req[1] === 0x02);
@@ -276,6 +279,7 @@ describe('RG4 Lock 2 alone (Lock 1 forced open, facts from mock replies only)', 
     const { perf: perfA } = await hydrateG60(mock);
     const perfB = await mock.getPerformance(keyB);
     mock.grantGenericWrites(ALL_KINDS);
+    mock.setGenericBeforeSend(() => {});
     mock.boardAllowed = true;
 
     const commitFrames = () => mock.frameLog.filter((e) => e.req[0] === 0x02 && e.req[1] === 0x02);
@@ -391,6 +395,7 @@ describe('RG4 Lock 2 alone (Lock 1 forced open, facts from mock replies only)', 
     const { perf } = await hydrateG60(mock);
     await mock.getKeymapRow(1, 1); // sees 0x20e9 in profile 0
     mock.grantGenericWrites(ALL_KINDS);
+    mock.setGenericBeforeSend(() => {});
     mock.boardAllowed = true;
 
     // Switch profile via answered 02 03 02 1
@@ -428,6 +433,7 @@ describe('RG4 Lock 2 alone (Lock 1 forced open, facts from mock replies only)', 
     const mRefused = createGenericMock('g60', { latencyMs: 0 });
     const { perf: perfOk } = await hydrateG60(mRefused);
     mRefused.grantGenericWrites(ALL_KINDS);
+    mRefused.setGenericBeforeSend(() => {});
     mRefused.boardAllowed = true;
     const beforeRefused = mRefused.frameLog.length;
     await expect(rawRequest(mRefused, [0x02, 0x03, 0x02, 4])).rejects.toThrow(UnsafeCommandError);
@@ -439,6 +445,7 @@ describe('RG4 Lock 2 alone (Lock 1 forced open, facts from mock replies only)', 
     const mTimeout = createGenericMock('g60', { latencyMs: 0, quirks: { timeoutWriteOn: '02 03 02' } });
     const { perf } = await hydrateG60(mTimeout);
     mTimeout.grantGenericWrites(ALL_KINDS);
+    mTimeout.setGenericBeforeSend(() => {});
     mTimeout.boardAllowed = true;
 
     await expect(mTimeout.setActiveProfile(1)).rejects.toThrow(TransportTimeoutError);
@@ -479,6 +486,7 @@ describe('RG4 Lock 2 alone (Lock 1 forced open, facts from mock replies only)', 
     expect(mCount.stats.timeouts).toBe(tCount);
     expect(mCount.addressFailures.has('02 03 00')).toBe(true);
     mCount.grantGenericWrites(['profileSelect']);
+    mCount.setGenericBeforeSend(() => {});
     mCount.boardAllowed = true;
     const bCount = mCount.frameLog.length;
     await expect(mCount.setActiveProfile(1)).rejects.toThrow(UnsafeCommandError); // profileCount fact unset -> refused, 0 frames
@@ -512,6 +520,7 @@ describe('RG4 Lock 2 alone (Lock 1 forced open, facts from mock replies only)', 
     expect(mAreas.addressFailures.has('02 08 00')).toBe(true);
     const base = await mAreas.getLightingBase(0);
     mAreas.grantGenericWrites(['lightBase']);
+    mAreas.setGenericBeforeSend(() => {});
     mAreas.boardAllowed = true;
     const bAreas = mAreas.frameLog.length;
     await expect(mAreas.setLightingBase({ ...base, brightness: 50 })).rejects.toThrow(UnsafeCommandError);
@@ -543,6 +552,7 @@ describe('RG4 Lock 2 alone (Lock 1 forced open, facts from mock replies only)', 
     expect(mStep.stats.timeouts).toBe(tStep);
     expect(mStep.addressFailures.has('02 0c 00')).toBe(true);
     mStep.grantGenericWrites(['perf']);
+    mStep.setGenericBeforeSend(() => {});
     mStep.boardAllowed = true;
     const bStep = mStep.frameLog.length;
     await expect(rawRequest(mStep, encodePerformance({ row: 1, col: 0 }, { ...perfStep, normalPress: 1.5, normalRelease: 1.5 }))).rejects.toThrow(UnsafeCommandError);
@@ -575,6 +585,7 @@ describe('RG4 Lock 2 alone (Lock 1 forced open, facts from mock replies only)', 
     expect(mLayout.stats.timeouts).toBe(tLayout);
     expect(mLayout.addressFailures.has('03 05 03')).toBe(true);
     mLayout.grantGenericWrites(['keymap']);
+    mLayout.setGenericBeforeSend(() => {});
     mLayout.boardAllowed = true;
     const bLayout = mLayout.frameLog.length;
     await expect(rawRequest(mLayout, [0x03, 0x04, 0, 3, 0, ...le16(0x05)])).rejects.toThrow(UnsafeCommandError);
@@ -614,6 +625,7 @@ describe('RG4 Lock 2 alone (Lock 1 forced open, facts from mock replies only)', 
     expect(mFactory.stats.timeouts).toBe(tFactory);
     expect(mFactory.addressFailures.has('03 06 00 01')).toBe(true);
     mFactory.grantGenericWrites(['keymap']);
+    mFactory.setGenericBeforeSend(() => {});
     mFactory.boardAllowed = true;
     const bFactory1 = mFactory.frameLog.length;
     await expect(rawRequest(mFactory, [0x03, 0x04, 0, 1, 0, ...le16(0x20ea)])).rejects.toThrow(UnsafeCommandError); // 0x20ea unseen -> refused

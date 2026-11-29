@@ -54,7 +54,10 @@ async function readyMock(mock: ReturnType<typeof createGenericMock>, grant = tru
     await mock.getPalette(0);
     await mock.readLedMatrix(0);
   }
-  if (grant) mock.grantGenericWrites(ALL_KINDS);
+  if (grant) {
+    mock.grantGenericWrites(ALL_KINDS);
+    mock.setGenericBeforeSend(() => {});
+  }
   return { perf, areas };
 }
 
@@ -122,6 +125,7 @@ describe('gmax and g12 mocks (§15)', () => {
     // Bypass Lock 2 to test mock's native 0.01 mm rounding on off-grid distance
     const perf = await g12.getPerformance({ row: 1, col: 0 });
     g12.boardAllowed = true;
+    g12.setGenericBeforeSend(() => {});
     vi.spyOn(g12 as unknown as { frameOptions(): unknown }, 'frameOptions').mockReturnValue({ rows: 'generic' });
     await rawRequest(g12, encodePerformance({ row: 1, col: 0 }, { ...perf, normalPress: 1.236, normalRelease: 1.236 }));
     const after = await g12.getPerformance({ row: 1, col: 0 });
@@ -158,6 +162,7 @@ describe('write emulation: RAM, flash, commit, replug, at-once, 3 exceptions (§
     expect(await mReconn.getActiveProfile()).toBe(2);
     await mReconn.getProfileCount();
     mReconn.grantGenericWrites(ALL_KINDS);
+    mReconn.setGenericBeforeSend(() => {});
     await mReconn.setActiveProfile(0);
     expect(await mReconn.getActiveProfile()).toBe(0);
     expect((await mReconn.getPerformance({ row: 1, col: 0 })).normalPress).toBe(1.4);
@@ -189,6 +194,7 @@ describe('write emulation: RAM, flash, commit, replug, at-once, 3 exceptions (§
     const perf = await m.getPerformance({ row: 1, col: 0 });
     // Bypass Lock 1 & Lock 2 to test mock's native firmware exceptions
     m.boardAllowed = true;
+    m.setGenericBeforeSend(() => {});
     vi.spyOn(m as unknown as { frameOptions(): unknown }, 'frameOptions').mockReturnValue({ rows: 'generic' });
 
     // Axis fields outside FW_AXIS (id < 0x1000) are dropped while distance is kept

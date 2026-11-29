@@ -83,6 +83,7 @@ async function setupMock(name: WriteMockName, quirks?: GenericMockQuirks) {
   }
 
   mock.grantGenericWrites(ALL_WRITE_KINDS);
+  mock.setGenericBeforeSend(() => {});
   return { mock, protocol, profileCount, activeProfile, rtStep, areas, rgbSleep, keys, firstKey, secondKey, perf0 };
 }
 
@@ -438,6 +439,7 @@ describe('RG3 specific quirk cases & policy-vs-hard-bounds (MW3-1..MW3-14)', () 
     await mock.getLightingAreas();
     await mock.getLightingBase(0);
     mock.grantGenericWrites(['lightBase']);
+    mock.setGenericBeforeSend(() => {});
 
     await rawRequest(mock, [0x05, 0x02, 0, 0, 0, 1, 80, 50, 0, 0]);
     await expectRefusedNoSend(mock, [0x05, 0x02, 0, 0, 3, 1, 80, 50, 0, 0], 'W5 never-reported openMode 3');
@@ -474,6 +476,7 @@ describe('RG3 specific quirk cases & policy-vs-hard-bounds (MW3-1..MW3-14)', () 
     expect(latest.axisV2Id).toBe(0x3002);
 
     mock.grantGenericWrites(['perf']);
+    mock.setGenericBeforeSend(() => {});
     // Writing back the earlier triple must be refused (only the LATEST 04 01 triple is allowed)
     await expectRefusedNoSend(mock, encodePerformance({ row: 1, col: 0 }, earlier), 'earlier triple');
     // Writing with the latest triple passes

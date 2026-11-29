@@ -351,6 +351,7 @@ describe('KS3 + KS3b–KS3f: lock 1 uses classification reads and marks transpor
     mSame.setSupport('generic');
     await mSame.getRgbSleep();
     mSame.grantGenericWrites(['rgbSleep']);
+    mSame.setGenericBeforeSend(() => {});
     expect((await mSame.getDeviceInfo()).boardIdHex).toBe('00f00001');
     expect(mSame.connected).toBe(true);
     expect(mSame.hasGenericGrant).toBe(true);
@@ -418,6 +419,7 @@ describe('KS3 + KS3b–KS3f: lock 1 uses classification reads and marks transpor
     mSame.setSupport('generic');
     await mSame.getRgbSleep();
     mSame.grantGenericWrites(['rgbSleep']);
+    mSame.setGenericBeforeSend(() => {});
     expect(await mSame.getProtocolVersion()).toEqual({ main: 1, sub: 2, hardware: 9, software: 9 });
     expect(mSame.connected).toBe(true);
     expect(mSame.hasGenericGrant).toBe(true);

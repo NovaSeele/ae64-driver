@@ -89,6 +89,33 @@ export class GenericIdentityChangedError extends Error {
   }
 }
 
+/**
+ * Thrown on a generic connection when a non-commit write frame is sent outside an active `runGenericBatch` job
+ * (no send-path check installed; DESIGN v6.19 §14.6 S2F-6).
+ * Carries the plain S2F-3 user text as `message`, with the frame and reason in `detail` only.
+ */
+export class GenericWriteOutsideJobError extends Error {
+  readonly detail: string;
+  constructor(payload: readonly number[]) {
+    super(t('mkbw.contract.refused'));
+    this.name = 'GenericWriteOutsideJobError';
+    const isProfileName = payload[0] === FAMILY.GLOBAL && payload[1] === 0x03 && payload[2] === 0x04;
+    let frameText: string;
+    if (isProfileName) {
+      let end = Math.min(payload.length, 36);
+      while (end > 4 && payload[end - 1] === 0) end--;
+      const len = Math.max(0, end - 4);
+      const hdr = payload.slice(0, 4).map((b) => (b & 0xff).toString(16).padStart(2, '0')).join(' ');
+      frameText = `${hdr} <name:${len}B>`;
+    } else {
+      let end = payload.length;
+      while (end > 4 && payload[end - 1] === 0) end--;
+      frameText = payload.slice(0, end).map((b) => (b & 0xff).toString(16).padStart(2, '0')).join(' ');
+    }
+    this.detail = `generic write frame [${frameText}] refused: no active job check installed`;
+  }
+}
+
 interface GenericGrant {
   readonly mode: GenericWriteMode;
   readonly features: ReadonlySet<WriteKind>;
@@ -470,8 +497,12 @@ export abstract class BaseTransport implements Ae64Transport {
         throw new UnsafeCommandError(payload, 'the keyboard is calibrating; only "stop calibration" may be sent');
       }
       const frame = frameOf(payload, this.frameOptions());
-      if (this.support === 'generic' && isWriteCommand(payload) && this.#beforeGenericSend) {
-        this.#beforeGenericSend(payload);
+      if (this.support === 'generic' && isWriteCommand(payload)) {
+        if (this.#beforeGenericSend) {
+          this.#beforeGenericSend(payload);
+        } else if (kindOf(payload) !== 'commit') {
+          throw new GenericWriteOutsideJobError(payload);
+        }
       }
       if (this.support === 'generic' && payload[0] === FAMILY.GLOBAL && payload[1] === 0x03 && payload[2] === 0x02) {
         // WR8b: a sent 02 03 02 may switch the board even if it times out; drop per-profile facts and clear activeProfile before sending.
