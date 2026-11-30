@@ -2306,11 +2306,8 @@ describe('RG6 v6.19 (S2F-6): No write frame outside a job', () => {
     expect((errEn as Error).message).toBe('The app made a mistake preparing this write, so nothing was sent to the keyboard.');
     setLocale('vi');
 
-    // Also verify device.switchProfile and device.renameProfile (not converted until Phase C) are refused with 0 write frames
-    await expect(device.switchProfile(1)).rejects.toThrow(GenericWriteOutsideJobError);
-    await expect(device.renameProfile(0, 'renamed')).rejects.toThrow(GenericWriteOutsideJobError);
-
-    // 0 mock frames sent across ALL direct calls, no journal entry, never a stop!
+    // 0 mock frames sent across ALL direct transport calls, no journal entry, never a stop!
+    // (Phase C2a converted device.switchProfile and device.renameProfile into one-job batches; tested in case 7 & mkbw-slot.test.ts.)
     expect(mock.frameLog.length).toBe(startIdx);
     expect(mkbw.journal).toHaveLength(0);
     expect(mkbw.boardStop).toBeNull();
@@ -2637,9 +2634,9 @@ describe('RG6 v6.19 (S2F-6): No write frame outside a job', () => {
     expect(mkbw.sessionStop).toBeNull();
   });
 
-  it('case 7 (v6.19 caller-state pin): with writes on, refused device.switchProfile(1) and device.renameProfile(0,"x") leave state/pages/history unchanged, emit no toasts, 0 write frames, and reject with S2F-3 text only', async () => {
-    // Phase C turns device.switchProfile and device.renameProfile into one-job batches with their own toast (§14.6 S2F-6).
-    // Until then, UI callers stay disabled on generic and display err.message as their toast, so the store-level contract is the rejected error.
+  it('case 7 (v6.19 → Phase C2a): device.switchProfile(1) and device.renameProfile(0,"x") run as one-job generic batches with toasts, while direct transport calls stay refused by S2F-6', async () => {
+    // Phase C2a (DESIGN §14.6 v6.28–v6.29) converted device.switchProfile and device.renameProfile into one-job
+    // runGenericBatch calls inside sync.runGenericExclusive; direct transport writes remain refused by S2F-6.
     const { device, sync, mkbw, mock } = await connectAndEnable('g60');
     const keymapStore = useKeymapStore();
     const perfStore = usePerformanceStore();
@@ -2649,80 +2646,69 @@ describe('RG6 v6.19 (S2F-6): No write frame outside a job', () => {
     await perfStore.load(true);
     expect(sync.state).toBe('saved'); // empty sync queue
 
-    const profileChangedSpy = vi.fn();
+    const profileChangedSpy = vi.fn(() => {
+      // Listeners fire AFTER the slot is released (§14.6 v6.28).
+      expect(sync.busy()).toBe(false);
+    });
     device.onProfileChanged(profileChangedSpy);
     history.push({ label: 'Travel 1,0', undo: () => {}, redo: () => {} });
-    const historyIdBefore = history.undoId;
-    const historyLabelBefore = history.undoLabel;
-
-    const activeProfileBefore = device.activeProfile;
-    const layer0Before = [...device.layer0];
-    const keymapBefore = JSON.parse(JSON.stringify(keymapStore.values));
-    const perfBefore = JSON.parse(JSON.stringify(perfStore.values));
-    const namesBefore = [...device.profileNames];
     clearToasts();
 
-    // 1. Refused device.switchProfile(1)
-    const startSwitch = mock.frameLog.length;
-    let errSwitch: unknown;
-    try { await device.switchProfile(1); } catch (e) { errSwitch = e; }
-    expect(errSwitch).toBeInstanceOf(GenericWriteOutsideJobError);
-    expect((errSwitch as Error).message).toBe(tr('mkbw.contract.refused'));
-    expect((errSwitch as Error).message).not.toMatch(/02 03|no active job/i);
-    expect((errSwitch as GenericWriteOutsideJobError).detail).toContain('02 03 02 01');
-
-    expect(useToast().items.value).toHaveLength(0); // no "switched" toast and no other toast
-    expect(device.activeProfile).toBe(activeProfileBefore);
-    expect(device.layer0).toEqual(layer0Before);
-    expect(keymapStore.values).toEqual(keymapBefore);
-    expect(perfStore.values).toEqual(perfBefore);
-    expect(profileChangedSpy).not.toHaveBeenCalled();
-    expect(history.canUndo).toBe(true);
-    expect(history.undoId).toBe(historyIdBefore);
-    expect(history.undoLabel).toBe(historyLabelBefore);
-    expect(device.status).toBe('connected');
-    expect(device.transport).toBe(mock);
-    expect(mkbw.boardStop).toBeNull();
-    expect(mkbw.sessionStop).toBeNull();
-    expect(mkbw.journal).toHaveLength(0);
-    expect(mkbw.writesActive).toBe(true);
-    expect(mock.hasGenericGrant).toBe(true);
-    expect(mock.frameLog.slice(startSwitch).filter((e) => isWriteCommand(e.req))).toHaveLength(0);
-    expect(mock.frameLog.length).toBe(startSwitch);
-
-    // 2. Refused device.renameProfile(0, "x")
+    // 1. device.renameProfile(0, 'Alpha') runs as a one-job atOnce batch (02 03 04 + exact 02 03 03 verify, 0 commits)
     const startRename = mock.frameLog.length;
-    let errRename: unknown;
-    try { await device.renameProfile(0, 'x'); } catch (e) { errRename = e; }
-    expect(errRename).toBeInstanceOf(GenericWriteOutsideJobError);
-    expect((errRename as Error).message).toBe(tr('mkbw.contract.refused'));
-    expect((errRename as Error).message).not.toMatch(/02 03|no active job/i);
-    expect((errRename as GenericWriteOutsideJobError).detail).toContain('02 03 04 00 <name:1B>');
-
-    expect(useToast().items.value).toHaveLength(0); // no "renamed" toast and no other toast
-    expect(device.profileNames).toEqual(namesBefore);
-    expect(device.status).toBe('connected');
-    expect(device.transport).toBe(mock);
+    await device.renameProfile(0, 'Alpha');
+    const renameFrames = mock.frameLog.slice(startRename).map((e) => e.req);
+    expect(renameFrames.some((r) => r[0] === 0x02 && r[1] === 0x03 && r[2] === 0x04 && r[3] === 0)).toBe(true);
+    expect(renameFrames.some((r) => r[0] === 0x02 && r[1] === 0x03 && r[2] === 0x03 && r[3] === 0)).toBe(true);
+    expect(renameFrames.some((r) => r[0] === 0x02 && r[1] === 0x02)).toBe(false);
+    expect(device.profileNames[0]).toBe('Alpha');
+    expect(useToast().items.value.some((t) => t.text === tr('device.renamed', { name: 'Alpha' }))).toBe(true);
+    expect(sync.busy()).toBe(false);
     expect(mkbw.boardStop).toBeNull();
     expect(mkbw.sessionStop).toBeNull();
     expect(mkbw.journal).toHaveLength(0);
-    expect(mkbw.writesActive).toBe(true);
-    expect(mock.hasGenericGrant).toBe(true);
-    expect(mock.frameLog.slice(startRename).filter((e) => isWriteCommand(e.req))).toHaveLength(0);
-    expect(mock.frameLog.length).toBe(startRename);
+    clearToasts();
 
-    // 3. Same plain S2F-3 rejection text under English locale
-    setLocale('en');
-    const enStart = mock.frameLog.length;
-    let errSwitchEn: unknown;
-    try { await device.switchProfile(1); } catch (e) { errSwitchEn = e; }
-    let errRenameEn: unknown;
-    try { await device.renameProfile(0, 'x'); } catch (e) { errRenameEn = e; }
-    expect((errSwitchEn as Error).message).toBe('The app made a mistake preparing this write, so nothing was sent to the keyboard.');
-    expect((errRenameEn as Error).message).toBe('The app made a mistake preparing this write, so nothing was sent to the keyboard.');
+    // 2. device.switchProfile(1) runs as a one-job atOnce batch (02 03 02 + 02 03 01 WR8b verify + readLayer0, 0 commits)
+    const startSwitch = mock.frameLog.length;
+    await device.switchProfile(1);
+    await mkbw.waitForFactsRead();
+    const switchFrames = mock.frameLog.slice(startSwitch).map((e) => e.req);
+    const idxSet = switchFrames.findIndex((r) => r[0] === 0x02 && r[1] === 0x03 && r[2] === 0x02 && r[3] === 1);
+    const idxGet = switchFrames.findIndex((r, idx) => idx > idxSet && r[0] === 0x02 && r[1] === 0x03 && r[2] === 0x01);
+    const idxLayer0 = switchFrames.findIndex((r, idx) => idx > idxSet && r[0] === 0x03 && r[1] === 0x01 && r[2] === 0x00);
+    expect(idxSet).toBeGreaterThanOrEqual(0);
+    expect(idxGet).toBeGreaterThan(idxSet);
+    expect(idxLayer0).toBeGreaterThan(idxGet);
+    expect(switchFrames.some((r) => r[0] === 0x02 && r[1] === 0x02)).toBe(false);
+
+    expect(device.activeProfile).toBe(1);
+    expect(history.canUndo).toBe(false);
+    expect(profileChangedSpy).toHaveBeenCalledTimes(1);
+    expect(useToast().items.value.some((t) => t.text === tr('device.switched', { name: device.profileNames[1] }))).toBe(true);
+    expect(sync.busy()).toBe(false);
+    expect(device.status).toBe('connected');
+    expect(mkbw.boardStop).toBeNull();
+    expect(mkbw.sessionStop).toBeNull();
+    expect(mkbw.journal).toHaveLength(0);
+    clearToasts();
+
+    // 3. Direct transport writes STILL stay refused by S2F-6 with 0 write frames
+    const startDirect = mock.frameLog.length;
+    await expect(mock.setActiveProfile(0)).rejects.toBeInstanceOf(GenericWriteOutsideJobError);
+    await expect(mock.setProfileName(1, 'Direct')).rejects.toBeInstanceOf(GenericWriteOutsideJobError);
+    expect(mock.frameLog.length).toBe(startDirect);
+
+    // 4. With writes turned off, device.switchProfile and device.renameProfile refuse cleanly with 0 write frames
+    await mkbw.disableWrites();
+    clearToasts();
+    const startOff = mock.frameLog.length;
+    await expect(device.switchProfile(0)).rejects.toThrow(tr('mkbw.refusal.writesOff'));
+    await expect(device.renameProfile(1, 'OffName')).rejects.toThrow(tr('mkbw.refusal.writesOff'));
+    expect(device.activeProfile).toBe(1);
+    expect(device.profileNames[1]).not.toBe('OffName');
     expect(useToast().items.value).toHaveLength(0);
-    expect(mock.frameLog.length).toBe(enStart);
-    setLocale('vi');
+    expect(mock.frameLog.slice(startOff).filter((e) => isWriteCommand(e.req))).toHaveLength(0);
   });
 });
 

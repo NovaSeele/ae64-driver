@@ -20,9 +20,11 @@ import { useToast } from '../components/ui/toast';
 import { useCalibrationStore } from './calibration';
 import { useHistoryStore } from './history';
 import { useSettingsStore } from './settings';
-import { useSyncStore } from './sync';
+import { useSyncStore, type SyncJob } from './sync';
 import { useFirmwareStore } from './firmware';
+import { useMkbwStore } from './mkbw';
 import { BaseTransport, GenericIdentityChangedError, NoEchoError } from '../protocol/client';
+import type { WriteKind } from '../protocol/genericWrite';
 import { TabLockedError } from '../protocol/tabLock';
 import { clearCalibrationFlag, readCalibrationFlag } from '../data/calibrationFlag';
 import { leaveTakenOver } from '../composables/leaveGate';
@@ -1010,6 +1012,12 @@ export const useDeviceStore = defineStore('device', () => {
     await init(createMockTransport({ seed: m }), true).then(() => { demoSeed.value = m; writeDemoModel(m); }, () => undefined);
   }
 
+  /** Whether writes of `kind` are allowed on the active connection (DESIGN §14.13, RG1 item 4, MW1-2). */
+  function canWrite(kind: WriteKind): boolean {
+    if (support.value === 'generic') return useMkbwStore().canWriteKind(kind);
+    return boardAllowed.value;
+  }
+
   /** Refuse a profile switch while another exclusive job (backup, restore, gamepad write, …) talks to the keyboard. */
   function refuseWhileBusy(): void {
     // The write queue's own batch is not "another job": the switch flushes (waits for) it.
@@ -1022,16 +1030,66 @@ export const useDeviceStore = defineStore('device', () => {
     if (i === activeProfile.value) return;
     if (useFirmwareStore().active) throw new Error(tr('fw.pill'));
     if (calibrationLocked()) throw new Error(tr('device.calibrating'));
+    if (support.value !== 'generic') {
+      refuseWhileBusy();
+      // Rejects unless every edit of the current profile reached the keyboard: never carry one across.
+      await useSyncStore().flush();
+      // The flush ran the queue's own exclusive batch; anything still exclusive is someone else's job.
+      refuseWhileBusy();
+      await withTransport(async (t) => {
+        activeProfile.value = await t.setActiveProfile(i);
+        await readLayer0(t);
+      }, { exclusive: true });
+      useHistoryStore().clear();
+      useToast().show(tr('device.switched', { name: activeProfileName.value }), 'success');
+      for (const cb of [...profileListeners]) cb();
+      return;
+    }
+
+    // Generic path (DESIGN §14.6 v6.28–v6.29, §14.13 S1-2/WR8b):
+    const sync = useSyncStore();
+    const mine = session;
+    // Ask enqueueRefusal() when the user acts, BEFORE pre-flush (v6.29).
+    const earlyRefusal = sync.enqueueRefusal();
+    if (earlyRefusal !== null) throw new Error(earlyRefusal);
     refuseWhileBusy();
     // Rejects unless every edit of the current profile reached the keyboard: never carry one across.
-    await useSyncStore().flush();
+    await sync.flush();
     // The flush ran the queue's own exclusive batch; anything still exclusive is someone else's job.
     refuseWhileBusy();
-    await withTransport(async (t) => {
-      activeProfile.value = await t.setActiveProfile(i);
-      await readLayer0(t);
-    }, { exclusive: true });
-    useHistoryStore().clear();
+    await sync.runGenericExclusive(
+      () => {
+        const refused = sync.enqueueRefusal();
+        if (refused !== null) return refused;
+        if (!canWrite('profileSelect')) return useMkbwStore().refusalReason('profileSelect');
+        return null;
+      },
+      async () => {
+        const before = activeProfile.value;
+        const job: SyncJob = {
+          key: 'device:profileSelect',
+          kind: 'profileSelect',
+          atOnce: true,
+          label: tr('device.profile'),
+          targets: [{ target: 'profileSelect', before }],
+          write: async (t) => { await t.setActiveProfile(i); },
+          // S1-2 / WR8b (§14.13): verify reads 02 03 01 through t.getActiveProfile(), restoring transport activeProfile before readLayer0.
+          verify: async (t) => (await t.getActiveProfile()) === i,
+        };
+        const ok = await sync.runGenericBatch([job]);
+        if (!ok) throw new Error(sync.lastError ?? tr('sync.error'));
+        // Tail inside the slot (before release; kills MW6-52): readLayer0, activeProfile follows, and history clears
+        // before any waiting edit batch can run.
+        try {
+          await withTransport(readLayer0, { exclusive: true });
+        } finally {
+          if (mine === session && transport.value && status.value === 'connected') {
+            activeProfile.value = i;
+            useHistoryStore().clear();
+          }
+        }
+      },
+    );
     useToast().show(tr('device.switched', { name: activeProfileName.value }), 'success');
     for (const cb of [...profileListeners]) cb();
   }
@@ -1054,7 +1112,11 @@ export const useDeviceStore = defineStore('device', () => {
     else text = k > 0 ? tr('device.keyboardSwitchedDropped', { n: real + 1, m: from + 1, k }) : tr('device.keyboardSwitched', { n: real + 1 });
     useToast().show(text, 'warn', message !== undefined || k > 0 ? 8000 : 4000);
     try {
-      await withTransport(readLayer0);
+      await withTransport(async (t) => {
+        // S1-2 / WR8b (§14.13): on generic, read 02 03 01 first so transport activeProfile is set before page records.
+        if (support.value === 'generic') await t.getActiveProfile();
+        await readLayer0(t);
+      });
     } catch {
       // lost meanwhile: the keycaps show their names until the next read
     }
@@ -1132,18 +1194,64 @@ export const useDeviceStore = defineStore('device', () => {
   async function renameProfile(i: number, name: string): Promise<void> {
     const trimmed = name.trim();
     if (!trimmed || trimmed === profileNames.value[i]?.trim()) return;
-    const verified = await withTransport(async (t) => {
-      await t.setProfileName(i, trimmed);
-      return t.getProfileName(i);
-    });
-    profileNames.value = profileNames.value.map((n, idx) => (idx === i ? verified : n));
+    if (support.value !== 'generic') {
+      const verified = await withTransport(async (t) => {
+        await t.setProfileName(i, trimmed);
+        return t.getProfileName(i);
+      });
+      profileNames.value = profileNames.value.map((n, idx) => (idx === i ? verified : n));
+      useToast().show(tr('device.renamed', { name: verified }), 'success');
+      return;
+    }
+
+    // Generic path (DESIGN §14.6 v6.28–v6.29):
+    const sync = useSyncStore();
+    const mine = session;
+    // Ask enqueueRefusal() when the user acts, before waiting on the slot (v6.29).
+    const earlyRefusal = sync.enqueueRefusal();
+    if (earlyRefusal !== null) throw new Error(earlyRefusal);
+    const verified = await sync.runGenericExclusive(
+      () => {
+        const refused = sync.enqueueRefusal();
+        if (refused !== null) return refused;
+        const mkbw = useMkbwStore();
+        if (!mkbw.canWriteProfileName(i)) {
+          if (!canWrite('profileName')) return mkbw.refusalReason('profileName');
+          return mkbw.checkJobRow('profileName', [{ target: `profileName:${i}`, before: profileNames.value[i] ?? '' }])
+            ?? mkbw.refusalReason('profileName');
+        }
+        return null;
+      },
+      async () => {
+        const before = profileNames.value[i] ?? '';
+        let readBack = '';
+        const job: SyncJob = {
+          key: `device:profileName:${i}`,
+          kind: 'profileName',
+          atOnce: true,
+          label: tr('device.rename'),
+          targets: [{ target: `profileName:${i}`, before }],
+          write: async (t) => { await t.setProfileName(i, trimmed); },
+          verify: async (t) => {
+            readBack = await t.getProfileName(i);
+            return readBack === trimmed;
+          },
+        };
+        const ok = await sync.runGenericBatch([job]);
+        if (!ok) throw new Error(sync.lastError ?? tr('sync.error'));
+        if (mine === session && transport.value && status.value === 'connected') {
+          profileNames.value = profileNames.value.map((n, idx) => (idx === i ? readBack : n));
+        }
+        return readBack;
+      },
+    );
     useToast().show(tr('device.renamed', { name: verified }), 'success');
   }
 
   return {
     transport, status, error, info, version, features, support, rows, refusal, unknown, boardAllowed, demo, otherTab, retryOtherTab, staleCalibration, retryLeftCalibration, demoSeed, keys, profileCount, activeProfile,
     profileNames, rtPrecision, layer0, latencyMs, connection, packetSeq, statsTick, addressFailureTick, exclusiveActive, connected, hidAvailable, model, modelName, displayName, packetEntries, activeProfileName,
-    legend, withTransport, calibrationLocked, watchPackets, onProfileChanged, refreshLayer0, connect, connectDemo, connectGenericMock,
+    legend, canWrite, withTransport, calibrationLocked, watchPackets, onProfileChanged, refreshLayer0, connect, connectDemo, connectGenericMock,
     tryAutoReconnect, disconnect, changeKeyboard, switchDemoModel, switchProfile, renameProfile, holdExclusive, adoptFromFirmware,
     profileChangedOnKeyboard, checkKeyboardProfile,
   };

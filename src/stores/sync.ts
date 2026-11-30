@@ -152,6 +152,8 @@ export interface GenericBatchHooks {
   onStep1NoEcho?: () => void;
   /** Step 7 (WR15 / C1): reset `timeouts[kind]` to 0 for every kind written in a successful batch. */
   onBatchSuccess?: (kinds: ReadonlySet<WriteKind>) => void;
+  /** §14.6 / §14.12 (C4): returns a refusal reason while a restore owns the keyboard, or `null`. */
+  enqueueRefusal?: () => string | null;
 }
 
 export interface GenericBatchOptions {
@@ -297,6 +299,10 @@ export const useSyncStore = defineStore('sync', () => {
   let failed = new Map<string, Entry>();
   let timer: ReturnType<typeof setTimeout> | null = null;
   let running: Promise<boolean> | null = null;
+  /** True only while `running` is held by a generic writer (`runGenericExclusive` or generic `flush()`); AE64 `reset()` leaves `running` intact. */
+  let runningGeneric = false;
+  /** Depth counter for nested/concurrent `runGenericBatch` calls (§14.6 v6.28–v6.29; NOT `inFlight`, which `reset()` clears). */
+  let genericBatchDepth = 0;
   /** > 0 while something else writes the keyboard directly (backup restore): nothing is written meanwhile. */
   let holds = 0;
   /** Bumped by reset(): a batch that started before it belongs to a lost connection and settles nothing. */
@@ -311,6 +317,22 @@ export const useSyncStore = defineStore('sync', () => {
 
   function setGenericHooks(hooks: GenericBatchHooks): void {
     genericHooks = hooks;
+  }
+
+  /** Ask the generic store whether new writes, profile switches or renames are currently refused (§14.6, §14.12). */
+  function enqueueRefusal(): string | null {
+    return genericHooks.enqueueRefusal?.() ?? null;
+  }
+
+  /**
+   * Read-only test inspection helper (copies only, never written through) exposing the active batch's `inFlight` and
+   * `inFlightSettled` keys for RG6 v6.28/v6.29 (`MW6-53`) assertions.
+   */
+  function inFlightSnapshot(): { inFlight: readonly string[]; settled: readonly string[] } {
+    return {
+      inFlight: inFlight.map((e) => e.job.key),
+      settled: [...inFlightSettled].map((e) => e.job.key),
+    };
   }
 
   function schedule(delay = SYNC_DEBOUNCE_MS): void {
@@ -506,6 +528,21 @@ export const useSyncStore = defineStore('sync', () => {
    * after its write; commits run once per group after every read-back matched; first failure ends the batch with no commit.
    */
   async function runGenericBatch(jobs: readonly SyncJob[], opts: GenericBatchOptions = {}): Promise<boolean> {
+    if (genericBatchDepth > 0) {
+      // §14.6 v6.28–v6.29 (kills MW6-51, MW6-53): reject at once with S2F-3 text; never call drop();
+      // leave inFlight, inFlightSettled, lastError, lastErrorDetail, lastProblem, lastRejectReason and state alone; 0 frames.
+      const reason = tr('mkbw.contract.refused');
+      for (const job of jobs) {
+        try {
+          job.onDrop?.(`${job.label}: ${reason}`);
+        } catch {
+          // a store callback must never break the queue
+        }
+      }
+      throw new Error(reason);
+    }
+    genericBatchDepth++;
+    try {
     const mode = opts.mode ?? 'edit';
     // S2A-4 (§14.6): H4b skipCommit exists only under development.
     const skipCommit = import.meta.env.MODE === 'development' && Boolean(opts.skipCommit);
@@ -672,9 +709,27 @@ export const useSyncStore = defineStore('sync', () => {
 
     try {
       await device.withTransport(async (t) => {
+        // §14.6 v6.29: drop jobs tagged for another profile before beforeBatch / step 1 with sync.otherProfile and 0 frames
+        // (right after switchProfile, the new profile's facts read may still be running so featureChecks[kind] is notRead).
+        const currentProfileEntries: Entry[] = [];
+        if (!(t instanceof BaseTransport && t.identityChanged)) {
+          for (const e of entries) {
+            if (e.job.profile !== undefined && e.job.profile !== device.activeProfile) {
+              const reason = tr('sync.otherProfile');
+              problems.push({ label: e.job.label, reason });
+              drop(e, `${e.job.label}: ${reason}`, dropped, reason);
+              continue;
+            }
+            currentProfileEntries.push(e);
+          }
+          if (!currentProfileEntries.length) return;
+        } else {
+          currentProfileEntries.push(...entries);
+        }
+
         // Step 0 (KS1 rule 5, MW9-12, S2PB-1, S2PB-3): refusal check BEFORE any journal entry; never grants.
         try {
-          await genericHooks.beforeBatch?.(t, mode, jobs);
+          await genericHooks.beforeBatch?.(t, mode, currentProfileEntries.map((e) => e.job));
         } catch (err) {
           if (err instanceof GenericIdentityChangedError) {
             identityDrifted = true;
@@ -686,10 +741,10 @@ export const useSyncStore = defineStore('sync', () => {
             batchEnded = true;
             return;
           }
-          const firstKind = entries.find((x) => x.job.kind !== undefined)?.job.kind;
+          const firstKind = currentProfileEntries.find((x) => x.job.kind !== undefined)?.job.kind;
           const msg = genericRefusalMessage(err, firstKind);
           stopReason = msg;
-          for (const e of entries) {
+          for (const e of currentProfileEntries) {
             const perMsg = genericRefusalMessage(err, e.job.kind);
             problems.push({ label: e.job.label, reason: perMsg });
             drop(e, `${e.job.label}: ${perMsg}`, isPermanent(err) ? dropped : [], perMsg);
@@ -701,7 +756,7 @@ export const useSyncStore = defineStore('sync', () => {
         // S2A-2 (§14.6): validate generic job contract (kind, non-empty targets, verify, matching atOnce)
         // BEFORE step 1, BEFORE journalStart, and BEFORE any frame. Invalid jobs drop per rule (a) with 0 frames and no stop.
         const validEntries: ValidatedEntry[] = [];
-        for (const e of entries) {
+        for (const e of currentProfileEntries) {
           const missing: string[] = [];
           const kind = e.job.kind;
           if (!kind || !VALID_WRITE_KINDS.has(kind)) missing.push('kind');
@@ -1320,6 +1375,37 @@ export const useSyncStore = defineStore('sync', () => {
     lastProblem.value = null;
     state.value = queued.size ? 'pending' : 'saved';
     return true;
+    } finally {
+      genericBatchDepth--;
+    }
+  }
+
+  /**
+   * Serializes every non-queue generic writer (profile switch, rename, restore) on the same `running` slot as `flush()`
+   * (DESIGN §14.6 v6.28–v6.29). Waits in a loop while `running` is set, then checks `gate()` with no `await` before taking
+   * the slot; `running` always resolves `true` so a waiting `flush()` never throws this holder's error.
+   */
+  async function runGenericExclusive<T>(gate: () => string | null, fn: () => Promise<T>): Promise<T> {
+    while (running) {
+      const cur = running;
+      await cur.then(() => undefined, () => undefined);
+    }
+    const refusal = gate();
+    if (refusal !== null) throw new Error(refusal);
+    let resolveMine!: (ok: boolean) => void;
+    const mine = new Promise<boolean>((resolve) => { resolveMine = resolve; });
+    running = mine;
+    runningGeneric = true;
+    try {
+      return await fn();
+    } finally {
+      // v6.29 (kills MW6-54): clear `running` only while it still holds our own promise.
+      if (running === mine) {
+        running = null;
+        runningGeneric = false;
+      }
+      resolveMine(true);
+    }
   }
 
   /**
@@ -1328,14 +1414,24 @@ export const useSyncStore = defineStore('sync', () => {
    */
   async function flush(): Promise<void> {
     if (timer) { clearTimeout(timer); timer = null; }
-    if (holds > 0) {
-      if (queued.size || failed.size) throw new Error(tr('sync.held'));
-      return;
-    }
+    // §14.6 v6.29 (V28-2, kills MW7-25): wait in a loop for `running` BEFORE checking `holds`, so callers awaiting
+    // flush() for quiet wait for any active generic writer (switch, rename, restore); never start a batch under a hold.
     if (running) {
-      const ok = await running;
+      let ok = true;
+      while (running) {
+        const cur = running;
+        if (!(await cur)) ok = false;
+      }
+      if (holds > 0) {
+        if (queued.size || failed.size) throw new Error(tr('sync.held'));
+        return;
+      }
       if (queued.size || failed.size) return flush();
       if (!ok) throw new Error(lastError.value ?? lastRejectReason ?? tr('sync.lost'));
+      return;
+    }
+    if (holds > 0) {
+      if (queued.size || failed.size) throw new Error(tr('sync.held'));
       return;
     }
     if (!queued.size && !failed.size) return;
@@ -1343,14 +1439,21 @@ export const useSyncStore = defineStore('sync', () => {
     failed = new Map();
     queued = new Map();
     state.value = 'writing';
-    running = useDeviceStore().support === 'generic'
+    const isGeneric = useDeviceStore().support === 'generic';
+    const mine = isGeneric
       ? useSyncStore().runGenericBatch([...batch.values()].map((e) => e.job))
       : runBatch([...batch.values()]);
+    running = mine;
+    runningGeneric = isGeneric;
     let ok: boolean;
     try {
-      ok = await running;
+      ok = await mine;
     } finally {
-      running = null;
+      // v6.29 (kills MW6-54): clear `running` only while it still holds our own promise.
+      if (running === mine) {
+        running = null;
+        runningGeneric = false;
+      }
     }
     if (queued.size) schedule();
     if (!ok) throw new Error(lastError.value ?? lastRejectReason ?? tr('sync.lost'));
@@ -1385,6 +1488,12 @@ export const useSyncStore = defineStore('sync', () => {
     gen++;
     if (timer) clearTimeout(timer);
     timer = null;
+    // v6.29 (MW6-54): clear the slot on reset ONLY for generic writers; AE64 keeps its pre-MKB-W behaviour
+    // where a reconnect flush waits for an unwinding AE64 runBatch.
+    if (runningGeneric) {
+      running = null;
+      runningGeneric = false;
+    }
     const lost = [...queued.values(), ...failed.values()];
     // The running batch drops its own unfinished jobs once its transport call unwinds (see runBatch).
     const flying = inFlight.filter((e) => !inFlightSettled.has(e)).length;
@@ -1451,6 +1560,6 @@ export const useSyncStore = defineStore('sync', () => {
 
   return {
     state, lastError, lastErrorDetail, lastProblem, enqueue, flush, retry, reset, pendingCount, hold, dropProfile, busy,
-    dropQueued, waitCurrentBatch, runGenericBatch, setGenericHooks,
+    dropQueued, waitCurrentBatch, runGenericBatch, runGenericExclusive, setGenericHooks, enqueueRefusal, inFlightSnapshot,
   };
 });
