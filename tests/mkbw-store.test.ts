@@ -4031,6 +4031,120 @@ describe('Reviewer G4 (S2F-R3 per-target rules)', () => {
     expect(mkbw.journal).toHaveLength(0);
   });
 
+  it('G-C1 (RG6 v6.24, kills MW6-55): g75 strip area 1 lightBase and palette are written, read back and committed; only its ledPage drops with mkbw.led.areaReadOnly', async () => {
+    const { sync, mkbw, mock } = await connectAndEnableFast('g75');
+    expect(mkbw.canWriteLightArea(1)).toBe(true);
+    expect(mkbw.canWriteLedArea(1)).toBe(false);
+
+    const base1 = await mock.getLightingBase(1);
+    const pal1 = await mock.getPalette(1);
+    expect(mkbw.checkJobRow('lightBase', [{ target: 'lightBase:1', before: base1 }])).toBeNull();
+    expect(mkbw.checkJobRow('palette', [{ target: 'palette:1', before: pal1 }])).toBeNull();
+
+    const nextBase1 = { ...base1, brightness: base1.brightness === 50 ? 60 : 50 };
+    const nextPal1 = pal1.map((c, i) => (
+      i === 0 ? { ...c, r: c.r === 10 ? 20 : 10, g: c.g === 30 ? 40 : 30, b: c.b === 50 ? 60 : 50 } : { ...c }
+    ));
+
+    const droppedBase = vi.fn();
+    const droppedPal = vi.fn();
+    const droppedLed = vi.fn();
+    const journalSpy = spySavedJournalTargets(`${MKBW_RECORD_PREFIX}${mkbw.activeKbKey!}`);
+    const startIdx = mock.frameLog.length;
+    clearToasts();
+
+    let flushErr: unknown;
+    try {
+      sync.enqueue({
+        key: 'light:base:1',
+        group: SAVE_GROUP.LIGHTING,
+        profile: 0,
+        kind: 'lightBase',
+        label: 'Light Base 1',
+        targets: [{ target: 'lightBase:1', before: base1 }],
+        write: async (t) => { await t.setLightingBase(nextBase1); },
+        verify: async (t) => {
+          const got = await t.getLightingBase(1);
+          return got.openMode === nextBase1.openMode
+            && got.mode === nextBase1.mode
+            && got.brightness === nextBase1.brightness
+            && got.speed === nextBase1.speed
+            && got.direction === nextBase1.direction
+            && got.paletteIndex === nextBase1.paletteIndex;
+        },
+        onDrop: droppedBase,
+      });
+      sync.enqueue({
+        key: 'light:palette:1',
+        group: SAVE_GROUP.LIGHTING,
+        profile: 0,
+        kind: 'palette',
+        label: 'Palette 1',
+        targets: [{ target: 'palette:1', before: pal1 }],
+        write: async (t) => { await t.setPalette(1, nextPal1); },
+        verify: async (t) => {
+          const got = await t.getPalette(1);
+          return got.length === nextPal1.length
+            && got.every((c, i) => c.r === nextPal1[i].r && c.g === nextPal1[i].g && c.b === nextPal1[i].b);
+        },
+        onDrop: droppedPal,
+      });
+      sync.enqueue({
+        key: 'light:matrix:1:0',
+        group: SAVE_GROUP.LIGHTING,
+        profile: 0,
+        kind: 'ledPage',
+        label: 'LED Strip 1',
+        targets: [{ target: 'ledPage:1,0', before: [] }],
+        write: async (t) => {
+          await t.writeLedMatrix(1, Array.from({ length: 20 }, () => ({ r: 255, g: 0, b: 0, custom: true })));
+        },
+        verify: async () => true,
+        onDrop: droppedLed,
+      });
+
+      try { await sync.flush(); } catch (err) { flushErr = err; }
+    } finally {
+      journalSpy.restore();
+    }
+
+    const slice = mock.frameLog.slice(startIdx);
+    const ledReadOnly = tr('mkbw.led.areaReadOnly');
+    const lightReadOnly = tr('mkbw.light.areaReadOnly');
+
+    // lightBase:1 and palette:1 written, read back, and committed once; mock holds new values
+    expect(slice.some((e) => e.req[0] === 0x05 && e.req[1] === 0x02 && e.req[2] === 1 && e.req[3] === 0)).toBe(true);
+    expect(slice.some((e) => e.req[0] === 0x05 && e.req[1] === 0x01 && e.req[2] === 1 && e.req[3] === 0)).toBe(true);
+    expect(slice.some((e) => e.req[0] === 0x05 && e.req[1] === 0x02 && e.req[2] === 1 && e.req[3] === 1)).toBe(true);
+    expect(slice.some((e) => e.req[0] === 0x05 && e.req[1] === 0x01 && e.req[2] === 1 && e.req[3] === 1)).toBe(true);
+    expect(slice.filter((e) => e.req[0] === 0x02 && e.req[1] === 0x02 && e.req[2] === SAVE_GROUP.LIGHTING)).toHaveLength(1);
+    expect((await mock.getLightingBase(1)).brightness).toBe(nextBase1.brightness);
+    const gotPal1 = await mock.getPalette(1);
+    expect(gotPal1.every((c, i) => c.r === nextPal1[i].r && c.g === nextPal1[i].g && c.b === nextPal1[i].b)).toBe(true);
+
+    // Only ledPage:1 dropped with mkbw.led.areaReadOnly; no 05 04 01 frame; no light.areaReadOnly anywhere
+    expect(droppedBase).not.toHaveBeenCalled();
+    expect(droppedPal).not.toHaveBeenCalled();
+    expect(droppedLed).toHaveBeenCalledTimes(1);
+    expect(droppedLed.mock.calls[0][0]).toContain(ledReadOnly);
+    expect(slice.some((e) => e.req[0] === 0x05 && e.req[1] === 0x04 && e.req[2] === 1)).toBe(false);
+    expect(flushErr).toBeInstanceOf(Error);
+    expect((flushErr as Error).message).toContain(ledReadOnly);
+    expect((flushErr as Error).message).not.toContain(lightReadOnly);
+    for (const item of useToast().items.value) {
+      expect(item.text).not.toContain(lightReadOnly);
+    }
+    expect(useToast().items.value.some((item) => item.text.includes(ledReadOnly))).toBe(true);
+
+    expect(mkbw.boardStop).toBeNull();
+    expect(mkbw.sessionStop).toBeNull();
+    expect(mkbw.writesActive).toBe(true);
+    expect(mkbw.journal).toHaveLength(0);
+    expect(journalSpy.targets).toContain('lightBase:1');
+    expect(journalSpy.targets).toContain('palette:1');
+    expect(journalSpy.targets).not.toContain('ledPage:1,0');
+  });
+
   it('R71 (RG6 v6.24, kills MW6-44): advanced job with a read-only key drops unwritten with mkbw.adv.keyReadOnly before journalStart while next job runs', async () => {
     const { sync, mkbw, mock } = await connectAndEnableFast('g60', { quirks: { undecodable: '1,0' } });
     expect(mkbw.featureChecks.advanced.ok).toBe(true);
