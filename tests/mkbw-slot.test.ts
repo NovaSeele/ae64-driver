@@ -725,12 +725,19 @@ describe('RG6 v6.28 & v6.29 — generic writer slot, runGenericExclusive, depth 
     const holdSlotP = sync.runGenericExclusive(() => null, () => holdGate.promise);
     await flushMicrotasks();
     const swStart = mock.frameLog.length;
-    await expect(device.switchProfile(1)).rejects.toThrow('Restoring keyboard now');
-    await expect(device.renameProfile(0, 'EarlyBlocked')).rejects.toThrow('Restoring keyboard now');
+    // Reviewer G-C2a-5: both must already have rejected while the holder still runs, so a mutant without the early
+    // check fails this assertion instead of hanging into the test timeout.
+    const outcomeOf = (p: Promise<unknown>) => p.then(() => 'resolved', (e: unknown) => (e as Error).message);
+    const swEarly = outcomeOf(device.switchProfile(1));
+    const rnEarly = outcomeOf(device.renameProfile(0, 'EarlyBlocked'));
+    await flushMicrotasks();
+    expect(await Promise.race([swEarly, Promise.resolve('pending')])).toBe('Restoring keyboard now');
+    expect(await Promise.race([rnEarly, Promise.resolve('pending')])).toBe('Restoring keyboard now');
     expect(mock.frameLog.length).toBe(swStart);
     expect(device.activeProfile).toBe(0);
     holdGate.resolve();
     await holdSlotP;
+    await tick(Promise.all([swEarly, rnEarly]));
 
     enqueueRefusalSpy.mockRestore();
   });

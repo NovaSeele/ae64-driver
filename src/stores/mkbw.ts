@@ -2744,10 +2744,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
   // ------------------------------------------------------------------ Stops & Timeouts (§14.11, WR7, WR15/C1, F13, S2PB-4)
 
   function showStopToast(text: string): void {
-    useToast().show(text, 'error', 10000, {
-      label: tr('mkbw.stop.howToRecover'),
-      run: () => undefined,
-    });
+    // §14.11 (v6.30, MW6-59): no action until step 3b adds the recovery card together with the button.
+    useToast().show(text, 'error', 10000);
   }
 
   function consumeLaterSaveFailed(thisSaveOk: boolean): boolean {
@@ -2850,7 +2848,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
 
   /** S2A-1 (b): refusal after part of a job was sent, commit refusal, lock-1 mid-batch refusal, or write error. */
   function onRefusalStop(t: Ae64Transport, info: GenericBatchFailureInfo): string {
-    const reason = tr('mkbw.stop.refusalSessionToast', { what: info.label });
+    // v6.35 (V34-R2): an error from the runner's own code brings its own text (sync.unexpected).
+    const reason = info.stopText ?? tr('mkbw.stop.refusalSessionToast', { what: info.label });
     if (t instanceof BaseTransport && t.support === 'generic') t.stopGenericWrites(reason);
     writesEnabled.value = false;
     sessionStop.value = { at: new Date().toISOString(), kind: 'refused', reason };

@@ -87,6 +87,20 @@ export class JournalSaveError extends Error {
   }
 }
 
+/** Error whose failure has already been reported to the user (stop/drop/disconnect toast or error screen; DESIGN v6.31 §14.6 V30-3). */
+export class ReportedError extends Error {
+  readonly reported = true;
+  constructor(message: string) {
+    super(message);
+    this.name = 'ReportedError';
+  }
+}
+
+/** True when `err` has already been reported to the user, so UI callers skip adding a second toast or alert role. */
+export function isReported(err: unknown): boolean {
+  return Boolean(err && typeof err === 'object' && 'reported' in err && (err as { reported?: unknown }).reported === true);
+}
+
 export interface GenericJournalStart {
   profile: number | null;
   kind: WriteKind;
@@ -112,6 +126,8 @@ export interface GenericBatchFailureInfo {
   reason: string;
   error: unknown;
   log: GenericWriteLogRecord;
+  /** v6.35 (V34-R2): the stop's own text instead of the hook's default (an error from the runner's own code). */
+  stopText?: string;
 }
 
 /** Store hooks injected by `stores/mkbw.ts` for journal, baseline, stops, timeouts and write-log integration. */
@@ -161,6 +177,28 @@ export interface GenericBatchOptions {
   mode?: 'edit' | 'restore';
   /** §17 H4b (development only): write and read back, keep the journal entry, send no commit. */
   skipCommit?: boolean;
+  /**
+   * §14.6 v6.32 (V32-3): the caller's own report, filled on every `false` end before the batch returns. Never shared
+   * across calls, so a late batch of an ended session cannot mark another batch's failure.
+   */
+  outcome?: BatchOutcome;
+}
+
+/**
+ * How a failed batch ended (§14.6 v6.31–v6.32). `reported`: the batch told the user itself (a stop toast, the F4 toast,
+ * the drop toast) or ended because the connection went (disconnect toast) or the identity changed (error screen).
+ * `text`: that end's own text (stop reason, drop summary, lock 1's reason, or `sync.lost`).
+ */
+export interface BatchOutcome {
+  reported: boolean;
+  text: string;
+}
+
+/** What a batch started by `flush()` ended with (§14.6 v6.32–v6.33, V32-2): read by every `flush()` that waited for it. */
+interface FlushRecord {
+  ok: boolean;
+  reported: boolean;
+  text: string;
 }
 
 export type SyncState = 'saved' | 'pending' | 'writing' | 'error';
@@ -310,8 +348,10 @@ export const useSyncStore = defineStore('sync', () => {
   /** Entries of the running batch, and those of them already settled (saved, or dropped): reset() counts the rest as lost. */
   let inFlight: Entry[] = [];
   let inFlightSettled = new Set<Entry>();
-  /** Non-reactive rejection message for silent failures (e.g. `WritesDeniedError`, which leaves no trace; KS1 rule 5). */
-  let lastRejectReason: string | null = null;
+  /** Rejection message for silent/unreported failures (e.g. `WritesDeniedError`, which leaves no trace in `lastError`; KS1 rule 5, V30-3). */
+  const lastRejectReason = ref<string | null>(null);
+  /** §14.6 v6.32–v6.33 (V32-2): each batch started by flush() maps to its record, filled before the batch's promise settles. */
+  const flushRecords = new WeakMap<Promise<boolean>, FlushRecord>();
   /** MKB-W store hooks registered for journal, baselines, stops, timeouts and write logs. */
   let genericHooks: GenericBatchHooks = {};
 
@@ -554,14 +594,53 @@ export const useSyncStore = defineStore('sync', () => {
     inFlight = entries;
     inFlightSettled = new Set();
     const settled = inFlightSettled;
-    lastRejectReason = null;
+    lastRejectReason.value = null;
+    /** §14.6 v6.32 (V32-3): fill the caller's own outcome on a `false` end, then return false. */
+    const fail = (wasReported: boolean, text: string): false => {
+      if (opts.outcome) {
+        opts.outcome.reported = wasReported;
+        opts.outcome.text = text;
+      }
+      return false;
+    };
 
     let silentFailure = false;
+    let lock1Reason: string | null = null;
     let boardOrSessionStop = false;
     let stopReason: string | null = null;
     let identityDrifted = false;
+    let transportClosed = false;
+    let reported = false;
     let batchEnded = false;
     let batchWroteAny = false;
+    // v6.35 (V34-R2): the transport function started (a throw before it is withTransport's own refusal), a commit was
+    // sent (on-commit entries become 'uncertain' instead of 'stray'), and the raw text of an error from our own code.
+    let runStarted = false;
+    let commitSent = false;
+    let unexpectedDetail: string | null = null;
+
+    /** v6.35 (V34-R2): a store hook on the stop path never stops the stop; a hook that throws is skipped. */
+    const guarded = <T>(fn: () => T, onThrow?: () => void): T | undefined => {
+      try {
+        return fn();
+      } catch {
+        onThrow?.();
+        return undefined;
+      }
+    };
+    /**
+     * v6.35 (V35-2): a stop hook (onRefusalStop, onTimeoutStop, onBoardStop) that throws still ends in a stop: its
+     * default text, and the stop toast the hook would have shown. The caller still calls ensureTransportStopped.
+     */
+    const stopHook = (fn: () => string | void | undefined, fallback: string): string => {
+      let threw = false;
+      const r = guarded(fn, () => { threw = true; });
+      if (threw) {
+        useToast().show(fallback, 'error', 10000);
+        return fallback;
+      }
+      return typeof r === 'string' ? r : fallback;
+    };
 
     const guard = {
       moved: null as number | null,
@@ -592,7 +671,7 @@ export const useSyncStore = defineStore('sync', () => {
 
     const markAllOnCommit = (st: 'stray' | 'uncertain'): void => {
       for (const w of writtenOnCommit) {
-        if (w.journalId !== null) genericHooks.journalUpdate?.(w.journalId, st);
+        if (w.journalId !== null) guarded(() => genericHooks.journalUpdate?.(w.journalId!, st));
       }
     };
 
@@ -629,10 +708,9 @@ export const useSyncStore = defineStore('sync', () => {
         result: 'refused',
         ...(detail !== undefined ? { detail } : {}),
       };
-      genericHooks.recordWriteLog?.(log);
+      guarded(() => genericHooks.recordWriteLog?.(log));
       const info: GenericBatchFailureInfo = { kind, label, targets, reason, error: err, log };
-      const finalReason = genericHooks.onRefusalStop?.(t, info)
-        ?? tr('mkbw.stop.refusalSessionToast', { what: label });
+      const finalReason = stopHook(() => genericHooks.onRefusalStop?.(t, info), tr('mkbw.stop.refusalSessionToast', { what: label }));
       ensureTransportStopped(t, finalReason);
       boardOrSessionStop = true;
       stopReason = finalReason;
@@ -654,6 +732,7 @@ export const useSyncStore = defineStore('sync', () => {
         throw err;
       }
       if (gen !== mine || !t.connected) {
+        transportClosed = true;
         batchEnded = true;
         return;
       }
@@ -668,11 +747,11 @@ export const useSyncStore = defineStore('sync', () => {
         readBack: [],
         result: isTimeout ? 'timeout' : err instanceof NoEchoError ? 'noEcho' : 'mismatch',
       };
-      genericHooks.recordWriteLog?.(log);
+      guarded(() => genericHooks.recordWriteLog?.(log));
       const info: GenericBatchFailureInfo = { kind, label, targets: [], reason, error: err, log };
       const finalReason = isTimeout
-        ? (genericHooks.onTimeoutStop?.(t, info) ?? reason)
-        : (genericHooks.onBoardStop?.(t, info), reason);
+        ? stopHook(() => genericHooks.onTimeoutStop?.(t, info), reason)
+        : (stopHook(() => { genericHooks.onBoardStop?.(t, info); }, reason), reason);
       ensureTransportStopped(t, finalReason);
       boardOrSessionStop = true;
       stopReason = finalReason;
@@ -707,8 +786,45 @@ export const useSyncStore = defineStore('sync', () => {
       return messageOf(err);
     };
 
+    /**
+     * v6.35 (V34-R2): an error from the runner's own code between steps (every step is classified inside). Its text is
+     * sync.unexpected (the raw message only in lastErrorDetail and the write log). Any frame of the batch sent: a SESSION
+     * stop (the keyboard did nothing wrong), on-commit entries 'stray' before a commit was sent, 'uncertain' after one.
+     * Nothing sent: the unsettled jobs drop with that text, no stop.
+     */
+    const endOnOwnError = (t: Ae64Transport, err: unknown): void => {
+      const raw = messageOf(err);
+      const text = tr('sync.unexpected');
+      unexpectedDetail = raw;
+      const unsettled = entries.filter((e) => !settled.has(e));
+      const kind: WriteKind = unsettled.find((e) => e.job.kind !== undefined)?.job.kind ?? lastProfileKind;
+      const log: GenericWriteLogRecord = {
+        t: Date.now(), kind, target: 'runner', written: [], readBack: [], result: 'refused', detail: raw,
+      };
+      guarded(() => genericHooks.recordWriteLog?.(log));
+      if (batchWroteAny) {
+        markAllOnCommit(commitSent ? 'uncertain' : 'stray');
+        const info: GenericBatchFailureInfo = { kind, label: text, targets: [], reason: text, error: err, log, stopText: text };
+        const finalReason = stopHook(() => genericHooks.onRefusalStop?.(t, info), text);
+        ensureTransportStopped(t, finalReason);
+        boardOrSessionStop = true;
+        stopReason = finalReason;
+        for (const e of unsettled) {
+          problems.push({ label: e.job.label, reason: finalReason });
+          drop(e, `${e.job.label}: ${finalReason}`, [], finalReason);
+        }
+      } else {
+        stopReason = text;
+        for (const e of unsettled) {
+          problems.push({ label: e.job.label, reason: text });
+          drop(e, `${e.job.label}: ${text}`, dropped, text);
+        }
+      }
+      batchEnded = true;
+    };
+
     try {
-      await device.withTransport(async (t) => {
+      const runInside = async (t: Ae64Transport): Promise<void> => {
         // §14.6 v6.29: drop jobs tagged for another profile before beforeBatch / step 1 with sync.otherProfile and 0 frames
         // (right after switchProfile, the new profile's facts read may still be running so featureChecks[kind] is notRead).
         const currentProfileEntries: Entry[] = [];
@@ -737,13 +853,15 @@ export const useSyncStore = defineStore('sync', () => {
           }
           if (err instanceof WritesDeniedError) {
             silentFailure = true;
-            lastRejectReason = messageOf(err);
+            lock1Reason = messageOf(err);
+            lastRejectReason.value = lock1Reason;
             batchEnded = true;
             return;
           }
           const firstKind = currentProfileEntries.find((x) => x.job.kind !== undefined)?.job.kind;
           const msg = genericRefusalMessage(err, firstKind);
           stopReason = msg;
+          if (!isPermanent(err)) lastRejectReason.value = msg;
           for (const e of currentProfileEntries) {
             const perMsg = genericRefusalMessage(err, e.job.kind);
             problems.push({ label: e.job.label, reason: perMsg });
@@ -814,6 +932,7 @@ export const useSyncStore = defineStore('sync', () => {
               throw err;
             }
             if (gen !== mine || !t.connected) {
+              transportClosed = true;
               batchEnded = true;
               return;
             }
@@ -869,6 +988,7 @@ export const useSyncStore = defineStore('sync', () => {
               throw err;
             }
             if (gen !== mine || !t.connected) {
+              transportClosed = true;
               batchEnded = true;
               return;
             }
@@ -932,6 +1052,7 @@ export const useSyncStore = defineStore('sync', () => {
           // Step 3 (§14.6, D2, D3): per job — journal entry, write, immediate read-back, ackReadBack.
           for (const v of runnable) {
             if (gen !== mine || !t.connected) {
+              transportClosed = true;
               batchEnded = true;
               return;
             }
@@ -1009,6 +1130,7 @@ export const useSyncStore = defineStore('sync', () => {
               }
               if (gen !== mine || !t.connected) {
                 // §14.11: interrupted by disconnect keeps 'writing' entry.
+                transportClosed = true;
                 batchEnded = true;
                 return true;
               }
@@ -1102,14 +1224,14 @@ export const useSyncStore = defineStore('sync', () => {
                 written: cap.writtenHex, readBack: cap.readBackHex, result: logResult,
               };
 
-              if (journalId !== null) genericHooks.journalUpdate?.(journalId, isAtOnce ? 'differs' : 'stray');
+              if (journalId !== null) guarded(() => genericHooks.journalUpdate?.(journalId!, isAtOnce ? 'differs' : 'stray'));
               markAllOnCommit('stray');
-              genericHooks.recordWriteLog?.(log);
+              guarded(() => genericHooks.recordWriteLog?.(log));
 
               const info: GenericBatchFailureInfo = { kind, label: e.job.label, targets, reason, error: err, log };
               const finalReason = isTimeout
-                ? (genericHooks.onTimeoutStop?.(t, info) ?? reason)
-                : (genericHooks.onBoardStop?.(t, info), reason);
+                ? stopHook(() => genericHooks.onTimeoutStop?.(t, info), reason)
+                : (stopHook(() => { genericHooks.onBoardStop?.(t, info); }, reason), reason);
               ensureTransportStopped(t, finalReason);
               boardOrSessionStop = true;
               stopReason = finalReason;
@@ -1221,10 +1343,6 @@ export const useSyncStore = defineStore('sync', () => {
             }
             const cap = jobOutcome.cap;
 
-            genericHooks.recordWriteLog?.({
-              t: Date.now(), kind: jobKind, target: targetLabel,
-              written: cap.writtenHex, readBack: cap.readBackHex, result: 'ok',
-            });
             succeededKinds.add(jobKind);
             if (e.job.profile !== undefined) {
               wroteProfileCount++;
@@ -1247,6 +1365,12 @@ export const useSyncStore = defineStore('sync', () => {
                 }
               }
             }
+            // v6.35 (V34-R2): logged after the job is filed, so an error in the log hook leaves its journal entry in the
+            // on-commit set the stop marks.
+            genericHooks.recordWriteLog?.({
+              t: Date.now(), kind: jobKind, target: targetLabel,
+              written: cap.writtenHex, readBack: cap.readBackHex, result: 'ok',
+            });
           }
 
           // H4b (§17, S2A-4): write + read-back without commit, keeping the journal entry (development only).
@@ -1261,6 +1385,7 @@ export const useSyncStore = defineStore('sync', () => {
           // Step 5 (§14.6): commit each group once in first-appearance order (advanced: 5 then 2 if tuning wrote back).
           for (const group of commitGroups) {
             try {
+              commitSent = true;
               await t.commit(group);
             } catch (err) {
               if (err instanceof GenericIdentityChangedError) {
@@ -1268,6 +1393,7 @@ export const useSyncStore = defineStore('sync', () => {
                 throw err;
               }
               if (gen !== mine || !t.connected) {
+                transportClosed = true;
                 batchEnded = true;
                 return;
               }
@@ -1298,6 +1424,22 @@ export const useSyncStore = defineStore('sync', () => {
           activeCapture = null;
           offPacket();
         }
+      };
+      await device.withTransport(async (t) => {
+        runStarted = true;
+        try {
+          await runInside(t);
+        } catch (err) {
+          // Errors with their own handling below keep it; a lost connection ends as lost.
+          if (err instanceof GenericIdentityChangedError || err instanceof WritesDeniedError) throw err;
+          if (gen !== mine || !t.connected) {
+            transportClosed = true;
+            batchEnded = true;
+            return;
+          }
+          // v6.35 (V34-R2): the stop runs here, while this function still holds the transport.
+          endOnOwnError(t, err);
+        }
       }, { exclusive: true });
     } catch (err) {
       if (err instanceof GenericIdentityChangedError) {
@@ -1305,9 +1447,13 @@ export const useSyncStore = defineStore('sync', () => {
       } else if (gen === mine) {
         if (err instanceof WritesDeniedError) {
           silentFailure = true;
-          lastRejectReason = messageOf(err);
+          lock1Reason = messageOf(err);
+          lastRejectReason.value = lock1Reason;
         } else {
-          const msg = messageOf(err);
+          // withTransport's own refusal before the function ran (notConnected, the exclusive lock) keeps its text;
+          // anything thrown after it started is ours (v6.35, V34-R2).
+          const msg = runStarted ? tr('sync.unexpected') : messageOf(err);
+          if (runStarted) unexpectedDetail = messageOf(err);
           stopReason = msg;
           for (const e of entries) {
             if (settled.has(e)) continue;
@@ -1321,21 +1467,24 @@ export const useSyncStore = defineStore('sync', () => {
 
     if (inFlight === entries) inFlight = [];
     if (gen !== mine || identityDrifted) {
-      // Connection was reset (disconnect or GenericIdentityChangedError close): keep 'writing' entries untouched, settle nothing.
+      // Connection was reset (disconnect toast in device.ts:876, or closeAfterTimeouts protocolUnknown error screen, V31-1):
+      // keep 'writing' entries untouched, settle nothing, and mark the batch as reported.
       for (const e of entries) {
         if (settled.has(e)) continue;
         settled.add(e);
         try { e.job.onDrop?.(tr('sync.lost')); } catch { /* ignore */ }
       }
-      return false;
+      return fail(true, tr('sync.lost'));
     }
 
     if (guard.moved !== null) {
       await device.profileChangedOnKeyboard(guard.moved, guard.count, guard.from);
-      if (gen !== mine) return false;
+      reported = true;
+      if (gen !== mine) return fail(true, tr('sync.lost'));
     } else if (guard.f4Profile !== null) {
       await device.profileChangedOnKeyboard(guard.f4Profile, 0, guard.from, stopReason ?? undefined);
-      if (gen !== mine) return false;
+      reported = true;
+      if (gen !== mine) return fail(true, tr('sync.lost'));
     }
 
     if (batchEnded) {
@@ -1352,22 +1501,33 @@ export const useSyncStore = defineStore('sync', () => {
       queued = new Map();
       failed = new Map();
       if (!silentFailure) {
-        if (!boardOrSessionStop) reportDropped(dropped);
-        lastErrorDetail.value = problems.length ? problems.map((p) => `${p.label}: ${p.reason}`).join('; ') : dropReason;
+        if (!boardOrSessionStop && dropped.length > 0) {
+          reportDropped(dropped);
+          reported = true;
+        }
+        lastErrorDetail.value = unexpectedDetail
+          ?? (problems.length ? problems.map((p) => `${p.label}: ${p.reason}`).join('; ') : dropReason);
         lastError.value = stopReason ?? (problems.length ? summarize(problems) : dropReason);
         lastProblem.value = lastError.value;
       }
       state.value = 'saved';
-      return false;
+      // v6.31–v6.32 (V30-3, V32-3): lock 1's refusal shows nothing, so it is reported only when the batch's own F4 / profile
+      // toast fired; any other end is reported by its stop toast, drop toast or the disconnect toast.
+      if (silentFailure) return fail(reported, lock1Reason ?? tr('sync.error'));
+      const endText = transportClosed && stopReason === null ? tr('sync.lost') : (lastError.value ?? dropReason);
+      return fail(reported || boardOrSessionStop || transportClosed, endText);
     }
 
-    reportDropped(dropped);
+    if (dropped.length > 0) {
+      reportDropped(dropped);
+      reported = true;
+    }
     if (problems.length) {
       lastErrorDetail.value = problems.map((p) => `${p.label}: ${p.reason}`).join('; ');
       lastError.value = summarize(problems);
       lastProblem.value = lastError.value;
       state.value = queued.size ? 'pending' : 'saved';
-      return false;
+      return fail(reported, lastError.value);
     }
 
     lastError.value = null;
@@ -1408,26 +1568,45 @@ export const useSyncStore = defineStore('sync', () => {
     }
   }
 
+  /** The error a failed flush batch rejects with (§14.6 v6.32): reported failures as ReportedError, others plain. */
+  function flushError(rec: FlushRecord): Error {
+    return rec.reported ? new ReportedError(rec.text) : new Error(rec.text);
+  }
+
   /**
    * Write everything queued now (also used before profile switches, updates and disconnects).
    * Rejects unless every pending edit — including ones from a batch that was already running — was saved.
+   *
+   * The contract (DESIGN §14.6 v6.32–v6.33). It first waits, looping, while `running` is set (any flush batch or slot
+   * holder), each holder awaited with its rejection swallowed. Then, where "anything queued" means `queued` or `failed`
+   * is not empty:
+   *   1. under a hold, with anything queued: rejects with `sync.held`, plain;
+   *   2. with no hold, with anything queued: writes it, and that write's result is the result;
+   *   3. otherwise: the LAST flush batch it waited for decides: if it failed, rejects with that batch's own recorded
+   *      failure (never the store's fields at wake-up); if it succeeded, or only slots were waited for, resolves.
+   * A slot (`runGenericExclusive`) never counts. A reported failure rejects with `ReportedError`, any other with `Error`;
+   * the batch's owner throws the same. A batch whose promise rejects (v6.34 V34-1) is reported by its owner: one error
+   * toast (the S2F-3 guard's text, else `sync.unexpected`), lastError/lastProblem set, the pill off 'writing'.
    */
   async function flush(): Promise<void> {
     if (timer) { clearTimeout(timer); timer = null; }
     // §14.6 v6.29 (V28-2, kills MW7-25): wait in a loop for `running` BEFORE checking `holds`, so callers awaiting
     // flush() for quiet wait for any active generic writer (switch, rename, restore); never start a batch under a hold.
     if (running) {
-      let ok = true;
+      let last: FlushRecord | null = null;
       while (running) {
         const cur = running;
-        if (!(await cur)) ok = false;
+        // v6.33 (V32-R2): a holder that rejects never stops the loop; its record says it failed.
+        await cur.then(() => undefined, () => undefined);
+        const rec = flushRecords.get(cur);
+        if (rec) last = rec;
       }
-      if (holds > 0) {
-        if (queued.size || failed.size) throw new Error(tr('sync.held'));
-        return;
+      if (queued.size || failed.size) {
+        if (holds > 0) throw new Error(tr('sync.held'));
+        return flush();
       }
-      if (queued.size || failed.size) return flush();
-      if (!ok) throw new Error(lastError.value ?? lastRejectReason ?? tr('sync.lost'));
+      // v6.32 (G-C2a-4, V32-2): the last flush batch waited for decides, under a hold too.
+      if (last && !last.ok) throw flushError(last);
       return;
     }
     if (holds > 0) {
@@ -1440,14 +1619,52 @@ export const useSyncStore = defineStore('sync', () => {
     queued = new Map();
     state.value = 'writing';
     const isGeneric = useDeviceStore().support === 'generic';
-    const mine = isGeneric
-      ? useSyncStore().runGenericBatch([...batch.values()].map((e) => e.job))
+    // v6.32–v6.33 (V32-2, V32-R3): a runner that fills no outcome (AE64 before its own commit) leaves text '' and counts
+    // as reported:false; today's text is computed when the batch settles and stored in the record.
+    const outcome: BatchOutcome = { reported: false, text: '' };
+    const rec: FlushRecord = { ok: false, reported: false, text: '' };
+    const startGen = gen;
+    const started = isGeneric
+      ? useSyncStore().runGenericBatch([...batch.values()].map((e) => e.job), { outcome })
       : runBatch([...batch.values()]);
+    // The record is filled inside the promise every waiter awaits, so it exists before any of them wakes.
+    const mine = started.then(
+      (ok) => {
+        rec.ok = ok;
+        if (!ok) {
+          rec.reported = outcome.reported;
+          rec.text = outcome.text || (lastError.value ?? lastRejectReason.value ?? tr('sync.lost'));
+        }
+        return ok;
+      },
+      (err: unknown) => {
+        // v6.33–v6.34 (V32-R2, V34-1): a batch that rejects (the S2F-3 guard, an unexpected error) failed. The debounce
+        // and retry() have no caller toast, so the owner reports it here: one error toast with the guard's own text or
+        // sync.unexpected (a programming error's message stays in lastErrorDetail), and the pill leaves 'writing'.
+        rec.ok = false;
+        rec.reported = true;
+        // v6.35 (V34-R1): after a reset the new session owns the store's state, texts and toasts; touch none of them.
+        if (gen !== startGen) {
+          rec.text = tr('sync.lost');
+          return false;
+        }
+        const raw = messageOf(err);
+        const text = raw === tr('mkbw.contract.refused') ? raw : tr('sync.unexpected');
+        rec.text = text;
+        lastError.value = text;
+        lastProblem.value = text;
+        lastErrorDetail.value = raw;
+        // v6.35 nit: as runBatch's end, a retry left means 'error'.
+        state.value = failed.size ? 'error' : queued.size ? 'pending' : 'saved';
+        useToast().show(text, 'error');
+        return false;
+      },
+    );
+    flushRecords.set(mine, rec);
     running = mine;
     runningGeneric = isGeneric;
-    let ok: boolean;
     try {
-      ok = await mine;
+      await mine;
     } finally {
       // v6.29 (kills MW6-54): clear `running` only while it still holds our own promise.
       if (running === mine) {
@@ -1456,7 +1673,7 @@ export const useSyncStore = defineStore('sync', () => {
       }
     }
     if (queued.size) schedule();
-    if (!ok) throw new Error(lastError.value ?? lastRejectReason ?? tr('sync.lost'));
+    if (!rec.ok) throw flushError(rec);
   }
 
   /**
@@ -1506,7 +1723,7 @@ export const useSyncStore = defineStore('sync', () => {
     lastError.value = null;
     lastErrorDetail.value = null;
     lastProblem.value = null;
-    lastRejectReason = null;
+    lastRejectReason.value = null;
     return lost.length + flying;
   }
 
@@ -1559,7 +1776,7 @@ export const useSyncStore = defineStore('sync', () => {
   }
 
   return {
-    state, lastError, lastErrorDetail, lastProblem, enqueue, flush, retry, reset, pendingCount, hold, dropProfile, busy,
+    state, lastError, lastErrorDetail, lastProblem, lastRejectReason, enqueue, flush, retry, reset, pendingCount, hold, dropProfile, busy,
     dropQueued, waitCurrentBatch, runGenericBatch, runGenericExclusive, setGenericHooks, enqueueRefusal, inFlightSnapshot,
   };
 });

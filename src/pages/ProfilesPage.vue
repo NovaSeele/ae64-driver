@@ -14,6 +14,7 @@ import { useToast } from '../components/ui/toast';
 import { useCalibrationStore } from '../stores/calibration';
 import { useDeviceStore } from '../stores/device';
 import { usePerformanceStore } from '../stores/performance';
+import { isReported } from '../stores/sync';
 import { locale } from '../i18n/locale';
 import { t } from '../i18n/vi';
 
@@ -67,7 +68,7 @@ async function use(i: number) {
   try {
     await device.switchProfile(i);
   } catch (err) {
-    toast.show(err instanceof Error ? err.message : String(err), 'error');
+    if (!isReported(err)) toast.show(err instanceof Error ? err.message : String(err), 'error');
   } finally {
     switching.value = null;
   }

@@ -104,6 +104,7 @@ export const base = {
   'sync.switchedWhileSaving': 'Bàn phím đã chuyển sang profile {n} trong lúc lưu: {k} thay đổi vừa lưu có thể đã ghi vào profile {n}.',
   'sync.held': 'Đang khôi phục bản sao lưu: thay đổi sẽ được ghi sau khi xong.',
   'sync.lost': 'mất kết nối trước khi lưu',
+  'sync.unexpected': 'Ứng dụng gặp lỗi khi ghi nên đã dừng. Một số thay đổi có thể chưa được lưu.',
   'sync.dropped': '{summary}.',
   'sync.restored': 'Đã trả về giá trị đang có trên phím.',
   'history.undo': 'Hoàn tác',

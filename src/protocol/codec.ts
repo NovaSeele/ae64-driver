@@ -136,6 +136,13 @@ export function encodeProfileName(name: string): number[] {
   return out;
 }
 
+/** What `decodeProfileName` returns for the bytes `encodeProfileName(name)` writes (DESIGN v6.31 §14.6 V30-4). */
+export function storedProfileName(name: string): string {
+  const buf = new Uint8Array(36);
+  buf.set(encodeProfileName(name), 4);
+  return decodeProfileName(buf);
+}
+
 export function decodeByteList(d: Bytes): number[] {
   return Array.from(d.slice(4, 4 + d[3]));
 }

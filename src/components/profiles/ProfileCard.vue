@@ -9,6 +9,7 @@ import Button from '../ui/Button.vue';
 import IconButton from '../ui/IconButton.vue';
 import type { Performance } from '../../protocol';
 import { useDeviceStore } from '../../stores/device';
+import { isReported } from '../../stores/sync';
 import { PROFILE_NAME_MAX_BYTES, truncateUtf8, utf8Bytes } from '../../stores/settings';
 import { actuationStats, actuationText, rtCount } from '../../data/overviewStats';
 import { capDecimals } from '../../data/keycapActuation';
@@ -55,6 +56,7 @@ const profileLabel = computed(() => `${t('device.profile')} ${props.index + 1}`)
 const draft = ref('');
 const saving = ref(false);
 const error = ref('');
+const errorReported = ref(false);
 const input = ref<HTMLInputElement | null>(null);
 const pencil = ref<ComponentPublicInstance | null>(null);
 /** What a save sends: the draft cut at 32 bytes (while an IME composes, the input may still hold more). */
@@ -67,6 +69,7 @@ watch(() => props.editing, async (on) => {
   if (!on) return;
   draft.value = props.name;
   error.value = '';
+  errorReported.value = false;
   saving.value = false;
   await nextTick();
   input.value?.focus();
@@ -76,6 +79,7 @@ watch(() => props.editing, async (on) => {
 function onInput(e: Event) {
   const el = e.target as HTMLInputElement;
   error.value = '';
+  errorReported.value = false;
   // Composing (IME): leave the input alone, writing el.value would break the composition; cut at compositionend.
   if ((e as InputEvent).isComposing) {
     draft.value = el.value;
@@ -101,6 +105,7 @@ async function save() {
   if (!canSave.value) return;
   saving.value = true;
   error.value = '';
+  errorReported.value = false;
   try {
     await device.renameProfile(props.index, cut.value);
     saving.value = false;
@@ -109,6 +114,7 @@ async function save() {
   } catch (err) {
     saving.value = false;
     error.value = err instanceof Error ? err.message : String(err);
+    errorReported.value = isReported(err);
   }
 }
 
@@ -156,7 +162,7 @@ function onKey(e: KeyboardEvent) {
         <span v-if="!error">{{ t('pf.nameHelp') }}</span>
         <span class="pfc__bytes num">{{ t('settings.profileBytes', { used: bytes, max: PROFILE_NAME_MAX_BYTES }) }}</span>
       </p>
-      <p v-if="error" class="pfc__err" role="alert">{{ error }}</p>
+      <p v-if="error" class="pfc__err" :role="errorReported ? undefined : 'alert'">{{ error }}</p>
     </div>
     <template v-else>
       <div class="pfc__top">

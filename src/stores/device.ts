@@ -12,7 +12,7 @@ import type {
   Ae64Transport, DeviceInfo, FeatureBitmap, PacketLogEntry, PhysicalKey, ProtocolVersion,
   RefusalReason, SupportLevel, TransportIdentity,
 } from '../protocol';
-import type { LayoutStyleEntry } from '../protocol/codec';
+import { storedProfileName, type LayoutStyleEntry } from '../protocol/codec';
 import type { GenericMockName, GenericMockOptions } from '../protocol/mockGeneric';
 import { t as tr } from '../i18n/vi';
 import { locale } from '../i18n/locale';
@@ -20,7 +20,7 @@ import { useToast } from '../components/ui/toast';
 import { useCalibrationStore } from './calibration';
 import { useHistoryStore } from './history';
 import { useSettingsStore } from './settings';
-import { useSyncStore, type SyncJob } from './sync';
+import { isReported, ReportedError, useSyncStore, type BatchOutcome, type SyncJob } from './sync';
 import { useFirmwareStore } from './firmware';
 import { useMkbwStore } from './mkbw';
 import { BaseTransport, GenericIdentityChangedError, NoEchoError } from '../protocol/client';
@@ -1046,19 +1046,46 @@ export const useDeviceStore = defineStore('device', () => {
       return;
     }
 
-    // Generic path (DESIGN §14.6 v6.28–v6.29, §14.13 S1-2/WR8b):
-    const sync = useSyncStore();
+    // Generic path (DESIGN §14.6 v6.28–v6.33, §14.13 S1-2/WR8b):
     const mine = session;
+    try {
+      await switchGeneric(i, mine);
+    } catch (err) {
+      // v6.33 (V32-R4): any failure after which the session changed is reported (disconnect toast or error screen).
+      throw reportedAfterSessionChange(err, mine);
+    }
+    if (mine !== session || !transport.value || status.value !== 'connected') return;
+    useToast().show(tr('device.switched', { name: activeProfileName.value }), 'success');
+    for (const cb of [...profileListeners]) cb();
+  }
+
+  /** v6.31–v6.33 (V30-1, V32-R4): a failure after the session that started an action ended is reported, else unchanged. */
+  function reportedAfterSessionChange(err: unknown, mine: number): unknown {
+    if (mine === session || isReported(err)) return err;
+    return new ReportedError(message(err));
+  }
+
+  /** The error of a generic one-job batch that ended `false` (v6.32, V32-3): from the call's own outcome only. */
+  function batchError(outcome: BatchOutcome): Error {
+    const text = outcome.text || tr('sync.error');
+    return outcome.reported ? new ReportedError(text) : new Error(text);
+  }
+
+  async function switchGeneric(i: number, mine: number): Promise<void> {
+    const sync = useSyncStore();
     // Ask enqueueRefusal() when the user acts, BEFORE pre-flush (v6.29).
     const earlyRefusal = sync.enqueueRefusal();
     if (earlyRefusal !== null) throw new Error(earlyRefusal);
     refuseWhileBusy();
-    // Rejects unless every edit of the current profile reached the keyboard: never carry one across.
+    // Rejects unless every edit of the current profile reached the keyboard: never carry one across. A reported
+    // failure comes back as ReportedError and is passed on as it is (v6.32, V32-1).
     await sync.flush();
     // The flush ran the queue's own exclusive batch; anything still exclusive is someone else's job.
     refuseWhileBusy();
     await sync.runGenericExclusive(
       () => {
+        // v6.33 (V32-R4): the session that asked must still be current; 0 frames otherwise.
+        if (mine !== session) return tr('sync.lost');
         const refused = sync.enqueueRefusal();
         if (refused !== null) return refused;
         if (!canWrite('profileSelect')) return useMkbwStore().refusalReason('profileSelect');
@@ -1076,22 +1103,25 @@ export const useDeviceStore = defineStore('device', () => {
           // S1-2 / WR8b (§14.13): verify reads 02 03 01 through t.getActiveProfile(), restoring transport activeProfile before readLayer0.
           verify: async (t) => (await t.getActiveProfile()) === i,
         };
-        const ok = await sync.runGenericBatch([job]);
-        if (!ok) throw new Error(sync.lastError ?? tr('sync.error'));
+        const outcome: BatchOutcome = { reported: false, text: '' };
+        const ok = await sync.runGenericBatch([job], { outcome });
+        if (!ok) throw batchError(outcome);
         // Tail inside the slot (before release; kills MW6-52): readLayer0, activeProfile follows, and history clears
         // before any waiting edit batch can run.
+        // V-C2A-1 / V30-1 (DESIGN v6.30–v6.31 §14.6): catch readLayer0 failure inside the tail while the session holds,
+        // clear layer0, and still resolve the switch; if the session changed (disconnect/drift), reject as ReportedError.
         try {
           await withTransport(readLayer0, { exclusive: true });
-        } finally {
-          if (mine === session && transport.value && status.value === 'connected') {
-            activeProfile.value = i;
-            useHistoryStore().clear();
-          }
+        } catch (err) {
+          if (mine !== session) throw reportedAfterSessionChange(err, mine);
+          layer0.value = [];
+        }
+        if (mine === session && transport.value && status.value === 'connected') {
+          activeProfile.value = i;
+          useHistoryStore().clear();
         }
       },
     );
-    useToast().show(tr('device.switched', { name: activeProfileName.value }), 'success');
-    for (const cb of [...profileListeners]) cb();
   }
 
   /**
@@ -1110,7 +1140,12 @@ export const useDeviceStore = defineStore('device', () => {
     let text: string;
     if (message !== undefined) text = k > 0 ? `${message} ${tr('device.keyboardSwitchedAlsoDropped', { m: from + 1, k })}` : message;
     else text = k > 0 ? tr('device.keyboardSwitchedDropped', { n: real + 1, m: from + 1, k }) : tr('device.keyboardSwitched', { n: real + 1 });
-    useToast().show(text, 'warn', message !== undefined || k > 0 ? 8000 : 4000);
+    if (support.value === 'generic' && message !== undefined) {
+      // §14.10 / §14.11 (v6.30, MW6-59): F4 mid-batch session stop uses an assertive error toast; no action until step 3b adds the recovery card.
+      useToast().show(text, 'error', 10000);
+    } else {
+      useToast().show(text, 'warn', message !== undefined || k > 0 ? 8000 : 4000);
+    }
     try {
       await withTransport(async (t) => {
         // S1-2 / WR8b (§14.13): on generic, read 02 03 01 first so transport activeProfile is set before page records.
@@ -1118,7 +1153,8 @@ export const useDeviceStore = defineStore('device', () => {
         await readLayer0(t);
       });
     } catch {
-      // lost meanwhile: the keycaps show their names until the next read
+      // lost meanwhile: the keycaps show their names until the next read (DESIGN v6.30 §14.6 V-C2A-1)
+      if (mine === session && activeProfile.value === real) layer0.value = [];
     }
     if (mine !== session || activeProfile.value !== real) return;
     for (const cb of [...profileListeners]) cb();
@@ -1193,7 +1229,9 @@ export const useDeviceStore = defineStore('device', () => {
 
   async function renameProfile(i: number, name: string): Promise<void> {
     const trimmed = name.trim();
-    if (!trimmed || trimmed === profileNames.value[i]?.trim()) return;
+    const expected = storedProfileName(trimmed);
+    // V30-4 (DESIGN v6.31 §14.6): skip when the keyboard would store the name unchanged (shared across AE64 and generic).
+    if (!trimmed || expected === profileNames.value[i] || expected === profileNames.value[i]?.trim()) return;
     if (support.value !== 'generic') {
       const verified = await withTransport(async (t) => {
         await t.setProfileName(i, trimmed);
@@ -1204,14 +1242,28 @@ export const useDeviceStore = defineStore('device', () => {
       return;
     }
 
-    // Generic path (DESIGN §14.6 v6.28–v6.29):
-    const sync = useSyncStore();
+    // Generic path (DESIGN §14.6 v6.28–v6.33):
     const mine = session;
+    let verified: string;
+    try {
+      verified = await renameGeneric(i, trimmed, expected, mine);
+    } catch (err) {
+      // v6.33 (V32-R4): any failure after which the session changed is reported (disconnect toast or error screen).
+      throw reportedAfterSessionChange(err, mine);
+    }
+    if (mine !== session || !transport.value || status.value !== 'connected') return;
+    useToast().show(tr('device.renamed', { name: verified }), 'success');
+  }
+
+  async function renameGeneric(i: number, trimmed: string, expected: string, mine: number): Promise<string> {
+    const sync = useSyncStore();
     // Ask enqueueRefusal() when the user acts, before waiting on the slot (v6.29).
     const earlyRefusal = sync.enqueueRefusal();
     if (earlyRefusal !== null) throw new Error(earlyRefusal);
-    const verified = await sync.runGenericExclusive(
+    return sync.runGenericExclusive(
       () => {
+        // v6.33 (V32-R4): the session that asked must still be current; 0 frames otherwise.
+        if (mine !== session) return tr('sync.lost');
         const refused = sync.enqueueRefusal();
         if (refused !== null) return refused;
         const mkbw = useMkbwStore();
@@ -1234,18 +1286,18 @@ export const useDeviceStore = defineStore('device', () => {
           write: async (t) => { await t.setProfileName(i, trimmed); },
           verify: async (t) => {
             readBack = await t.getProfileName(i);
-            return readBack === trimmed;
+            return readBack === expected;
           },
         };
-        const ok = await sync.runGenericBatch([job]);
-        if (!ok) throw new Error(sync.lastError ?? tr('sync.error'));
+        const outcome: BatchOutcome = { reported: false, text: '' };
+        const ok = await sync.runGenericBatch([job], { outcome });
+        if (!ok) throw batchError(outcome);
         if (mine === session && transport.value && status.value === 'connected') {
           profileNames.value = profileNames.value.map((n, idx) => (idx === i ? readBack : n));
         }
         return readBack;
       },
     );
-    useToast().show(tr('device.renamed', { name: verified }), 'success');
   }
 
   return {

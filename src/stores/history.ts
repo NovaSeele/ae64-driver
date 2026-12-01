@@ -3,6 +3,9 @@ import { defineStore } from 'pinia';
 import { computed, ref, shallowRef, watch } from 'vue';
 import { useDeviceStore } from './device';
 import { useCalibrationStore } from './calibration';
+import { useMkbwStore } from './mkbw';
+import { useToast } from '../components/ui/toast';
+import { t as tr } from '../i18n/vi';
 
 export interface HistoryEntry {
   label: string;
@@ -35,8 +38,15 @@ export const useHistoryStore = defineStore('history', () => {
    */
   const suspensions = ref(0);
   const suspended = computed(() => suspensions.value > 0);
-  const canUndo = computed(() => !suspended.value && undoStack.value.length > 0);
-  const canRedo = computed(() => !suspended.value && redoStack.value.length > 0);
+  /** True on a generic keyboard during a board stop or a session stop (DESIGN MKB §14.11, §14.14 F15). */
+  function genericStopped(): boolean {
+    const dev = useDeviceStore();
+    if (dev.support !== 'generic') return false;
+    const mkbw = useMkbwStore();
+    return mkbw.boardStop !== null || mkbw.sessionStop !== null;
+  }
+  const canUndo = computed(() => !suspended.value && !genericStopped() && undoStack.value.length > 0);
+  const canRedo = computed(() => !suspended.value && !genericStopped() && redoStack.value.length > 0);
   const undoLabel = computed(() => undoStack.value.at(-1)?.label ?? null);
   /** Identity of the top entry (kept through coalescing, undo and redo): lets a toast undo only the entry it named. */
   const undoId = computed(() => undoStack.value.at(-1)?.id ?? null);
@@ -55,9 +65,9 @@ export const useHistoryStore = defineStore('history', () => {
     undoStack.value = [...undoStack.value, { ...entry, at: now, id: nextId++ }].slice(-MAX_ENTRIES);
   }
 
-  /** No undo/redo while calibrating: it would write performance records to a keyboard in calibration mode. */
+  /** No undo/redo while calibrating or during a generic write stop (DESIGN MKB §14.14 F15). */
   function locked(): boolean {
-    return suspended.value || useDeviceStore().calibrationLocked() || useCalibrationStore().phase !== 'idle';
+    return suspended.value || useDeviceStore().calibrationLocked() || useCalibrationStore().phase !== 'idle' || genericStopped();
   }
 
   /** Turn undo/redo off until the returned release is called (idempotent). */
@@ -72,7 +82,10 @@ export const useHistoryStore = defineStore('history', () => {
   }
 
   function undo(): void {
-    if (locked()) return;
+    if (locked()) {
+      if (!suspended.value && genericStopped()) useToast().show(tr('mkbw.history.locked'), 'warn');
+      return;
+    }
     const e = undoStack.value.at(-1);
     if (!e) return;
     undoStack.value = undoStack.value.slice(0, -1);
@@ -81,7 +94,10 @@ export const useHistoryStore = defineStore('history', () => {
   }
 
   function redo(): void {
-    if (locked()) return;
+    if (locked()) {
+      if (!suspended.value && genericStopped()) useToast().show(tr('mkbw.history.locked'), 'warn');
+      return;
+    }
     const e = redoStack.value.at(-1);
     if (!e) return;
     redoStack.value = redoStack.value.slice(0, -1);
@@ -117,5 +133,5 @@ export const useHistoryStore = defineStore('history', () => {
     return () => target.removeEventListener('keydown', onKey);
   }
 
-  return { canUndo, canRedo, undoLabel, undoId, redoLabel, suspended, push, undo, redo, clear, dropOwned, suspend, installShortcuts };
+  return { canUndo, canRedo, undoLabel, undoId, redoLabel, suspended, locked, push, undo, redo, clear, dropOwned, suspend, installShortcuts };
 });

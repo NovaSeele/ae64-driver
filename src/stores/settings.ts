@@ -120,7 +120,7 @@ export const useSettingsStore = defineStore('settings', () => {
             }
           };
           const sys = await tryRead((t) => t.getSystemMode());
-          if (sys.ok) { systemMode.value = sys.value; next.systemMode = true; }
+          if (sys.ok) { systemMode.value = sys.value; boardValue.set('systemMode', sys.value); next.systemMode = true; }
           if (!device.connected || device.connection !== conn) return;
           let gotRates = false;
           const rates = await tryRead((t) => t.getPollingRates());
@@ -138,10 +138,10 @@ export const useSettingsStore = defineStore('settings', () => {
           }
           if (!device.connected || device.connection !== conn) return;
           const sleepMin = await tryRead((t) => t.getRgbSleep());
-          if (sleepMin.ok) { rgbSleep.value = sleepMin.value; next.rgbSleep = true; }
+          if (sleepMin.ok) { rgbSleep.value = sleepMin.value; boardValue.set('rgbSleep', sleepMin.value); next.rgbSleep = true; }
           if (!device.connected || device.connection !== conn) return;
           const shake = await tryRead((t) => t.getShakeOptimization());
-          if (shake.ok) { shakeOptimization.value = shake.value; next.shakeOptimization = true; }
+          if (shake.ok) { shakeOptimization.value = shake.value; boardValue.set('shakeOptimization', shake.value); next.shakeOptimization = true; }
           if (!device.connected || device.connection !== conn) return;
           const macro = await tryRead((t) => t.getMacroSpace());
           if (macro.ok) { macroSpace.value = macro.value; next.macroSpace = true; }
@@ -190,12 +190,25 @@ export const useSettingsStore = defineStore('settings', () => {
     state: { value: T },
     write: (t: Ae64Transport, v: T) => Promise<void>,
     read: (t: Ae64Transport) => Promise<T>,
+    generic?: { kind: 'rgbSleep'; target: string },
   ) {
     function apply(v: T): void {
+      const beforeFallback = state.value;
       state.value = v;
+      const genericFields = generic && device.support === 'generic'
+        ? {
+          kind: generic.kind,
+          atOnce: true,
+          targets: () => [{
+            target: generic.target,
+            before: boardValue.has(key) ? boardValue.get(key) : beforeFallback,
+          }],
+        }
+        : {};
       sync.enqueue({
         key: `settings:${key}`,
         label: label(),
+        ...genericFields,
         write: (t) => write(t, v),
         verify: async (t) => {
           const got = await read(t);
@@ -222,7 +235,7 @@ export const useSettingsStore = defineStore('settings', () => {
   const setSystemMode = setting('systemMode', () => tr('settings.systemMode'), systemMode,
     (t, v) => t.setSystemMode(v), (t) => t.getSystemMode());
   const setRgbSleep = setting('rgbSleep', () => tr('settings.rgbSleep'), rgbSleep,
-    (t, v) => t.setRgbSleep(v), (t) => t.getRgbSleep());
+    (t, v) => t.setRgbSleep(v), (t) => t.getRgbSleep(), { kind: 'rgbSleep', target: 'rgbSleep' });
   const setShakeOptimization = setting('shakeOptimization', () => tr('settings.shakeOptimization'), shakeOptimization,
     (t, v) => t.setShakeOptimization(v), (t) => t.getShakeOptimization());
 

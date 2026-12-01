@@ -7,7 +7,7 @@ import { IconChevronDown, IconPencil } from '@tabler/icons-vue';
 import { useCalibrationStore } from '../../stores/calibration';
 import { useDeviceStore } from '../../stores/device';
 import { useFirmwareStore } from '../../stores/firmware';
-import { useSyncStore } from '../../stores/sync';
+import { isReported, useSyncStore } from '../../stores/sync';
 import { PROFILE_NAME_MAX_BYTES, truncateUtf8 } from '../../stores/settings';
 import { useToast } from '../ui/toast';
 import { t } from '../../i18n/vi';
@@ -223,7 +223,7 @@ async function choose(i: number) {
   try {
     await device.switchProfile(i);
   } catch (err) {
-    toast.show(err instanceof Error ? err.message : String(err), 'error');
+    if (!isReported(err)) toast.show(err instanceof Error ? err.message : String(err), 'error');
   } finally {
     busy.value = null;
   }
@@ -274,7 +274,7 @@ async function finishRename(save: boolean) {
   try {
     await device.renameProfile(i, truncateUtf8(draft.value, PROFILE_NAME_MAX_BYTES));
   } catch (err) {
-    toast.show(err instanceof Error ? err.message : String(err), 'error');
+    if (!isReported(err)) toast.show(err instanceof Error ? err.message : String(err), 'error');
   }
 }
 </script>
