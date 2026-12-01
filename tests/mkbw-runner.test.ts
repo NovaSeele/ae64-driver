@@ -17,6 +17,7 @@ import type { DemoSeed } from '../src/protocol/mock';
 import type { GenericMockOptions } from '../src/protocol/mockGeneric';
 import { setLocale } from '../src/i18n/locale';
 import { t as tr } from '../src/i18n/vi';
+import { deniedText } from '../src/lib/deniedText';
 import { useDeviceStore } from '../src/stores/device';
 import { GenericSideEffectError, PermanentSyncError, useSyncStore } from '../src/stores/sync';
 import type { GenericJournalStart, GenericWriteLogRecord, SyncJob } from '../src/stores/sync';
@@ -1249,7 +1250,7 @@ describe('runGenericBatch failure modes, F4, KS1 rule 5 (MW9-12), and KS3f b (MW
       verify: async () => true,
     });
 
-    await expect(sync.flush()).rejects.toThrow(/killed/);
+    await expect(sync.flush()).rejects.toThrow(deniedText({ board: '00f00001', reason: 'killed', since: '0.3.2' }));
     expect(mock.frameLog.length).toBe(framesBefore);
     expect(tracker.entries).toHaveLength(0);
     expect(tracker.boardStops).toHaveLength(0);

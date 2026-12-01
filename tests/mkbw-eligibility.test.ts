@@ -25,7 +25,8 @@ import {
 } from '../src/protocol';
 import type { Ae64Transport, Bytes, Performance, TransportIdentity } from '../src/protocol';
 import { setLocale } from '../src/i18n/locale';
-import { t as tr } from '../src/i18n/vi';
+import { t as tr, vi as viAll } from '../src/i18n/vi';
+import { en as enAll } from '../src/i18n/en';
 import { useToast } from '../src/components/ui/toast';
 import { PROFILE_POLL_MS, useDeviceStore } from '../src/stores/device';
 import { MKBW_RECORD_PREFIX, appBuildVersion, perfRecordEqual, useMkbwStore } from '../src/stores/mkbw';
@@ -199,16 +200,18 @@ describe('RG9 global eligibility checks E1–E7 (DESIGN v6.12 §14.3, §14.15)',
 
       await device.adoptFromFirmware(mock, true);
 
-      // E3's own result: exact vi & en text with {since} and {reason}
+      // E3's own result (v6.37 V37-2): raw test reason with no mkbw.e3.why.* key shows mkbw.e3.deniedNoReason.
       setLocale('vi');
       const e3Vi = mkbw.globalChecks.find((x) => x.id === 'E3')!;
       expect(e3Vi.ok).toBe(false);
-      expect(e3Vi.reason).toBe(`Ghi đã bị tắt cho bàn phím này từ bản ${c.entry.since}: ${c.entry.reason}.`);
+      expect(e3Vi.reason).toBe(tr('mkbw.e3.deniedNoReason', { since: c.entry.since }));
+      expect(e3Vi.reason).not.toContain(c.entry.reason);
 
       setLocale('en');
       const e3En = mkbw.globalChecks.find((x) => x.id === 'E3')!;
       expect(e3En.ok).toBe(false);
-      expect(e3En.reason).toBe(`Writes were turned off for this keyboard in version ${c.entry.since}: ${c.entry.reason}.`);
+      expect(e3En.reason).toBe(tr('mkbw.e3.deniedNoReason', { since: c.entry.since }));
+      expect(e3En.reason).not.toContain(c.entry.reason);
       setLocale('vi');
 
       // Opt-in kept, writes off, grantGenericWrites NEVER called (not on connect, not on enableWrites, not on tryAutoResume)
@@ -239,7 +242,8 @@ describe('RG9 global eligibility checks E1–E7 (DESIGN v6.12 §14.3, §14.15)',
 
       const e3 = mkbw.globalChecks.find((x) => x.id === 'E3')!;
       expect(e3.ok, mode).toBe(false);
-      expect(e3.reason, mode).toBe('Ghi đã bị tắt cho bàn phím này từ bản 0.3.1: notReleased.');
+      expect(e3.reason, mode).toBe(tr('mkbw.e3.denied', { since: '0.3.1', reason: tr('mkbw.e3.why.notReleased') }));
+      expect(e3.reason, mode).not.toContain('notReleased');
       expect(mkbw.isNotReleased, mode).toBe(true);
       expect(mkbw.writesActive, mode).toBe(false);
       expect(grantSpy, mode).not.toHaveBeenCalled();
@@ -253,6 +257,82 @@ describe('RG9 global eligibility checks E1–E7 (DESIGN v6.12 §14.3, §14.15)',
     const e3Dev = mkbw.globalChecks.find((x) => x.id === 'E3')!;
     expect(e3Dev.ok).toBe(true);
     expect(mkbw.isNotReleased).toBe(false);
+  });
+
+  it('RG9 v6.37 (V37-2, kills MW9-41): E3 shows mkbw.e3.why.testKill when present in both languages, mkbw.e3.deniedNoReason when absent, never raw "testKill", and never grants', async () => {
+    const entry: WriteDenyEntry = { board: '00f00001', reason: 'testKill', since: '0.3.2' };
+    const whyKey = 'mkbw.e3.why.testKill';
+    const viMap = viAll as unknown as Record<string, string>;
+    const enMap = enAll as unknown as Record<string, string>;
+
+    // 1. With mkbw.e3.why.testKill present in both languages -> E3 shows mkbw.e3.denied with that text, never raw "testKill".
+    viMap[whyKey] = 'Phát hiện lỗi ghi trên bo mạch này.';
+    enMap[whyKey] = 'A write problem was found on this board.';
+    try {
+      mockState.denylist = [entry];
+      setActivePinia(createPinia());
+      const device = useDeviceStore();
+      const mkbw = useMkbwStore();
+      const mock = createGenericMock('g60', { latencyMs: 0 });
+      const grantSpy = vi.spyOn(mock, 'grantGenericWrites');
+      await device.adoptFromFirmware(mock, true);
+
+      setLocale('vi');
+      const e3Vi = mkbw.globalChecks.find((x) => x.id === 'E3')!;
+      expect(e3Vi.ok).toBe(false);
+      expect(e3Vi.reason).toBe('Ghi đã bị tắt cho bàn phím này từ bản 0.3.2: Phát hiện lỗi ghi trên bo mạch này.');
+      expect(e3Vi.reason).not.toContain('testKill');
+
+      setLocale('en');
+      const e3En = mkbw.globalChecks.find((x) => x.id === 'E3')!;
+      expect(e3En.ok).toBe(false);
+      expect(e3En.reason).toBe('Writes were turned off for this keyboard in version 0.3.2: A write problem was found on this board.');
+      expect(e3En.reason).not.toContain('testKill');
+      setLocale('vi');
+
+      expect(mkbw.enableWrites().ok).toBe(false);
+      expect(grantSpy).not.toHaveBeenCalled();
+
+      // Also verify Lock-1 WritesDeniedError fallback in syncGrant uses the localized text, never raw "testKill".
+      await mkbw.takeOptInBackup();
+      device.info = { ...device.info!, boardIdHex: 'deadbeef' };
+      mkbw.refresh();
+      expect(mkbw.globalChecks.find((x) => x.id === 'E3')!.ok).toBe(true);
+      const deniedRes = mkbw.enableWrites();
+      expect(deniedRes.ok).toBe(false);
+      expect(deniedRes.reason).toBe('Ghi đã bị tắt cho bàn phím này từ bản 0.3.2: Phát hiện lỗi ghi trên bo mạch này.');
+      expect(deniedRes.reason).not.toContain('testKill');
+    } finally {
+      delete viMap[whyKey];
+      delete enMap[whyKey];
+    }
+
+    // 2. Without mkbw.e3.why.testKill -> E3 shows mkbw.e3.deniedNoReason in both languages, still no grant, never raw "testKill".
+    {
+      mockState.denylist = [entry];
+      setActivePinia(createPinia());
+      const device = useDeviceStore();
+      const mkbw = useMkbwStore();
+      const mock = createGenericMock('g60', { latencyMs: 0 });
+      const grantSpy = vi.spyOn(mock, 'grantGenericWrites');
+      await device.adoptFromFirmware(mock, true);
+
+      setLocale('vi');
+      const e3Vi = mkbw.globalChecks.find((x) => x.id === 'E3')!;
+      expect(e3Vi.ok).toBe(false);
+      expect(e3Vi.reason).toBe('Ghi đã bị tắt cho bàn phím này từ bản 0.3.2.');
+      expect(e3Vi.reason).not.toContain('testKill');
+
+      setLocale('en');
+      const e3En = mkbw.globalChecks.find((x) => x.id === 'E3')!;
+      expect(e3En.ok).toBe(false);
+      expect(e3En.reason).toBe('Writes were turned off for this keyboard in version 0.3.2.');
+      expect(e3En.reason).not.toContain('testKill');
+      setLocale('vi');
+
+      expect(mkbw.enableWrites().ok).toBe(false);
+      expect(grantSpy).not.toHaveBeenCalled();
+    }
   });
 
   it('MW9-12 end-to-end: with E3 forced to pass on a denylisted board, Lock 1 WritesDeniedError leaves 0 trace (0 frames, 0 journal, 0 stop, 0 count, 0 write log, null sync error)', async () => {

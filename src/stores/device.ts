@@ -1031,15 +1031,33 @@ export const useDeviceStore = defineStore('device', () => {
     if (useFirmwareStore().active) throw new Error(tr('fw.pill'));
     if (calibrationLocked()) throw new Error(tr('device.calibrating'));
     if (support.value !== 'generic') {
-      refuseWhileBusy();
-      // Rejects unless every edit of the current profile reached the keyboard: never carry one across.
-      await useSyncStore().flush();
-      // The flush ran the queue's own exclusive batch; anything still exclusive is someone else's job.
-      refuseWhileBusy();
-      await withTransport(async (t) => {
-        activeProfile.value = await t.setActiveProfile(i);
-        await readLayer0(t);
-      }, { exclusive: true });
+      // AE64 path (DESIGN §14.6 v6.30–v6.33: V-C2A-1, V32-R4, V33-1):
+      const mine = session;
+      try {
+        refuseWhileBusy();
+        // Rejects unless every edit of the current profile reached the keyboard: never carry one across.
+        await useSyncStore().flush();
+        // v6.33 (V32-R4): the session that asked must still be current; 0 switch frames otherwise.
+        if (mine !== session) throw new ReportedError(tr('sync.lost'));
+        // The flush ran the queue's own exclusive batch; anything still exclusive is someone else's job.
+        refuseWhileBusy();
+        let switched = false;
+        try {
+          await withTransport(async (t) => {
+            activeProfile.value = await t.setActiveProfile(i);
+            switched = true;
+            await readLayer0(t);
+          }, { exclusive: true });
+        } catch (err) {
+          // v6.30 (V-C2A-1): the profile already switched while this session holds; clear layer0 and resolve.
+          if (switched && mine === session) layer0.value = [];
+          else throw err;
+        }
+      } catch (err) {
+        // v6.33 (V32-R4, V33-1): any failure after which the session changed is reported (disconnect toast).
+        throw reportedAfterSessionChange(err, mine);
+      }
+      if (mine !== session) return;
       useHistoryStore().clear();
       useToast().show(tr('device.switched', { name: activeProfileName.value }), 'success');
       for (const cb of [...profileListeners]) cb();
@@ -1233,10 +1251,18 @@ export const useDeviceStore = defineStore('device', () => {
     // V30-4 (DESIGN v6.31 §14.6): skip when the keyboard would store the name unchanged (shared across AE64 and generic).
     if (!trimmed || expected === profileNames.value[i] || expected === profileNames.value[i]?.trim()) return;
     if (support.value !== 'generic') {
-      const verified = await withTransport(async (t) => {
-        await t.setProfileName(i, trimmed);
-        return t.getProfileName(i);
-      });
+      const mine = session;
+      let verified: string;
+      try {
+        verified = await withTransport(async (t) => {
+          await t.setProfileName(i, trimmed);
+          return t.getProfileName(i);
+        });
+      } catch (err) {
+        // v6.33 (V33-1): a failure after which the session changed is reported (disconnect toast).
+        throw reportedAfterSessionChange(err, mine);
+      }
+      if (mine !== session) return;
       profileNames.value = profileNames.value.map((n, idx) => (idx === i ? verified : n));
       useToast().show(tr('device.renamed', { name: verified }), 'success');
       return;

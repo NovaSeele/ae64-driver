@@ -3587,7 +3587,7 @@ describe('DESIGN v6.20–v6.23 S2F-R1, S2F-R3, S2F-R4, N1 & Reviewer T6/T8', () 
     const f0 = mock.frameLog.length;
     const noClick = mkbw.enableWrites({ tryAgainAfterUpdate: true });
     expect(noClick.ok).toBe(false);
-    expect(noClick.reason).toBe(tr('mkbw.e7.stopped', { reason: 'old mismatch' }));
+    expect(noClick.reason).toBe('old mismatch');
     expect(mkbw.boardStop).not.toBeNull();
     expect(JSON.parse(localStorage.getItem(storageKey)!).stop).not.toBeNull();
     expect(mock.hasGenericGrant).toBe(false);
@@ -4267,10 +4267,10 @@ describe('Reviewer G4 (S2F-R3 per-target rules)', () => {
     expect(mkbw.sessionStop).toBeNull();
     expect(mkbw.journal).toHaveLength(0);
 
-    // Verify exact DESIGN v6.24 en text too
+    // Verify exact DESIGN v6.37 en text too
     setLocale('en');
     expect(mkbw.checkJobRow('advanced', [{ target: 'adv:1,2', before: a12 }]))
-      .toBe('This key is read-only here: its advanced-key data (06 01) could not be read, or the key it pairs with is not in the layout.');
+      .toBe('This key is read-only here: its advanced-key data could not be read, or the key it pairs with is not in the layout.');
   });
 
   it('RG6 v6.24 (kills MW6-44): g60 with areas: 3 drops lightBase (and ledPage) for area 2 with mkbw.light.areaReadOnly (never lightingMissing or led.areaReadOnly), 0 frames, no stop', async () => {
@@ -4330,12 +4330,12 @@ describe('Reviewer G4 (S2F-R3 per-target rules)', () => {
     expect(mkbw.sessionStop).toBeNull();
     expect(mkbw.journal).toHaveLength(0);
 
-    // Verify exact DESIGN v6.24 en texts for light.areaReadOnly & led.areaReadOnly
+    // Verify exact DESIGN v6.37 en texts for light.areaReadOnly & led.areaReadOnly
     setLocale('en');
     expect(mkbw.checkJobRow('lightBase', [{ target: 'lightBase:2', before: base0 }]))
-      .toBe('This light area is read-only here: its lighting base or palette (05 01) could not be read.');
+      .toBe('This light area is read-only here: its lighting settings or lighting palette could not be read.');
     expect(mkbw.checkJobRow('ledPage', [{ target: 'ledPage:1,0', before: [] }]))
-      .toBe('Per-key colours of this area are read-only here: it is a light strip with unknown positions, or not all its colour pages (05 03) could be read.');
+      .toBe('Per-key colours of this area are read-only here: it is a light strip with unknown positions, or not all its per-key colours could be read.');
   });
 
   it.each([

@@ -15,7 +15,7 @@ vi.mock('../src/protocol/constants', async (importOriginal) => {
   return { ...orig, WRITE_DENYLIST: [] };
 });
 
-import { GenericMockTransport, MockTransport, SAVE_GROUP } from '../src/protocol';
+import { GenericMockTransport, MockTransport, SAVE_GROUP, TransportTimeoutError } from '../src/protocol';
 import type { GenericMockName, GenericMockOptions, Performance } from '../src/protocol';
 import { WritesDeniedError } from '../src/protocol/client';
 import { decodeProfileName, encodeProfileName, storedProfileName } from '../src/protocol/codec';
@@ -35,8 +35,9 @@ import { useHistoryStore } from '../src/stores/history';
 import { perfRecordEqual, useMkbwStore } from '../src/stores/mkbw';
 import { usePerformanceStore } from '../src/stores/performance';
 import { useSettingsStore } from '../src/stores/settings';
-import { isReported, ReportedError, useSyncStore } from '../src/stores/sync';
-import type { GenericBatchHooks, GenericJobTarget, SyncJob } from '../src/stores/sync';
+import { isReported, PermanentSyncError, ReportedError, useSyncStore } from '../src/stores/sync';
+import type { BatchOutcome, GenericBatchHooks, GenericJobTarget, SyncJob } from '../src/stores/sync';
+import { deniedText } from '../src/lib/deniedText';
 import { installLocks, removeLocks } from './fake-locks';
 import { advanceUntilSettled } from './helpers/advanceUntil';
 
@@ -756,9 +757,9 @@ describe('MKB-W i18n keys (DESIGN §14.2–§14.16)', () => {
         'Giá trị trục khác bản sao lưu; bàn phím tự đặt giá trị này.',
         'The axis value differs from the backup; the keyboard sets it itself.'],
       ['mkbw.restore.done', { n: 5 }, 'Đã khôi phục 5 giá trị.', 'Restored 5 values.'],
-      ['mkbw.restore.stopped', { what: 'Keymap', reason: 'timeout' },
-        'Khôi phục dừng ở Keymap: timeout.',
-        'Restore stopped at Keymap: timeout.'],
+      ['mkbw.restore.stopped', { what: 'Keymap', reason: 'Hết thời gian.' },
+        'Khôi phục dừng ở Keymap: Hết thời gian.',
+        'Restore stopped at Keymap: Hết thời gian.'],
       ['mkbw.restore.bannerConfirm', { n: 2, time: '12:00' },
         'Khôi phục profile 2 về bản sao lưu lúc 12:00? Các thay đổi sau đó sẽ mất.',
         'Restore profile 2 to the backup from 12:00? Changes made since then will be lost.'],
@@ -779,6 +780,311 @@ describe('MKB-W i18n keys (DESIGN §14.2–§14.16)', () => {
       expect(tr(key, vars), `en ${key}`).toBe(expectedEn);
     }
     setLocale('vi');
+  });
+
+  it('pins every DESIGN v6.36 §14.18 string character-for-character in vi and en, plus rendered restore mismatch lines', () => {
+    const rawTable: [keyof typeof mkbwVi, string, string][] = [
+      ['mkbw.card.checksHeading', 'Điều kiện ghi', 'Write checks'],
+      ['mkbw.card.featuresHeading', 'Tính năng', 'Features'],
+      ['mkbw.check.e1', 'Nhận diện bàn phím', 'Keyboard identity'],
+      ['mkbw.check.e2', 'Phiên bản giao thức', 'Protocol version'],
+      ['mkbw.check.e3', 'Danh sách chặn ghi', 'Write block list'],
+      ['mkbw.check.e4', 'Sơ đồ phím', 'Key layout'],
+      ['mkbw.check.e5', 'Bộ nhớ trình duyệt', 'Browser storage'],
+      ['mkbw.check.e6', 'Khoá tab (Web Locks)', 'Tab lock (Web Locks)'],
+      ['mkbw.check.e7', 'Trạng thái ghi đã lưu', 'Stored write state'],
+      ['mkbw.kind.lightBase', 'Cài đặt đèn', 'Lighting settings'],
+      ['mkbw.kind.palette', 'Bảng màu đèn', 'Lighting palette'],
+      ['mkbw.kind.ledPage', 'Màu từng phím', 'Per-key colours'],
+      ['mkbw.kind.keymap', 'Keymap', 'Keymap'],
+      ['mkbw.kind.perf', 'Hành trình và Rapid Trigger', 'Travel and Rapid Trigger'],
+      ['mkbw.kind.advanced', 'Phím nâng cao', 'Advanced keys'],
+      ['mkbw.kind.profileSelect', 'Chọn profile', 'Profile selection'],
+      ['mkbw.kind.profileName', 'Tên profile', 'Profile name'],
+      ['mkbw.kind.rgbSleep', 'Thời gian tắt đèn RGB', 'RGB sleep time'],
+      ['mkbw.backup.againConfirm',
+        'Tạo bản sao lưu mới cho profile {n}? Bản sao lưu trước của profile này sẽ được thay thế.',
+        'Create a new backup for profile {n}? This profile\'s previous backup will be replaced.'],
+      ['mkbw.backup.download', 'Tải bản sao lưu profile {n}', 'Download the profile {n} backup'],
+      ['mkbw.backup.pickFile', 'Chọn tệp sao lưu', 'Choose backup file'],
+      ['mkbw.noserial.dismiss', 'Đã hiểu', 'Got it'],
+      ['mkbw.profile.global', 'mọi profile', 'all profiles'],
+      ['mkbw.replug.checking', 'Đang đọc lại các giá trị bị ảnh hưởng…', 'Reading the affected values again…'],
+      ['mkbw.banner.sessionWhyF4', 'bàn phím đổi profile trong lúc lưu', 'the keyboard changed profile while saving'],
+      ['mkbw.banner.sessionWhyTimeout', 'bàn phím không trả lời khi ghi', 'the keyboard did not answer while writing'],
+      ['mkbw.banner.sessionWhyRefused',
+        'ứng dụng đã chặn một phần của lần ghi để giữ an toàn cho bàn phím',
+        'the app blocked part of a write to keep the keyboard safe'],
+      ['mkbw.banner.sessionWhyStorage', 'trình duyệt không cho lưu dữ liệu của trang', 'the browser did not let the page store its data'],
+      ['mkbw.banner.sessionWhyUnexpected', 'ứng dụng gặp lỗi khi ghi', 'the app hit an error while writing'],
+      ['mkbw.restore.mismatchVidPid',
+        'Không khôi phục được: bản sao lưu dành cho VID:PID {source}, còn bàn phím này là {keyboard}.',
+        'Cannot restore: the backup is for VID:PID {source}, and this keyboard is {keyboard}.'],
+      ['mkbw.restore.mismatchBoard',
+        'Không khôi phục được: bản sao lưu dành cho mã bo mạch {source}, còn bàn phím này có mã {keyboard}.',
+        'Cannot restore: the backup is for board {source}, and this keyboard is board {keyboard}.'],
+      ['mkbw.restore.mismatchProtocol',
+        'Không khôi phục được: bản sao lưu dùng giao thức {source}, còn bàn phím này dùng {keyboard}.',
+        'Cannot restore: the backup uses protocol {source}, and this keyboard uses {keyboard}.'],
+      ['mkbw.restore.mismatchLayout',
+        'Không khôi phục được: sơ đồ phím trong bản sao lưu khác sơ đồ phím của bàn phím này.',
+        'Cannot restore: the key layout in the backup differs from this keyboard\'s.'],
+      ['mkbw.restore.mismatchProfiles',
+        'Không khôi phục được: bản sao lưu có {source} profile, còn bàn phím này có {keyboard}.',
+        'Cannot restore: the backup has {source} profiles, and this keyboard has {keyboard}.'],
+      ['mkbw.restore.sensorDiffers',
+        'Thông số cảm biến hoặc hiệu chuẩn khác bản sao lưu; ứng dụng giữ nguyên giá trị hiện tại trên bàn phím.',
+        'The sensor or calibration values differ from the backup; the app kept the keyboard\'s current values.'],
+      ['mkbw.restore.phaseProfile', 'chọn profile', 'profile selection'],
+      ['mkbw.restore.phasePlanA', 'tên profile, đèn, keymap và phím nâng cao', 'profile name, lighting, keymap and advanced keys'],
+      ['mkbw.restore.phasePlanB', 'hành trình phím và Rapid Trigger', 'key travel and Rapid Trigger'],
+      ['mkbw.restore.phaseRgbSleep', 'thời gian tắt đèn RGB', 'RGB sleep time'],
+      ['mkbw.report.savedDialog',
+        'Đã lưu {file}. Gửi tệp báo lỗi này qua GitHub Issues (đính kèm thủ công; không đính kèm tệp sao lưu vì nó chứa tên profile). Issue và tệp đính kèm sẽ công khai.',
+        'Saved {file}. Send this error report through GitHub Issues (attach it yourself; do not attach the backup file, because it holds profile names). The issue and the attached file are public.'],
+      ['mkbw.report.openGithub', 'Mở GitHub Issues', 'Open GitHub Issues'],
+    ];
+
+    expect(rawTable).toHaveLength(41);
+    for (const [key, expectedVi, expectedEn] of rawTable) {
+      expect(mkbwVi[key], `vi raw ${key}`).toBe(expectedVi);
+      expect(mkbwEn[key], `en raw ${key}`).toBe(expectedEn);
+      if (!expectedVi.includes('{')) {
+        setLocale('vi');
+        expect(tr(key), `vi tr ${key}`).toBe(expectedVi);
+        setLocale('en');
+        expect(tr(key), `en tr ${key}`).toBe(expectedEn);
+      }
+    }
+
+    // Rendered mismatch texts with real §14.18-formatted {source}/{keyboard} values (plus {n} backup download).
+    const rendered: [keyof typeof mkbwVi, Record<string, string | number> | undefined, string, string][] = [
+      ['mkbw.backup.download', { n: 2 },
+        'Tải bản sao lưu profile 2',
+        'Download the profile 2 backup'],
+      ['mkbw.restore.mismatchVidPid', { source: '1CA6:F001', keyboard: '38A6:F002' },
+        'Không khôi phục được: bản sao lưu dành cho VID:PID 1CA6:F001, còn bàn phím này là 38A6:F002.',
+        'Cannot restore: the backup is for VID:PID 1CA6:F001, and this keyboard is 38A6:F002.'],
+      ['mkbw.restore.mismatchBoard', { source: '00F00001', keyboard: '00F00002' },
+        'Không khôi phục được: bản sao lưu dành cho mã bo mạch 00F00001, còn bàn phím này có mã 00F00002.',
+        'Cannot restore: the backup is for board 00F00001, and this keyboard is board 00F00002.'],
+      ['mkbw.restore.mismatchProtocol', { source: '1.2.1.0', keyboard: '1.3.0.0' },
+        'Không khôi phục được: bản sao lưu dùng giao thức 1.2.1.0, còn bàn phím này dùng 1.3.0.0.',
+        'Cannot restore: the backup uses protocol 1.2.1.0, and this keyboard uses 1.3.0.0.'],
+      ['mkbw.restore.mismatchLayout', undefined,
+        'Không khôi phục được: sơ đồ phím trong bản sao lưu khác sơ đồ phím của bàn phím này.',
+        'Cannot restore: the key layout in the backup differs from this keyboard\'s.'],
+      ['mkbw.restore.mismatchProfiles', { source: 4, keyboard: 6 },
+        'Không khôi phục được: bản sao lưu có 4 profile, còn bàn phím này có 6.',
+        'Cannot restore: the backup has 4 profiles, and this keyboard has 6.'],
+    ];
+
+    for (const [key, vars, expectedVi, expectedEn] of rendered) {
+      setLocale('vi');
+      expect(tr(key, vars), `vi rendered ${key}`).toBe(expectedVi);
+      setLocale('en');
+      expect(tr(key, vars), `en rendered ${key}`).toBe(expectedEn);
+    }
+    setLocale('vi');
+  });
+
+  it('G-C2b-1b (DESIGN v6.37 §14.18 table 2): pins every step 1–2 string character-for-character in vi and en, and removes mkbw.e7.stopped', () => {
+    const step12Table: [keyof typeof mkbwVi, string, string][] = [
+      ['mkbw.check.failed', 'Chưa đạt: {reason}', 'Not passed: {reason}'],
+      ['mkbw.e1.notGeneric',
+        'Kết nối hiện tại không phải bàn phím khác AE64 ở chế độ thường, nên cách ghi này không áp dụng.',
+        'The current connection is not a keyboard other than the AE64 in normal mode, so this way of writing does not apply.'],
+      ['mkbw.e3.denied',
+        'Ghi đã bị tắt cho bàn phím này từ bản {since}: {reason}',
+        'Writes were turned off for this keyboard in version {since}: {reason}'],
+      ['mkbw.e3.deniedNoReason',
+        'Ghi đã bị tắt cho bàn phím này từ bản {since}.',
+        'Writes were turned off for this keyboard in version {since}.'],
+      ['mkbw.e3.why.notReleased',
+        'Ghi cho bàn phím khác AE64 chưa được phát hành.',
+        'Writing to keyboards other than the AE64 is not released yet.'],
+      ['mkbw.e4.missingLayout',
+        'Chưa đọc đủ sơ đồ phím, hoặc bàn phím không báo phím nào.',
+        'The key layout could not be read in full, or the keyboard reported no keys.'],
+      ['mkbw.e6.noLocks',
+        'Trình duyệt không hỗ trợ Web Locks, hoặc trang này chưa giữ khoá của bàn phím.',
+        'The browser does not support Web Locks, or this page does not hold the keyboard\'s lock.'],
+      ['mkbw.feat.noStep',
+        'Bàn phím không báo bước hành trình hợp lệ (1–100 µm).',
+        'The keyboard did not report a valid travel step (1–100 µm).'],
+      ['mkbw.feat.perfRange',
+        'Có phím báo hành trình tối đa ngoài khoảng 1–5 mm, hoặc có giá trị vượt quá hành trình tối đa của phím.',
+        'A key reported a maximum travel outside 1–5 mm, or a distance beyond the key\'s travel.'],
+      ['mkbw.feat.perfMissing',
+        'Không đọc được dữ liệu hành trình của mọi phím.',
+        'Could not read the travel data of every key.'],
+      ['mkbw.feat.advMissing',
+        'Không đọc được dữ liệu phím nâng cao của mọi phím.',
+        'Could not read the advanced-key data of every key.'],
+      ['mkbw.feat.keymapMissing',
+        'Không đọc đủ cả 4 lớp keymap.',
+        'Could not read all four keymap layers.'],
+      ['mkbw.feat.lightingTruncated',
+        'Danh sách vùng đèn bị thiếu, hoặc không có vùng đèn nào được hỗ trợ.',
+        'The list of light areas is incomplete, or it has no supported light area.'],
+      ['mkbw.feat.lightingMissing',
+        'Không đọc được cài đặt đèn hoặc bảng màu đèn của bàn phím.',
+        'Could not read the lighting settings or the lighting palette from the keyboard.'],
+      ['mkbw.feat.ledMatrixMissing',
+        'Không có vùng đèn nào nhận màu từng phím, hoặc không đọc đủ màu từng phím.',
+        'No light area takes per-key colours, or not all per-key colours could be read.'],
+      ['mkbw.feat.rgbSleepMissing',
+        'Bàn phím không trả lời thời gian tắt đèn RGB.',
+        'The keyboard did not answer the RGB sleep time.'],
+      ['mkbw.feat.profileNameMissing',
+        'Bàn phím không trả lời đúng khi đọc tên profile.',
+        'The keyboard did not answer correctly when the profile names were read.'],
+      ['mkbw.adv.keyReadOnly',
+        'Phím này chỉ xem được: không đọc được dữ liệu phím nâng cao của nó, hoặc phím ghép với nó không có trong sơ đồ phím.',
+        'This key is read-only here: its advanced-key data could not be read, or the key it pairs with is not in the layout.'],
+      ['mkbw.light.areaReadOnly',
+        'Vùng đèn này chỉ xem được: không đọc được cài đặt đèn hoặc bảng màu đèn của vùng này.',
+        'This light area is read-only here: its lighting settings or lighting palette could not be read.'],
+      ['mkbw.led.areaReadOnly',
+        'Màu từng phím của vùng này chỉ xem được: đây là dải đèn chưa rõ vị trí, hoặc không đọc đủ màu từng phím của vùng.',
+        'Per-key colours of this area are read-only here: it is a light strip with unknown positions, or not all its per-key colours could be read.'],
+      ['mkbw.storage.optInSaveFailed',
+        'Không lưu được trạng thái bật ghi vào bộ nhớ trình duyệt; ghi vẫn đang tắt.',
+        'Could not save the write setting in the browser\'s storage; writes stay off.'],
+      ['mkbw.storage.backupSaveFailed',
+        'Không lưu được bản sao lưu vào bộ nhớ trình duyệt, nên ứng dụng không ghi.',
+        'Could not save the backup in the browser\'s storage, so the app did not write.'],
+      ['mkbw.backup.profileChanged',
+        'Bàn phím đổi profile trong lúc đọc bản sao lưu. Hãy thử lại.',
+        'The keyboard changed profile while the backup was being read. Try again.'],
+      ['mkbw.optIn.needsBackup',
+        'Cần đọc và lưu bản sao lưu trước khi bật ghi.',
+        'Read and save a backup before turning writes on.'],
+      ['mkbw.backup.what', 'sao lưu bàn phím', 'keyboard backup'],
+      ['mkbw.replug.what', 'kiểm tra giá trị sau khi kết nối lại', 'value check after reconnecting'],
+      ['mkbw.page.unavailable', 'Chưa ghi được: {reason}', 'Writes are not available: {reason}'],
+      ['mkbw.banner.offFailBody',
+        '{name} chưa được kiểm chứng với AE64 Control. Chưa ghi được: {reason}',
+        '{name} has not been verified with AE64 Control. Writes are not available: {reason}'],
+      ['mkbw.banner.announce', '{title}: {body}', '{title}: {body}'],
+      ['mkbw.restore.stopped', 'Khôi phục dừng ở {what}: {reason}', 'Restore stopped at {what}: {reason}'],
+      ['mkbw.restore.whyLost', 'Mất kết nối với bàn phím.', 'The connection to the keyboard was lost.'],
+      ['mkbw.restore.whyOtherProfile',
+        'Bàn phím đang ở profile khác với profile đang khôi phục.',
+        'The keyboard is on another profile than the one being restored.'],
+      ['mkbw.restore.whyTimeout',
+        'Bàn phím không trả lời khi khôi phục.',
+        'The keyboard did not answer during the restore.'],
+      ['mkbw.restore.whyError', 'Ứng dụng gặp lỗi khi khôi phục.', 'The app hit an error while restoring.'],
+    ];
+
+    expect(step12Table).toHaveLength(34);
+    for (const [key, expectedVi, expectedEn] of step12Table) {
+      expect(mkbwVi[key], `vi raw ${key}`).toBe(expectedVi);
+      expect(mkbwEn[key], `en raw ${key}`).toBe(expectedEn);
+      if (!expectedVi.includes('{')) {
+        setLocale('vi');
+        expect(tr(key), `vi tr ${key}`).toBe(expectedVi);
+        setLocale('en');
+        expect(tr(key), `en tr ${key}`).toBe(expectedEn);
+      }
+    }
+    setLocale('vi');
+
+    expect('mkbw.e7.stopped' in mkbwVi).toBe(false);
+    expect('mkbw.e7.stopped' in mkbwEn).toBe(false);
+  });
+
+  it('DESIGN v6.37 rules over all mkbw.* keys: no protocol bytes, no trailing "{reason}.", every {reason} filler ends with "." or "…", and every shipped WRITE_DENYLIST reason has mkbw.e3.why.* in both languages', async () => {
+    const hexBytePair = /\b[0-9A-Fa-f]{2} [0-9A-Fa-f]{2}\b/;
+    const keys = Object.keys(mkbwVi) as (keyof typeof mkbwVi)[];
+
+    for (const key of keys) {
+      const viStr = mkbwVi[key];
+      const enStr = mkbwEn[key];
+      expect(viStr, `hex bytes in vi ${key}`).not.toMatch(hexBytePair);
+      expect(enStr, `hex bytes in en ${key}`).not.toMatch(hexBytePair);
+      expect(viStr.endsWith('{reason}.'), `trailing "{reason}." in vi ${key}`).toBe(false);
+      expect(enStr.endsWith('{reason}.'), `trailing "{reason}." in en ${key}`).toBe(false);
+    }
+
+    // Every leaf text that can fill a `{reason}` slot (E1–E7, feature checks, read-only targets, refusals, stops, E3 why, restore errors, out-of-scope).
+    const reasonFillers: (keyof typeof mkbwVi)[] = [
+      'mkbw.scope.macro',
+      'mkbw.scope.polling',
+      'mkbw.scope.readOnlySetting',
+      'mkbw.e1.unlisted',
+      'mkbw.e1.notGeneric',
+      'mkbw.e2.unsupported',
+      'mkbw.e3.deniedNoReason',
+      'mkbw.e3.why.notReleased',
+      'mkbw.e4.missingLayout',
+      'mkbw.e5.noStorage',
+      'mkbw.e6.noLocks',
+      'mkbw.e7.unreadable',
+      'mkbw.e7.newerVersion',
+      'mkbw.feat.notRead',
+      'mkbw.facts.readFailed',
+      'mkbw.feat.profiles',
+      'mkbw.feat.noEcho',
+      'mkbw.feat.noStep',
+      'mkbw.feat.perfRange',
+      'mkbw.feat.perfMissing',
+      'mkbw.feat.advMissing',
+      'mkbw.feat.keymapMissing',
+      'mkbw.feat.lightingTruncated',
+      'mkbw.feat.lightingMissing',
+      'mkbw.feat.ledMatrixMissing',
+      'mkbw.adv.keyReadOnly',
+      'mkbw.light.areaReadOnly',
+      'mkbw.led.areaReadOnly',
+      'mkbw.feat.rgbSleepMissing',
+      'mkbw.feat.profileNameMissing',
+      'mkbw.storage.stopSaveFailed',
+      'mkbw.storage.journalStartFailed',
+      'mkbw.storage.optInSaveFailed',
+      'mkbw.storage.backupSaveFailed',
+      'mkbw.backup.profileChanged',
+      'mkbw.optIn.needsBackup',
+      'mkbw.refusal.sessionStopped',
+      'mkbw.refusal.writesOff',
+      'mkbw.refusal.journalBlocking',
+      'mkbw.refusal.blocked',
+      'mkbw.stop.boardToast',
+      'mkbw.stop.timeoutAgainToast',
+      'mkbw.stop.timeoutSessionToast',
+      'mkbw.stop.f4Toast',
+      'mkbw.stop.refusalSessionToast',
+      'mkbw.stop.retryReplugPrompt',
+      'mkbw.contract.refused',
+      'mkbw.replug.stillDiff',
+      'mkbw.restore.invalidFile',
+      'mkbw.restore.outOfLimit',
+      'mkbw.restore.mismatchVidPid',
+      'mkbw.restore.mismatchBoard',
+      'mkbw.restore.mismatchProtocol',
+      'mkbw.restore.mismatchLayout',
+      'mkbw.restore.mismatchProfiles',
+      'mkbw.restore.whyLost',
+      'mkbw.restore.whyOtherProfile',
+      'mkbw.restore.whyTimeout',
+      'mkbw.restore.whyError',
+    ];
+    for (const key of reasonFillers) {
+      expect(mkbwVi[key], `vi reason sentence ending ${key}`).toMatch(/[.…]$/);
+      expect(mkbwEn[key], `en reason sentence ending ${key}`).toMatch(/[.…]$/);
+    }
+
+    // V37-2 (§14.15): every reason in the real shipped WRITE_DENYLIST has mkbw.e3.why.<reason> in vi and en.
+    const { WRITE_DENYLIST: shippedDenylist } = await vi.importActual<typeof import('../src/protocol/constants')>('../src/protocol/constants');
+    expect(shippedDenylist.length).toBeGreaterThan(0);
+    for (const entry of shippedDenylist) {
+      const whyKey = `mkbw.e3.why.${entry.reason}` as keyof typeof mkbwVi;
+      expect(mkbwVi[whyKey], `missing vi ${whyKey}`).toBeTruthy();
+      expect(mkbwEn[whyKey], `missing en ${whyKey}`).toBeTruthy();
+      expect(mkbwVi[whyKey], `vi ${whyKey} sentence ending`).toMatch(/[.…]$/);
+      expect(mkbwEn[whyKey], `en ${whyKey} sentence ending`).toMatch(/[.…]$/);
+    }
   });
 });
 
@@ -1042,7 +1348,7 @@ describe('V30-3 & V31-1: one failure, one toast through real callers (DESIGN v6.
     expect(errEl.attributes('role')).toBe('alert');
   });
 
-  it('Lock 1 refusal (WritesDeniedError, kills MW6-62): a reported drop before it leaves no mark, stale lastError is ignored, and Lock 1 text shows once via caller', async () => {
+  it('Lock 1 refusal (WritesDeniedError, V39-R1, kills MW6-62, MW9-42): a reported drop before it leaves no mark, stale lastError is ignored, and localized E3 deniedText shows once via caller (never raw reason or English client message)', async () => {
     const { device, sync, mock } = await connectAndEnable('g60');
 
     // First cause a reported failing batch so sync.lastError (stale!) is set; flush() rejects as reported (v6.32).
@@ -1066,35 +1372,82 @@ describe('V30-3 & V31-1: one failure, one toast through real callers (DESIGN v6.
 
     // Override beforeBatch to throw Lock 1's WritesDeniedError (silentFailure: runner shows 0 toasts).
     const deniedErr = new WritesDeniedError({ board: '00f00001', reason: 'killed-v631', since: '0.3.2' });
+    const expectedText = deniedText(deniedErr.entry);
+    expect(expectedText).toBe('Ghi đã bị tắt cho bàn phím này từ bản 0.3.2.');
     sync.setGenericHooks({
       beforeBatch: () => { throw deniedErr; },
     });
 
-    // 1. Switch via ProfileSelect.choose(1): exactly 1 caller error toast carrying Lock 1's text, NOT staleLastError.
+    // 0. Direct runGenericBatch outcome.text uses deniedText (kills MW9-42).
+    const outcome: BatchOutcome = { reported: false, text: '' };
+    const ok = await settle(sync.runGenericBatch([makePerfJob(1, 0, perfAfter, 1.5)], { outcome }));
+    expect(ok).toBe(false);
+    expect(outcome.reported).toBe(false);
+    expect(outcome.text).toBe(expectedText);
+    expect(outcome.text).not.toContain('Generic writes denied');
+    expect(outcome.text).not.toContain('killed-v631');
+
+    // 1. Switch via ProfileSelect.choose(1): exactly 1 caller error toast carrying deniedText, NOT staleLastError or client message.
     const { vm } = await mountProfileSelect();
+    const switchBox = captureRejection(device, 'switchProfile');
     clearToasts();
     await settle(vm.choose(1));
     expect(errorToasts()).toHaveLength(1);
-    expect(errorToasts()[0].text).toBe(deniedErr.message);
+    expect(errorToasts()[0].text).toBe(expectedText);
+    expect((switchBox.err as Error).message).toBe(expectedText);
     expect(errorToasts()[0].text).not.toBe(staleLastError);
+    expect(errorToasts()[0].text).not.toContain('Generic writes denied');
+    expect(errorToasts()[0].text).not.toContain('killed-v631');
 
-    // 2. Rename via ProfileSelect.finishRename(true): exactly 1 caller error toast with Lock 1's text.
+    // 2. Rename via ProfileSelect.finishRename(true): exactly 1 caller error toast with deniedText.
+    const renameBox = captureRejection(device, 'renameProfile');
     clearToasts();
     vm.editing = 0;
     vm.draft = 'DeniedName';
     await settle(vm.finishRename(true));
     expect(errorToasts()).toHaveLength(1);
-    expect(errorToasts()[0].text).toBe(deniedErr.message);
+    expect(errorToasts()[0].text).toBe(expectedText);
+    expect((renameBox.err as Error).message).toBe(expectedText);
+    expect(errorToasts()[0].text).not.toContain('Generic writes denied');
+    expect(errorToasts()[0].text).not.toContain('killed-v631');
 
-    // 3. Rename via ProfileCard: 0 toasts, inline error WITH role="alert" and Lock 1's text.
+    // 3. Rename via ProfileCard: 0 toasts, inline error WITH role="alert" and deniedText.
     clearToasts();
     const card = mountProfileCard(0, device.profileNames[0]);
     await editAndSaveCard(card, 'DeniedCard');
     await flushPromises();
     expect(errorToasts()).toEqual([]);
     expect(card.get('input').attributes('aria-invalid')).toBe('true');
-    expect(card.get('.pfc__err').text()).toBe(deniedErr.message);
+    expect(card.get('.pfc__err').text()).toBe(expectedText);
+    expect(card.get('.pfc__err').text()).not.toContain('Generic writes denied');
+    expect(card.get('.pfc__err').text()).not.toContain('killed-v631');
     expect(card.get('.pfc__err').attributes('role')).toBe('alert');
+
+    // 4. With an entry whose reason has mkbw.e3.why.* (notReleased): both switch and rename show full E3 sentence in vi & en, never raw word.
+    const knownErr = new WritesDeniedError({ all: true, reason: 'notReleased', since: '0.3.1' });
+    sync.setGenericHooks({
+      beforeBatch: () => { throw knownErr; },
+    });
+    for (const loc of ['vi', 'en'] as const) {
+      setLocale(loc);
+      const expectedKnown = deniedText(knownErr.entry);
+      const outKnown: BatchOutcome = { reported: false, text: '' };
+      expect(await settle(sync.runGenericBatch([makePerfJob(1, 0, perfAfter, 1.5)], { outcome: outKnown }))).toBe(false);
+      expect(outKnown.text).toBe(expectedKnown);
+      expect(outKnown.text).not.toContain('Generic writes denied');
+      expect(outKnown.text).not.toContain('notReleased');
+
+      clearToasts();
+      await settle(vm.choose(1));
+      expect(errorToasts().map((it) => it.text)).toEqual([expectedKnown]);
+
+      clearToasts();
+      vm.editing = 0;
+      vm.draft = `Denied_${loc}`;
+      await settle(vm.finishRename(true));
+      expect(errorToasts().map((it) => it.text)).toEqual([expectedKnown]);
+    }
+    setLocale('vi');
   });
 
   it('Lock 2 refusal (drop toast): switch and rename each show exactly 1 drop toast, and ProfileCard inline error has no role="alert"', async () => {
@@ -1635,7 +1988,7 @@ describe('v6.32 flush() contract (G-C2a-3, G-C2a-4, V32-1, V32-2; RG6 v6.32 (a)�
       await settle(vm.choose(1));
       expect(box.err).toBeInstanceOf(Error);
       expect(isReported(box.err)).toBe(false);
-      expect(errorToasts().map((it) => it.text)).toEqual([deniedErr.message]);
+      expect(errorToasts().map((it) => it.text)).toEqual([deniedText(deniedErr.entry)]);
       expect(device.activeProfile).toBe(0);
     }
   });
@@ -1674,7 +2027,7 @@ describe('v6.32 flush() contract (G-C2a-3, G-C2a-4, V32-1, V32-2; RG6 v6.32 (a)�
     expect((e4 as Error).message).toContain('Travel 3,0');
   });
 
-  it('G-C2a-3 / V32-R3 on AE64: a waiter of a batch with nothing left to retry rejects plain with the owner\'s text; one with a retry left writes it and resolves', async () => {
+  it('G-C2a-3 / V32-4 / V32-R3 on AE64: a waiter of a batch with nothing left to retry rejects as ReportedError with the owner\'s text; one with a retry left writes it and resolves', async () => {
     vi.useRealTimers();
     const device = useDeviceStore();
     await device.connectDemo('max');
@@ -1682,16 +2035,16 @@ describe('v6.32 flush() contract (G-C2a-3, G-C2a-4, V32-1, V32-2; RG6 v6.32 (a)�
     expect(device.activeProfile).toBe(0);
     clearToasts();
 
-    // Other-profile drop: nothing left to retry.
+    // Other-profile drop: nothing left to retry -> reported (v6.32 V32-4).
     const otherProfile: SyncJob = { key: 'ae:other', profile: 1, label: 'Other profile edit', write: async () => undefined };
     sync.enqueue(otherProfile);
     const owner = caught(sync.flush());
     const waiter = caught(sync.flush());
     const [eo, ew] = await Promise.all([owner, waiter]);
-    expect(eo).toBeInstanceOf(Error);
-    expect(isReported(eo)).toBe(false);
-    expect(ew).toBeInstanceOf(Error);
-    expect(isReported(ew)).toBe(false);
+    expect(eo).toBeInstanceOf(ReportedError);
+    expect(isReported(eo)).toBe(true);
+    expect(ew).toBeInstanceOf(ReportedError);
+    expect(isReported(ew)).toBe(true);
     expect((ew as Error).message).toBe((eo as Error).message);
 
     // A transient failure: the entry is retried by the waiter, which then resolves.
@@ -1901,7 +2254,7 @@ describe('v6.32 V32-3: a reported end of an ended session never marks a later ba
     // 4. The caller's toast is the only report, shown once.
     expect(box.err).toBeInstanceOf(Error);
     expect(isReported(box.err)).toBe(false);
-    expect(errorToasts().map((it) => it.text)).toEqual([deniedErr.message]);
+    expect(errorToasts().map((it) => it.text)).toEqual([deniedText(deniedErr.entry)]);
     expect(device.activeProfile).toBe(0);
   });
 });
@@ -2211,5 +2564,971 @@ describe('v6.35 V34-R2: an error from the runner\'s own code (RG6 v6.35 (m), (o)
     expect(useToast().items.value.some((it) => it.text === tr('sync.unexpected'))).toBe(false);
     expect(errorToasts()).toHaveLength(1);
     expect(errorToasts()[0].text).toBe(tr('device.unsavedLost', { n: 1 }));
+  });
+
+  it('(p) V36-1 / V36-R1 (kills MW6-91, MW6-92): runner own error after a sent frame records sessionStop.kind === \'unexpected\' and logs result === \'unexpected\'; a Lock-2 refused step-5 commit records sessionStop.kind === \'refused\'', async () => {
+    // 1. Runner own error after a sent frame -> sessionStop.kind === 'unexpected', writeLog result === 'unexpected', reason/toast stay sync.unexpected.
+    {
+      let thrown = false;
+      interceptHooks((h) => ({
+        ...h,
+        recordWriteLog: (log) => {
+          if (!thrown && log.result === 'ok') {
+            thrown = true;
+            throw new TypeError('raw-p');
+          }
+          h.recordWriteLog?.(log);
+        },
+      }));
+      const { device, sync, mkbw, mock } = await connectAndEnable('g60');
+      const perf = await settle(mock.getPerformance({ row: 1, col: 0 }));
+      sync.enqueue(makePerfJob(1, 0, perf, perf.normalPress === 1.5 ? 2.0 : 1.5));
+      clearToasts();
+      const e = await settle(caught(sync.flush()));
+
+      expect(thrown).toBe(true);
+      expect(isReported(e)).toBe(true);
+      expect(mkbw.boardStop).toBeNull();
+      expect(mkbw.sessionStop?.kind).toBe('unexpected');
+      expect(mkbw.sessionStop?.reason).toBe(tr('sync.unexpected'));
+      expect(errorToasts().map((it) => it.text)).toEqual([tr('sync.unexpected')]);
+      const runnerLog = mkbw.writeLog.find((l) => l.target === 'runner');
+      expect(runnerLog?.result).toBe('unexpected');
+      expect(mkbw.buildWriteReport().payload.writeLog.find((l) => l.target === 'runner')?.result).toBe('unexpected');
+      await device.disconnect({ flush: false });
+    }
+
+    // 2. Lock-2 refused step-5 commit (unacknowledged save group) -> sessionStop.kind === 'refused'.
+    {
+      vi.useRealTimers();
+      setActivePinia(createPinia());
+      localStorage.clear();
+      clearToasts();
+      const { sync, mkbw, mock } = await connectAndEnable('g60');
+      const perf = await settle(mock.getPerformance({ row: 1, col: 0 }));
+      const origCommit = mock.commit.bind(mock);
+      vi.spyOn(mock, 'commit').mockImplementationOnce(() => origCommit(SAVE_GROUP.LIGHTING));
+
+      sync.enqueue(makePerfJob(1, 0, perf, perf.normalPress === 1.5 ? 2.0 : 1.5));
+      clearToasts();
+      const e = await settle(caught(sync.flush()));
+
+      expect(isReported(e)).toBe(true);
+      expect(mkbw.boardStop).toBeNull();
+      expect(mkbw.sessionStop?.kind).toBe('refused');
+      expect(mkbw.sessionStop?.reason).toBe(tr('mkbw.stop.refusalSessionToast', { what: 'Travel 1,0' }));
+      expect(errorToasts().map((it) => it.text)).toEqual([tr('mkbw.stop.refusalSessionToast', { what: 'Travel 1,0' })]);
+    }
+  });
+
+  it('(q) V37-1 (kills MW6-93): buildWriteReport includes sessionStop { at, kind } with no reason for F4, refused, and V34-R2 unexpected stops, and null after reconnect', async () => {
+    // 1. F4 stop -> report.payload.sessionStop has kind 'f4' + at, no reason; reconnect -> null.
+    {
+      const { device, sync, mkbw, mock } = await connectAndEnable('g60');
+      const perf = await settle(mock.getPerformance({ row: 1, col: 0 }));
+      const nextPress = perf.normalPress === 1.5 ? 2.0 : 1.5;
+      const next: Performance = { ...perf, normalPress: nextPress, normalRelease: nextPress };
+      sync.enqueue(makePerfJob(1, 0, perf, nextPress, {
+        verify: async (t) => {
+          const ok = perfRecordEqual(await t.getPerformance({ row: 1, col: 0 }), next);
+          mock.setHardwareProfile(1);
+          return ok;
+        },
+      }));
+      await settle(caught(sync.flush()));
+      expect(mkbw.sessionStop?.kind).toBe('f4');
+
+      const report = mkbw.buildWriteReport();
+      expect(report.payload.sessionStop).toEqual({ at: mkbw.sessionStop!.at, kind: 'f4' });
+      expect(Object.keys(report.payload.sessionStop!).sort()).toEqual(['at', 'kind']);
+      expect('reason' in report.payload.sessionStop!).toBe(false);
+
+      mock.replug();
+      await flushMicrotasks();
+      await settle(device.connectGenericMock('g60', { latencyMs: 0 }));
+      expect(mkbw.sessionStop).toBeNull();
+      expect(mkbw.buildWriteReport().payload.sessionStop).toBeNull();
+      await device.disconnect({ flush: false });
+    }
+
+    // 2. Refused stop (Lock-2 commit refusal) -> report.payload.sessionStop has kind 'refused' + at, no reason; reconnect -> null.
+    {
+      vi.useRealTimers();
+      setActivePinia(createPinia());
+      localStorage.clear();
+      clearToasts();
+      const { device, sync, mkbw, mock } = await connectAndEnable('g60');
+      const perf = await settle(mock.getPerformance({ row: 1, col: 0 }));
+      const origCommit = mock.commit.bind(mock);
+      vi.spyOn(mock, 'commit').mockImplementationOnce(() => origCommit(SAVE_GROUP.LIGHTING));
+      sync.enqueue(makePerfJob(1, 0, perf, perf.normalPress === 1.5 ? 2.0 : 1.5));
+      await settle(caught(sync.flush()));
+      expect(mkbw.sessionStop?.kind).toBe('refused');
+
+      const report = mkbw.buildWriteReport();
+      expect(report.payload.sessionStop).toEqual({ at: mkbw.sessionStop!.at, kind: 'refused' });
+      expect(Object.keys(report.payload.sessionStop!).sort()).toEqual(['at', 'kind']);
+      expect('reason' in report.payload.sessionStop!).toBe(false);
+
+      mock.replug();
+      await flushMicrotasks();
+      await settle(device.connectGenericMock('g60', { latencyMs: 0 }));
+      expect(mkbw.buildWriteReport().payload.sessionStop).toBeNull();
+      await device.disconnect({ flush: false });
+    }
+
+    // 3. V34-R2 unexpected stop -> report.payload.sessionStop has kind 'unexpected' + at, no reason; reconnect -> null.
+    {
+      vi.useRealTimers();
+      setActivePinia(createPinia());
+      localStorage.clear();
+      clearToasts();
+      let thrown = false;
+      interceptHooks((h) => ({
+        ...h,
+        recordWriteLog: (log) => {
+          if (!thrown && log.result === 'ok') {
+            thrown = true;
+            throw new TypeError('raw-q');
+          }
+          h.recordWriteLog?.(log);
+        },
+      }));
+      const { device, sync, mkbw, mock } = await connectAndEnable('g60');
+      const perf = await settle(mock.getPerformance({ row: 1, col: 0 }));
+      sync.enqueue(makePerfJob(1, 0, perf, perf.normalPress === 1.5 ? 2.0 : 1.5));
+      await settle(caught(sync.flush()));
+      expect(mkbw.sessionStop?.kind).toBe('unexpected');
+
+      const report = mkbw.buildWriteReport();
+      expect(report.payload.sessionStop).toEqual({ at: mkbw.sessionStop!.at, kind: 'unexpected' });
+      expect(Object.keys(report.payload.sessionStop!).sort()).toEqual(['at', 'kind']);
+      expect('reason' in report.payload.sessionStop!).toBe(false);
+
+      mock.replug();
+      await flushMicrotasks();
+      await settle(device.connectGenericMock('g60', { latencyMs: 0 }));
+      expect(mkbw.buildWriteReport().payload.sessionStop).toBeNull();
+    }
+  });
+});
+
+describe('G-C2b-2: withTransport\'s outer catch (DESIGN v6.35 V34-R2)', () => {
+  it('1. withTransport throws error.notConnected before fn runs (runStarted false): jobs drop with error.notConnected, no sync.unexpected in toast/lastError/lastErrorDetail, 0 write frames', async () => {
+    const showPage = pauseProfilePoll();
+    onTestFinished(showPage);
+    const { device, sync, mkbw, mock } = await connectAndEnable('g60');
+    const perf = await settle(mock.getPerformance({ row: 1, col: 0 }));
+    const notConnected = tr('error.notConnected');
+    const unexpected = tr('sync.unexpected');
+    const spy = vi.spyOn(device, 'withTransport').mockRejectedValueOnce(new Error(notConnected));
+    onTestFinished(() => spy.mockRestore());
+
+    const onDrop = vi.fn();
+    const start = mock.frameLog.length;
+    sync.enqueue(makePerfJob(1, 0, perf, perf.normalPress === 1.5 ? 2.0 : 1.5, { onDrop }));
+    clearToasts();
+    const err = await settle(caught(sync.flush()));
+
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(err).toBeInstanceOf(Error);
+    expect(onDrop).toHaveBeenCalledTimes(1);
+    expect(onDrop.mock.calls[0][0]).toContain(notConnected);
+    expect(onDrop.mock.calls[0][0]).not.toContain(unexpected);
+    expect(errorToasts()).toHaveLength(1);
+    expect(errorToasts()[0].text).toContain(notConnected);
+    expect(useToast().items.value.some((it) => it.text.includes(unexpected))).toBe(false);
+    expect(sync.lastError).toBe(notConnected);
+    expect(sync.lastError).not.toContain(unexpected);
+    expect(sync.lastErrorDetail).toContain(notConnected);
+    expect(sync.lastErrorDetail).not.toContain(unexpected);
+    expect(mkbw.boardStop).toBeNull();
+    expect(mkbw.sessionStop).toBeNull();
+    expect(writeFramesSince(mock, start)).toBe(0);
+  });
+
+  it('2. withTransport runs fn and then throws TypeError(\'y\') (runStarted true): generic switch rejects plain Error(sync.unexpected), one error toast without \'y\', lastErrorDetail has \'y\', no toast or lastError contains \'y\'', async () => {
+    const showPage = pauseProfilePoll();
+    onTestFinished(showPage);
+    const { device, sync, mkbw } = await connectAndEnable('g60');
+    const { vm } = await mountProfileSelect();
+    const origWithTransport = device.withTransport.bind(device);
+    const spy = vi.spyOn(device, 'withTransport').mockImplementationOnce(async (fn, opts) => {
+      await origWithTransport(fn, opts);
+      throw new TypeError('y');
+    });
+    onTestFinished(() => spy.mockRestore());
+
+    const unexpected = tr('sync.unexpected');
+    const box = captureRejection(device, 'switchProfile');
+    clearToasts();
+    await settle(vm.choose(1));
+    await flushPromises();
+
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(box.err).toBeInstanceOf(Error);
+    expect(isReported(box.err)).toBe(false);
+    expect((box.err as Error).message).toBe(unexpected);
+    expect(errorToasts()).toHaveLength(1);
+    expect(errorToasts()[0].text).toBe(unexpected);
+    expect(useToast().items.value.map((it) => it.text)).toEqual([unexpected]);
+    expect(useToast().items.value.some((it) => /\by\b/.test(it.text))).toBe(false);
+    expect(sync.lastErrorDetail).toBe('y');
+    expect(sync.lastError).toBe(unexpected);
+    expect(/\by\b/.test(sync.lastError ?? '')).toBe(false);
+    expect(mkbw.boardStop).toBeNull();
+    expect(mkbw.sessionStop).toBeNull();
+  });
+
+  it('3. withTransport runs fn and then throws TypeError(\'y\') with an unsettled job remaining: unsettled job drops with sync.unexpected, lastErrorDetail has \'y\'', async () => {
+    const showPage = pauseProfilePoll();
+    onTestFinished(showPage);
+    const { device, sync, mock } = await connectAndEnable('g60');
+    const p10 = await settle(mock.getPerformance({ row: 1, col: 0 }));
+    const p20 = await settle(mock.getPerformance({ row: 2, col: 0 }));
+    const origWithTransport = device.withTransport.bind(device);
+    const spy = vi.spyOn(device, 'withTransport').mockImplementationOnce(async (fn, opts) => {
+      await origWithTransport(fn, opts);
+      throw new TypeError('y');
+    });
+    onTestFinished(() => spy.mockRestore());
+
+    const unexpected = tr('sync.unexpected');
+    const onDrop2 = vi.fn();
+    sync.enqueue(makePerfJob(1, 0, p10, p10.normalPress === 1.5 ? 2.0 : 1.5, {
+      verify: async () => { throw new Error('verify-boom'); },
+    }));
+    sync.enqueue(makePerfJob(2, 0, p20, p20.normalPress === 1.5 ? 2.0 : 1.5, { onDrop: onDrop2 }));
+    clearToasts();
+    await settle(caught(sync.flush()));
+
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(onDrop2).toHaveBeenCalledTimes(1);
+    expect(onDrop2.mock.calls[0][0]).toBe(`Travel 2,0: ${unexpected}`);
+    expect(/\by\b/.test(String(onDrop2.mock.calls[0][0]))).toBe(false);
+    expect(sync.lastErrorDetail).toBe('y');
+    expect(sync.lastError).toBe(unexpected);
+    expect(/\by\b/.test(sync.lastError ?? '')).toBe(false);
+  });
+
+  it('MW9-42b: WritesDeniedError escaping into withTransport\'s outer catch after beforeBatch passed uses deniedText in outcome, flush, and lastRejectReason with no grant', async () => {
+    const showPage = pauseProfilePoll();
+    onTestFinished(showPage);
+    vi.useFakeTimers();
+
+    const { WRITE_DENYLIST: shippedDenylist } = await vi.importActual<typeof import('../src/protocol/constants')>('../src/protocol/constants');
+    const entry = shippedDenylist[0];
+    expect(entry.reason).toBe('notReleased');
+
+    const device = useDeviceStore();
+    const sync = useSyncStore();
+    const mkbw = useMkbwStore();
+    await settle(device.connectGenericMock('g60', { latencyMs: 0 }));
+    const mock = device.transport as GenericMockTransport;
+    await settle(mkbw.takeOptInBackup());
+    expect(mock.hasGenericGrant).toBe(false);
+    const grantSpy = vi.spyOn(mock, 'grantGenericWrites');
+    onTestFinished(() => grantSpy.mockRestore());
+
+    const perf = await settle(mock.getPerformance({ row: 1, col: 0 }));
+    // Pass step 0 (beforeBatch) and throw WritesDeniedError from checkJobRow inside runInside so the inner catch
+    // rethrows it into runGenericBatch's outer catch (line ~1469).
+    sync.setGenericHooks({
+      beforeBatch: () => undefined,
+      checkJobRow: () => { throw new WritesDeniedError(entry); },
+    });
+
+    for (const loc of ['vi', 'en'] as const) {
+      setLocale(loc);
+      const expected = deniedText(entry);
+      expect(expected).toBe(tr('mkbw.e3.denied', { since: entry.since, reason: tr('mkbw.e3.why.notReleased') }));
+
+      const start = mock.frameLog.length;
+      const outcome: BatchOutcome = { reported: false, text: '' };
+      clearToasts();
+      const ok = await settle(sync.runGenericBatch([makePerfJob(1, 0, perf, 1.5)], { outcome }));
+      expect(ok).toBe(false);
+      expect(outcome.reported).toBe(false);
+      expect(outcome.text).toBe(expected);
+      expect(sync.lastRejectReason).toBe(expected);
+      expect(outcome.text).not.toContain('Generic writes denied');
+      expect(outcome.text).not.toMatch(/\bnotReleased\b/);
+      expect(sync.lastRejectReason).not.toContain('Generic writes denied');
+      expect(sync.lastRejectReason).not.toMatch(/\bnotReleased\b/);
+      expect(writeFramesSince(mock, start)).toBe(0);
+
+      sync.enqueue(makePerfJob(1, 0, perf, 1.5));
+      const flushErr = await settle(caught(sync.flush()));
+      expect(flushErr).toBeInstanceOf(Error);
+      expect(isReported(flushErr)).toBe(false);
+      expect((flushErr as Error).message).toBe(expected);
+      expect((flushErr as Error).message).not.toContain('Generic writes denied');
+      expect((flushErr as Error).message).not.toMatch(/\bnotReleased\b/);
+      expect(sync.lastRejectReason).toBe(expected);
+    }
+    setLocale('vi');
+
+    expect(grantSpy).not.toHaveBeenCalled();
+    expect(mock.hasGenericGrant).toBe(false);
+  });
+});
+
+// ========================================================================= 9. AE64 parity (DESIGN v6.30–v6.35 §14.6)
+
+function recordAe64OutFrames(t: MockTransport): { frames: number[][]; stop: () => void } {
+  const frames: number[][] = [];
+  const stop = t.onPacketRaw((dir, bytes) => {
+    if (dir === 'out') frames.push(Array.from(bytes));
+  });
+  return { frames, stop };
+}
+
+describe('AE64 commit (DESIGN v6.30–v6.35 §14.6: V-C2A-1, V32-4, V32-R1, V32-R4, V33-1)', () => {
+  it('V-C2A-1 AE64 (kills MW6-58): switchProfile with failing first layer-0 getKeymapRow resolves, empties layer0, clears history, fires toast and listeners once, byte-for-byte frames; disconnect during that read rejects ReportedError', async () => {
+    const showPage = pauseProfilePoll();
+    onTestFinished(showPage);
+
+    // 0. Baseline normal switch on 'max': capture exact 64-byte outgoing frame sequence.
+    let normalFrames: number[][] = [];
+    {
+      const device = useDeviceStore();
+      await device.connectDemo('max');
+      const mock = device.transport as MockTransport;
+      const rec = recordAe64OutFrames(mock);
+      try {
+        await device.switchProfile(1);
+        normalFrames = rec.frames.slice();
+      } finally {
+        rec.stop();
+      }
+      await device.disconnect({ flush: false });
+    }
+    expect(normalFrames.length).toBeGreaterThanOrEqual(2);
+    expect(isSwitchWrite(normalFrames[0])).toBe(true);
+    expect(isLayer0Read(normalFrames[1])).toBe(true);
+
+    // 1. Failing first layer-0 getKeymapRow (session unchanged): resolves, layer0=[], activeProfile=1, history cleared,
+    //    one success toast, listeners fired once, outgoing frames byte-for-byte equal to normal switch up to failed read.
+    {
+      setActivePinia(createPinia());
+      clearToasts();
+      const device = useDeviceStore();
+      const history = useHistoryStore();
+      await device.connectDemo('max');
+      const mock = device.transport as MockTransport;
+      expect(device.activeProfile).toBe(0);
+      expect(device.layer0.length).toBeGreaterThan(0);
+
+      const hostKeyId = device.keys.findIndex((k) => dksHostEligible(device.layer0[k.id]));
+      expect(hostKeyId).toBeGreaterThanOrEqual(0);
+      expect(dksHostEligible(device.layer0[hostKeyId])).toBe(true);
+
+      history.push({ label: 'before ae64 switch', undo: vi.fn(), redo: vi.fn() });
+      expect(history.canUndo).toBe(true);
+
+      const listener1 = vi.fn();
+      const listener2 = vi.fn();
+      const off1 = device.onProfileChanged(listener1);
+      const off2 = device.onProfileChanged(listener2);
+      const rec = recordAe64OutFrames(mock);
+      try {
+        type ExchangeFn = (frame: Uint8Array, timeoutMs?: number) => Promise<Uint8Array>;
+        const mockEx = mock as unknown as { exchange: ExchangeFn };
+        const origExchange = mockEx.exchange.bind(mock);
+        let failedRead = false;
+        vi.spyOn(mockEx, 'exchange').mockImplementation(async (frame, timeoutMs) => {
+          if (!failedRead && frame[0] === 0x03 && frame[1] === 0x01 && frame[2] === 0x00 && frame[3] === 0x01) {
+            failedRead = true;
+            throw new TransportTimeoutError([0x03, 0x01]);
+          }
+          return origExchange(frame, timeoutMs);
+        });
+
+        clearToasts();
+        await expect(device.switchProfile(1)).resolves.toBeUndefined();
+
+        expect(failedRead).toBe(true);
+        expect(device.activeProfile).toBe(1);
+        expect(device.layer0).toEqual([]);
+        expect(dksHostEligible(device.layer0[hostKeyId])).toBe(false);
+        expect(history.canUndo).toBe(false);
+        expect(history.undoLabel).toBeNull();
+
+        const expectedSwitched = tr('device.switched', { name: device.profileNames[1] });
+        const switchedToasts = useToast().items.value.filter((it) => it.text === expectedSwitched);
+        expect(switchedToasts).toHaveLength(1);
+        expect(switchedToasts[0].kind).toBe('success');
+        expect(errorToasts()).toEqual([]);
+        expect(listener1).toHaveBeenCalledTimes(1);
+        expect(listener2).toHaveBeenCalledTimes(1);
+
+        // Byte-for-byte identical frame sequence to a normal switch up to and including the failed first layer-0 read.
+        expect(rec.frames).toHaveLength(2);
+        expect(rec.frames).toEqual(normalFrames.slice(0, rec.frames.length));
+      } finally {
+        rec.stop();
+        off1();
+        off2();
+      }
+      await device.disconnect({ flush: false });
+    }
+
+    // 2. Disconnect during that layer-0 read: rejects ReportedError, no success toast, no listener, only disconnect toast.
+    {
+      setActivePinia(createPinia());
+      clearToasts();
+      const device = useDeviceStore();
+      await device.connectDemo('max');
+      const mock = device.transport as MockTransport;
+      const listener = vi.fn();
+      const off = device.onProfileChanged(listener);
+      try {
+        const origGetKeymapRow = mock.getKeymapRow.bind(mock);
+        let disconnected = false;
+        vi.spyOn(mock, 'getKeymapRow').mockImplementation(async (layer, row) => {
+          if (!disconnected && layer === 0) {
+            disconnected = true;
+            mock.unplug();
+            throw new Error('disconnected');
+          }
+          return origGetKeymapRow(layer, row);
+        });
+
+        clearToasts();
+        const err = await caught(device.switchProfile(1));
+        expect(disconnected).toBe(true);
+        expect(err).toBeInstanceOf(ReportedError);
+        expect(isReported(err)).toBe(true);
+        expect(device.connected).toBe(false);
+        expect(device.transport).toBeNull();
+        expect(device.activeProfile).toBe(0);
+        expect(listener).not.toHaveBeenCalled();
+        expect(useToast().items.value.filter((it) => it.kind === 'success')).toEqual([]);
+        expect(errorToasts().map((it) => it.text)).toEqual([tr('device.lost')]);
+      } finally {
+        off();
+      }
+    }
+  });
+
+  it('(e) V32-4 on AE64: pre-flush with all failures dropped rejects ReportedError with drop toast only; with a retry left rejects plain Error and shows caller toast', async () => {
+    // 1. Every failure dropped (other-profile job): switch rejects reported, drop toast only through ProfileSelect.
+    {
+      const device = useDeviceStore();
+      await device.connectDemo('max');
+      const sync = useSyncStore();
+      const { vm } = await mountProfileSelect();
+      sync.enqueue({ key: 'ae:other', profile: 1, label: 'Other profile edit', write: async () => undefined });
+      const box = captureRejection(device, 'switchProfile');
+      clearToasts();
+      await vm.choose(1);
+      expect(box.err).toBeInstanceOf(ReportedError);
+      expect(isReported(box.err)).toBe(true);
+      expect(errorToasts()).toHaveLength(1);
+      expect(errorToasts()[0].text).toContain(tr('sync.otherProfile'));
+      expect(device.activeProfile).toBe(0);
+      await device.disconnect({ flush: false });
+    }
+
+    // 2. Every failure dropped (permanent error): switch rejects reported, drop toast only through ProfileSelect.
+    {
+      setActivePinia(createPinia());
+      clearToasts();
+      const device = useDeviceStore();
+      await device.connectDemo('max');
+      const sync = useSyncStore();
+      const { vm } = await mountProfileSelect();
+      sync.enqueue({
+        key: 'ae:perm',
+        label: 'Permanent edit',
+        write: async () => { throw new PermanentSyncError('conflict'); },
+      });
+      const box = captureRejection(device, 'switchProfile');
+      clearToasts();
+      await vm.choose(1);
+      expect(box.err).toBeInstanceOf(ReportedError);
+      expect(isReported(box.err)).toBe(true);
+      expect(errorToasts()).toHaveLength(1);
+      expect(errorToasts()[0].text).toContain('conflict');
+      expect(device.activeProfile).toBe(0);
+      await device.disconnect({ flush: false });
+    }
+
+    // 3. One failure with a retry left: switch rejects plain Error, caller toast shows once through ProfileSelect.
+    {
+      setActivePinia(createPinia());
+      clearToasts();
+      const device = useDeviceStore();
+      await device.connectDemo('max');
+      const sync = useSyncStore();
+      const { vm } = await mountProfileSelect();
+      sync.enqueue({
+        key: 'ae:retry',
+        label: 'Transient edit',
+        write: async () => { throw new Error('transient io'); },
+      });
+      const box = captureRejection(device, 'switchProfile');
+      clearToasts();
+      await vm.choose(1);
+      expect(box.err).toBeInstanceOf(Error);
+      expect(isReported(box.err)).toBe(false);
+      expect(errorToasts()).toHaveLength(1);
+      expect(errorToasts()[0].text).toBe((box.err as Error).message);
+      expect(errorToasts()[0].text).toContain('transient io');
+      expect(device.activeProfile).toBe(0);
+    }
+  });
+
+  it('(f) V32-R1 on AE64: pre-flush where key K fails once (transient) while a newer edit of K is queued rejects with plain Error (not reported)', async () => {
+    const device = useDeviceStore();
+    await device.connectDemo('max');
+    const sync = useSyncStore();
+    const { vm } = await mountProfileSelect();
+
+    sync.enqueue({
+      key: 'ae:keyK',
+      label: 'Key K',
+      write: async () => {
+        // Supersede the retry in `failed` with a newer queued edit of the same key before failing.
+        sync.enqueue({ key: 'ae:keyK', label: 'Key K', write: async () => undefined });
+        throw new Error('transient K');
+      },
+    });
+
+    const box = captureRejection(device, 'switchProfile');
+    clearToasts();
+    await vm.choose(1);
+
+    // `failed` is empty (superseded by queued edit), yet the retry's failure was never told -> plain Error.
+    expect(sync.state).toBe('pending');
+    expect(box.err).toBeInstanceOf(Error);
+    expect(isReported(box.err)).toBe(false);
+    expect(errorToasts()).toHaveLength(1);
+    expect(errorToasts()[0].text).toBe((box.err as Error).message);
+    expect(errorToasts()[0].text).toContain('transient K');
+    expect(device.activeProfile).toBe(0);
+  });
+
+  it('(i) V32-R4 on AE64: session change during switch pre-flush sends 0 switch frames and rejects ReportedError, including when the new session is busy', async () => {
+    const showPage = pauseProfilePoll();
+    onTestFinished(showPage);
+
+    // 1. Disconnect while the switch's pre-flush batch runs: 0 switch frames, reported, disconnect toast only.
+    {
+      const device = useDeviceStore();
+      await device.connectDemo('max');
+      const sync = useSyncStore();
+      const mock1 = device.transport as MockTransport;
+      const rec1 = recordAe64OutFrames(mock1);
+      const { vm } = await mountProfileSelect();
+      const entered = deferred();
+      const gate = deferred();
+      sync.enqueue({
+        key: 'ae:preflush1',
+        label: 'Pre-flush edit',
+        write: async () => {
+          entered.resolve();
+          await gate.promise;
+        },
+      });
+      const box = captureRejection(device, 'switchProfile');
+      const pending = vm.choose(1);
+      await entered.promise;
+      const start1 = rec1.frames.length;
+      clearToasts();
+
+      mock1.unplug();
+      gate.resolve();
+      await pending;
+      await flushPromises();
+      rec1.stop();
+
+      expect(rec1.frames.slice(start1).some((req) => isSwitchWrite(req))).toBe(false);
+      expect(box.err).toBeInstanceOf(ReportedError);
+      expect(isReported(box.err)).toBe(true);
+      expect((box.err as Error).message).toBe(tr('sync.lost'));
+      expect(errorToasts().map((it) => it.text)).toEqual([tr('device.unsavedLost', { n: 1 })]);
+    }
+
+    // 2. Reconnect during pre-flush (idle new session, flush resolves after running a new-session edit): 0 switch frames on new session, reported.
+    {
+      setActivePinia(createPinia());
+      clearToasts();
+      const device = useDeviceStore();
+      await device.connectDemo('max');
+      const sync = useSyncStore();
+      const mock1 = device.transport as MockTransport;
+      const { vm } = await mountProfileSelect();
+      const entered = deferred();
+      const gate = deferred();
+      sync.enqueue({
+        key: 'ae:preflush2',
+        label: 'Old session edit',
+        write: async () => {
+          entered.resolve();
+          await gate.promise;
+        },
+      });
+      const owner = caught(sync.flush());
+      await entered.promise;
+      const box = captureRejection(device, 'switchProfile');
+      const pending = vm.choose(1);
+      await flushMicrotasks();
+
+      mock1.unplug();
+      await device.connectDemo('max');
+      const mock2 = device.transport as MockTransport;
+      const rec2 = recordAe64OutFrames(mock2);
+      // Queue a succeeding new-session edit so the waiting pre-flush resolves on session 2 and hits the session check.
+      sync.enqueue({ key: 'ae:new2', label: 'New session edit', write: async () => undefined });
+      const start2 = rec2.frames.length;
+      clearToasts();
+
+      gate.resolve();
+      await owner;
+      await pending;
+      await flushPromises();
+      rec2.stop();
+
+      expect(rec2.frames.slice(start2).some((req) => isSwitchWrite(req))).toBe(false);
+      expect(box.err).toBeInstanceOf(ReportedError);
+      expect(isReported(box.err)).toBe(true);
+      expect((box.err as Error).message).toBe(tr('sync.lost'));
+      expect(errorToasts()).toEqual([]);
+      expect(device.activeProfile).toBe(0);
+      await device.disconnect({ flush: false });
+    }
+
+    // 3. Reconnect during pre-flush with the new session busy (exclusive job active): reported with sync.lost, NOT refuseWhileBusy's text.
+    {
+      setActivePinia(createPinia());
+      clearToasts();
+      const device = useDeviceStore();
+      await device.connectDemo('max');
+      const sync = useSyncStore();
+      const mock1 = device.transport as MockTransport;
+      const { vm } = await mountProfileSelect();
+      const entered = deferred();
+      const gate = deferred();
+      sync.enqueue({
+        key: 'ae:preflush3',
+        label: 'Old session edit',
+        write: async () => {
+          entered.resolve();
+          await gate.promise;
+        },
+      });
+      const owner = caught(sync.flush());
+      await entered.promise;
+      const box = captureRejection(device, 'switchProfile');
+      const pending = vm.choose(1);
+      await flushMicrotasks();
+
+      mock1.unplug();
+      await device.connectDemo('max');
+      const mock2 = device.transport as MockTransport;
+      const rec2 = recordAe64OutFrames(mock2);
+      sync.enqueue({ key: 'ae:new3', label: 'New session edit', write: async () => undefined });
+      const releaseBusy = device.holdExclusive();
+      const start2 = rec2.frames.length;
+      clearToasts();
+
+      try {
+        gate.resolve();
+        await owner;
+        await pending;
+        await flushPromises();
+      } finally {
+        releaseBusy();
+        rec2.stop();
+      }
+
+      expect(rec2.frames.slice(start2).some((req) => isSwitchWrite(req))).toBe(false);
+      expect(box.err).toBeInstanceOf(ReportedError);
+      expect(isReported(box.err)).toBe(true);
+      expect((box.err as Error).message).toBe(tr('sync.lost'));
+      expect((box.err as Error).message).not.toBe(tr('device.busy'));
+      expect(errorToasts()).toEqual([]);
+      expect(device.activeProfile).toBe(0);
+    }
+  });
+
+  it('V33-1 on AE64: disconnect between rename setProfileName and getProfileName, and during switch setActiveProfile, rejects ReportedError with only disconnect toast and no ProfileCard role="alert"', async () => {
+    // 1. Rename disconnect between setProfileName and getProfileName via ProfileSelect.
+    {
+      const device = useDeviceStore();
+      await device.connectDemo('max');
+      const mock = device.transport as MockTransport;
+      const { vm } = await mountProfileSelect();
+      const setSpy = vi.spyOn(mock, 'setProfileName');
+      vi.spyOn(mock, 'getProfileName').mockImplementationOnce(async () => {
+        mock.unplug();
+        throw new Error('disconnected');
+      });
+      const box = captureRejection(device, 'renameProfile');
+      clearToasts();
+      vm.editing = 0;
+      vm.draft = 'LostRename';
+      await vm.finishRename(true);
+      await flushPromises();
+
+      expect(setSpy).toHaveBeenCalledTimes(1);
+      expect(box.err).toBeInstanceOf(ReportedError);
+      expect(isReported(box.err)).toBe(true);
+      expect(errorToasts().map((it) => it.text)).toEqual([tr('device.lost')]);
+    }
+
+    // 2. Rename disconnect between setProfileName and getProfileName via ProfileCard: no role="alert".
+    {
+      setActivePinia(createPinia());
+      clearToasts();
+      const device = useDeviceStore();
+      await device.connectDemo('max');
+      const mock = device.transport as MockTransport;
+      const card = mountProfileCard(0, device.profileNames[0]);
+      const setSpy = vi.spyOn(mock, 'setProfileName');
+      vi.spyOn(mock, 'getProfileName').mockImplementationOnce(async () => {
+        mock.unplug();
+        throw new Error('disconnected');
+      });
+      const box = captureRejection(device, 'renameProfile');
+      clearToasts();
+      await editAndSaveCard(card, 'LostCard');
+      await vi.waitFor(() => expect(box.err).not.toBeNull());
+      await flushPromises();
+      await nextTick();
+
+      expect(setSpy).toHaveBeenCalledTimes(1);
+      expect(box.err).toBeInstanceOf(ReportedError);
+      expect(isReported(box.err)).toBe(true);
+      expect(errorToasts().map((it) => it.text)).toEqual([tr('device.lost')]);
+      expect(card.get('.pfc__err').attributes('role')).toBeUndefined();
+      expect(card.find('[role="alert"]').exists()).toBe(false);
+    }
+
+    // 3. Switch disconnect during setActiveProfile via ProfileSelect.
+    {
+      setActivePinia(createPinia());
+      clearToasts();
+      const device = useDeviceStore();
+      await device.connectDemo('max');
+      const mock = device.transport as MockTransport;
+      const { vm } = await mountProfileSelect();
+      vi.spyOn(mock, 'setActiveProfile').mockImplementationOnce(async () => {
+        mock.unplug();
+        throw new Error('disconnected');
+      });
+      const box = captureRejection(device, 'switchProfile');
+      clearToasts();
+      await vm.choose(1);
+      await flushPromises();
+
+      expect(box.err).toBeInstanceOf(ReportedError);
+      expect(isReported(box.err)).toBe(true);
+      expect(errorToasts().map((it) => it.text)).toEqual([tr('device.lost')]);
+      expect(useToast().items.value.filter((it) => it.kind === 'success')).toEqual([]);
+      expect(device.activeProfile).toBe(0);
+    }
+  });
+
+  it('AE64 gen end reported (kills "AE64 gen end plain"): disconnect mid-batch causes direct sync.flush() to reject as ReportedError(sync.lost) with only the disconnect toast and onDrop(sync.lost)', async () => {
+    const device = useDeviceStore();
+    await device.connectDemo('max');
+    const mock = device.transport as MockTransport;
+    const sync = useSyncStore();
+
+    const entered = deferred();
+    const gate = deferred();
+    const onDrop = vi.fn();
+    sync.enqueue({
+      key: 'ae:midbatch-disconnect',
+      label: 'Mid-batch AE64 edit',
+      group: SAVE_GROUP.PERFORMANCE,
+      onDrop,
+      write: async (t) => {
+        entered.resolve();
+        await gate.promise;
+        await t.getActiveProfile();
+      },
+    });
+
+    const flushErr = caught(sync.flush());
+    await entered.promise;
+    clearToasts();
+
+    mock.unplug();
+    gate.resolve();
+    const err = await flushErr;
+
+    expect(err).toBeInstanceOf(ReportedError);
+    expect(isReported(err)).toBe(true);
+    expect((err as Error).message).toBe(tr('sync.lost'));
+    expect(errorToasts().map((it) => it.text)).toEqual([tr('device.unsavedLost', { n: 1 })]);
+    expect(onDrop).toHaveBeenCalledTimes(1);
+    expect(onDrop).toHaveBeenCalledWith(tr('sync.lost'));
+  });
+});
+
+// ========================================================================= 10. G-C2b-3: session guards before success toasts & H04
+
+describe('G-C2b-3: the session guards before the success toasts, and AE64 never creates the MKB-W store', () => {
+  it('1a. D20 generic switch: unplugging right after the last layer-0 getKeymapRow resolves cleanly with no success toast, no profile listener, only disconnect toast', async () => {
+    const { device, mock } = await connectAndEnable('g60');
+    const lastRow = device.rows[device.rows.length - 1];
+    const listener = vi.fn();
+    const off = device.onProfileChanged(listener);
+    onTestFinished(off);
+
+    const origGetKeymapRow = mock.getKeymapRow.bind(mock);
+    let unplugged = false;
+    const spy = vi.spyOn(mock, 'getKeymapRow').mockImplementation(async (layer, row) => {
+      const res = await origGetKeymapRow(layer, row);
+      if (!unplugged && layer === 0 && row === lastRow) {
+        unplugged = true;
+        mock.replug();
+      }
+      return res;
+    });
+    onTestFinished(() => spy.mockRestore());
+
+    clearToasts();
+    await expect(settle(device.switchProfile(1))).resolves.toBeUndefined();
+
+    expect(unplugged).toBe(true);
+    expect(listener).not.toHaveBeenCalled();
+    expect(useToast().items.value.filter((it) => it.kind === 'success')).toEqual([]);
+    expect(useToast().items.value.map((it) => it.text)).toEqual([tr('device.lost')]);
+  });
+
+  it('1b. D20 generic switch: unplugging synchronously right after runGenericBatch settles rejects ReportedError with no success toast, no profile listener, only disconnect toast', async () => {
+    const { device, sync, mock } = await connectAndEnable('g60');
+    const listener = vi.fn();
+    const off = device.onProfileChanged(listener);
+    onTestFinished(off);
+
+    const origBatch = sync.runGenericBatch.bind(sync);
+    const spy = vi.spyOn(sync, 'runGenericBatch').mockImplementationOnce(async (jobs, opts) => {
+      const ok = await origBatch(jobs, opts);
+      mock.replug();
+      return ok;
+    });
+    onTestFinished(() => spy.mockRestore());
+
+    clearToasts();
+    const err = await settle(caught(device.switchProfile(1)));
+
+    expect(spy).toHaveBeenCalledTimes(1);
+    // Unplugging right after runGenericBatch makes the subsequent tail readLayer0 hit withTransport(!transport) -> ReportedError.
+    expect(err).toBeInstanceOf(ReportedError);
+    expect(isReported(err)).toBe(true);
+    expect((err as Error).message).toBe(tr('error.notConnected'));
+    expect(listener).not.toHaveBeenCalled();
+    expect(useToast().items.value.filter((it) => it.kind === 'success')).toEqual([]);
+    expect(useToast().items.value.map((it) => it.text)).toEqual([tr('device.lost')]);
+  });
+
+  it('2. D23 generic rename: unplugging synchronously right after runGenericBatch resolves with no device.renamed toast, profileNames unchanged, only disconnect toast', async () => {
+    const { device, sync, mock } = await connectAndEnable('g60');
+    const origBatch = sync.runGenericBatch.bind(sync);
+    const spy = vi.spyOn(sync, 'runGenericBatch').mockImplementationOnce(async (jobs, opts) => {
+      const ok = await origBatch(jobs, opts);
+      mock.replug();
+      return ok;
+    });
+    onTestFinished(() => spy.mockRestore());
+
+    clearToasts();
+    await expect(settle(device.renameProfile(0, 'DroppedRename'))).resolves.toBeUndefined();
+
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(device.profileNames).toEqual([]);
+    expect(device.profileNames).not.toContain('DroppedRename');
+    expect(useToast().items.value.filter((it) => it.kind === 'success')).toEqual([]);
+    expect(useToast().items.value.map((it) => it.text)).toEqual([tr('device.lost')]);
+  });
+
+  it('3a. AE64 switch guard: unplugging right after the last layer-0 row reply resolves with no success toast, no listener, and no post-disconnect history.clear()', async () => {
+    const device = useDeviceStore();
+    const history = useHistoryStore();
+    await device.connectDemo('max');
+    const mock = device.transport as MockTransport;
+    const lastRow = device.rows[device.rows.length - 1];
+    history.push({ label: 'before ae64 unplug', undo: vi.fn(), redo: vi.fn() });
+
+    const listener = vi.fn();
+    const off = device.onProfileChanged(listener);
+    onTestFinished(off);
+
+    const clearSpy = vi.spyOn(history, 'clear');
+    onTestFinished(() => clearSpy.mockRestore());
+
+    const origGetKeymapRow = mock.getKeymapRow.bind(mock);
+    let unplugged = false;
+    let clearsAfterUnplug = 0;
+    const spy = vi.spyOn(mock, 'getKeymapRow').mockImplementation(async (layer, row) => {
+      const res = await origGetKeymapRow(layer, row);
+      if (!unplugged && layer === 0 && row === lastRow) {
+        unplugged = true;
+        mock.unplug();
+        clearsAfterUnplug = clearSpy.mock.calls.length;
+      }
+      return res;
+    });
+    onTestFinished(() => spy.mockRestore());
+
+    clearToasts();
+    await expect(device.switchProfile(1)).resolves.toBeUndefined();
+
+    expect(unplugged).toBe(true);
+    expect(listener).not.toHaveBeenCalled();
+    expect(clearSpy.mock.calls.length).toBe(clearsAfterUnplug);
+    expect(useToast().items.value.filter((it) => it.kind === 'success')).toEqual([]);
+    expect(useToast().items.value.map((it) => it.text)).toEqual([tr('device.lost')]);
+  });
+
+  it('3b. AE64 rename guard: unplugging right after getProfileName resolves shows no device.renamed toast and leaves profileNames unchanged', async () => {
+    const device = useDeviceStore();
+    await device.connectDemo('max');
+    const mock = device.transport as MockTransport;
+    const origGetProfileName = mock.getProfileName.bind(mock);
+    const spy = vi.spyOn(mock, 'getProfileName').mockImplementationOnce(async (idx) => {
+      const res = await origGetProfileName(idx);
+      mock.unplug();
+      return res;
+    });
+    onTestFinished(() => spy.mockRestore());
+
+    clearToasts();
+    await expect(device.renameProfile(0, 'Ae64Unplugged')).resolves.toBeUndefined();
+
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(device.profileNames).toEqual([]);
+    expect(device.profileNames).not.toContain('Ae64Unplugged');
+    expect(useToast().items.value.filter((it) => it.kind === 'success')).toEqual([]);
+    expect(useToast().items.value.map((it) => it.text)).toEqual([tr('device.lost')]);
+  });
+
+  it('4. H04: AE64 edit, undo, redo, and reading canUndo/canRedo never create the mkbw Pinia store', async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const device = useDeviceStore();
+    const history = useHistoryStore();
+    const perf = usePerformanceStore();
+    await device.connectDemo('max');
+    await perf.load();
+
+    expect(perf.apply([0], () => ({ normalPress: 1.5 }), 'AE64 edit')).toBe(1);
+    expect(history.canUndo).toBe(true);
+    expect(history.canRedo).toBe(false);
+    history.undo();
+    expect(history.canUndo).toBe(false);
+    expect(history.canRedo).toBe(true);
+    history.redo();
+    expect(history.canUndo).toBe(true);
+    expect(history.canRedo).toBe(false);
+
+    const storeMap = (pinia as unknown as { _s: Map<string, unknown> })._s;
+    expect(storeMap.has('mkbw')).toBe(false);
+    expect('mkbw' in pinia.state.value).toBe(false);
   });
 });

@@ -22,6 +22,7 @@ import { isAppliedAtOnce, kindOf, readAddressOf, saveGroupOfWrite, writeAddressO
 import type { WriteKind } from '../protocol/genericWrite';
 import { isWriteCommand } from '../protocol/safety';
 import { t as tr } from '../i18n/vi';
+import { deniedText } from '../lib/deniedText';
 import { useToast } from '../components/ui/toast';
 import { useDeviceStore } from './device';
 import { useFlashStore } from './flash';
@@ -114,7 +115,8 @@ export interface GenericWriteLogRecord {
   target: string;
   written: string[];
   readBack: string[];
-  result: 'ok' | 'mismatch' | 'timeout' | 'noEcho' | 'sideEffect' | 'refused' | 'f4' | 'disconnect';
+  /** DESIGN v6.37 §14.16 (V36-R1): `'unexpected'` is the runner's own error (V34-R2); `'f4'` and `'disconnect'` removed. */
+  result: 'ok' | 'mismatch' | 'timeout' | 'noEcho' | 'sideEffect' | 'refused' | 'unexpected';
   /** Technical detail for internal contract refusals — write log & report only, never shown in toasts (DESIGN §14.6 S2F-3). */
   detail?: string;
 }
@@ -128,6 +130,8 @@ export interface GenericBatchFailureInfo {
   log: GenericWriteLogRecord;
   /** v6.35 (V34-R2): the stop's own text instead of the hook's default (an error from the runner's own code). */
   stopText?: string;
+  /** v6.36 (V36-1): set only by `endOnOwnError` so `onRefusalStop` records sessionStop kind `'unexpected'`. */
+  cause?: 'unexpected';
 }
 
 /** Store hooks injected by `stores/mkbw.ts` for journal, baseline, stops, timeouts and write-log integration. */
@@ -409,11 +413,19 @@ export const useSyncStore = defineStore('sync', () => {
   }
 
   /** Runs one batch; returns true when every job was written and verified. */
-  async function runBatch(entries: Entry[]): Promise<boolean> {
+  async function runBatch(entries: Entry[], outcome?: BatchOutcome): Promise<boolean> {
     const device = useDeviceStore();
     const problems: Problem[] = [];
     const retry: Entry[] = [];
     const dropped: Dropped[] = [];
+    /** §14.6 v6.32–v6.33 (V32-4, V32-R1): fill the caller's own outcome on a `false` end, then return false. */
+    const end = (wasReported: boolean, text: string): false => {
+      if (outcome) {
+        outcome.reported = wasReported;
+        outcome.text = text;
+      }
+      return false;
+    };
     const fail = (e: Entry, err: unknown) => {
       const msg = `${e.job.label}: ${messageOf(err)}`;
       problems.push({ label: e.job.label, reason: messageOf(err) });
@@ -522,16 +534,16 @@ export const useSyncStore = defineStore('sync', () => {
           // a store callback must never break the queue
         }
       }
-      return false;
+      return end(true, tr('sync.lost'));
     }
     // Follow the keyboard (sets the profile, drops the queued edits of the old one, one toast) before the state below counts the queue.
     if (guard.moved !== null) {
       await device.profileChangedOnKeyboard(guard.moved, guard.count, guard.from);
-      if (gen !== mine) return false;
+      if (gen !== mine) return end(true, tr('sync.lost'));
     } else if (guard.after !== null) {
       const n = guard.after + 1;
       await device.profileChangedOnKeyboard(guard.after, 0, guard.from, tr('sync.switchedWhileSaving', { n, k: guard.wrote }));
-      if (gen !== mine) return false;
+      if (gen !== mine) return end(true, tr('sync.lost'));
       // A job of the profile left whose read-back failed (it read the new profile) is never retried into the new one.
       if (device.activeProfile !== guard.from) {
         const reason = tr('sync.keyboardChangedProfile');
@@ -544,16 +556,19 @@ export const useSyncStore = defineStore('sync', () => {
     reportDropped(dropped);
     for (const e of retry) if (!queued.has(e.job.key)) failed.set(e.job.key, e);
     if (problems.length) {
+      const summary = summarize(problems);
       lastErrorDetail.value = problems.map((p) => `${p.label}: ${p.reason}`).join('; ');
-      lastError.value = summarize(problems);
+      lastError.value = summary;
       if (failed.size) {
         state.value = 'error';
       } else {
         // Everything that failed was dropped and restored (the drop toast said so): nothing to retry.
-        lastProblem.value = lastError.value;
+        lastProblem.value = summary;
         state.value = queued.size ? 'pending' : 'saved';
       }
-      return false;
+      // v6.32–v6.33 (V32-4, V32-R1): reported iff this batch kept nothing to retry (never from failed.size: a retry
+      // superseded by a newer queued edit of the same key is omitted from `failed`, yet its failure was never told).
+      return end(retry.length === 0, summary);
     }
     lastError.value = null;
     lastErrorDetail.value = null;
@@ -798,13 +813,16 @@ export const useSyncStore = defineStore('sync', () => {
       unexpectedDetail = raw;
       const unsettled = entries.filter((e) => !settled.has(e));
       const kind: WriteKind = unsettled.find((e) => e.job.kind !== undefined)?.job.kind ?? lastProfileKind;
+      // v6.37 (V36-R1): runner own error is logged with result 'unexpected'.
       const log: GenericWriteLogRecord = {
-        t: Date.now(), kind, target: 'runner', written: [], readBack: [], result: 'refused', detail: raw,
+        t: Date.now(), kind, target: 'runner', written: [], readBack: [], result: 'unexpected', detail: raw,
       };
       guarded(() => genericHooks.recordWriteLog?.(log));
       if (batchWroteAny) {
         markAllOnCommit(commitSent ? 'uncertain' : 'stray');
-        const info: GenericBatchFailureInfo = { kind, label: text, targets: [], reason: text, error: err, log, stopText: text };
+        const info: GenericBatchFailureInfo = {
+          kind, label: text, targets: [], reason: text, error: err, log, stopText: text, cause: 'unexpected',
+        };
         const finalReason = stopHook(() => genericHooks.onRefusalStop?.(t, info), text);
         ensureTransportStopped(t, finalReason);
         boardOrSessionStop = true;
@@ -853,7 +871,8 @@ export const useSyncStore = defineStore('sync', () => {
           }
           if (err instanceof WritesDeniedError) {
             silentFailure = true;
-            lock1Reason = messageOf(err);
+            // v6.40 (V39-R1): localized E3 sentence, never the English client error with raw reason word.
+            lock1Reason = deniedText(err.entry);
             lastRejectReason.value = lock1Reason;
             batchEnded = true;
             return;
@@ -861,7 +880,6 @@ export const useSyncStore = defineStore('sync', () => {
           const firstKind = currentProfileEntries.find((x) => x.job.kind !== undefined)?.job.kind;
           const msg = genericRefusalMessage(err, firstKind);
           stopReason = msg;
-          if (!isPermanent(err)) lastRejectReason.value = msg;
           for (const e of currentProfileEntries) {
             const perMsg = genericRefusalMessage(err, e.job.kind);
             problems.push({ label: e.job.label, reason: perMsg });
@@ -1447,7 +1465,8 @@ export const useSyncStore = defineStore('sync', () => {
       } else if (gen === mine) {
         if (err instanceof WritesDeniedError) {
           silentFailure = true;
-          lock1Reason = messageOf(err);
+          // v6.40 (V39-R1): localized E3 sentence, never the English client error with raw reason word.
+          lock1Reason = deniedText(err.entry);
           lastRejectReason.value = lock1Reason;
         } else {
           // withTransport's own refusal before the function ran (notConnected, the exclusive lock) keeps its text;
@@ -1619,14 +1638,14 @@ export const useSyncStore = defineStore('sync', () => {
     queued = new Map();
     state.value = 'writing';
     const isGeneric = useDeviceStore().support === 'generic';
-    // v6.32–v6.33 (V32-2, V32-R3): a runner that fills no outcome (AE64 before its own commit) leaves text '' and counts
-    // as reported:false; today's text is computed when the batch settles and stored in the record.
+    // v6.32–v6.33 (V32-2, V32-4, V32-R1, V32-R3): both runners fill `outcome` on every `false` end; the record is
+    // filled when the batch settles so waiters read that batch's own outcome, never live store fields.
     const outcome: BatchOutcome = { reported: false, text: '' };
     const rec: FlushRecord = { ok: false, reported: false, text: '' };
     const startGen = gen;
     const started = isGeneric
       ? useSyncStore().runGenericBatch([...batch.values()].map((e) => e.job), { outcome })
-      : runBatch([...batch.values()]);
+      : runBatch([...batch.values()], outcome);
     // The record is filled inside the promise every waiter awaits, so it exists before any of them wakes.
     const mine = started.then(
       (ok) => {

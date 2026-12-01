@@ -22,6 +22,7 @@ import { FW_AXIS } from '../protocol/switches';
 import { deviceLockName, holdsLock, locksAvailable } from '../protocol/tabLock';
 import { le16 } from '../protocol/codec';
 import { t as tr } from '../i18n/vi';
+import { deniedText } from '../lib/deniedText';
 import { useToast } from '../components/ui/toast';
 import { useDeviceStore } from './device';
 import { JournalSaveError, PermanentSyncError, useSyncStore } from './sync';
@@ -63,7 +64,7 @@ const WRITE_KIND_SET: ReadonlySet<string> = new Set(ALL_WRITE_KINDS);
 const PROFILE_KIND_SET: ReadonlySet<string> = new Set(PROFILE_WRITE_KINDS);
 const JOURNAL_STATES: ReadonlySet<string> = new Set(['writing', 'stray', 'uncertain', 'differs']);
 const JOURNAL_APPLIED: ReadonlySet<string> = new Set(['onCommit', 'atOnce']);
-const LOG_RESULTS: ReadonlySet<string> = new Set(['ok', 'mismatch', 'timeout', 'noEcho', 'sideEffect', 'refused', 'f4', 'disconnect']);
+const LOG_RESULTS: ReadonlySet<string> = new Set(['ok', 'mismatch', 'timeout', 'noEcho', 'sideEffect', 'refused', 'unexpected']);
 
 const RECORD_KEYS = [
   'v', 'rulesVersion', 'optIn', 'stop', 'journal', 'baselines', 'timeouts', 'noserialUnchecked', 'noserialOpen',
@@ -113,7 +114,8 @@ export interface MkbwStopRecord {
 
 export interface MkbwSessionStop {
   at: string;
-  kind: 'timeout' | 'f4' | 'disconnect' | 'refused' | 'storage';
+  /** DESIGN v6.36 §14.14 (V36-1): one banner reason each (§14.18). */
+  kind: 'timeout' | 'f4' | 'refused' | 'storage' | 'unexpected';
   reason: string;
 }
 
@@ -212,6 +214,8 @@ export interface MkbwWriteReportPayload {
   support: SupportLevel | null;
   identity: MkbwBackupIdentity | null;
   stop: MkbwStopRecord | null;
+  /** v6.37 §14.16 (V37-1): session stop of this connection (`at` + `kind` only, never `reason`), or `null`. */
+  sessionStop: { at: string; kind: MkbwSessionStop['kind'] } | null;
   journal: MkbwJournalEntry[];
   writeLog: GenericWriteLogRecord[];
   backup: Omit<MkbwBackup, 'name'> | null;
@@ -1358,7 +1362,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
       ? denyEntry.value
       : denylistMatch(WRITE_DENYLIST, { boardIdHex: device.info?.boardIdHex ?? null, protocol: ver }, import.meta.env.MODE);
     const e3Ok = denied === null;
-    const e3Reason = denied ? tr('mkbw.e3.denied', { since: denied.since, reason: denied.reason }) : null;
+    const e3Reason = denied ? deniedText(denied) : null;
 
     // E4: every layout row 0–5 answered 03 05, and layout has keys (§14.3.1)
     const e4Ok = device.support === 'generic'
@@ -1383,7 +1387,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
     if (un !== null) {
       e7Reason = un.kind === 'newerVersion' ? tr('mkbw.e7.newerVersion') : tr('mkbw.e7.unreadable');
     } else if (bs !== null) {
-      e7Reason = tr('mkbw.e7.stopped', { reason: bs.reason });
+      // v6.37 §14.18: E7's reason for a board stop is the stop record's own reason (already a sentence).
+      e7Reason = bs.reason;
     }
 
     return [
@@ -1801,7 +1806,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
       // KS1 rule 5 / MW9-12: WritesDeniedError leaves zero trace.
       writesEnabled.value = false;
       if (err instanceof WritesDeniedError) {
-        return { ok: false, denied: err.entry, error: tr('mkbw.e3.denied', { since: err.entry.since, reason: err.entry.reason }) };
+        return { ok: false, denied: err.entry, error: deniedText(err.entry) };
       }
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
@@ -2846,13 +2851,14 @@ export const useMkbwStore = defineStore('mkbw', () => {
     return reason;
   }
 
-  /** S2A-1 (b): refusal after part of a job was sent, commit refusal, lock-1 mid-batch refusal, or write error. */
+  /** S2A-1 (b): refusal after part of a job was sent, commit refusal, lock-1 mid-batch refusal, write error, or V34-R2/V36-1 unexpected runner error. */
   function onRefusalStop(t: Ae64Transport, info: GenericBatchFailureInfo): string {
-    // v6.35 (V34-R2): an error from the runner's own code brings its own text (sync.unexpected).
-    const reason = info.stopText ?? tr('mkbw.stop.refusalSessionToast', { what: info.label });
+    // v6.35–v6.36 (V34-R2, V36-1): kind `'unexpected'` comes strictly from `info.cause === 'unexpected'`, never from `stopText`.
+    const kind = info.cause === 'unexpected' ? 'unexpected' : 'refused';
+    const reason = info.stopText ?? (kind === 'unexpected' ? tr('sync.unexpected') : tr('mkbw.stop.refusalSessionToast', { what: info.label }));
     if (t instanceof BaseTransport && t.support === 'generic') t.stopGenericWrites(reason);
     writesEnabled.value = false;
-    sessionStop.value = { at: new Date().toISOString(), kind: 'refused', reason };
+    sessionStop.value = { at: new Date().toISOString(), kind, reason };
     const anyFailed = consumeLaterSaveFailed(true);
     bump();
     showStopToast(anyFailed ? `${reason} ${tr('mkbw.storage.stopSaveFailed')}` : reason);
@@ -3035,6 +3041,9 @@ export const useMkbwStore = defineStore('mkbw', () => {
       backupNoName = cloneJson(rest);
     }
     const stop = boardStop.value ? cloneJson(boardStop.value) : null;
+    const curSessionStop = sessionStop.value
+      ? { at: sessionStop.value.at, kind: sessionStop.value.kind }
+      : null;
     const log = [...writeLog.value];
     if (stop?.frames && !log.some((e) => e.t === stop.frames.t && e.target === stop.frames.target && e.result === stop.frames.result)) {
       log.push(sanitizeWriteLogRecord(stop.frames));
@@ -3053,6 +3062,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
       support: device.support ?? null,
       identity,
       stop,
+      sessionStop: curSessionStop,
       journal: sanitizeJournalForReport(journal.value),
       writeLog: log,
       backup: backupNoName,
