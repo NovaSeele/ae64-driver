@@ -3367,6 +3367,129 @@ describe('AE64 commit (DESIGN v6.30–v6.35 §14.6: V-C2A-1, V32-4, V32-R1, V32-
     expect(onDrop).toHaveBeenCalledTimes(1);
     expect(onDrop).toHaveBeenCalledWith(tr('sync.lost'));
   });
+
+  it('G-AE64-1 (kills A5): setActiveProfile failing while session holds rejects with the same plain error, keeps activeProfile/layer0/history/connected, no success toast, no listener', async () => {
+    const showPage = pauseProfilePoll();
+    onTestFinished(showPage);
+    const device = useDeviceStore();
+    const history = useHistoryStore();
+    const sync = useSyncStore();
+    await device.connectDemo('max');
+    const mock = device.transport as MockTransport;
+
+    expect(device.activeProfile).toBe(0);
+    const layer0Before = [...device.layer0];
+    expect(layer0Before.length).toBeGreaterThan(0);
+    history.push({ label: 'before failed switch', undo: vi.fn(), redo: vi.fn() });
+    expect(history.canUndo).toBe(true);
+    expect(sync.pendingCount()).toBe(0);
+
+    const err = new TransportTimeoutError([0x02, 0x03]);
+    const spy = vi.spyOn(mock, 'setActiveProfile').mockRejectedValueOnce(err);
+    onTestFinished(() => spy.mockRestore());
+    const listener = vi.fn();
+    const off = device.onProfileChanged(listener);
+    onTestFinished(off);
+
+    clearToasts();
+    const got = await caught(device.switchProfile(1));
+
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(got).toBe(err);
+    expect(isReported(got)).toBe(false);
+    expect(device.activeProfile).toBe(0);
+    expect(device.layer0).toEqual(layer0Before);
+    expect(device.layer0.length).toBeGreaterThan(0);
+    expect(history.canUndo).toBe(true);
+    expect(useToast().items.value.filter((it) => it.kind === 'success')).toEqual([]);
+    expect(useToast().items.value.some((it) => it.text === tr('device.switched', { name: device.profileNames[1] }))).toBe(false);
+    expect(listener).not.toHaveBeenCalled();
+    expect(device.status).toBe('connected');
+  });
+
+  it('G-AE64-2 (a) guard.moved (kills R5a): disconnect during profileChangedOnKeyboard readLayer0 rejects direct flush as ReportedError(sync.lost) with only keyboard-switched + disconnect toasts and no listener', async () => {
+    const showPage = pauseProfilePoll();
+    onTestFinished(showPage);
+    const device = useDeviceStore();
+    const sync = useSyncStore();
+    await device.connectDemo('max');
+    const mock = device.transport as MockTransport;
+    expect(device.activeProfile).toBe(0);
+
+    // Hardware switched to profile 1 by itself (P2 key) before the batch's profile read.
+    await mock.setActiveProfile(1);
+
+    const listener = vi.fn();
+    const off = device.onProfileChanged(listener);
+    onTestFinished(off);
+
+    const rowSpy = vi.spyOn(mock, 'getKeymapRow').mockImplementationOnce(async () => {
+      mock.unplug();
+      throw new Error('disconnected');
+    });
+    onTestFinished(() => rowSpy.mockRestore());
+
+    sync.enqueue({
+      key: 'ae:moved-disconnect',
+      profile: 0,
+      label: 'Moved profile edit',
+      write: async () => undefined,
+    });
+    clearToasts();
+    const err = await caught(sync.flush());
+
+    expect(rowSpy).toHaveBeenCalledTimes(1);
+    expect(err).toBeInstanceOf(ReportedError);
+    expect(isReported(err)).toBe(true);
+    expect((err as Error).message).toBe(tr('sync.lost'));
+    expect(useToast().items.value.map((it) => ({ kind: it.kind, text: it.text }))).toEqual([
+      { kind: 'warn', text: tr('device.keyboardSwitchedDropped', { n: 2, m: 1, k: 1 }) },
+      { kind: 'error', text: tr('device.lost') },
+    ]);
+    expect(listener).not.toHaveBeenCalled();
+  });
+
+  it('G-AE64-2 (b) guard.after (kills R5b): disconnect during switched-while-saving profileChangedOnKeyboard readLayer0 rejects direct flush as ReportedError(sync.lost) with only switched-while-saving + disconnect toasts and no listener', async () => {
+    const showPage = pauseProfilePoll();
+    onTestFinished(showPage);
+    const device = useDeviceStore();
+    const sync = useSyncStore();
+    await device.connectDemo('max');
+    const mock = device.transport as MockTransport;
+    expect(device.activeProfile).toBe(0);
+
+    const listener = vi.fn();
+    const off = device.onProfileChanged(listener);
+    onTestFinished(off);
+
+    const rowSpy = vi.spyOn(mock, 'getKeymapRow').mockImplementationOnce(async () => {
+      mock.unplug();
+      throw new Error('disconnected');
+    });
+    onTestFinished(() => rowSpy.mockRestore());
+
+    sync.enqueue({
+      key: 'ae:after-disconnect',
+      profile: 0,
+      label: 'Switched while saving edit',
+      write: async (t) => {
+        // Hardware switches to profile 1 while the batch is writing (guard.after).
+        await t.setActiveProfile(1);
+      },
+    });
+    clearToasts();
+    const err = await caught(sync.flush());
+
+    expect(rowSpy).toHaveBeenCalledTimes(1);
+    expect(err).toBeInstanceOf(ReportedError);
+    expect(isReported(err)).toBe(true);
+    expect((err as Error).message).toBe(tr('sync.lost'));
+    expect(useToast().items.value.map((it) => ({ kind: it.kind, text: it.text }))).toEqual([
+      { kind: 'warn', text: tr('sync.switchedWhileSaving', { n: 2, k: 1 }) },
+      { kind: 'error', text: tr('device.lost') },
+    ]);
+    expect(listener).not.toHaveBeenCalled();
+  });
 });
 
 // ========================================================================= 10. G-C2b-3: session guards before success toasts & H04
