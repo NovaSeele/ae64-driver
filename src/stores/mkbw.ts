@@ -7,27 +7,39 @@ import { defineStore } from 'pinia';
 import { computed, ref, shallowRef, watch } from 'vue';
 import {
   BaseTransport, GENERIC_ROWS, HidTransport, LAYER_COUNT, LED_MATRIX_COLS, LED_MATRIX_ROWS,
-  LED_RECORDS_PER_PACKET, MKBW_RULES_VERSION, PALETTE_SIZE, TransportTimeoutError,
+  LED_RECORDS_PER_PACKET, MKBW_RULES_VERSION, PALETTE_SIZE, SAVE_GROUP, TransportTimeoutError,
   WRITE_DENYLIST, mmToUm,
 } from '../protocol';
 import type {
-  AdvancedRecord, Ae64Transport, LedRecord, LightingBase, PaletteEntry, Performance, ProtocolVersion,
+  AdvancedRecord, Ae64Transport, KeyPos, LedRecord, LightingBase, PaletteEntry, Performance, ProtocolVersion,
   SupportLevel, WriteDenyEntry,
 } from '../protocol';
-import { NoEchoError, WritesDeniedError } from '../protocol/client';
-import { denylistMatch, failedAddressFor, formatFailedAddress, kindOf } from '../protocol/genericWrite';
-import type { WriteKind } from '../protocol/genericWrite';
+import { GenericIdentityChangedError, NoEchoError, WritesDeniedError } from '../protocol/client';
+import { createGenericFacts, denylistMatch, failedAddressFor, formatFailedAddress, kindOf } from '../protocol/genericWrite';
+import type { GenericFacts, RestoreSource, WriteKind } from '../protocol/genericWrite';
 import { serialReadable } from '../protocol/firmware';
 import { FW_AXIS } from '../protocol/switches';
 import { deviceLockName, holdsLock, locksAvailable } from '../protocol/tabLock';
-import { le16 } from '../protocol/codec';
+import { le16, storedProfileName } from '../protocol/codec';
 import { t as tr } from '../i18n/vi';
 import { deniedText } from '../lib/deniedText';
 import { MkbwSentenceError, readErrorText } from '../lib/readErrorText';
+import {
+  buildPhase1, buildPhaseFrames, buildPlanA, buildPlanB, buildRestoreSource, buildRgbSleep,
+  compareAfterRestore, findNeverWritten, identityFromBackup, identityMismatch,
+  normalizeBackupSource, normalizeJournalSource, precheckFile, restoreLimitKey, validateBackupFile,
+} from '../lib/mkbwRestore';
+import type {
+  RestoreIdentity, RestoreJob, RestorePlanOptions, RestoreProfileData,
+} from '../lib/mkbwRestore';
 import { useToast } from '../components/ui/toast';
 import { useDeviceStore } from './device';
-import { JournalSaveError, PermanentSyncError, useSyncStore } from './sync';
-import type { GenericBatchFailureInfo, GenericJobTarget, GenericJournalStart, GenericWriteLogRecord } from './sync';
+import { useHistoryStore } from './history';
+import { GenericSideEffectError, JournalSaveError, PermanentSyncError, ReportedError, useSyncStore } from './sync';
+import type {
+  BatchOutcome, DropSource, GenericBatchFailureInfo, GenericJobTarget, GenericJournalStart, GenericWriteLogRecord,
+  SyncJob,
+} from './sync';
 
 // ------------------------------------------------------------------ Constants & types
 
@@ -61,6 +73,7 @@ export const PROFILE_WRITE_KINDS: readonly WriteKind[] = Object.freeze([
   'profileName',
 ]);
 
+const ALL_WRITE_KIND_SET: ReadonlySet<WriteKind> = new Set(ALL_WRITE_KINDS);
 const WRITE_KIND_SET: ReadonlySet<string> = new Set(ALL_WRITE_KINDS);
 const PROFILE_KIND_SET: ReadonlySet<string> = new Set(PROFILE_WRITE_KINDS);
 const JOURNAL_STATES: ReadonlySet<string> = new Set(['writing', 'stray', 'uncertain', 'differs']);
@@ -253,6 +266,11 @@ export interface EnableWritesResult {
   ok: boolean;
   reason?: string;
   denied?: WriteDenyEntry;
+}
+
+export interface RestoreResult {
+  ok: boolean;
+  message: string;
 }
 
 // ------------------------------------------------------------------ Pure helpers
@@ -869,6 +887,18 @@ export const useMkbwStore = defineStore('mkbw', () => {
   let pendingLaterSaveFailed = false;
   let replugCheckSeq = 0;
   const activeReplugChecks = new Set<number>();
+  let restoreSeq = 0;
+  /** Active restore session guard (DESIGN v6.44b §14.12 V44-4): every gate holds ONLY while this session is current. */
+  const activeRestore = shallowRef<{ token: number; conn: number; transport: Ae64Transport } | null>(null);
+  const restoreRunning = computed<boolean>(() => {
+    const cur = activeRestore.value;
+    return cur !== null
+      && device.connection === cur.conn
+      && device.transport === cur.transport
+      && device.connected;
+  });
+  /** Connection-wide W5 non-zero open modes observed on this connection (for `precheckFile`). */
+  const connOpenModes = new Map<number, number>();
 
   const activeKbKey = ref<string | null>(null);
   const activeNoSerial = ref(false);
@@ -1268,6 +1298,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     connNoserialHadOpen = false;
     factsReadSeq++;
     connNoserialBaselines.clear();
+    connOpenModes.clear();
   }
 
   // ------------------------------------------------------------------ Reactive state views
@@ -1417,6 +1448,21 @@ export const useMkbwStore = defineStore('mkbw', () => {
   const EMPTY_ADDRESS_FAILURES: ReadonlySet<string> = new Set();
 
   /**
+   * Shared profile gate for both `featureChecks` and the §14.12 restore start check (DESIGN v6.24 §14.12):
+   * checks `02 03 00` / `02 03 01` address failures first, then profile count 1–4 and answered active profile.
+   */
+  function profileGateReason(addrFailures?: ReadonlySet<string>): string | null {
+    const t = device.transport;
+    const failures = addrFailures ?? (t instanceof BaseTransport ? t.addressFailures : EMPTY_ADDRESS_FAILURES);
+    const addr = failedAddressFor('profileSelect', failures);
+    if (addr) return tr('mkbw.feat.noEcho', { cmd: formatFailedAddress(addr) });
+    if (device.unknown.profiles || device.profileCount < 1 || device.profileCount > 4) {
+      return tr('mkbw.feat.profiles', { n: reportedProfileCount.value ?? tr('mkb.common.unknown') });
+    }
+    return null;
+  }
+
+  /**
    * Per-feature eligibility checks (§14.3.1, §14.6 S2F-R5, §14.7 WR1b / S1-3b / WR10, S2PB-1, D1).
    * S2F-R5: every row checks `failedAddressFor` FIRST (before profile count, step, not-read, missing facts),
    * and formats the address with `formatFailedAddress` so every row matches Lock 2 and rule-(a) drop text.
@@ -1438,13 +1484,11 @@ export const useMkbwStore = defineStore('mkbw', () => {
       return addr ? tr('mkbw.feat.noEcho', { cmd: formatFailedAddress(addr) }) : null;
     };
 
-    // Shared profile-count gate (V7, R10, MW9-8) — checked AFTER failedAddressFor per S2F-R5 (kills MW6-48).
-    const profileCountReason: string | null = (device.unknown.profiles || device.profileCount < 1 || device.profileCount > 4)
-      ? tr('mkbw.feat.profiles', { n: reportedProfileCount.value ?? tr('mkb.common.unknown') })
-      : null;
+    // Shared profile gate (V7, R10, MW9-8, v6.24) — checked AFTER failedAddressFor per S2F-R5 (kills MW6-48).
+    const profileReason = profileGateReason(addrFailures);
 
     // Travel / perf (§14.3.1, MW9-6, MW6-20, MW9-24, MW9-27, S2F-R5)
-    let perfReason: string | null = addrReason('perf') ?? profileCountReason;
+    let perfReason: string | null = addrReason('perf') ?? profileReason;
     const stepUm = device.unknown.rtPrecision ? 0 : Math.round(device.rtPrecision * 1000);
     if (!perfReason && (device.unknown.rtPrecision || stepUm < 1 || stepUm > 100)) {
       perfReason = tr('mkbw.feat.noStep');
@@ -1459,12 +1503,12 @@ export const useMkbwStore = defineStore('mkbw', () => {
     if (!advReason && pf!.advMissing) advReason = tr('mkbw.feat.advMissing');
 
     // Keymap
-    let keymapReason: string | null = addrReason('keymap') ?? profileCountReason;
+    let keymapReason: string | null = addrReason('keymap') ?? profileReason;
     if (!keymapReason && !pf) keymapReason = notRead;
     if (!keymapReason && pf!.keymapMissing) keymapReason = tr('mkbw.feat.keymapMissing');
 
     // Lighting base & palette
-    let lightReason: string | null = addrReason('lightBase') ?? profileCountReason;
+    let lightReason: string | null = addrReason('lightBase') ?? profileReason;
     if (!lightReason && !pf) lightReason = notRead;
     if (!lightReason && pf!.lightingTruncated) lightReason = tr('mkbw.feat.lightingTruncated');
     if (!lightReason && pf!.writableLightAreas.size === 0) lightReason = tr('mkbw.feat.lightingMissing');
@@ -1477,11 +1521,11 @@ export const useMkbwStore = defineStore('mkbw', () => {
     if (!ledReason && pf!.writableMatrixAreas.size === 0) ledReason = tr('mkbw.feat.ledMatrixMissing');
 
     // Profile select (profile-tagged: off until active profile facts read ends)
-    let profileSelectReason: string | null = addrReason('profileSelect') ?? profileCountReason;
+    let profileSelectReason: string | null = addrReason('profileSelect') ?? profileReason;
     if (!profileSelectReason && !pf) profileSelectReason = notRead;
 
     // Profile name (connection-wide once 02 03 03 p answered with echo; S2F-1 / S2F-R5: active profile's own reason only)
-    let profileNameReason: string | null = addrReason('profileName', device.activeProfile) ?? profileCountReason;
+    let profileNameReason: string | null = addrReason('profileName', device.activeProfile) ?? profileReason;
     if (!profileNameReason && (!cf || !pf)) {
       profileNameReason = notRead;
     } else if (!profileNameReason && !cf!.profileNamesRead.has(device.activeProfile) && device.profileCount > 0) {
@@ -1557,6 +1601,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
   });
 
   function canWriteKind(kind: WriteKind): boolean {
+    if (restoreRunning.value) return false;
     return writesActive.value && featureChecks.value[kind].ok;
   }
 
@@ -1716,6 +1761,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
    * NEVER returns `error.boardNotAllowed` (which stays AE64 / `ae64-unlisted` only; kills MW9-28).
    */
   function refusalReason(kind?: WriteKind): string {
+    // §14.12 (v6.27, V44-4): while this session's restore owns the keyboard, every edit is refused with mkbw.restore.running.
+    if (restoreRunning.value) return tr('mkbw.restore.running');
     // 1. An E check fails: E1–E7 (board stop and unreadable record are in E7; session stop is NOT E7, V14-4).
     for (const c of globalChecks.value) {
       if (!c.ok && c.reason) return c.reason;
@@ -1753,6 +1800,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
   /** Re-check WR10 state from `t.hasAddressFailure(...)` and update Lock 1 grant (DESIGN §14.7 S2F-1, S2F-R1). */
   function recordReadNoEcho(_cmd?: '02 03 01' | '02 03 03' | '02 0D 01', _profileIndex?: number): void {
     bump();
+    if (restoreRunning.value) return;
     syncGrant();
   }
 
@@ -1765,6 +1813,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
    * Before granting, saves every unsaved change of `pageMap` via D2 (T5, kills MW9-39, MW9-40).
    */
   function syncGrant(opts: { allowRetryBoardStop?: boolean } = {}): { ok: boolean; denied?: WriteDenyEntry; error?: string } {
+    // §14.12 (v6.44b V44-2, V44-4): deferred grant during this session's restore touches no grant and answers ok.
+    if (restoreRunning.value) return { ok: true };
     const t = device.transport;
     const kbKey = activeKbKey.value;
     if (!(t instanceof BaseTransport) || t.support !== 'generic' || !device.connected || !kbKey) {
@@ -1967,6 +2017,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
               if (shape.id !== 0 && shape.id !== 1) continue;
               try {
                 const baseRead = await capture(() => t.getLightingBase(shape.id));
+                if (baseRead.value.openMode !== 0) connOpenModes.set(shape.id, baseRead.value.openMode);
                 const palRead = await capture(() => t.getPalette(shape.id));
                 nextProfileFacts.writableLightAreas.add(shape.id);
                 const areaEntry: MkbwBackupLightingArea = {
@@ -2153,13 +2204,23 @@ export const useMkbwStore = defineStore('mkbw', () => {
   async function runFactsRead(opts: { saveBaselineIfMissing: boolean }): Promise<boolean> {
     const connAtStart = device.connection;
     const profAtStart = device.activeProfile;
+    const kbKeyAtStart = activeKbKey.value;
+    if (!device.connected || device.support !== 'generic' || !kbKeyAtStart) return false;
     const mySeq = ++factsReadSeq;
     try {
       const { backup, nextConnFacts, nextProfileFacts } = await device.withTransport(
         (t) => readProfileBackupFromTransport(t),
         { exclusive: true, what: tr('mkbw.backup.what') },
       );
-      if (device.connection !== connAtStart || device.activeProfile !== profAtStart || mySeq !== factsReadSeq || !device.connected) {
+      if (
+        device.connection !== connAtStart
+        || device.activeProfile !== profAtStart
+        || activeKbKey.value !== kbKeyAtStart
+        || nextProfileFacts.profile !== profAtStart
+        || mySeq !== factsReadSeq
+        || !device.connected
+        || device.support !== 'generic'
+      ) {
         return false;
       }
       if (opts.saveBaselineIfMissing && !hasBaseline(backup.global.activeProfile)) {
@@ -2168,7 +2229,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
       applyFacts(nextConnFacts, nextProfileFacts);
       return true;
     } catch (err) {
-      if (device.connection === connAtStart && mySeq === factsReadSeq) {
+      if (device.connection === connAtStart && activeKbKey.value === kbKeyAtStart && mySeq === factsReadSeq) {
         factsReadError.value = tr('mkbw.facts.readFailed', { error: readErrorText(err) });
         bump();
       }
@@ -2176,12 +2237,32 @@ export const useMkbwStore = defineStore('mkbw', () => {
     }
   }
 
-  /** Unchained body of takeOptInBackup (v6.44 (R-a)). */
-  async function takeOptInBackupBody(opts: { now?: Date } = {}): Promise<MkbwBackupExport> {
+  /** Unchained body of takeOptInBackup (v6.44 (R-a), v6.45 C4C-R1). */
+  async function takeOptInBackupBody(
+    pressConn: number,
+    pressKbKey: string,
+    pressProfile: number,
+    opts: { now?: Date } = {},
+  ): Promise<MkbwBackupExport> {
     const { backup, nextConnFacts, nextProfileFacts } = await device.withTransport(
       (t) => readProfileBackupFromTransport(t),
       { exclusive: true, what: tr('mkbw.backup.what') },
     );
+    if (
+      !device.connected
+      || device.support !== 'generic'
+      || device.connection !== pressConn
+      || activeKbKey.value !== pressKbKey
+    ) {
+      const msg = tr('error.notConnected');
+      useToast().show(msg, 'error');
+      throw new ReportedError(msg);
+    }
+    if (device.activeProfile !== pressProfile || backup.global.activeProfile !== pressProfile) {
+      const msg = tr('mkbw.backup.profileChanged');
+      useToast().show(msg, 'error');
+      throw new ReportedError(msg);
+    }
     const profile = backup.global.activeProfile;
     storeBaselineForProfile(profile, backup);
     applyFacts(nextConnFacts, nextProfileFacts);
@@ -2194,17 +2275,57 @@ export const useMkbwStore = defineStore('mkbw', () => {
     return { backup, fileName, json };
   }
 
-  /** Step 2 of the turn-on card (§14.4.1, §14.5 item 1, v6.44 (R-a)): exclusive backup of active profile + fill per-feature checks. */
+  /** Step 2 of the turn-on card (§14.4.1, §14.5 item 1, v6.44 (R-a), v6.44b V44-6, v6.45 C4C-R1): exclusive backup of active profile + fill per-feature checks. */
   function takeOptInBackup(opts: { now?: Date } = {}): Promise<MkbwBackupExport> {
-    return enqueueFactsTask(() => takeOptInBackupBody(opts));
+    if (restoreRunning.value) {
+      const msg = tr('mkbw.restore.running');
+      useToast().show(msg, 'error');
+      return Promise.reject(new ReportedError(msg));
+    }
+    const pressConn = device.connection;
+    const pressKbKey = activeKbKey.value;
+    const pressProfile = device.activeProfile;
+    return enqueueFactsTask(() => takeOptInBackupBody(pressConn, pressKbKey!, pressProfile, opts), {
+      expectedProfile: pressProfile,
+      onStale: () => {
+        const msg = tr('error.notConnected');
+        useToast().show(msg, 'error');
+        throw new ReportedError(msg);
+      },
+      onProfileChanged: () => {
+        const msg = tr('mkbw.backup.profileChanged');
+        useToast().show(msg, 'error');
+        throw new ReportedError(msg);
+      },
+    });
   }
 
-  /** Unchained body of rebackupProfile (v6.44 (R-a)). */
-  async function rebackupProfileBody(opts: { now?: Date } = {}): Promise<MkbwBackupExport> {
+  /** Unchained body of rebackupProfile (v6.44 (R-a), v6.45 C4C-R1). */
+  async function rebackupProfileBody(
+    pressConn: number,
+    pressKbKey: string,
+    pressProfile: number,
+    opts: { now?: Date } = {},
+  ): Promise<MkbwBackupExport> {
     const { backup, nextConnFacts, nextProfileFacts } = await device.withTransport(
       (t) => readProfileBackupFromTransport(t),
       { exclusive: true, what: tr('mkbw.backup.what') },
     );
+    if (
+      !device.connected
+      || device.support !== 'generic'
+      || device.connection !== pressConn
+      || activeKbKey.value !== pressKbKey
+    ) {
+      const msg = tr('error.notConnected');
+      useToast().show(msg, 'error');
+      throw new ReportedError(msg);
+    }
+    if (device.activeProfile !== pressProfile || backup.global.activeProfile !== pressProfile) {
+      const msg = tr('mkbw.backup.profileChanged');
+      useToast().show(msg, 'error');
+      throw new ReportedError(msg);
+    }
     const profile = backup.global.activeProfile;
     storeBaselineForProfile(profile, backup);
     applyFacts(nextConnFacts, nextProfileFacts);
@@ -2215,24 +2336,65 @@ export const useMkbwStore = defineStore('mkbw', () => {
     return { backup, fileName, json };
   }
 
-  /** Manual re-backup ("Sao lưu lại", §14.5 item 3, v6.44 (R-a)): replaces the active profile's baseline. */
+  /** Manual re-backup ("Sao lưu lại", §14.5 item 3, v6.44 (R-a), v6.44b V44-6, v6.45 C4C-R1): replaces the active profile's baseline. */
   function rebackupProfile(opts: { now?: Date } = {}): Promise<MkbwBackupExport> {
-    return enqueueFactsTask(() => rebackupProfileBody(opts));
+    if (restoreRunning.value) {
+      const msg = tr('mkbw.restore.running');
+      useToast().show(msg, 'error');
+      return Promise.reject(new ReportedError(msg));
+    }
+    const pressConn = device.connection;
+    const pressKbKey = activeKbKey.value;
+    const pressProfile = device.activeProfile;
+    return enqueueFactsTask(() => rebackupProfileBody(pressConn, pressKbKey!, pressProfile, opts), {
+      expectedProfile: pressProfile,
+      onStale: () => {
+        const msg = tr('error.notConnected');
+        useToast().show(msg, 'error');
+        throw new ReportedError(msg);
+      },
+      onProfileChanged: () => {
+        const msg = tr('mkbw.backup.profileChanged');
+        useToast().show(msg, 'error');
+        throw new ReportedError(msg);
+      },
+    });
   }
 
-  /** Unchained body of probeFeatures (v6.44 (R-a)). */
-  async function probeFeaturesBody(): Promise<void> {
+  /** Unchained body of probeFeatures (v6.44 (R-a), v6.45 C4C-R1). */
+  async function probeFeaturesBody(pressConn: number, pressKbKey: string): Promise<void> {
+    const profAtStart = device.activeProfile;
     const { nextConnFacts, nextProfileFacts } = await device.withTransport(
       (t) => readProfileBackupFromTransport(t),
       { exclusive: true, what: tr('mkbw.backup.what') },
     );
+    if (
+      !device.connected
+      || device.support !== 'generic'
+      || device.connection !== pressConn
+      || activeKbKey.value !== pressKbKey
+    ) {
+      useToast().show(tr('error.notConnected'), 'error');
+      return;
+    }
+    if (device.activeProfile !== profAtStart || nextProfileFacts.profile !== profAtStart) return;
     applyFacts(nextConnFacts, nextProfileFacts);
     syncGrant();
   }
 
-  /** Probing per-feature facts without saving a backup (useful for card checks or tests, v6.44 (R-a)). */
+  /** Probing per-feature facts without saving a backup (useful for card checks or tests, v6.44 (R-a), v6.44b V44-6, v6.45 C4C-R1). */
   function probeFeatures(): Promise<void> {
-    return enqueueFactsTask(() => probeFeaturesBody());
+    if (restoreRunning.value) {
+      useToast().show(tr('mkbw.restore.running'), 'error');
+      return Promise.resolve();
+    }
+    const pressConn = device.connection;
+    const pressKbKey = activeKbKey.value;
+    return enqueueFactsTask(() => probeFeaturesBody(pressConn, pressKbKey!), {
+      onStale: () => {
+        useToast().show(tr('error.notConnected'), 'error');
+      },
+    });
   }
 
   /** Auto-resume (§14.3.1 case 2, §14.4.2, S2PB-1): runs the facts read BEFORE issuing any grant (kills MW9-25). */
@@ -2246,15 +2408,26 @@ export const useMkbwStore = defineStore('mkbw', () => {
     if (pageMap.get(kbKey)?.dirty) return false;
 
     const connAtStart = device.connection;
+    const profAtStart = device.activeProfile;
     if (!factsReadDone.value || !profileFactsReady.value) {
       const ok = await runFactsRead({ saveBaselineIfMissing: true });
       if (!ok) {
-        writesEnabled.value = false;
-        syncGrant();
+        if (device.connection === connAtStart && device.connected && activeKbKey.value === kbKey) {
+          writesEnabled.value = false;
+          syncGrant();
+        }
         return false;
       }
     }
-    if (device.connection !== connAtStart || !device.connected) return false;
+    if (
+      device.connection !== connAtStart
+      || device.activeProfile !== profAtStart
+      || !device.connected
+      || device.support !== 'generic'
+      || activeKbKey.value !== kbKey
+    ) {
+      return false;
+    }
     syncUnionFromStorage(kbKey, activeNoSerial.value);
     if (turnedOffInConnection.value || !hasValidStoredOptIn.value || sessionStop.value !== null || !allGlobalChecksPass.value || hasBlockingJournal.value) {
       writesEnabled.value = false;
@@ -2273,9 +2446,18 @@ export const useMkbwStore = defineStore('mkbw', () => {
     return true;
   }
 
-  /** Unchained body of retryFactsRead (v6.44 (R-a)). */
-  async function retryFactsReadBody(): Promise<boolean> {
+  /** Unchained body of retryFactsRead (v6.44 (R-a), v6.45 C4C-R1). */
+  async function retryFactsReadBody(pressConn: number, pressKbKey: string): Promise<boolean> {
     const ok = await runFactsRead({ saveBaselineIfMissing: true });
+    if (
+      !device.connected
+      || device.support !== 'generic'
+      || device.connection !== pressConn
+      || activeKbKey.value !== pressKbKey
+    ) {
+      useToast().show(tr('error.notConnected'), 'error');
+      return false;
+    }
     if (!ok) {
       syncGrant();
       return false;
@@ -2299,9 +2481,20 @@ export const useMkbwStore = defineStore('mkbw', () => {
     return true;
   }
 
-  /** "Đọc lại" button after a failed case-2 or case-3 facts read (§14.3.1, v6.44 (R-a)). */
+  /** "Đọc lại" button after a failed case-2 or case-3 facts read (§14.3.1, v6.44 (R-a), v6.44b V44-6, v6.45 C4C-R1). */
   function retryFactsRead(): Promise<boolean> {
-    return enqueueFactsTask(() => retryFactsReadBody());
+    if (restoreRunning.value) {
+      useToast().show(tr('mkbw.restore.running'), 'error');
+      return Promise.resolve(false);
+    }
+    const pressConn = device.connection;
+    const pressKbKey = activeKbKey.value;
+    return enqueueFactsTask(() => retryFactsReadBody(pressConn, pressKbKey!), {
+      onStale: () => {
+        useToast().show(tr('error.notConnected'), 'error');
+        return false;
+      },
+    });
   }
 
   /**
@@ -2325,9 +2518,41 @@ export const useMkbwStore = defineStore('mkbw', () => {
     }
   }
 
-  function enqueueFactsTask<T>(fn: () => Promise<T>): Promise<T> {
+  function enqueueFactsTask<T>(
+    fn: () => Promise<T>,
+    opts: {
+      onStale?: () => T | Promise<T>;
+      expectedProfile?: number;
+      onProfileChanged?: () => T | Promise<T>;
+    } = {},
+  ): Promise<T> {
+    // §14.12 (v6.44b V44-4): start nothing new in the chain while this session's restore owns the keyboard.
+    if (restoreRunning.value) {
+      return Promise.reject(new ReportedError(tr('mkbw.restore.running')));
+    }
+    // §14.12 (v6.45 C4C-R1): record connection, keyboard key, and transport at enqueue time.
+    const queuedConn = device.connection;
+    const queuedKbKey = activeKbKey.value;
+    const queuedTransport = device.transport;
+    const run = (): Promise<T> => {
+      const stale = !device.connected
+        || device.support !== 'generic'
+        || device.connection !== queuedConn
+        || device.transport !== queuedTransport
+        || !queuedKbKey
+        || activeKbKey.value !== queuedKbKey;
+      if (stale) {
+        if (opts.onStale) return Promise.resolve().then(() => opts.onStale!());
+        return Promise.reject(new ReportedError(tr('error.notConnected')));
+      }
+      if (opts.expectedProfile !== undefined && device.activeProfile !== opts.expectedProfile) {
+        if (opts.onProfileChanged) return Promise.resolve().then(() => opts.onProfileChanged!());
+        return Promise.reject(new ReportedError(tr('mkbw.backup.profileChanged')));
+      }
+      return fn();
+    };
     const prev = pendingFactsRead;
-    const result = prev ? prev.then(() => fn(), () => fn()) : fn();
+    const result = prev ? prev.then(run, run) : run();
     const chain = result.then(() => undefined, () => undefined);
     pendingFactsRead = chain;
     void chain.finally(() => {
@@ -2337,7 +2562,9 @@ export const useMkbwStore = defineStore('mkbw', () => {
   }
 
   function scheduleFactsTask(fn: () => Promise<unknown>): void {
-    void enqueueFactsTask(fn).catch(() => undefined);
+    // §14.12 (v6.44b V44-4, v6.45 C4C-R1): drop while restore runs or if connection changed before turn.
+    if (restoreRunning.value) return;
+    void enqueueFactsTask(fn, { onStale: () => undefined }).catch(() => undefined);
   }
 
   // ------------------------------------------------------------------ Connection & profile watchers
@@ -2394,6 +2621,42 @@ export const useMkbwStore = defineStore('mkbw', () => {
     { flush: 'sync', immediate: true },
   );
 
+  /**
+   * Shared profile-watcher work for `device.activeProfile` changes and post-restore `finally` (DESIGN v6.44b V44-3):
+   * schedules once through the chain the replug check, case-3 facts read, or auto-resume under each guard.
+   */
+  function scheduleProfileWatcherWork(conn: number, prof: number, kbKey: string): void {
+    if (hasBlockingJournal.value) {
+      scheduleFactsTask(async () => {
+        if (device.connection !== conn || device.activeProfile !== prof || !device.connected) return;
+        // v6.44 (R-a): inside a chain task, call the unchained body to avoid deadlock.
+        if (hasBlockingJournal.value) await runReplugCheckBody();
+        if (device.connection !== conn || device.activeProfile !== prof || !device.connected) return;
+        if (writesEnabled.value && !profileFactsReady.value && sessionStop.value === null && allGlobalChecksPass.value && !hasBlockingJournal.value) {
+          await runCase3FactsRead(conn, prof);
+        }
+      });
+    } else if (writesEnabled.value && sessionStop.value === null && allGlobalChecksPass.value) {
+      if (!profileFactsReady.value) {
+        scheduleFactsTask(() => runCase3FactsRead(conn, prof));
+      }
+    } else if (
+      !writesEnabled.value
+      && hasValidStoredOptIn.value
+      && !turnedOffInConnection.value
+      && sessionStop.value === null
+      && boardStop.value === null
+      && allGlobalChecksPass.value
+      && !pageMap.get(kbKey)?.dirty
+    ) {
+      // C3-R4 (§14.4.2): switching to a clear profile while writes are off runs the same auto-resume as reconnect.
+      scheduleFactsTask(async () => {
+        if (device.connection !== conn || device.activeProfile !== prof || !device.connected) return;
+        await tryAutoResume();
+      });
+    }
+  }
+
   // D1 / V14-3 / MW6-11 (§14.3.1 case 3, §14.11, MW9-27, MW9-38): profile change drops profile-tagged kinds from the
   // grant AT ONCE (or ends the grant synchronously when the new profile has blocking journal entries), then schedules
   // the replug check if blocking entries exist, or reads the new profile's facts ONLY while writes are on.
@@ -2401,40 +2664,15 @@ export const useMkbwStore = defineStore('mkbw', () => {
     () => device.activeProfile,
     (nextProf, prevProf) => {
       if (nextProf === prevProf || !wasConnectedGeneric || device.status !== 'connected' || device.support !== 'generic') return;
+      // §14.12 (v6.44b V44-3, V44-4): phase 1 moves activeProfile on purpose; restore's finally runs this work once.
+      if (restoreRunning.value) return;
       // profileFactsReady is now false (profile !== nextProf) -> syncGrant immediately narrows Lock 1 without profile-tagged kinds
       // (or ends the grant synchronously via t.endGenericWrites() when hasBlockingJournal is true).
       syncGrant();
       bump();
       const kbKey = activeKbKey.value;
       if (!kbKey) return;
-      const conn = device.connection;
-      if (hasBlockingJournal.value) {
-        scheduleFactsTask(async () => {
-          if (device.connection !== conn || device.activeProfile !== nextProf || !device.connected) return;
-          // v6.44 (R-a): inside a chain task, call the unchained body to avoid deadlock.
-          if (hasBlockingJournal.value) await runReplugCheckBody();
-          if (device.connection !== conn || device.activeProfile !== nextProf || !device.connected) return;
-          if (writesEnabled.value && !profileFactsReady.value && sessionStop.value === null && allGlobalChecksPass.value && !hasBlockingJournal.value) {
-            await runCase3FactsRead(conn, nextProf);
-          }
-        });
-      } else if (writesEnabled.value && sessionStop.value === null && allGlobalChecksPass.value) {
-        scheduleFactsTask(() => runCase3FactsRead(conn, nextProf));
-      } else if (
-        !writesEnabled.value
-        && hasValidStoredOptIn.value
-        && !turnedOffInConnection.value
-        && sessionStop.value === null
-        && boardStop.value === null
-        && allGlobalChecksPass.value
-        && !pageMap.get(kbKey)?.dirty
-      ) {
-        // C3-R4 (§14.4.2): switching to a clear profile while writes are off runs the same auto-resume as reconnect.
-        scheduleFactsTask(async () => {
-          if (device.connection !== conn || device.activeProfile !== nextProf || !device.connected) return;
-          await tryAutoResume();
-        });
-      }
+      scheduleProfileWatcherWork(device.connection, nextProf, kbKey);
     },
     { flush: 'sync' },
   );
@@ -2444,6 +2682,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
     () => device.addressFailureTick,
     () => {
       if (!wasConnectedGeneric || device.status !== 'connected' || device.support !== 'generic') return;
+      // §14.12 (v6.44b V44-3, V44-4): deferred until restore's finally runs bump() + syncGrant().
+      if (restoreRunning.value) return;
       bump();
       syncGrant();
     },
@@ -2452,8 +2692,13 @@ export const useMkbwStore = defineStore('mkbw', () => {
 
   // ------------------------------------------------------------------ Enable / Disable writes (§14.4)
 
-  /** Step 4 of the turn-on card (§14.4.1, §14.4.3 F13, §14.11 "Thử ghi lại", §14.15 E3/KS1, S2PB-1). */
+  /** Step 4 of the turn-on card (§14.4.1, §14.4.3 F13, §14.11 "Thử ghi lại", §14.15 E3/KS1, S2PB-1, v6.44b V44-2). */
   function enableWrites(opts: { tryAgainAfterUpdate?: boolean } = {}): EnableWritesResult {
+    if (restoreRunning.value) {
+      const reason = tr('mkbw.restore.running');
+      useToast().show(reason, 'error');
+      return { ok: false, reason };
+    }
     enableError.value = null;
     const t = device.transport;
     const kbKey = activeKbKey.value;
@@ -2565,6 +2810,11 @@ export const useMkbwStore = defineStore('mkbw', () => {
    * 4. endGenericWrites(), then clear the opt-in.
    */
   async function disableWrites(): Promise<void> {
+    // §14.12 (v6.27 (e), kills MW7-20): refuse "Tắt ghi" during a restore with no state change and one toast.
+    if (restoreRunning.value) {
+      useToast().show(tr('mkbw.restore.running'), 'error');
+      return;
+    }
     const offReason = tr('mkbw.refusal.writesOff');
     turnedOffInConnection.value = true;
     writesEnabled.value = false;
@@ -3194,7 +3444,15 @@ export const useMkbwStore = defineStore('mkbw', () => {
     // Writes resume automatically ONLY after facts read completes AND writes were not turned off (§14.3.1, §14.4.2, V14-3).
     // C3-R1: call tryAutoResume() (case 2) ONLY when writesEnabled is false; when writes are already on (case 3:
     // profile switch), call syncGrant() here and let the watcher's continuation run the case-3 facts read.
-    if (!hasBlockingJournal.value) {
+    // v6.45 (C4C-R1): re-check connection/profile/kbKey before starting a second device.withTransport inside tryAutoResume().
+    if (
+      !hasBlockingJournal.value
+      && device.connection === connAtStart
+      && device.activeProfile === profAtStart
+      && device.connected
+      && device.support === 'generic'
+      && activeKbKey.value === kbKeyAtStart
+    ) {
       if (!writesEnabled.value && hasValidStoredOptIn.value && !turnedOffInConnection.value && sessionStop.value === null) {
         await tryAutoResume();
       } else {
@@ -3204,19 +3462,59 @@ export const useMkbwStore = defineStore('mkbw', () => {
     return res;
   }
 
-  /** Page-called "Đọc lại" replug check (§14.11, v6.44 (R-a)): runs through the facts-task chain. */
+  /** Page-called "Đọc lại" replug check (§14.11, v6.44 (R-a), v6.44b V44-6, v6.45 C4C-R1): runs through the facts-task chain. */
   function runReplugCheck(): Promise<ReplugCheckResult> {
-    return enqueueFactsTask(() => runReplugCheckBody());
+    if (restoreRunning.value) {
+      const msg = tr('mkbw.restore.running');
+      useToast().show(msg, 'error');
+      return Promise.resolve({
+        checkedCount: 0,
+        stillDifferentCount: 0,
+        comparisons: [],
+        message: msg,
+        profile: null,
+        failed: false,
+      });
+    }
+    if (!device.connected || device.support !== 'generic' || !activeKbKey.value) {
+      return Promise.resolve({
+        checkedCount: 0,
+        stillDifferentCount: 0,
+        comparisons: [],
+        message: '',
+        profile: null,
+        failed: false,
+      });
+    }
+    return enqueueFactsTask(() => runReplugCheckBody(), {
+      onStale: () => {
+        const msg = tr('error.notConnected');
+        useToast().show(msg, 'error');
+        return {
+          checkedCount: 0,
+          stillDifferentCount: 0,
+          comparisons: [],
+          message: msg,
+          profile: null,
+          failed: false,
+        };
+      },
+    });
   }
 
   /**
-   * "Giữ giá trị hiện tại" (§14.11 WR9, C3, C3-R2): runs inside the facts-task chain so it never interleaves with a
+   * "Giữ giá trị hiện tại" (§14.11 WR9, C3, C3-R2, v6.44b V44-6): runs inside the facts-task chain so it never interleaves with a
    * replug check or facts read. Captures the press-time connection, active profile, and confirmed `'differs'` ids
    * synchronously before enqueueing so a queued Keep never removes entries from another connection, another profile,
    * or a later check. Ensures the active profile has a baseline (reading one first if missing, never replacing an
    * existing baseline), sending only read frames and never touching `timeouts[kind]` (WR15/C1).
    */
   function keepCurrentValues(): Promise<{ ok: boolean; reason?: string }> {
+    if (restoreRunning.value) {
+      const reason = tr('mkbw.restore.running');
+      useToast().show(reason, 'error');
+      return Promise.resolve({ ok: false, reason });
+    }
     const tPress = device.transport;
     const kbKeyPress = activeKbKey.value;
     if (!(tPress instanceof BaseTransport) || tPress.support !== 'generic' || !device.connected || !kbKeyPress) {
@@ -3332,7 +3630,1194 @@ export const useMkbwStore = defineStore('mkbw', () => {
         }
       }
       return { ok: true };
+    }, { onStale: () => ({ ok: false, reason: tr('error.notConnected') }) });
+  }
+
+  // ------------------------------------------------------------------ Restore driver (§14.12, §14.13, RG7, v6.44b)
+
+  type RestoreRequest =
+    | { kind: 'baseline'; profile: number }
+    | { kind: 'file'; json: unknown }
+    | { kind: 'journal' };
+
+  /**
+   * Step 5 start check (§14.12 S2F-R1, v6.24 profile gate):
+   * 1. Check `t.addressFailures` against every kind and target in the plan (`failedAddressFor`).
+   * 2. Check the shared `profileGateReason()` when the plan holds any profile-tagged kind (phase 1 select included).
+   * RGB sleep alone has no profile-tagged kind, so it is never blocked by the profile gate.
+   */
+  function checkRestoreStart(
+    source: RestoreProfileData,
+    currentProfile: number,
+    addrFailures: ReadonlySet<string>,
+  ): string | null {
+    // v6.45 (C4B-R1): count profileSelect whenever Phase 1 select OR trailing journal `source.select` is set.
+    const needsSelect = (source.profile !== null && source.profile !== currentProfile)
+      || source.select !== null;
+    const hasProfileTagged = needsSelect
+      || source.profileNames.size > 0
+      || source.lightBase.size > 0
+      || source.palette.size > 0
+      || source.ledPages.size > 0
+      || source.keymap.size > 0
+      || source.perf.size > 0
+      || source.advanced.size > 0;
+
+    const checkKind = (kind: WriteKind, nameProfile?: number): string | null => {
+      const addr = failedAddressFor(kind, addrFailures, nameProfile);
+      return addr ? tr('mkbw.feat.noEcho', { cmd: formatFailedAddress(addr) }) : null;
+    };
+
+    if (needsSelect) {
+      const err = checkKind('profileSelect');
+      if (err) return err;
+    }
+    for (const p of [...source.profileNames.keys()].sort((a, b) => a - b)) {
+      const err = checkKind('profileName', p);
+      if (err) return err;
+    }
+    if (source.lightBase.size > 0) {
+      const err = checkKind('lightBase');
+      if (err) return err;
+    }
+    if (source.palette.size > 0) {
+      const err = checkKind('palette');
+      if (err) return err;
+    }
+    if (source.ledPages.size > 0) {
+      const err = checkKind('ledPage');
+      if (err) return err;
+    }
+    if (source.keymap.size > 0) {
+      const err = checkKind('keymap');
+      if (err) return err;
+    }
+    if (source.advanced.size > 0) {
+      const err = checkKind('advanced');
+      if (err) return err;
+    }
+    if (source.perf.size > 0) {
+      const err = checkKind('perf');
+      if (err) return err;
+    }
+    if (source.rgbSleep !== null) {
+      const err = checkKind('rgbSleep');
+      if (err) return err;
+    }
+
+    if (hasProfileTagged) {
+      const profErr = profileGateReason(addrFailures);
+      if (profErr) return profErr;
+    }
+    return null;
+  }
+
+  /** Builds the connected keyboard's `RestoreIdentity` (VID:PID, board, 4-part protocol, six `03 05` rows, profile count). */
+  async function buildKeyboardRestoreIdentity(t: BaseTransport): Promise<RestoreIdentity> {
+    if (!device.info || !device.version) throw new Error(tr('error.notConnected'));
+    const pCount = reportedProfileCount.value ?? device.profileCount;
+    let layoutRowsHex: string[] = [];
+    if (connFacts.value && connFacts.value.layoutRowsHex.length === GENERIC_ROWS.length) {
+      layoutRowsHex = [...connFacts.value.layoutRowsHex];
+    } else {
+      const byRow = new Map<number, string>();
+      for (const e of device.packetEntries()) {
+        if (
+          e.dir === 'in'
+          && e.bytes.length >= 63
+          && e.bytes[0] === 0x03
+          && e.bytes[1] === 0x05
+          && e.bytes[2] < GENERIC_ROWS.length
+        ) {
+          byRow.set(e.bytes[2], bytesToHex(e.bytes, 63));
+        }
+      }
+      if (byRow.size === GENERIC_ROWS.length) {
+        layoutRowsHex = GENERIC_ROWS.map((r) => byRow.get(r)!);
+      } else {
+        layoutRowsHex = await device.withTransport(async (trp) => {
+          const rowsOut: string[] = [];
+          let waitingReply = false;
+          let lastReply: Uint8Array | null = null;
+          const off = trp.onPacketRaw((dir, bytes) => {
+            if (dir === 'out') {
+              waitingReply = true;
+              lastReply = null;
+            } else if (dir === 'in' && waitingReply && bytes.length > 0) {
+              lastReply = Uint8Array.from(bytes);
+              waitingReply = false;
+            }
+          });
+          try {
+            for (const r of GENERIC_ROWS) {
+              waitingReply = false;
+              lastReply = null;
+              await trp.getLayoutStyle(r);
+              rowsOut.push(bytesToHex(lastReply ?? new Uint8Array(0), 63));
+            }
+          } finally {
+            off();
+          }
+          return rowsOut;
+        }, { exclusive: true });
+      }
+    }
+    return {
+      vendorId: t.identity.vendorId,
+      productId: t.identity.productId,
+      boardIdHex: device.info.boardIdHex.toLowerCase(),
+      protocol: { ...device.version },
+      layoutRowsHex,
+      profileCount: pCount,
+    };
+  }
+
+  /**
+   * Loads and strictly validates a stored baseline for `profile` via `validateBackupFile` (v6.44b V44-5).
+   * Missing, unreadable, non-JSON, schema-failing, or mismatched-profile baselines return `null` (`noBackup`).
+   */
+  function loadValidatedBaseline(kbKey: string, profile: number): MkbwBackup | null {
+    let rawObj: unknown;
+    if (activeNoSerial.value) {
+      rawObj = connNoserialBaselines.get(profile);
+      if (!rawObj) return null;
+    } else {
+      const eff = readEffectiveRecord(kbKey, false);
+      if (eff.unreadable) return null;
+      const id = eff.record.baselines[profile];
+      if (!id) return null;
+      try {
+        const raw = localStorage.getItem(`${MKBW_BACKUP_PREFIX}${id}`);
+        if (!raw) return null;
+        rawObj = JSON.parse(raw);
+      } catch {
+        return null;
+      }
+    }
+    const checked = validateBackupFile(rawObj);
+    if (!checked.ok || checked.backup.global.activeProfile !== profile) return null;
+    return checked.backup;
+  }
+
+  /**
+   * Strict exclusive read of the target profile (and/or global RGB sleep) for Plan A and post-restore verify (§14.12).
+   * Never swallows timeouts or no-echo errors on records the restore compares or writes; builds `GenericFacts` from THIS
+   * read for `precheckFile` (V44-1).
+   */
+  async function readRestoreProfile(
+    source: RestoreProfileData,
+    opts: {
+      fullProfile: boolean;
+      readProfileCheck: boolean;
+      expectedProfile?: number;
+      expectedTransport: BaseTransport;
+      isSessionLive: () => boolean;
+    },
+  ): Promise<{ data: RestoreProfileData; facts: GenericFacts }> {
+    const assertLive = (trp?: Ae64Transport): void => {
+      if (!opts.isSessionLive() || (trp !== undefined && trp !== opts.expectedTransport)) {
+        throw new Error(tr('error.notConnected'));
+      }
+    };
+    assertLive();
+    const hasProfileData = source.profileNames.size > 0
+      || source.lightBase.size > 0
+      || source.palette.size > 0
+      || source.ledPages.size > 0
+      || source.keymap.size > 0
+      || source.perf.size > 0
+      || source.advanced.size > 0;
+
+    return device.withTransport(async (t) => {
+      assertLive(t);
+      const base = t instanceof BaseTransport ? t : null;
+      const facts = createGenericFacts();
+      facts.protocol = device.version ? { ...device.version } : null;
+      facts.profileCount = reportedProfileCount.value ?? device.profileCount;
+      facts.stepUm = !device.unknown.rtPrecision && device.rtPrecision > 0
+        ? Math.round(device.rtPrecision * 1000)
+        : null;
+      for (const r of GENERIC_ROWS) {
+        if (!device.unknown.missingLayoutRows.includes(r)) facts.layoutRowsRead.add(r);
+      }
+      for (const k of device.keys) facts.keyCells.add(`${k.row},${k.col}`);
+      for (const [area, openMode] of connOpenModes) facts.openModes.set(area, openMode);
+
+      let readProfile: number | null = source.profile;
+      let startProf: number | null = null;
+      if (opts.readProfileCheck) {
+        startProf = await t.getActiveProfile();
+        assertLive(t);
+        facts.activeProfile = startProf;
+        readProfile = startProf;
+        if (opts.expectedProfile !== undefined && startProf !== opts.expectedProfile) {
+          throw new MkbwSentenceError(tr('mkbw.restore.whyOtherProfile'));
+        }
+      }
+
+      let rgbSleep: number | null = null;
+      if (source.rgbSleep !== null) {
+        rgbSleep = await t.getRgbSleep();
+        assertLive(t);
+        facts.rgbSleep = rgbSleep;
+      }
+
+      const profileNames = new Map<number, string>();
+      const lightBase = new Map<number, LightingBase>();
+      const palette = new Map<number, PaletteEntry[]>();
+      const ledPages = new Map<string, LedRecord[]>();
+      const keymap = new Map<string, number>();
+      const perf = new Map<string, Performance>();
+      const advanced = new Map<string, AdvancedRecord>();
+
+      if (hasProfileData) {
+        // 1. Profile names referenced by the source
+        for (const p of [...source.profileNames.keys()].sort((a, b) => a - b)) {
+          assertLive(t);
+          const name = await t.getProfileName(p);
+          assertLive(t);
+          profileNames.set(p, name);
+          facts.profileNames.set(p, name);
+        }
+
+        // 2. Lighting (`02 08 00`, `05 01`, `05 03`)
+        const needsLighting = source.lightBase.size > 0 || source.palette.size > 0 || source.ledPages.size > 0;
+        if (needsLighting) {
+          assertLive(t);
+          const areasRes = await t.getLightingAreas();
+          assertLive(t);
+          facts.lightingAreas = areasRes;
+          if (!areasRes.truncated) {
+            for (const shape of areasRes.shapes) {
+              if (shape.id !== 0 && shape.id !== 1) continue;
+              const wantBase = source.lightBase.has(shape.id);
+              const wantPal = source.palette.has(shape.id);
+              const isMatrix = shape.rows >= 2 && shape.rows <= LED_MATRIX_ROWS
+                && shape.cols >= 1 && shape.cols <= LED_MATRIX_COLS;
+              const count = base ? base.ledCount(shape.id) : 0;
+              const totalPages = isMatrix && count > 0 ? Math.ceil(count / LED_RECORDS_PER_PACKET) : 0;
+              const wantLed = [...source.ledPages.keys()].some((k) => k.startsWith(`${shape.id},`));
+              if (!wantBase && !wantPal && !wantLed) continue;
+
+              if (wantBase || opts.fullProfile) {
+                const b = await t.getLightingBase(shape.id);
+                lightBase.set(shape.id, b);
+                facts.lightBase.set(shape.id, { ...b });
+                if (b.openMode !== 0) {
+                  connOpenModes.set(shape.id, b.openMode);
+                  facts.openModes.set(shape.id, b.openMode);
+                }
+              }
+              if (wantPal || opts.fullProfile) {
+                const pal = await t.getPalette(shape.id);
+                palette.set(shape.id, pal);
+                facts.palette.set(shape.id, pal.map((e) => ({ ...e })));
+              }
+              if (isMatrix && count > 0 && wantLed) {
+                for (let page = 0; page < totalPages; page++) {
+                  if (!opts.fullProfile && !source.ledPages.has(`${shape.id},${page}`)) continue;
+                  const full = await t.readLedMatrix(shape.id, [page]);
+                  const slice = full.slice(page * LED_RECORDS_PER_PACKET, (page + 1) * LED_RECORDS_PER_PACKET);
+                  ledPages.set(`${shape.id},${page}`, slice);
+                  facts.ledPages.set(`${shape.id},${page}`, slice.map((r) => ({ ...r })));
+                }
+              }
+            }
+          }
+        }
+
+        // 3. Keymap (`03 01`)
+        const layersToRead = opts.fullProfile
+          ? Array.from({ length: LAYER_COUNT }, (_, i) => i)
+          : [...new Set([...source.keymap.keys()].map((k) => Number(k.split(',')[0])))].sort((a, b) => a - b);
+        if (layersToRead.length > 0) {
+          const keysByRow = new Map<number, typeof device.keys>();
+          for (const k of device.keys) {
+            let arr = keysByRow.get(k.row);
+            if (!arr) keysByRow.set(k.row, (arr = []));
+            arr.push(k);
+          }
+          for (const layer of layersToRead) {
+            for (const row of device.rows) {
+              const codes = await t.getKeymapRow(layer, row);
+              for (const k of keysByRow.get(row) ?? []) {
+                const code = codes[k.col] ?? 0;
+                const kk = `${layer},${k.row},${k.col}`;
+                keymap.set(kk, code);
+                facts.keymap.set(kk, code);
+              }
+            }
+            facts.keymapLayersRead.add(layer);
+          }
+        }
+
+        // 4. Performance (`04 01`) and Advanced (`06 01`)
+        if (opts.fullProfile) {
+          for (const k of device.keys) {
+            const cell = `${k.row},${k.col}`;
+            const p = await t.getPerformance({ row: k.row, col: k.col });
+            perf.set(cell, p);
+            facts.perf.set(cell, { ...p });
+
+            const a = await t.getAdvanced({ row: k.row, col: k.col });
+            advanced.set(cell, a);
+            facts.advanced.set(cell, structuredClone(a));
+          }
+        } else {
+          const cells = [...new Set([...source.perf.keys(), ...source.advanced.keys()])].sort();
+          for (const cell of cells) {
+            const [row, col] = cell.split(',').map(Number);
+            const p = await t.getPerformance({ row, col });
+            perf.set(cell, p);
+            facts.perf.set(cell, { ...p });
+            if (source.advanced.has(cell)) {
+              const a = await t.getAdvanced({ row, col });
+              advanced.set(cell, a);
+              facts.advanced.set(cell, structuredClone(a));
+            }
+          }
+        }
+
+        // 5. Confirm active profile stayed unchanged across the read
+        if (startProf !== null) {
+          const endProf = await t.getActiveProfile();
+          if (endProf !== startProf) throw new MkbwSentenceError(tr('mkbw.backup.profileChanged'));
+        }
+      }
+
+      facts.seenCodes = new Set(base ? base.seenCodesSnapshot() : []);
+      return {
+        data: { profile: readProfile, select: null, profileNames, lightBase, palette, ledPages, keymap, perf, advanced, rgbSleep },
+        facts,
+      };
+    }, { exclusive: true });
+  }
+
+  /** Step 10 exclusive re-read of `04 01` before Plan B (§14.12 WR3). */
+  async function rereadAllPerformance(
+    source: RestoreProfileData,
+    fullProfile: boolean,
+    expectedTransport: BaseTransport,
+    isSessionLive: () => boolean,
+  ): Promise<Map<string, Performance>> {
+    if (!isSessionLive()) throw new Error(tr('error.notConnected'));
+    return device.withTransport(async (t) => {
+      if (!isSessionLive() || t !== expectedTransport) throw new Error(tr('error.notConnected'));
+      const out = new Map<string, Performance>();
+      if (fullProfile) {
+        for (const k of device.keys) {
+          if (!isSessionLive() || t !== expectedTransport) throw new Error(tr('error.notConnected'));
+          out.set(`${k.row},${k.col}`, await t.getPerformance({ row: k.row, col: k.col }));
+        }
+      } else {
+        for (const cell of [...source.perf.keys()].sort()) {
+          if (!isSessionLive() || t !== expectedTransport) throw new Error(tr('error.notConnected'));
+          const [row, col] = cell.split(',').map(Number);
+          out.set(cell, await t.getPerformance({ row, col }));
+        }
+      }
+      if (!isSessionLive() || t !== expectedTransport) throw new Error(tr('error.notConnected'));
+      return out;
+    }, { exclusive: true });
+  }
+
+  /** Step 13 source-to-sentence mapping (§14.12 v6.38–v6.39, kills MW7-33). Never tests text shape. */
+  function mapRestoreReason(text: string, source: DropSource): string {
+    if (!text) return tr('mkbw.restore.whyError');
+    switch (source) {
+      case 'lost': return tr('mkbw.restore.whyLost');
+      case 'otherProfile': return tr('mkbw.restore.whyOtherProfile');
+      case 'timeout': return tr('mkbw.restore.whyTimeout');
+      case 'own': return text;
+      case 'other':
+        sync.lastErrorDetail = text;
+        return tr('mkbw.restore.whyError');
+    }
+  }
+
+  /** Converts a pure `RestoreJob` to a `SyncJob` with NO `onDrop` (kills MW7-12) and exact §14.12 read-backs. */
+  function toRestoreSyncJob(
+    job: RestoreJob,
+    targetProfile: number,
+    readBefore: RestoreProfileData | null,
+  ): SyncJob {
+    switch (job.kind) {
+      case 'profileSelect':
+        return {
+          key: 'restore:profileSelect',
+          kind: 'profileSelect',
+          atOnce: true,
+          label: job.label,
+          targets: job.targets,
+          write: async (t) => { await t.setActiveProfile(job.profile); },
+          verify: async (t) => (await t.getActiveProfile()) === job.profile,
+        };
+      case 'profileName': {
+        // Pin (d): verify through storedProfileName, matching renameProfile.
+        const expected = storedProfileName(job.name);
+        return {
+          key: `restore:profileName:${job.profile}`,
+          kind: 'profileName',
+          atOnce: true,
+          profile: targetProfile,
+          label: job.label,
+          targets: job.targets,
+          write: async (t) => { await t.setProfileName(job.profile, job.name); },
+          verify: async (t) => (await t.getProfileName(job.profile)) === expected,
+        };
+      }
+      case 'lightBase':
+        return {
+          key: `restore:lightBase:${job.area}`,
+          group: SAVE_GROUP.LIGHTING,
+          profile: targetProfile,
+          kind: 'lightBase',
+          atOnce: false,
+          label: job.label,
+          targets: job.targets,
+          write: async (t) => { await t.setLightingBase(job.value); },
+          verify: async (t) => lightBaseEqual(await t.getLightingBase(job.area), job.value),
+        };
+      case 'palette':
+        return {
+          key: `restore:palette:${job.area}`,
+          group: SAVE_GROUP.LIGHTING,
+          profile: targetProfile,
+          kind: 'palette',
+          atOnce: false,
+          label: job.label,
+          targets: job.targets,
+          write: async (t) => { await t.setPalette(job.area, job.value); },
+          verify: async (t) => paletteEqual(await t.getPalette(job.area), job.value),
+        };
+      case 'ledPage':
+        return {
+          key: `restore:ledPage:${job.area},${job.page}`,
+          group: SAVE_GROUP.LIGHTING,
+          profile: targetProfile,
+          kind: 'ledPage',
+          atOnce: false,
+          label: job.label,
+          targets: job.targets,
+          write: async (t) => {
+            if (!(t instanceof BaseTransport)) throw new Error(tr('error.notConnected'));
+            await t.writeLedPage(job.area, job.page, job.value);
+          },
+          verify: async (t) => {
+            const full = await t.readLedMatrix(job.area, [job.page]);
+            const slice = full.slice(job.page * LED_RECORDS_PER_PACKET, (job.page + 1) * LED_RECORDS_PER_PACKET);
+            return ledPageEqual(slice, job.value);
+          },
+        };
+      case 'keymap':
+        return {
+          key: `restore:keymap:${job.layer}:${job.pos.row},${job.pos.col}`,
+          group: SAVE_GROUP.LAYOUT,
+          profile: targetProfile,
+          kind: 'keymap',
+          atOnce: false,
+          label: job.label,
+          targets: job.targets,
+          write: async (t) => { await t.setKeycode(job.pos, job.keycode, job.layer); },
+          verify: async (t) => (await t.getKeycode(job.pos, job.layer)) === job.keycode,
+        };
+      case 'advanced': {
+        const involved: KeyPos[] = job.op === 'socd' || job.op === 'rs' ? [job.first, job.second] : [job.pos];
+        const expectedRecs: AdvancedRecord[] = job.op === 'clear'
+          ? [{ mode: 0, row: job.pos.row, col: job.pos.col, type: 'NONE' }]
+          : job.op === 'dks' || job.op === 'mpt'
+            ? [job.record]
+            : [job.records[0], job.records[1]];
+        const keySuffix = involved.map((p) => `${p.row},${p.col}`).join(':');
+        const p0Map = new Map<string, Performance>();
+        return {
+          key: `restore:adv:${job.op}:${keySuffix}`,
+          group: SAVE_GROUP.ADVANCED,
+          profile: targetProfile,
+          kind: 'advanced',
+          atOnce: false,
+          label: job.label,
+          targets: job.targets,
+          write: async (t) => {
+            p0Map.clear();
+            for (const pos of involved) {
+              const cell = `${pos.row},${pos.col}`;
+              p0Map.set(cell, readBefore?.perf.get(cell) ?? await t.getPerformance(pos));
+            }
+            if (job.op === 'clear') {
+              await t.clearAdvanced(job.pos);
+            } else if (job.op === 'dks') {
+              await t.setDks({
+                pos: job.pos,
+                keycodes: [...job.record.keycodes],
+                travels: [...job.record.travels],
+                dbs: [...job.record.deadzones],
+              });
+            } else if (job.op === 'mpt') {
+              await t.setMpt({
+                pos: job.pos,
+                keycodes: [...job.record.keycodes],
+                depths: [...job.record.depths],
+              });
+            } else if (job.op === 'socd') {
+              await t.setSocdPair({
+                first: job.first,
+                second: job.second,
+                keycodes: [...job.keycodes],
+                delay: job.delay,
+                mode: job.mode,
+              });
+            } else {
+              await t.setRappySnappyPair({
+                first: job.first,
+                second: job.second,
+                keycodes: [...job.keycodes],
+                delay: job.delay,
+              });
+            }
+          },
+          verify: async (t) => {
+            // §14.9 steps 3–4 with NO tuning write-back (§14.12 WR3): Plan B follows.
+            for (let i = 0; i < involved.length; i++) {
+              const actual = await t.getAdvanced(involved[i]);
+              if (!advancedRecordEqual(actual, expectedRecs[i])) return false;
+            }
+            for (const pos of involved) {
+              const cell = `${pos.row},${pos.col}`;
+              const p0 = p0Map.get(cell);
+              const p1 = await t.getPerformance(pos);
+              if (
+                p0 && (
+                  p1.calibrate !== p0.calibrate
+                  || p1.axisV2Id !== p0.axisV2Id
+                  || p1.axisRangeMax !== p0.axisRangeMax
+                  || p1.axisCoefficient !== p0.axisCoefficient
+                )
+              ) {
+                throw new GenericSideEffectError(`sensor calibration or switch triple changed on ${cell}`);
+              }
+            }
+            return true;
+          },
+        };
+      }
+      case 'perf':
+        return {
+          key: `restore:perf:${job.pos.row},${job.pos.col}`,
+          group: SAVE_GROUP.PERFORMANCE,
+          profile: targetProfile,
+          kind: 'perf',
+          atOnce: false,
+          label: job.label,
+          targets: job.targets,
+          write: async (t) => { await t.setPerformance(job.pos, job.value); },
+          verify: async (t) => perfRecordEqual(await t.getPerformance(job.pos), job.value),
+        };
+      case 'rgbSleep':
+        return {
+          key: 'restore:rgbSleep',
+          kind: 'rgbSleep',
+          atOnce: true,
+          label: job.label,
+          targets: job.targets,
+          write: async (t) => { await t.setRgbSleep(job.minutes); },
+          verify: async (t) => (await t.getRgbSleep()) === job.minutes,
+        };
+    }
+  }
+
+  /** Runs one restore phase under its own Lock-1 restore grant; continues ONLY when `runGenericBatch` resolves `true`. */
+  async function runRestorePhase(
+    t: BaseTransport,
+    phaseLabel: string,
+    jobs: readonly RestoreJob[],
+    mode: 'restoreLocal' | 'restoreFile',
+    restoreSource: RestoreSource | undefined,
+    targetProfile: number,
+    readBefore: RestoreProfileData | null,
+  ): Promise<RestoreResult> {
+    const kinds = new Set<WriteKind>(jobs.map((j) => j.kind));
+    const phaseFrames = buildPhaseFrames(jobs);
+    try {
+      t.grantGenericRestore(kinds, phaseFrames, mode, mode === 'restoreLocal' ? restoreSource : undefined);
+    } catch (err) {
+      if (err instanceof WritesDeniedError) {
+        return {
+          ok: false,
+          message: tr('mkbw.restore.stopped', { what: phaseLabel, reason: deniedText(err.entry) }),
+        };
+      }
+      if (err instanceof GenericIdentityChangedError) {
+        return {
+          ok: false,
+          message: tr('mkbw.restore.stopped', { what: phaseLabel, reason: tr('mkbw.restore.whyLost') }),
+        };
+      }
+      const raw = err instanceof Error ? err.message : String(err);
+      if (raw) sync.lastErrorDetail = raw;
+      return {
+        ok: false,
+        message: tr('mkbw.restore.stopped', { what: phaseLabel, reason: tr('mkbw.restore.whyError') }),
+      };
+    }
+
+    const firstDrop: { value: { label: string; reason: string; source: DropSource } | null } = { value: null };
+    const outcome: BatchOutcome = { reported: false, text: '', source: 'other' };
+    const syncJobs = jobs.map((j) => toRestoreSyncJob(j, targetProfile, readBefore));
+    try {
+      const ok = await sync.runGenericBatch(syncJobs, {
+        mode: 'restore',
+        outcome,
+        onJobDrop: (label, reason, source) => {
+          if (firstDrop.value === null) firstDrop.value = { label, reason, source };
+        },
+      });
+      if (ok) return { ok: true, message: '' };
+      // v6.24 / v6.25 / v6.38 / v6.39: stop on any non-true end; firstDrop names the job, else phaseLabel + outcome.
+      const dropped = firstDrop.value;
+      const what = dropped ? dropped.label : phaseLabel;
+      const reason = dropped
+        ? mapRestoreReason(dropped.reason, dropped.source)
+        : mapRestoreReason(outcome.text, outcome.source);
+      return { ok: false, message: tr('mkbw.restore.stopped', { what, reason }) };
+    } catch (err) {
+      if (err instanceof WritesDeniedError) {
+        return {
+          ok: false,
+          message: tr('mkbw.restore.stopped', { what: phaseLabel, reason: deniedText(err.entry) }),
+        };
+      }
+      const raw = err instanceof Error ? err.message : String(err);
+      if (raw) sync.lastErrorDetail = raw;
+      const what = firstDrop.value ? firstDrop.value.label : phaseLabel;
+      return { ok: false, message: tr('mkbw.restore.stopped', { what, reason: tr('mkbw.restore.whyError') }) };
+    } finally {
+      if (t.support === 'generic' && t.hasGenericGrant) t.endGenericWrites();
+    }
+  }
+
+  /**
+   * Step 14 (DESIGN v6.45c §14.12, kills MW7-39): true only when EVERY target of `entry` is present in `source`,
+   * so the restore wrote it (or confirmed it equal) and compared it.
+   */
+  function entryCoveredBySource(entry: MkbwJournalEntry, source: RestoreProfileData): boolean {
+    if (entry.targets.length === 0) return false;
+    const parseNonNegInt = (raw: string): number | null => {
+      if (!/^\d+$/.test(raw)) return null;
+      const n = Number(raw);
+      return Number.isSafeInteger(n) ? n : null;
+    };
+    const sameProfile = entry.profile !== null && entry.profile === source.profile;
+    return entry.targets.every(({ target }) => {
+      if (target === 'rgbSleep') return source.rgbSleep !== null;
+      if (target === 'profileSelect') return source.select !== null;
+      if (target.startsWith('profileName:')) {
+        const k = parseNonNegInt(target.slice(12));
+        return k !== null && source.profileNames.has(k);
+      }
+      if (!sameProfile) return false;
+      if (target.startsWith('perf:')) return source.perf.has(target.slice(5));
+      if (target.startsWith('adv:')) return source.advanced.has(target.slice(4));
+      if (target.startsWith('keymap:')) {
+        const rest = target.slice(7);
+        const colon = rest.indexOf(':');
+        return colon > 0 && source.keymap.has(`${rest.slice(0, colon)},${rest.slice(colon + 1)}`);
+      }
+      if (target.startsWith('lightBase:')) {
+        const area = parseNonNegInt(target.slice(10));
+        return area !== null && source.lightBase.has(area);
+      }
+      if (target.startsWith('palette:')) {
+        const area = parseNonNegInt(target.slice(8));
+        return area !== null && source.palette.has(area);
+      }
+      if (target.startsWith('ledPage:')) return source.ledPages.has(target.slice(8));
+      return false;
     });
+  }
+
+  /** Step 14: settles the journal entries covered by a successful restore in both `pageMap` and storage. */
+  function settleRestoredJournal(kbKey: string, settledIds: ReadonlySet<string>): void {
+    if (settledIds.size === 0) return;
+    const mem = getOrCreatePageEntry(kbKey);
+    const prevLen = mem.journal.length;
+    mem.journal = mem.journal.filter((e) => !settledIds.has(e.id));
+    if (mem.journal.length === prevLen && activeNoSerial.value) return;
+    let saved: boolean;
+    if (activeNoSerial.value) {
+      const nextCount = countOpenTargets(mem.journal);
+      const connId = activeConnId;
+      if (nextCount > 0) mem.noserialOpen[connId] = nextCount;
+      else delete mem.noserialOpen[connId];
+      saved = mutateStoredRecord(kbKey, true, (rec) => {
+        if (nextCount > 0) rec.noserialOpen[connId] = nextCount;
+        else delete rec.noserialOpen[connId];
+      });
+    } else {
+      saved = mutateStoredRecord(kbKey, false, (rec) => {
+        rec.journal = rec.journal.filter((e) => !settledIds.has(e.id));
+      });
+    }
+    if (!saved) handleLaterSaveFailure(device.transport, false);
+    bump();
+  }
+
+  /** Steps 5–14 executed inside `sync.runGenericExclusive`'s slot (§14.12). */
+  async function runRestoreInSlot(
+    req: RestoreRequest,
+    t: BaseTransport,
+    kbKey: string,
+    shownSnapshot: Readonly<Record<string, number>>,
+    isSessionLive: () => boolean,
+    history: ReturnType<typeof useHistoryStore>,
+  ): Promise<RestoreResult> {
+    syncUnionFromStorage(kbKey, activeNoSerial.value);
+
+    // S2PB-5: never write under an unreadable stored record.
+    const un = unreadableRecord.value;
+    if (un !== null) {
+      return {
+        ok: false,
+        message: un.kind === 'newerVersion' ? tr('mkbw.e7.newerVersion') : tr('mkbw.e7.unreadable'),
+      };
+    }
+    // KS1: a denylisted board cannot run a restore.
+    if (denyEntry.value !== null) {
+      return { ok: false, message: deniedText(denyEntry.value) };
+    }
+
+    // Step 6 (part 1): resolve & validate source.
+    let mode: 'restoreLocal' | 'restoreFile';
+    let fullProfile: boolean;
+    let sourceBackup: MkbwBackup | null = null;
+    let source: RestoreProfileData;
+
+    if (req.kind === 'baseline') {
+      mode = 'restoreLocal';
+      fullProfile = true;
+      sourceBackup = loadValidatedBaseline(kbKey, req.profile);
+      if (sourceBackup === null) {
+        return { ok: false, message: tr('mkbw.restore.noBackup', { n: req.profile + 1 }) };
+      }
+      source = normalizeBackupSource(sourceBackup);
+    } else if (req.kind === 'file') {
+      mode = 'restoreFile';
+      fullProfile = true;
+      const checked = validateBackupFile(req.json);
+      if (!checked.ok) {
+        return { ok: false, message: tr('mkbw.restore.invalidFile', { field: checked.field }) };
+      }
+      sourceBackup = checked.backup;
+      source = normalizeBackupSource(sourceBackup);
+    } else {
+      mode = 'restoreLocal';
+      fullProfile = false;
+      const curProf = device.activeProfile;
+      // Never mix entries of two profiles: active profile + global (`profile === null`) only.
+      source = normalizeJournalSource(journal.value.filter((e) => e.profile === null || e.profile === curProf));
+    }
+
+    // Step 5: start check (addressFailures, then shared profileGateReason() for any profile-tagged kind).
+    const startRefusal = checkRestoreStart(source, device.activeProfile, t.addressFailures);
+    if (startRefusal !== null) return { ok: false, message: startRefusal };
+
+    // Step 6 (part 2): identity check (baseline & file only; journal was read from this keyboard).
+    if (sourceBackup !== null) {
+      let kbIdentity: RestoreIdentity;
+      try {
+        kbIdentity = await buildKeyboardRestoreIdentity(t);
+      } catch (err) {
+        return {
+          ok: false,
+          message: tr('mkbw.restore.stopped', { what: tr('mkbw.restore.phasePlanA'), reason: readErrorText(err) }),
+        };
+      }
+      const mismatch = identityMismatch(identityFromBackup(sourceBackup), kbIdentity);
+      if (mismatch !== null) {
+        return { ok: false, message: tr(mismatch.key, mismatch.params) };
+      }
+    }
+
+    const restoreSource = mode === 'restoreLocal' ? buildRestoreSource(source) : undefined;
+    let writtenJobsCount = 0;
+    const hasProfileData = source.profileNames.size > 0
+      || source.lightBase.size > 0
+      || source.palette.size > 0
+      || source.ledPages.size > 0
+      || source.keymap.size > 0
+      || source.perf.size > 0
+      || source.advanced.size > 0;
+
+    // Step 7: Phase 1 — profile select if source profile differs from keyboard's active profile.
+    const phase1Job = buildPhase1(source.profile, device.activeProfile);
+    const ranPhase1 = phase1Job !== null && phase1Job.kind === 'profileSelect';
+    if (phase1Job !== null && phase1Job.kind === 'profileSelect') {
+      const res1 = await runRestorePhase(
+        t,
+        tr('mkbw.restore.phaseProfile'),
+        [phase1Job],
+        mode,
+        restoreSource,
+        device.activeProfile,
+        null,
+      );
+      if (!res1.ok) return res1;
+      writtenJobsCount += 1;
+      // Pin (b): device.activeProfile follows INSIDE the slot and pages reload before Plan A's read.
+      await device.followRestoredProfile(phase1Job.profile);
+      if (!isSessionLive()) {
+        return {
+          ok: false,
+          message: tr('mkbw.restore.stopped', { what: tr('mkbw.restore.phaseProfile'), reason: tr('mkbw.restore.whyLost') }),
+        };
+      }
+    }
+
+    const targetProfile = source.profile ?? device.activeProfile;
+    const readProfileCheck = hasProfileData || ranPhase1;
+    const needsProfileOrRgbRead = readProfileCheck || source.rgbSleep !== null;
+    const emptyReadData = (): RestoreProfileData => ({
+      profile: source.profile,
+      select: null,
+      profileNames: new Map(),
+      lightBase: new Map(),
+      palette: new Map(),
+      ledPages: new Map(),
+      keymap: new Map(),
+      perf: new Map(),
+      advanced: new Map(),
+      rgbSleep: null,
+    });
+
+    // Step 8: Plan A's read + findNeverWritten + WR4 file precheckFile (v6.44b V44-1).
+    const lostResult = (what: string): RestoreResult => ({
+      ok: false,
+      message: tr('mkbw.restore.stopped', { what, reason: tr('mkbw.restore.whyLost') }),
+    });
+    if (!isSessionLive()) return lostResult(tr('mkbw.restore.phasePlanA'));
+    let planARead: RestoreProfileData;
+    let planAFacts: GenericFacts;
+    if (needsProfileOrRgbRead) {
+      try {
+        const r = await readRestoreProfile(source, {
+          fullProfile,
+          readProfileCheck,
+          expectedProfile: readProfileCheck ? targetProfile : undefined,
+          expectedTransport: t,
+          isSessionLive,
+        });
+        planARead = r.data;
+        planAFacts = r.facts;
+      } catch (err) {
+        if (!isSessionLive()) return lostResult(tr('mkbw.restore.phasePlanA'));
+        return {
+          ok: false,
+          message: tr('mkbw.restore.stopped', { what: tr('mkbw.restore.phasePlanA'), reason: readErrorText(err) }),
+        };
+      }
+      if (!isSessionLive()) return lostResult(tr('mkbw.restore.phasePlanA'));
+    } else {
+      planARead = emptyReadData();
+      planAFacts = createGenericFacts();
+    }
+
+    const planOpts: RestorePlanOptions = {
+      keys: device.keys,
+      legend: (id) => {
+        const k = device.keys[id];
+        return k ? device.legend(k) : String(id);
+      },
+    };
+
+    const neverLabel = findNeverWritten(source, planARead, planOpts);
+    if (neverLabel !== null) {
+      return { ok: false, message: tr('mkbw.restore.cannotWrite', { what: neverLabel }) };
+    }
+
+    const planAJobs = buildPlanA(source, planARead, planOpts);
+    const rgbJob = buildRgbSleep(source, planARead);
+
+    if (mode === 'restoreFile') {
+      const planBPreview = buildPlanB(source, planARead, planOpts);
+      const refusal = precheckFile([planAJobs, planBPreview, rgbJob], planAFacts, ALL_WRITE_KIND_SET, t.addressFailures);
+      if (refusal !== null) {
+        sync.lastErrorDetail = refusal.detail;
+        return {
+          ok: false,
+          message: tr('mkbw.restore.outOfLimit', {
+            what: refusal.label,
+            limit: tr(restoreLimitKey(refusal.kind)),
+          }),
+        };
+      }
+    }
+
+    // Step 9: Plan A batch (name -> lighting -> keymap -> advanced clears -> advanced records; commits groups 3/4/5).
+    if (planAJobs.length > 0) {
+      if (!isSessionLive()) return lostResult(tr('mkbw.restore.phasePlanA'));
+      const resA = await runRestorePhase(
+        t,
+        tr('mkbw.restore.phasePlanA'),
+        planAJobs,
+        mode,
+        restoreSource,
+        targetProfile,
+        planARead,
+      );
+      if (!resA.ok) return resA;
+      if (!isSessionLive()) return lostResult(tr('mkbw.restore.phasePlanA'));
+      writtenJobsCount += planAJobs.length;
+    }
+
+    // Step 10: Re-read 04 01 of every key (exclusive), build Plan B with latest sensor block, batch + commit group 2.
+    if (source.perf.size > 0) {
+      if (!isSessionLive()) return lostResult(tr('mkbw.restore.phasePlanB'));
+      let rereadPerf: Map<string, Performance>;
+      try {
+        rereadPerf = await rereadAllPerformance(source, fullProfile, t, isSessionLive);
+      } catch (err) {
+        if (!isSessionLive()) return lostResult(tr('mkbw.restore.phasePlanB'));
+        return {
+          ok: false,
+          message: tr('mkbw.restore.stopped', { what: tr('mkbw.restore.phasePlanB'), reason: readErrorText(err) }),
+        };
+      }
+      if (!isSessionLive()) return lostResult(tr('mkbw.restore.phasePlanB'));
+      const rereadData: RestoreProfileData = { ...planARead, perf: rereadPerf };
+      const planBJobs = buildPlanB(source, rereadData, planOpts);
+      if (planBJobs.length > 0) {
+        const resB = await runRestorePhase(
+          t,
+          tr('mkbw.restore.phasePlanB'),
+          planBJobs,
+          mode,
+          restoreSource,
+          targetProfile,
+          rereadData,
+        );
+        if (!resB.ok) return resB;
+        if (!isSessionLive()) return lostResult(tr('mkbw.restore.phasePlanB'));
+        writtenJobsCount += planBJobs.length;
+      }
+    }
+
+    // Step 11: RGB sleep (one-job batch, applied at once).
+    if (rgbJob !== null) {
+      if (!isSessionLive()) return lostResult(tr('mkbw.restore.phaseRgbSleep'));
+      const resRgb = await runRestorePhase(
+        t,
+        tr('mkbw.restore.phaseRgbSleep'),
+        [rgbJob],
+        mode,
+        restoreSource,
+        targetProfile,
+        planARead,
+      );
+      if (!resRgb.ok) return resRgb;
+      if (!isSessionLive()) return lostResult(tr('mkbw.restore.phaseRgbSleep'));
+      writtenJobsCount += 1;
+    }
+
+    // Step 12: Post-restore full read and compareAfterRestore.
+    if (!isSessionLive()) return lostResult(tr('mkbw.restore.phaseVerify'));
+    let afterData: RestoreProfileData;
+    if (needsProfileOrRgbRead) {
+      try {
+        const r = await readRestoreProfile(source, {
+          fullProfile,
+          readProfileCheck,
+          expectedTransport: t,
+          isSessionLive,
+        });
+        afterData = r.data;
+      } catch (err) {
+        if (!isSessionLive()) return lostResult(tr('mkbw.restore.phaseVerify'));
+        return {
+          ok: false,
+          message: tr('mkbw.restore.stopped', { what: tr('mkbw.restore.phaseVerify'), reason: readErrorText(err) }),
+        };
+      }
+      if (!isSessionLive()) return lostResult(tr('mkbw.restore.phaseVerify'));
+    } else {
+      afterData = emptyReadData();
+    }
+
+    const cmp = compareAfterRestore(source, planARead, afterData);
+    if (cmp.differs > 0) {
+      return {
+        ok: false,
+        message: tr('mkbw.restore.stopped', {
+          what: tr('mkbw.restore.phaseVerify'),
+          reason: tr('mkbw.restore.verifyMismatch', { n: cmp.differs }),
+        }),
+      };
+    }
+
+    // Step 13 (v6.45 C4B-R1): trailing journal profileSelect phase — restored LAST, after Plan B, RGB sleep, and compare.
+    const trailingSelectJob = buildPhase1(source.select, device.activeProfile);
+    let ranTrailingSelect = false;
+    if (trailingSelectJob !== null && trailingSelectJob.kind === 'profileSelect') {
+      if (!isSessionLive()) return lostResult(tr('mkbw.restore.phaseProfile'));
+      const resSel = await runRestorePhase(
+        t,
+        tr('mkbw.restore.phaseProfile'),
+        [trailingSelectJob],
+        mode,
+        restoreSource,
+        device.activeProfile,
+        null,
+      );
+      if (!resSel.ok) return resSel;
+      writtenJobsCount += 1;
+      ranTrailingSelect = true;
+      // Pin (b): device.activeProfile follows inside the slot.
+      await device.followRestoredProfile(trailingSelectJob.profile);
+      if (!isSessionLive()) return lostResult(tr('mkbw.restore.phaseProfile'));
+    }
+
+    // Step 14 (v6.45c, kills MW7-39): On success only — settle only entries whose every target is covered by `source`.
+    const coveredIds = new Set(
+      journal.value.filter((e) => entryCoveredBySource(e, source)).map((e) => e.id),
+    );
+    settleRestoredJournal(kbKey, coveredIds);
+    dismissNoserialNotice(shownSnapshot);
+    history.clear();
+
+    if (isSessionLive()) {
+      if (afterData.profileNames.size > 0 && device.profileNames.length > 0) {
+        const nextNames = [...device.profileNames];
+        let namesChanged = false;
+        for (const [p, name] of afterData.profileNames) {
+          if (p >= 0 && p < nextNames.length && nextNames[p] !== name) {
+            nextNames[p] = name;
+            namesChanged = true;
+          }
+        }
+        if (namesChanged) device.profileNames = nextNames;
+      }
+      if (!ranTrailingSelect) {
+        const layer0Codes = afterData.keymap.size > 0
+          ? device.keys.map((k) => afterData.keymap.get(`0,${k.row},${k.col}`) ?? device.layer0[k.id] ?? 0)
+          : [...device.layer0];
+        await device.followRestoredProfile(device.activeProfile, { layer0Codes });
+      }
+    }
+
+    const parts = [tr('mkbw.restore.done', { n: writtenJobsCount })];
+    if (cmp.axisDiffers) parts.push(tr('mkbw.restore.axisDiffers'));
+    if (cmp.sensorDiffers) parts.push(tr('mkbw.restore.sensorDiffers'));
+    return { ok: true, message: parts.join(' ') };
+  }
+
+  /**
+   * Orchestrates a generic keyboard restore (DESIGN §14.12 steps 0–15, pins (a)–(e), v6.44b V44-1..V44-7).
+   * Resolves `{ ok, message }` (with toast); rejects ONLY for pin (e) when the session ended before/at the slot.
+   */
+  async function runRestore(req: RestoreRequest): Promise<RestoreResult> {
+    // Step 0: refuse a second restore of the current session with 0 frames and no state change (kills MW7-21).
+    if (restoreRunning.value) {
+      const msg = tr('mkbw.restore.running');
+      useToast().show(msg, 'error');
+      return { ok: false, message: msg };
+    }
+    const startTransport = device.transport;
+    const startKbKey = activeKbKey.value;
+    if (!device.connected || device.support !== 'generic' || !(startTransport instanceof BaseTransport) || !startKbKey) {
+      const msg = tr('error.notConnected');
+      useToast().show(msg, 'error');
+      return { ok: false, message: msg };
+    }
+
+    // Step 1: set session-scoped restore flag, suspend history, snapshot noserial notice & start profile.
+    const startConn = device.connection;
+    const startProfile = device.activeProfile;
+    const shownSnapshot = { ...noserialUncheckedShown.value };
+    const myToken = ++restoreSeq;
+    activeRestore.value = { token: myToken, conn: startConn, transport: startTransport };
+    const history = useHistoryStore();
+    const resumeHistory = history.suspend();
+    let holdRelease: (() => void) | null = null;
+    const isSessionLive = (): boolean => (
+      device.connection === startConn
+      && device.transport === startTransport
+      && device.connected
+    );
+
+    const PIN_E = '__mkbw_restore_session_ended__';
+    try {
+      // Step 2: wait for any in-flight facts-chain task, then verify session (R-b, pin (e)).
+      await waitForFactsRead();
+      if (!isSessionLive()) throw new ReportedError(tr('mkbw.restore.whyLost'));
+
+      // Step 3: flush pending pre-click edits (ignoring rejection), then hold with NO await in between.
+      await sync.flush().catch(() => undefined);
+      if (!isSessionLive()) throw new ReportedError(tr('mkbw.restore.whyLost'));
+      holdRelease = sync.hold();
+
+      // Step 4: take sync's exclusive slot; gate checks ONLY session liveness (pin (a), pin (e)).
+      let result: RestoreResult;
+      try {
+        result = await sync.runGenericExclusive(
+          () => (isSessionLive() ? null : PIN_E),
+          async () => {
+            try {
+              return await runRestoreInSlot(req, startTransport, startKbKey, shownSnapshot, isSessionLive, history);
+            } finally {
+              // Step 15 (part 1): dropQueued BEFORE slot release, ONLY if this session is still live (pin (c), MW7-30).
+              if (isSessionLive()) sync.dropQueued(tr('mkbw.restore.running'));
+            }
+          },
+        );
+      } catch (err) {
+        if (err instanceof Error && err.message === PIN_E) {
+          throw new ReportedError(tr('mkbw.restore.whyLost'));
+        }
+        throw err;
+      }
+
+      // Never show a stale session's toast on a newer connection (V44-4).
+      if (device.connection === startConn) {
+        useToast().show(result.message, result.ok ? 'success' : 'error');
+      }
+      return result;
+    } finally {
+      // Step 15 (no await inside): dropQueued (if live), slot already released, release hold & history resume (pin (c)),
+      // clear flag (only if still ours), bump + syncGrant (S2F-R1), then schedule profile watcher work once (V44-3).
+      if (isSessionLive()) sync.dropQueued(tr('mkbw.restore.running'));
+      holdRelease?.();
+      resumeHistory();
+      if (activeRestore.value?.token === myToken) activeRestore.value = null;
+      bump();
+      if (isSessionLive()) {
+        syncGrant();
+        const curProf = device.activeProfile;
+        const kbKey = activeKbKey.value;
+        if (
+          kbKey
+          && wasConnectedGeneric
+          && device.status === 'connected'
+          && device.support === 'generic'
+          && (curProf !== startProfile || !profileFactsReady.value || hasBlockingJournal.value)
+        ) {
+          scheduleProfileWatcherWork(startConn, curProf, kbKey);
+        }
+      }
+    }
+  }
+
+  /** Restores `profile`'s local baseline (`'restoreLocal'`, §14.12). */
+  function restoreFromBaseline(profile = device.activeProfile): Promise<RestoreResult> {
+    return runRestore({ kind: 'baseline', profile });
+  }
+
+  /** Restores from a user-picked backup JSON object (`'restoreFile'`, §14.12 WR4). */
+  function restoreFromFile(json: unknown): Promise<RestoreResult> {
+    return runRestore({ kind: 'file', json });
+  }
+
+  /** Restores blocking journal entries of the active profile plus global entries (`'restoreLocal'`, §14.11, §14.12). */
+  function restoreJournal(): Promise<RestoreResult> {
+    return runRestore({ kind: 'journal' });
   }
 
   // ------------------------------------------------------------------ Write report (§14.16, F12, S2PB-5)
@@ -3420,6 +4905,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     onStorageStop,
     onStep1NoEcho: () => recordReadNoEcho('02 03 01'),
     onBatchSuccess,
+    enqueueRefusal: () => (restoreRunning.value ? tr('mkbw.restore.running') : null),
   });
 
   return {
@@ -3428,6 +4914,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     activeNoSerial,
     writesEnabled,
     writesActive,
+    restoreRunning,
     boardStop,
     sessionStop,
     unreadableRecord,
@@ -3487,6 +4974,9 @@ export const useMkbwStore = defineStore('mkbw', () => {
     requestRetryAfterUpdate,
     runReplugCheck,
     keepCurrentValues,
+    restoreFromBaseline,
+    restoreFromFile,
+    restoreJournal,
     buildWriteReport,
     tryAutoResume,
     retryFactsRead,

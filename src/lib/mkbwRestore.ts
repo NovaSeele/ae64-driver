@@ -56,6 +56,8 @@ export interface IdentityMismatch {
  */
 export interface RestoreProfileData {
   profile: number | null;
+  /** Profile to select in the final phase of a journal restore (`profileSelect` earliest `before`), or `null` for backups / when absent. */
+  select: number | null;
   profileNames: ReadonlyMap<number, string>;
   lightBase: ReadonlyMap<number, LightingBase>;
   palette: ReadonlyMap<number, readonly PaletteEntry[]>;
@@ -707,16 +709,18 @@ export function normalizeBackupSource(backup: MkbwBackup): RestoreProfileData {
   const advanced = new Map<string, AdvancedRecord>();
   for (const [cell, rec] of Object.entries(backup.advanced)) advanced.set(cell, structuredClone(rec.value));
 
-  return { profile: backup.global.activeProfile, profileNames, lightBase, palette, ledPages, keymap, perf, advanced, rgbSleep: backup.global.rgbSleep };
+  return { profile: backup.global.activeProfile, select: null, profileNames, lightBase, palette, ledPages, keymap, perf, advanced, rgbSleep: backup.global.rgbSleep };
 }
 
 /**
  * Normalizes a chronological list of `MkbwJournalEntry` records into one `RestoreProfileData`.
  * When multiple entries touch the same target, the earliest entry's `before` wins (original saved value).
+ * `profile` is taken only from entries with a non-null `entry.profile` (throwing if two different profiles appear);
+ * `select` holds the earliest integer `profileSelect` `before` (or `null`) without affecting `profile`.
  */
 export function normalizeJournalSource(entries: readonly MkbwJournalEntry[]): RestoreProfileData {
-  let selectProfile: number | null = null;
-  let firstEntryProfile: number | null = null;
+  let profile: number | null = null;
+  let select: number | null = null;
   const profileNames = new Map<number, string>();
   const lightBase = new Map<number, LightingBase>();
   const palette = new Map<number, readonly PaletteEntry[]>();
@@ -727,10 +731,15 @@ export function normalizeJournalSource(entries: readonly MkbwJournalEntry[]): Re
   let rgbSleep: number | null = null;
 
   for (const entry of entries) {
-    if (firstEntryProfile === null && entry.profile !== null) firstEntryProfile = entry.profile;
+    if (entry.profile !== null) {
+      if (profile !== null && profile !== entry.profile) {
+        throw new Error('normalizeJournalSource: entries of two profiles');
+      }
+      profile = entry.profile;
+    }
     for (const { target, before } of entry.targets) {
       if (target === 'profileSelect') {
-        if (selectProfile === null && typeof before === 'number' && Number.isInteger(before)) selectProfile = before;
+        if (select === null && typeof before === 'number' && Number.isInteger(before)) select = before;
       } else if (target.startsWith('profileName:')) {
         const p = Number(target.slice(12));
         if (Number.isInteger(p) && typeof before === 'string' && !profileNames.has(p)) profileNames.set(p, before);
@@ -763,7 +772,8 @@ export function normalizeJournalSource(entries: readonly MkbwJournalEntry[]): Re
   }
 
   return {
-    profile: selectProfile !== null ? selectProfile : firstEntryProfile,
+    profile,
+    select,
     profileNames, lightBase, palette, ledPages, keymap, perf, advanced, rgbSleep,
   };
 }

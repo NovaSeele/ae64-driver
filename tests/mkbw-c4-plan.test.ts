@@ -228,6 +228,7 @@ async function readMockBackup(name: WriteMockName, opts: GenericMockOptions = {}
 function emptyProfileData(profile: number | null = 0): RestoreProfileData {
   return {
     profile,
+    select: null,
     profileNames: new Map(),
     lightBase: new Map(),
     palette: new Map(),
@@ -905,6 +906,16 @@ describe('plan builders: Phase 1, Plan A, Plan B, RGB sleep, RestoreSource & pha
     setLocale('en');
     expect(buildRgbSleep(src15, read30)!.label).toBe('RGB sleep time');
   });
+
+  it('buildRgbSleep returns job with before: null when source.rgbSleep = 15 and read.rgbSleep = null', () => {
+    const src: RestoreProfileData = { ...emptyProfileData(0), rgbSleep: 15 };
+    const read: RestoreProfileData = { ...emptyProfileData(0), rgbSleep: null };
+    const job = buildRgbSleep(src, read);
+    expect(job).not.toBeNull();
+    expect(job!.kind).toBe('rgbSleep');
+    expect(job!.payload).toEqual([FAMILY.GLOBAL, 0x0d, 0x00, 15, 0]);
+    expect(job!.targets).toEqual([{ target: 'rgbSleep', before: null }]);
+  });
 });
 
 // ========================================================================= 4. Pre-checks (never-written & precheckFile)
@@ -1007,6 +1018,138 @@ describe('pre-checks: findNeverWritten and precheckFile (DESIGN v6.44 §14.12, �
       mode: 6, row: k1.row, col: k1.col, type: 'SOCD', pairedRow: k0.row, pairedCol: k0.col, keycodes: [7, 4], delay: 10, socdMode: 2,
     });
     expect(findNeverWritten(srcOk, readOk, opts)).toBeNull();
+  });
+
+  describe('SOCD / RS pair rule (G-C4B-1)', () => {
+    const makeValidPairSetup = async (type: 'SOCD' | 'RS' = 'SOCD') => {
+      const { backup, keys } = await readMockBackup('g60');
+      const opts = { keys, legend: (id: number) => `L${id}` };
+      const k0 = keys[0];
+      const k1 = keys[1];
+      const k2 = keys[2];
+      const c0 = `${k0.row},${k0.col}`;
+      const c1 = `${k1.row},${k1.col}`;
+      const read = normalizeBackupSource(backup);
+      const src = normalizeBackupSource(backup);
+      const rec0: AdvancedRecord = type === 'SOCD'
+        ? { mode: 6, row: k0.row, col: k0.col, type: 'SOCD', pairedRow: k1.row, pairedCol: k1.col, keycodes: [4, 7], delay: 10, socdMode: 1 }
+        : { mode: 7, row: k0.row, col: k0.col, type: 'RS', pairedRow: k1.row, pairedCol: k1.col, keycodes: [4, 7], delay: 10 };
+      const rec1: AdvancedRecord = type === 'SOCD'
+        ? { mode: 6, row: k1.row, col: k1.col, type: 'SOCD', pairedRow: k0.row, pairedCol: k0.col, keycodes: [7, 4], delay: 10, socdMode: 2 }
+        : { mode: 7, row: k1.row, col: k1.col, type: 'RS', pairedRow: k0.row, pairedCol: k0.col, keycodes: [7, 4], delay: 10 };
+      (src.advanced as Map<string, AdvancedRecord>).set(c0, rec0);
+      (src.advanced as Map<string, AdvancedRecord>).set(c1, rec1);
+
+      expect(findNeverWritten(src, read, opts)).toBeNull();
+      const validJobs = buildPlanA(src, read, opts).filter((j) => j.kind === 'advanced');
+      expect(validJobs).toHaveLength(1);
+      expect(validJobs[0].payloads).toHaveLength(2);
+
+      return { src, read, opts, k0, k1, k2, c0, c1, rec0, rec1 };
+    };
+
+    it('1. refuses SOCD pair whose partner keycodes are not swapped and emits no advanced job', async () => {
+      const { src, read, opts, k0, k1, c1, rec1 } = await makeValidPairSetup('SOCD');
+      (src.advanced as Map<string, AdvancedRecord>).set(c1, { ...rec1, keycodes: [4, 7] } as AdvancedRecord);
+
+      expect(findNeverWritten(src, read, opts)).toBe(
+        tr('mkbw.restore.jobAdvanced', { keys: `${opts.legend(k0.id)} + ${opts.legend(k1.id)}` }),
+      );
+      expect(buildPlanA(src, read, opts).filter((j) => j.kind === 'advanced')).toHaveLength(0);
+    });
+
+    it('2. refuses SOCD pair when only partner.keycodes[0] is wrong', async () => {
+      const { src, read, opts, k0, k1, c1, rec1 } = await makeValidPairSetup('SOCD');
+      (src.advanced as Map<string, AdvancedRecord>).set(c1, { ...rec1, keycodes: [99, 4] } as AdvancedRecord);
+
+      expect(findNeverWritten(src, read, opts)).toBe(
+        tr('mkbw.restore.jobAdvanced', { keys: `${opts.legend(k0.id)} + ${opts.legend(k1.id)}` }),
+      );
+    });
+
+    it('3. refuses SOCD pair when only partner.keycodes[1] is wrong', async () => {
+      const { src, read, opts, k0, k1, c1, rec1 } = await makeValidPairSetup('SOCD');
+      (src.advanced as Map<string, AdvancedRecord>).set(c1, { ...rec1, keycodes: [7, 99] } as AdvancedRecord);
+
+      expect(findNeverWritten(src, read, opts)).toBe(
+        tr('mkbw.restore.jobAdvanced', { keys: `${opts.legend(k0.id)} + ${opts.legend(k1.id)}` }),
+      );
+    });
+
+    it('4. refuses RS record whose partner is a SOCD record pointing back and emits no advanced job', async () => {
+      const { src, read, opts, k0, k1, c1 } = await makeValidPairSetup('RS');
+      (src.advanced as Map<string, AdvancedRecord>).set(c1, {
+        mode: 6, row: k1.row, col: k1.col, type: 'SOCD', pairedRow: k0.row, pairedCol: k0.col, keycodes: [7, 4], delay: 10, socdMode: 2,
+      });
+
+      expect(findNeverWritten(src, read, opts)).toBe(
+        tr('mkbw.restore.jobAdvanced', { keys: `${opts.legend(k0.id)} + ${opts.legend(k1.id)}` }),
+      );
+      expect(buildPlanA(src, read, opts).filter((j) => j.kind === 'advanced')).toHaveLength(0);
+    });
+
+    it('5. refuses pair when partner points back to a third key on a different row, naming only the first key', async () => {
+      const { src, read, opts, k0, c1, rec1 } = await makeValidPairSetup('SOCD');
+      (src.advanced as Map<string, AdvancedRecord>).set(c1, {
+        ...rec1, pairedRow: k0.row + 1, pairedCol: k0.col,
+      } as AdvancedRecord);
+
+      expect(findNeverWritten(src, read, opts)).toBe(
+        tr('mkbw.restore.jobAdvanced', { keys: opts.legend(k0.id) }),
+      );
+    });
+
+    it('6. refuses pair when partner points back to a third key on a different col, naming only the first key', async () => {
+      const { src, read, opts, k0, k2, c1, rec1 } = await makeValidPairSetup('SOCD');
+      (src.advanced as Map<string, AdvancedRecord>).set(c1, {
+        ...rec1, pairedRow: k0.row, pairedCol: k2.col,
+      } as AdvancedRecord);
+
+      expect(findNeverWritten(src, read, opts)).toBe(
+        tr('mkbw.restore.jobAdvanced', { keys: opts.legend(k0.id) }),
+      );
+    });
+
+    it('7. refuses self-pair where pairedRow/pairedCol equal own cell, naming only that key', async () => {
+      const { src, read, opts, k0, c0, rec0 } = await makeValidPairSetup('SOCD');
+      (src.advanced as Map<string, AdvancedRecord>).set(c0, {
+        ...rec0, pairedRow: k0.row, pairedCol: k0.col,
+      } as AdvancedRecord);
+
+      expect(findNeverWritten(src, read, opts)).toBe(
+        tr('mkbw.restore.jobAdvanced', { keys: opts.legend(k0.id) }),
+      );
+    });
+
+    it('8. refuses RS self-pair with equal keycodes [k, k] and emits no advanced job (R9e)', async () => {
+      const { src, read, opts, k0, c0, c1, rec0 } = await makeValidPairSetup('RS');
+      (src.advanced as Map<string, AdvancedRecord>).set(c0, {
+        ...rec0, pairedRow: k0.row, pairedCol: k0.col, keycodes: [4, 4],
+      } as AdvancedRecord);
+      const origC1 = read.advanced.get(c1);
+      if (origC1) (src.advanced as Map<string, AdvancedRecord>).set(c1, origC1);
+      else (src.advanced as Map<string, AdvancedRecord>).delete(c1);
+
+      expect(findNeverWritten(src, read, opts)).toBe(
+        tr('mkbw.restore.jobAdvanced', { keys: opts.legend(k0.id) }),
+      );
+      expect(buildPlanA(src, read, opts).filter((j) => j.kind === 'advanced')).toHaveLength(0);
+    });
+
+    it('9. refuses SOCD self-pair with equal keycodes [k, k] and symmetric socdMode 0, emitting no advanced job (R9e)', async () => {
+      const { src, read, opts, k0, c0, c1, rec0 } = await makeValidPairSetup('SOCD');
+      (src.advanced as Map<string, AdvancedRecord>).set(c0, {
+        ...rec0, pairedRow: k0.row, pairedCol: k0.col, keycodes: [4, 4], socdMode: 0,
+      } as AdvancedRecord);
+      const origC1 = read.advanced.get(c1);
+      if (origC1) (src.advanced as Map<string, AdvancedRecord>).set(c1, origC1);
+      else (src.advanced as Map<string, AdvancedRecord>).delete(c1);
+
+      expect(findNeverWritten(src, read, opts)).toBe(
+        tr('mkbw.restore.jobAdvanced', { keys: opts.legend(k0.id) }),
+      );
+      expect(buildPlanA(src, read, opts).filter((j) => j.kind === 'advanced')).toHaveLength(0);
+    });
   });
 
   it('precheckFile refuses every out-of-limit kind with { label, kind, detail } and maps to mkbw.restore.limit.*', async () => {
@@ -1330,6 +1473,18 @@ describe('compareAfterRestore (DESIGN §14.12 sensor block exceptions)', () => {
       expect(compareAfterRestore(src, before, afterWithSleep)).toEqual({ differs: 2, axisDiffers: true, sensorDiffers: true });
     }
   });
+
+  it('counts profile mismatch only when source.profile is non-null (G-C4B-2)', async () => {
+    const { backup } = await readMockBackup('g60');
+    const base = normalizeBackupSource(backup);
+    const after: RestoreProfileData = { ...base, profile: 2 };
+
+    const srcMismatch: RestoreProfileData = { ...base, profile: 1 };
+    expect(compareAfterRestore(srcMismatch, base, after).differs).toBe(1);
+
+    const srcNull: RestoreProfileData = { ...base, profile: null };
+    expect(compareAfterRestore(srcNull, base, after).differs).toBe(0);
+  });
 });
 
 // ========================================================================= 6. Journal-entry source
@@ -1434,13 +1589,89 @@ describe('normalizeJournalSource (DESIGN §14.11 WR11, §14.12)', () => {
       ],
     });
     const src = normalizeJournalSource([entry('c1:1', 2), entry('c1:2', 3), entry('c1:3', 4)]);
-    expect(src.profile).toBe(2);
+    expect(src.profile).toBe(1);
+    expect(src.select).toBe(2);
     expect(src.profileNames.get(1)).toBe('Name2');
     expect(src.rgbSleep).toBe(2);
     expect(src.lightBase.get(0)).toEqual(lb(2));
     expect(src.palette.get(0)).toEqual(pal(2));
     expect(src.ledPages.get('0,3')).toEqual(led(2));
     expect(src.keymap.get('0,1,0')).toBe(2);
+  });
+
+  it('normalizeJournalSource: profileSelect entry does not override profile of earlier profile edits (v6.45)', async () => {
+    const { backup, keys } = await readMockBackup('g60');
+    const baseRead = normalizeBackupSource(backup);
+    const k0 = keys[0];
+    const c0 = `${k0.row},${k0.col}`;
+    const p0Orig: Performance = { ...baseRead.perf.get(c0)!, normalPress: 1.5, normalRelease: 1.5 };
+    const p0Board: Performance = { ...p0Orig, normalPress: 2.2, normalRelease: 2.2 };
+
+    const entries: MkbwJournalEntry[] = [
+      { id: 'c1:1', profile: 1, kind: 'perf', applied: 'onCommit', state: 'differs', targets: [{ target: `perf:${c0}`, before: p0Orig }] },
+      { id: 'c1:2', profile: null, kind: 'profileSelect', applied: 'atOnce', state: 'differs', targets: [{ target: 'profileSelect', before: 0 }] },
+    ];
+
+    const src = normalizeJournalSource(entries);
+    expect(src.profile).toBe(1);
+    expect(src.select).toBe(0);
+    expect(buildPhase1(src.profile, 1)).toBeNull();
+
+    const boardRead: RestoreProfileData = { ...normalizeBackupSource(backup), profile: 1 };
+    (boardRead.perf as Map<string, Performance>).set(c0, p0Board);
+
+    const planB = buildPlanB(src, boardRead, { keys, legend: (id) => keys[id].name });
+    expect(planB).toHaveLength(1);
+    expect(planB[0].kind).toBe('perf');
+    expect(planB[0].payload).toEqual(encodePerformance({ row: k0.row, col: k0.col }, p0Orig));
+  });
+
+  it('normalizeJournalSource: throws when entries carry two different non-null profiles', () => {
+    const mk = (id: string, profile: number | null): MkbwJournalEntry => ({
+      id, profile, kind: 'keymap', applied: 'onCommit', state: 'differs',
+      targets: [{ target: 'keymap:0:1,0', before: 4 }],
+    });
+    expect(() => normalizeJournalSource([mk('c1:1', 0), mk('c1:2', null), mk('c1:3', 1)]))
+      .toThrow('normalizeJournalSource: entries of two profiles');
+    expect(() => normalizeJournalSource([mk('c1:1', 2), mk('c1:2', 1)]))
+      .toThrow('normalizeJournalSource: entries of two profiles');
+  });
+
+  it('normalizeJournalSource: select-only plus global entries gives profile null and select set', () => {
+    const src = normalizeJournalSource([
+      { id: 'c1:1', profile: null, kind: 'rgbSleep', applied: 'atOnce', state: 'differs', targets: [{ target: 'rgbSleep', before: 15 }] },
+      { id: 'c1:2', profile: null, kind: 'profileSelect', applied: 'atOnce', state: 'differs', targets: [{ target: 'profileSelect', before: 3 }] },
+      { id: 'c1:3', profile: null, kind: 'profileName', applied: 'atOnce', state: 'differs', targets: [{ target: 'profileName:3', before: 'P4' }] },
+    ]);
+    expect(src.profile).toBeNull();
+    expect(src.select).toBe(3);
+    expect(src.rgbSleep).toBe(15);
+    expect(src.profileNames.get(3)).toBe('P4');
+  });
+
+  it('normalizeJournalSource: no profileSelect entry gives select null', () => {
+    const src = normalizeJournalSource([
+      { id: 'c1:1', profile: 2, kind: 'keymap', applied: 'onCommit', state: 'differs', targets: [{ target: 'keymap:0:1,0', before: 4 }] },
+    ]);
+    expect(src.profile).toBe(2);
+    expect(src.select).toBeNull();
+  });
+
+  it('normalizeBackupSource always sets select to null', async () => {
+    const { backup } = await readMockBackup('g60');
+    const src = normalizeBackupSource(backup);
+    expect(src.profile).toBe(backup.global.activeProfile);
+    expect(src.select).toBeNull();
+  });
+
+  it('normalizeJournalSource: non-integer profileSelect before gives select null', () => {
+    for (const bad of [1.5, '0', null, undefined, Number.NaN]) {
+      const src = normalizeJournalSource([
+        { id: 'c1:1', profile: null, kind: 'profileSelect', applied: 'atOnce', state: 'differs', targets: [{ target: 'profileSelect', before: bad }] },
+      ]);
+      expect(src.profile).toBeNull();
+      expect(src.select).toBeNull();
+    }
   });
 });
 

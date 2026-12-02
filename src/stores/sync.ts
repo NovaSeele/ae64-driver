@@ -206,7 +206,7 @@ export interface GenericBatchOptions {
 export interface BatchOutcome {
   reported: boolean;
   text: string;
-  source?: DropSource;
+  source: DropSource;
 }
 
 /** What a batch started by `flush()` ended with (§14.6 v6.32–v6.33, V32-2): read by every `flush()` that waited for it. */
@@ -849,6 +849,7 @@ export const useSyncStore = defineStore('sync', () => {
 
     const genericRefusalMessage = (err: unknown, kind?: WriteKind): string => {
       if (err instanceof WriteNotAllowedError) {
+        if (mode === 'restore') return tr('mkbw.refusal.blocked');
         return genericHooks.refusalReason?.(kind) ?? tr('mkbw.refusal.blocked');
       }
       return messageOf(err);
@@ -1601,10 +1602,11 @@ export const useSyncStore = defineStore('sync', () => {
       const closedWithoutStop = transportClosed && stopReason === null;
       const dropReason = closedWithoutStop
         ? tr('sync.lost')
-        : (stopReason ?? (problems[0]?.reason ?? tr('sync.error')));
+        : (stopReason ?? lock1Reason ?? (problems[0]?.reason ?? tr('sync.error')));
+      // C4A-R2 (v6.45b): a lock-1 refusal drops the unsettled jobs with its own E3 sentence, tagged 'own'.
       const dropSource: DropSource = closedWithoutStop
         ? 'lost'
-        : (stopReason !== null ? stopSource : (problems[0]?.source ?? 'other'));
+        : (stopReason !== null ? stopSource : (lock1Reason !== null ? 'own' : (problems[0]?.source ?? 'other')));
       for (const e of entries) {
         if (settled.has(e)) continue;
         dropOwn(e, `${e.job.label}: ${dropReason}`, [], dropReason, dropSource);
@@ -1709,16 +1711,23 @@ export const useSyncStore = defineStore('sync', () => {
    */
   async function flush(): Promise<void> {
     if (timer) { clearTimeout(timer); timer = null; }
+    const enterGen = gen;
     // §14.6 v6.29 (V28-2, kills MW7-25): wait in a loop for `running` BEFORE checking `holds`, so callers awaiting
     // flush() for quiet wait for any active generic writer (switch, rename, restore); never start a batch under a hold.
     if (running) {
       let last: FlushRecord | null = null;
       while (running) {
+        if (gen !== enterGen) break;
         const cur = running;
         // v6.33 (V32-R2): a holder that rejects never stops the loop; its record says it failed.
         await cur.then(() => undefined, () => undefined);
         const rec = flushRecords.get(cur);
         if (rec) last = rec;
+      }
+      // If reset() ran while waiting (connection changed), never touch or flush the new session's queue.
+      if (gen !== enterGen) {
+        if (last && !last.ok) throw flushError(last);
+        return;
       }
       if (queued.size || failed.size) {
         if (holds > 0) throw new Error(tr('sync.held'));

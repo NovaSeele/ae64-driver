@@ -234,6 +234,7 @@ export const useKeymapStore = defineStore('keymap', () => {
       3: { ...values.value[3] },
     };
     let layer0Changed = false;
+    const jobs: ReturnType<typeof jobFor>[] = [];
     for (const [tok, code] of Object.entries(map)) {
       if (!isWritableKeycode(code)) continue;
       const [lStr, idStr] = tok.split(':');
@@ -241,12 +242,14 @@ export const useKeymapStore = defineStore('keymap', () => {
       const id = Number(idStr);
       if (next[layer]) next[layer][id] = code;
       if (layer === 0) layer0Changed = true;
-      sync.enqueue(jobFor(layer, id, profile, code));
+      jobs.push(jobFor(layer, id, profile, code));
     }
+    // DESIGN v6.45b (MW7-38): set page values BEFORE sync.enqueue so a synchronous queue-gate onDrop put-back is not overwritten.
     values.value = next;
     if (layer0Changed) {
       device.layer0 = device.keys.map((k) => next[0][k.id] ?? 0);
     }
+    for (const job of jobs) sync.enqueue(job);
   }
 
   /** Keys on any layer that hold a factory keycode: this app can never write those back. */

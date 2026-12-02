@@ -12,14 +12,16 @@ import {
   GenericMockTransport, SAVE_GROUP, TransportTimeoutError,
 } from '../src/protocol';
 import type { GenericMockName, GenericMockOptions, LightingBase, Performance } from '../src/protocol';
-import { NoEchoError } from '../src/protocol/client';
+import { NoEchoError, WritesDeniedError } from '../src/protocol/client';
 import type { WriteKind } from '../src/protocol/genericWrite';
+import { deniedText } from '../src/lib/deniedText';
+import { MkbwSentenceError } from '../src/lib/readErrorText';
 import { setLocale } from '../src/i18n/locale';
 import { t as tr } from '../src/i18n/vi';
 import { useToast } from '../src/components/ui/toast';
 import { useDeviceStore } from '../src/stores/device';
 import { perfRecordEqual, useMkbwStore } from '../src/stores/mkbw';
-import { PermanentSyncError, useSyncStore } from '../src/stores/sync';
+import { JournalSaveError, PermanentSyncError, useSyncStore } from '../src/stores/sync';
 import type { BatchOutcome, DropSource, GenericBatchHooks, SyncJob } from '../src/stores/sync';
 import { installLocks, removeLocks } from './fake-locks';
 
@@ -867,5 +869,204 @@ describe('MKB-W C4a runner primitives (onJobDrop, DropSource, step-5, v6.44 boar
     expect(onJobDropRunning).toHaveBeenCalledWith('hành trình phím 5', tr('mkbw.restore.running'), 'own');
     expect(outcomeRunning.text).toBe(tr('mkbw.restore.running'));
     expect(outcomeRunning.source).toBe('own');
+  });
+
+  it('G-C4A-1: an F4 stop (beforeCommit and afterCommit) is tagged own on onJobDrop and BatchOutcome', async () => {
+    for (const phase of ['beforeCommit', 'afterCommit'] as const) {
+      if (phase === 'afterCommit') await resetEnv();
+      const { mock, perf0, perf1 } = await setupGeneric('g60');
+      const sync = useSyncStore();
+
+      const spy = vi.spyOn(mock, 'getActiveProfile');
+      if (phase === 'beforeCommit') {
+        spy.mockResolvedValueOnce(0).mockResolvedValueOnce(2);
+      } else {
+        spy.mockResolvedValueOnce(0).mockResolvedValueOnce(0).mockResolvedValueOnce(2);
+      }
+
+      const job1 = makePerfJob(1, 0, perf0, perf0.normalPress === 1.5 ? 2.0 : 1.5, { label: 'hành trình phím Esc' });
+      const job2 = makePerfJob(1, 1, perf1, perf1.normalPress === 1.6 ? 2.1 : 1.6, { label: 'hành trình phím 1' });
+      const onJobDrop = vi.fn<(label: string, reason: string, source: DropSource) => void>();
+      const outcome = freshOutcome();
+
+      const ok = await sync.runGenericBatch([job1, job2], { mode: 'restore', onJobDrop, outcome });
+      const expectedF4 = tr('sync.switchedWhileSaving', { n: 3, k: 2 });
+
+      expect(ok, phase).toBe(false);
+      expect(onJobDrop, phase).toHaveBeenCalledTimes(2);
+      expect(onJobDrop.mock.calls, phase).toEqual([
+        [job1.label, expectedF4, 'own'],
+        [job2.label, expectedF4, 'own'],
+      ]);
+      expect(outcome.reported, phase).toBe(true);
+      expect(outcome.source, phase).toBe('own');
+      expect(outcome.text, phase).toContain(expectedF4);
+    }
+  });
+
+  it('G-C4A-2: a stop hook that returns empty string falls back to raw reason with source other', async () => {
+    const { perf0 } = await setupGeneric('g60', { quirks: { mismatchOn: '04 02' } });
+    const sync = useSyncStore();
+    sync.setGenericHooks({
+      onBoardStop: () => '',
+    });
+
+    const onJobDrop = vi.fn<(label: string, reason: string, source: DropSource) => void>();
+    const outcome = freshOutcome();
+    const job = makePerfJob(1, 0, perf0, perf0.normalPress === 1.5 ? 2.0 : 1.5, { label: 'hành trình phím C' });
+    const ok = await sync.runGenericBatch([job], {
+      mode: 'restore',
+      onJobDrop,
+      outcome,
+    });
+
+    const rawMismatch = tr('sync.verifyMismatch');
+    expect(ok).toBe(false);
+    expect(onJobDrop).toHaveBeenCalledTimes(1);
+    expect(onJobDrop).toHaveBeenCalledWith(job.label, rawMismatch, 'other');
+    expect(outcome.reported).toBe(true);
+    expect(outcome.text).toBe(rawMismatch);
+    expect(outcome.text).not.toBe('');
+    expect(outcome.source).toBe('other');
+    expect(sync.lastError).toBe(rawMismatch);
+  });
+
+  it('G-C4A-3: step 2 baseline failure tags timeout, other, and own and sends 0 write frames', async () => {
+    const { mock, perf0, perf1 } = await setupGeneric('g60');
+    const sync = useSyncStore();
+
+    const cases: Array<{ label: string; err: Error; expectedSource: DropSource }> = [
+      { label: 'timeout', err: new TransportTimeoutError([0x03, 0x05, 0x00]), expectedSource: 'timeout' },
+      { label: 'other', err: new Error('x'), expectedSource: 'other' },
+      { label: 'own', err: new MkbwSentenceError(tr('mkbw.backup.profileChanged')), expectedSource: 'own' },
+    ];
+
+    for (const c of cases) {
+      sync.setGenericHooks({
+        ensureBaseline: async () => { throw c.err; },
+      });
+
+      const framesBefore = mock.frameLog.length;
+      const job1 = makePerfJob(1, 0, perf0, perf0.normalPress === 1.5 ? 2.0 : 1.5, { label: 'hành trình phím Esc' });
+      const job2 = makePerfJob(1, 1, perf1, perf1.normalPress === 1.6 ? 2.1 : 1.6, { label: 'hành trình phím 1' });
+      const onJobDrop = vi.fn<(label: string, reason: string, source: DropSource) => void>();
+      const outcome = freshOutcome();
+
+      const ok = await sync.runGenericBatch([job1, job2], { mode: 'edit', onJobDrop, outcome });
+
+      expect(ok, c.label).toBe(false);
+      expect(onJobDrop, c.label).toHaveBeenCalledTimes(2);
+      expect(onJobDrop.mock.calls, c.label).toEqual([
+        [job1.label, c.err.message, c.expectedSource],
+        [job2.label, c.err.message, c.expectedSource],
+      ]);
+      expect(outcome.reported, c.label).toBe(true);
+      expect(outcome.source, c.label).toBe(c.expectedSource);
+      expect(outcome.text, c.label).toBe(c.err.message);
+
+      const afterFrames = mock.frameLog.slice(framesBefore);
+      expect(afterFrames.filter((e) => e.req[0] === 0x04 && e.req[1] === 0x02), c.label).toHaveLength(0);
+      expect(afterFrames.filter((e) => e.req[0] === 0x02 && e.req[1] === 0x02), c.label).toHaveLength(0);
+    }
+  });
+
+  it('G-C4A-4: storage stop fallback on throwing or empty onStorageStop uses journalStartFailed with source own', async () => {
+    const cases: Array<{ label: string; onStorageStop: GenericBatchHooks['onStorageStop'] }> = [
+      { label: 'throw', onStorageStop: () => { throw new Error('storage-hook-boom'); } },
+      { label: 'empty', onStorageStop: () => '' },
+    ];
+
+    for (const c of cases) {
+      if (c.label !== 'throw') await resetEnv();
+      const { mock, perf0, perf1 } = await setupGeneric('g60');
+      const sync = useSyncStore();
+      sync.setGenericHooks({
+        journalStart: () => { throw new JournalSaveError('quota'); },
+        onStorageStop: c.onStorageStop,
+      });
+
+      const framesBefore = mock.frameLog.length;
+      const job1 = makePerfJob(1, 0, perf0, perf0.normalPress === 1.5 ? 2.0 : 1.5, { label: 'hành trình phím Esc' });
+      const job2 = makePerfJob(1, 1, perf1, perf1.normalPress === 1.6 ? 2.1 : 1.6, { label: 'hành trình phím 1' });
+      const onJobDrop = vi.fn<(label: string, reason: string, source: DropSource) => void>();
+      const outcome = freshOutcome();
+
+      const ok = await sync.runGenericBatch([job1, job2], { mode: 'restore', onJobDrop, outcome });
+      const expected = tr('mkbw.storage.journalStartFailed', { what: job1.label });
+
+      expect(ok, c.label).toBe(false);
+      expect(onJobDrop, c.label).toHaveBeenCalledTimes(2);
+      expect(onJobDrop.mock.calls, c.label).toEqual([
+        [job1.label, expected, 'own'],
+        [job2.label, expected, 'own'],
+      ]);
+      expect(outcome.reported, c.label).toBe(true);
+      expect(outcome.text, c.label).toBe(expected);
+      expect(outcome.source, c.label).toBe('own');
+
+      const afterFrames = mock.frameLog.slice(framesBefore);
+      expect(afterFrames.filter((e) => e.req[0] === 0x04 && e.req[1] === 0x02), c.label).toHaveLength(0);
+      expect(afterFrames.filter((e) => e.req[0] === 0x02 && e.req[1] === 0x02), c.label).toHaveLength(0);
+    }
+  });
+
+  it('G-C4A-5: outer catch after runStarted gives sync.unexpected with source own and records detail', async () => {
+    const { device, perf0 } = await setupGeneric('g60');
+    const sync = useSyncStore();
+    const origWithTransport = device.withTransport.bind(device);
+    const wtSpy = vi.spyOn(device, 'withTransport').mockImplementation(async (fn, opts) => {
+      await origWithTransport(fn, opts);
+      throw new Error('boom');
+    });
+
+    const onJobDrop = vi.fn<(label: string, reason: string, source: DropSource) => void>();
+    const outcome = freshOutcome();
+    try {
+      const ok = await sync.runGenericBatch([
+        makePerfJob(1, 0, perf0, perf0.normalPress === 1.5 ? 2.0 : 1.5, { label: 'hành trình phím Esc' }),
+      ], { mode: 'restore', onJobDrop, outcome });
+
+      expect(ok).toBe(false);
+      expect(outcome.text).toBe(tr('sync.unexpected'));
+      expect(outcome.source).toBe('own');
+      expect(sync.lastErrorDetail).toContain('boom');
+    } finally {
+      wtSpy.mockRestore();
+    }
+  });
+
+  it('G-C4A-6: lock-1 refusal (WritesDeniedError) before any entry drops with E3 deniedText, source own, 0 write frames, and 0 toasts', async () => {
+    const { mock, perf0, perf1 } = await setupGeneric('g60');
+    const sync = useSyncStore();
+    const deniedErr = new WritesDeniedError({ board: '00f00001', reason: 'killed-v645b', since: '0.3.2' });
+    const expectedText = deniedText(deniedErr.entry);
+    sync.setGenericHooks({
+      beforeBatch: () => { throw deniedErr; },
+    });
+
+    clearToasts();
+    const framesBefore = mock.frameLog.length;
+    const job1 = makePerfJob(1, 0, perf0, perf0.normalPress === 1.5 ? 2.0 : 1.5, { label: 'hành trình phím Esc' });
+    const job2 = makePerfJob(1, 1, perf1, perf1.normalPress === 1.6 ? 2.1 : 1.6, { label: 'hành trình phím 1' });
+    const onJobDrop = vi.fn<(label: string, reason: string, source: DropSource) => void>();
+    const outcome = freshOutcome();
+
+    const ok = await sync.runGenericBatch([job1, job2], { mode: 'restore', onJobDrop, outcome });
+
+    expect(ok).toBe(false);
+    expect(expectedText).not.toBe(tr('sync.error'));
+    expect(onJobDrop).toHaveBeenCalledTimes(2);
+    expect(onJobDrop.mock.calls).toEqual([
+      [job1.label, expectedText, 'own'],
+      [job2.label, expectedText, 'own'],
+    ]);
+    expect(outcome.reported).toBe(false);
+    expect(outcome.text).toBe(expectedText);
+    expect(outcome.source).toBe('own');
+    expect(useToast().items.value).toHaveLength(0);
+
+    const afterFrames = mock.frameLog.slice(framesBefore);
+    expect(afterFrames.filter((e) => e.req[0] === 0x04 && e.req[1] === 0x02)).toHaveLength(0);
+    expect(afterFrames.filter((e) => e.req[0] === 0x02 && e.req[1] === 0x02)).toHaveLength(0);
   });
 });

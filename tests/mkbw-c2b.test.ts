@@ -1472,7 +1472,7 @@ describe('V30-3 & V31-1: one failure, one toast through real callers (DESIGN v6.
     });
 
     // 0. Direct runGenericBatch outcome.text uses deniedText (kills MW9-42).
-    const outcome: BatchOutcome = { reported: false, text: '' };
+    const outcome: BatchOutcome = { reported: false, text: '', source: 'other' };
     const ok = await settle(sync.runGenericBatch([makePerfJob(1, 0, perfAfter, 1.5)], { outcome }));
     expect(ok).toBe(false);
     expect(outcome.reported).toBe(false);
@@ -1524,7 +1524,7 @@ describe('V30-3 & V31-1: one failure, one toast through real callers (DESIGN v6.
     for (const loc of ['vi', 'en'] as const) {
       setLocale(loc);
       const expectedKnown = deniedText(knownErr.entry);
-      const outKnown: BatchOutcome = { reported: false, text: '' };
+      const outKnown: BatchOutcome = { reported: false, text: '', source: 'other' };
       expect(await settle(sync.runGenericBatch([makePerfJob(1, 0, perfAfter, 1.5)], { outcome: outKnown }))).toBe(false);
       expect(outKnown.text).toBe(expectedKnown);
       expect(outKnown.text).not.toContain('Generic writes denied');
@@ -2937,7 +2937,7 @@ describe('G-C2b-2: withTransport\'s outer catch (DESIGN v6.35 V34-R2)', () => {
       expect(expected).toBe(tr('mkbw.e3.denied', { since: entry.since, reason: tr('mkbw.e3.why.notReleased') }));
 
       const start = mock.frameLog.length;
-      const outcome: BatchOutcome = { reported: false, text: '' };
+      const outcome: BatchOutcome = { reported: false, text: '', source: 'other' };
       clearToasts();
       const ok = await settle(sync.runGenericBatch([makePerfJob(1, 0, perf, 1.5)], { outcome }));
       expect(ok).toBe(false);

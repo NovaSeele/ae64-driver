@@ -1121,7 +1121,7 @@ export const useDeviceStore = defineStore('device', () => {
           // S1-2 / WR8b (§14.13): verify reads 02 03 01 through t.getActiveProfile(), restoring transport activeProfile before readLayer0.
           verify: async (t) => (await t.getActiveProfile()) === i,
         };
-        const outcome: BatchOutcome = { reported: false, text: '' };
+        const outcome: BatchOutcome = { reported: false, text: '', source: 'other' };
         const ok = await sync.runGenericBatch([job], { outcome });
         if (!ok) throw batchError(outcome);
         // Tail inside the slot (before release; kills MW6-52): readLayer0, activeProfile follows, and history clears
@@ -1176,6 +1176,35 @@ export const useDeviceStore = defineStore('device', () => {
     }
     if (mine !== session || activeProfile.value !== real) return;
     for (const cb of [...profileListeners]) cb();
+  }
+
+  /**
+   * Quietly follow a profile change (or post-restore reload) inside a generic restore slot (DESIGN §14.12 pin (b), §14.6):
+   * sets `activeProfile`, clears `layer0` and re-reads it (or adopts `layer0Codes` when already read), and notifies
+   * profile listeners without awaiting them — no toast, no queue drop, no history clear.
+   */
+  async function followRestoredProfile(nextProfile: number, opts?: { layer0Codes?: number[] }): Promise<void> {
+    const mine = session;
+    if (!transport.value || status.value !== 'connected') return;
+    activeProfile.value = nextProfile;
+    if (opts?.layer0Codes) {
+      layer0.value = opts.layer0Codes;
+    } else {
+      layer0.value = [];
+      try {
+        await withTransport(readLayer0, { exclusive: true });
+      } catch {
+        if (mine === session && activeProfile.value === nextProfile) layer0.value = [];
+      }
+      if (mine !== session || !transport.value || status.value !== 'connected' || activeProfile.value !== nextProfile) return;
+    }
+    for (const cb of [...profileListeners]) {
+      try {
+        void Promise.resolve(cb()).catch(() => undefined);
+      } catch {
+        // a page listener must never break the restore
+      }
+    }
   }
 
   /** Connected, and nothing else talks to the keyboard: no write batch, no exclusive job, no calibration or firmware session, tab visible. */
@@ -1315,7 +1344,7 @@ export const useDeviceStore = defineStore('device', () => {
             return readBack === expected;
           },
         };
-        const outcome: BatchOutcome = { reported: false, text: '' };
+        const outcome: BatchOutcome = { reported: false, text: '', source: 'other' };
         const ok = await sync.runGenericBatch([job], { outcome });
         if (!ok) throw batchError(outcome);
         if (mine === session && transport.value && status.value === 'connected') {
@@ -1331,6 +1360,6 @@ export const useDeviceStore = defineStore('device', () => {
     profileNames, rtPrecision, layer0, latencyMs, connection, packetSeq, statsTick, addressFailureTick, exclusiveActive, connected, hidAvailable, model, modelName, displayName, packetEntries, activeProfileName,
     legend, canWrite, withTransport, calibrationLocked, watchPackets, onProfileChanged, refreshLayer0, connect, connectDemo, connectGenericMock,
     tryAutoReconnect, disconnect, changeKeyboard, switchDemoModel, switchProfile, renameProfile, holdExclusive, adoptFromFirmware,
-    profileChangedOnKeyboard, checkKeyboardProfile,
+    profileChangedOnKeyboard, followRestoredProfile, checkKeyboardProfile,
   };
 });
