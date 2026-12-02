@@ -1023,6 +1023,16 @@ describe('pre-checks: findNeverWritten and precheckFile (DESIGN v6.44 §14.12, �
     (cleanSrc.perf as Map<string, Performance>).set(c0, { ...cleanSrc.perf.get(c0)!, normalPress: 1.5, normalRelease: 1.5 });
     expect(precheckFile([buildPlanB(cleanSrc, cleanRead, opts75)], facts75, ALL_KIND_SET)).toBeNull();
 
+    // Every frame of a job is checked, not only the first (an SOCD / RS pair writes two frames).
+    {
+      const badSrc = normalizeBackupSource(b75);
+      (badSrc.perf as Map<string, Performance>).set(c0, { ...badSrc.perf.get(c0)!, normalPress: 4.5, normalRelease: 4.5 });
+      const good = buildPlanB(cleanSrc, cleanRead, opts75)[0];
+      const bad = buildPlanB(badSrc, cleanRead, opts75)[0];
+      const twoFrames = { ...good, payloads: [good.payload, bad.payload] };
+      expect(precheckFile([[twoFrames]], facts75, ALL_KIND_SET)?.kind).toBe('perf');
+    }
+
     // 1. perf: 4.5 mm on 3.5 mm key (g75)
     {
       const src = normalizeBackupSource(b75);
@@ -1405,6 +1415,32 @@ describe('normalizeJournalSource (DESIGN §14.11 WR11, §14.12)', () => {
     expect(buildPlanA(globalOnly, boardRead, opts)).toEqual([]);
     expect(buildPlanB(globalOnly, boardRead, opts)).toEqual([]);
     expect(buildRgbSleep(globalOnly, boardRead)?.payload).toEqual([FAMILY.GLOBAL, 0x0d, 0x00, 10, 0]);
+  });
+
+  it('normalizeJournalSource: for every target kind the earliest entry\'s before wins', () => {
+    const lb = (brightness: number) => ({ mode: 1, brightness, speed: 2, direction: 0, colorIndex: 0 });
+    const pal = (r: number) => [{ r, g: 0, b: 0, hue: 0 }];
+    const led = (r: number) => [{ r, g: 0, b: 0, custom: true }];
+    const entry = (id: string, n: number): MkbwJournalEntry => ({
+      id, profile: 1, kind: 'keymap', applied: 'onCommit', state: 'differs',
+      targets: [
+        { target: 'profileSelect', before: n },
+        { target: 'profileName:1', before: `Name${n}` },
+        { target: 'rgbSleep', before: n },
+        { target: 'lightBase:0', before: lb(n) },
+        { target: 'palette:0', before: pal(n) },
+        { target: 'ledPage:0,3', before: led(n) },
+        { target: 'keymap:0:1,0', before: n },
+      ],
+    });
+    const src = normalizeJournalSource([entry('c1:1', 2), entry('c1:2', 3), entry('c1:3', 4)]);
+    expect(src.profile).toBe(2);
+    expect(src.profileNames.get(1)).toBe('Name2');
+    expect(src.rgbSleep).toBe(2);
+    expect(src.lightBase.get(0)).toEqual(lb(2));
+    expect(src.palette.get(0)).toEqual(pal(2));
+    expect(src.ledPages.get('0,3')).toEqual(led(2));
+    expect(src.keymap.get('0,1,0')).toBe(2);
   });
 });
 
