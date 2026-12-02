@@ -23,7 +23,7 @@ export const mkbwEn: Record<keyof typeof mkbwVi, string> = {
 
   // §14.3.1 & §14.7 per-feature checks + WR10 / WR1b / S2PB-1
   'mkbw.feat.notRead': 'This feature\'s data has not been read on this connection yet.',
-  'mkbw.facts.readFailed': 'The keyboard\'s data could not be read, so writes are not available: {error}.',
+  'mkbw.facts.readFailed': 'The keyboard\'s data could not be read, so writes are not available: {error}',
   'mkbw.facts.readAgain': 'Read again',
   'mkbw.feat.profiles': 'The keyboard reports {n} profiles; the app writes only when the keyboard has 1–4 profiles and reports the active one.',
   'mkbw.feat.noEcho': 'The keyboard answers {cmd} without its address, so a read-back cannot be checked.',
@@ -71,6 +71,11 @@ export const mkbwEn: Record<keyof typeof mkbwVi, string> = {
   'mkbw.stop.updatedSince': 'The app was updated since writes stopped.',
   'mkbw.stop.retryReplugPrompt': 'Unplug the keyboard and plug it back in to drop any unsaved values, then writes can be turned on again.',
   'mkbw.replug.what': 'value check after reconnecting',
+  'mkbw.replug.readFailed': 'Could not read the affected values again: {error}',
+  'mkbw.readWhy.timeout': 'The keyboard did not answer.',
+  'mkbw.readWhy.mismatch': 'The keyboard\'s reply did not match the request.',
+  'mkbw.readWhy.lost': 'The connection to the keyboard was lost.',
+  'mkbw.readWhy.error': 'The app hit an error while reading the keyboard.',
   'mkbw.replug.allMatched': 'Read {n} values again: all are back to their saved values.',
   'mkbw.replug.stillDiff': '{k} values still differ from the saved values.',
   'mkbw.replug.stillDiffTag': 'still different',
@@ -78,6 +83,7 @@ export const mkbwEn: Record<keyof typeof mkbwVi, string> = {
   'mkbw.replug.keep': 'Keep the keyboard\'s values',
   'mkbw.replug.keepConfirm': 'Keep the values the keyboard has now? The app will treat them as correct and drop these entries.',
   'mkbw.replug.checking': 'Reading the affected values again…',
+  'mkbw.keep.profileChanged': 'The keyboard changed profile, so no values were kept.',
 
   // §14.3.1 & §14.4.1 checks list labels & turn-on card
   'mkbw.check.passed': 'Passed',

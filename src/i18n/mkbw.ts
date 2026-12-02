@@ -21,7 +21,7 @@ export const mkbwVi = {
 
   // §14.3.1 & §14.7 per-feature checks + WR10 / WR1b / S2PB-1
   'mkbw.feat.notRead': 'Dữ liệu của tính năng này chưa được đọc trong lần kết nối này.',
-  'mkbw.facts.readFailed': 'Không đọc được dữ liệu của bàn phím nên chưa ghi được: {error}.',
+  'mkbw.facts.readFailed': 'Không đọc được dữ liệu của bàn phím nên chưa ghi được: {error}',
   'mkbw.facts.readAgain': 'Đọc lại',
   'mkbw.feat.profiles': 'Bàn phím báo {n} profile; ứng dụng chỉ ghi khi bàn phím có 1–4 profile và cho biết profile đang dùng.',
   'mkbw.feat.noEcho': 'Bàn phím trả lời {cmd} không kèm địa chỉ, nên không kiểm được giá trị đọc lại.',
@@ -69,6 +69,11 @@ export const mkbwVi = {
   'mkbw.stop.updatedSince': 'Đã có bản ứng dụng mới từ lần dừng ghi.',
   'mkbw.stop.retryReplugPrompt': 'Hãy rút cáp bàn phím rồi cắm lại để bỏ các giá trị chưa lưu, rồi mới bật ghi lại.',
   'mkbw.replug.what': 'kiểm tra giá trị sau khi kết nối lại',
+  'mkbw.replug.readFailed': 'Không đọc lại được các giá trị bị ảnh hưởng: {error}',
+  'mkbw.readWhy.timeout': 'Bàn phím không trả lời.',
+  'mkbw.readWhy.mismatch': 'Bàn phím trả lời không khớp với câu hỏi.',
+  'mkbw.readWhy.lost': 'Mất kết nối với bàn phím.',
+  'mkbw.readWhy.error': 'Ứng dụng gặp lỗi khi đọc bàn phím.',
   'mkbw.replug.allMatched': 'Đã đọc lại {n} giá trị: tất cả đã trở về giá trị đã lưu.',
   'mkbw.replug.stillDiff': '{k} giá trị vẫn khác giá trị đã lưu.',
   'mkbw.replug.stillDiffTag': 'vẫn khác',
@@ -76,6 +81,7 @@ export const mkbwVi = {
   'mkbw.replug.keep': 'Giữ giá trị hiện tại',
   'mkbw.replug.keepConfirm': 'Giữ các giá trị bàn phím đang có? Ứng dụng sẽ coi chúng là đúng và bỏ các mục này.',
   'mkbw.replug.checking': 'Đang đọc lại các giá trị bị ảnh hưởng…',
+  'mkbw.keep.profileChanged': 'Bàn phím đã đổi profile nên chưa giữ giá trị nào.',
 
   // §14.3.1 & §14.4.1 checks list labels & turn-on card
   'mkbw.check.passed': 'Đạt',

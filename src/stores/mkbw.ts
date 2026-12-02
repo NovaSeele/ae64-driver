@@ -23,6 +23,7 @@ import { deviceLockName, holdsLock, locksAvailable } from '../protocol/tabLock';
 import { le16 } from '../protocol/codec';
 import { t as tr } from '../i18n/vi';
 import { deniedText } from '../lib/deniedText';
+import { MkbwSentenceError, readErrorText } from '../lib/readErrorText';
 import { useToast } from '../components/ui/toast';
 import { useDeviceStore } from './device';
 import { JournalSaveError, PermanentSyncError, useSyncStore } from './sync';
@@ -243,6 +244,9 @@ export interface ReplugCheckResult {
   stillDifferentCount: number;
   comparisons: ReplugTargetComparison[];
   message: string;
+  profile: number | null;
+  failed: boolean;
+  error?: string;
 }
 
 export interface EnableWritesResult {
@@ -2060,7 +2064,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
 
         // Verify the keyboard stayed on the same profile during the read
         const endProf = await t.getActiveProfile();
-        if (endProf !== activeProf) throw new Error(tr('mkbw.backup.profileChanged'));
+        if (endProf !== activeProf) throw new MkbwSentenceError(tr('mkbw.backup.profileChanged'));
       }
 
       return {
@@ -2097,7 +2101,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     if (unreadableRecord.value !== null) {
       // S2PB-5: never store anything under an unreadable record key.
       baselineError.value = tr('mkbw.storage.backupSaveFailed');
-      throw new Error(baselineError.value);
+      throw new MkbwSentenceError(baselineError.value);
     }
     if (activeNoSerial.value) {
       // WR5: noserial baselines live in connection memory only, never persisted to localStorage.
@@ -2109,7 +2113,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     const id = `${board}-p${profile}-${Date.now().toString(36)}-${++backupSeq}`;
     if (!writeStoredBackup(id, backup)) {
       baselineError.value = tr('mkbw.storage.backupSaveFailed');
-      throw new Error(baselineError.value);
+      throw new MkbwSentenceError(baselineError.value);
     }
     let oldId: string | undefined;
     const saved = mutateStoredRecord(kbKey, false, (rec) => {
@@ -2119,7 +2123,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     if (!saved) {
       removeStoredBackup(id);
       baselineError.value = tr('mkbw.storage.backupSaveFailed');
-      throw new Error(baselineError.value);
+      throw new MkbwSentenceError(baselineError.value);
     }
     if (oldId && oldId !== id) removeStoredBackup(oldId);
     baselineError.value = null;
@@ -2165,8 +2169,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
       return true;
     } catch (err) {
       if (device.connection === connAtStart && mySeq === factsReadSeq) {
-        const msg = err instanceof Error ? err.message : String(err);
-        factsReadError.value = tr('mkbw.facts.readFailed', { error: msg });
+        factsReadError.value = tr('mkbw.facts.readFailed', { error: readErrorText(err) });
         bump();
       }
       return false;
@@ -2395,6 +2398,20 @@ export const useMkbwStore = defineStore('mkbw', () => {
         });
       } else if (writesEnabled.value && sessionStop.value === null && allGlobalChecksPass.value) {
         scheduleFactsTask(() => runCase3FactsRead(conn, nextProf));
+      } else if (
+        !writesEnabled.value
+        && hasValidStoredOptIn.value
+        && !turnedOffInConnection.value
+        && sessionStop.value === null
+        && boardStop.value === null
+        && allGlobalChecksPass.value
+        && !pageMap.get(kbKey)?.dirty
+      ) {
+        // C3-R4 (§14.4.2): switching to a clear profile while writes are off runs the same auto-resume as reconnect.
+        scheduleFactsTask(async () => {
+          if (device.connection !== conn || device.activeProfile !== nextProf || !device.connected) return;
+          await tryAutoResume();
+        });
       }
     },
     { flush: 'sync' },
@@ -3007,7 +3024,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     const kbKeyAtStart = activeKbKey.value;
     const noSerialAtStart = activeNoSerial.value;
     if (!device.connected || device.support !== 'generic' || !kbKeyAtStart) {
-      return { checkedCount: 0, stillDifferentCount: 0, comparisons: [], message: '' };
+      return { checkedCount: 0, stillDifferentCount: 0, comparisons: [], message: '', profile: null, failed: false };
     }
 
     syncUnionFromStorage(kbKeyAtStart, noSerialAtStart);
@@ -3018,21 +3035,37 @@ export const useMkbwStore = defineStore('mkbw', () => {
         stillDifferentCount: 0,
         comparisons: [],
         message: tr('mkbw.replug.allMatched', { n: 0 }),
+        profile: profAtStart,
+        failed: false,
       };
       lastReplugCheck.value = res;
       if (!hasBlockingJournal.value) syncGrant();
       return res;
     }
 
+    const hasProfileEntry = checkable.some((e) => e.profile !== null);
+    const checkProfile: number | null = hasProfileEntry ? profAtStart : null;
     const comparisons: ReplugTargetComparison[] = [];
     const matchedIds = new Set<string>();
     const differingIds = new Set<string>();
+    let observedRealProfile: number | null = null;
 
     const checkToken = ++replugCheckSeq;
     activeReplugChecks.add(checkToken);
     replugChecking.value = true;
     try {
       await device.withTransport(async (t) => {
+        // C3-R3 (§14.11): confirm active profile via 02 03 01 before the first target and after the last when any profile entry is checked.
+        if (hasProfileEntry) {
+          const startProf = await t.getActiveProfile();
+          if (typeof startProf !== 'number' || !Number.isInteger(startProf)) {
+            throw new NoEchoError([0x02, 0x03, 0x01], []);
+          }
+          if (startProf !== profAtStart) {
+            observedRealProfile = startProf;
+            return;
+          }
+        }
         for (const entry of checkable) {
           let entryAllMatched = entry.targets.length > 0;
           for (const tg of entry.targets) {
@@ -3043,12 +3076,55 @@ export const useMkbwStore = defineStore('mkbw', () => {
           if (entryAllMatched) matchedIds.add(entry.id);
           else differingIds.add(entry.id);
         }
+        if (hasProfileEntry) {
+          const endProf = await t.getActiveProfile();
+          if (typeof endProf !== 'number' || !Number.isInteger(endProf)) {
+            throw new NoEchoError([0x02, 0x03, 0x01], []);
+          }
+          if (endProf !== profAtStart) {
+            observedRealProfile = endProf;
+            return;
+          }
+        }
       }, { exclusive: true, what: tr('mkbw.replug.what') });
-    } catch {
-      return { checkedCount: 0, stillDifferentCount: 0, comparisons: [], message: '' };
+    } catch (err) {
+      // C3-R5 (§14.11): a failed read on the connection, key, and profile it started on records a failed result; entries and stops stay untouched.
+      if (
+        device.connection === connAtStart
+        && device.activeProfile === profAtStart
+        && device.connected
+        && activeKbKey.value === kbKeyAtStart
+      ) {
+        const msg = readErrorText(err);
+        const failedRes: ReplugCheckResult = {
+          checkedCount: 0,
+          stillDifferentCount: 0,
+          comparisons: [],
+          message: tr('mkbw.replug.readFailed', { error: msg }),
+          profile: checkProfile,
+          failed: true,
+          error: msg,
+        };
+        lastReplugCheck.value = failedRes;
+        return failedRes;
+      }
+      return { checkedCount: 0, stillDifferentCount: 0, comparisons: [], message: '', profile: checkProfile, failed: false };
     } finally {
       activeReplugChecks.delete(checkToken);
       replugChecking.value = activeReplugChecks.size > 0;
+    }
+
+    // C3-R3 (§14.11): either 02 03 01 differed -> mutate nothing, set no stop, and follow the keyboard at once after the exclusive read ends.
+    if (observedRealProfile !== null) {
+      if (
+        device.connection === connAtStart
+        && device.connected
+        && activeKbKey.value === kbKeyAtStart
+        && device.activeProfile === profAtStart
+      ) {
+        void device.profileChangedOnKeyboard(observedRealProfile, 0, profAtStart).catch(() => undefined);
+      }
+      return { checkedCount: 0, stillDifferentCount: 0, comparisons: [], message: '', profile: checkProfile, failed: false };
     }
 
     // Session & profile guard (§14.11 C3): if connection or activeProfile changed during the exclusive read, mutate nothing.
@@ -3058,7 +3134,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
       || !device.connected
       || activeKbKey.value !== kbKeyAtStart
     ) {
-      return { checkedCount: 0, stillDifferentCount: 0, comparisons: [], message: '' };
+      return { checkedCount: 0, stillDifferentCount: 0, comparisons: [], message: '', profile: checkProfile, failed: false };
     }
 
     // Remove matched entries and mark differing entries 'differs' (D2 / V14-1 per unique id). Never touch timeouts[kind] (WR15/C1).
@@ -3081,7 +3157,14 @@ export const useMkbwStore = defineStore('mkbw', () => {
     const message = stillDifferentCount === 0
       ? tr('mkbw.replug.allMatched', { n: checkedCount })
       : tr('mkbw.replug.stillDiff', { k: stillDifferentCount });
-    const res: ReplugCheckResult = { checkedCount, stillDifferentCount, comparisons, message };
+    const res: ReplugCheckResult = {
+      checkedCount,
+      stillDifferentCount,
+      comparisons,
+      message,
+      profile: checkProfile,
+      failed: false,
+    };
     lastReplugCheck.value = res;
 
     // Writes resume automatically ONLY after facts read completes AND writes were not turned off (§14.3.1, §14.4.2, V14-3).
@@ -3131,7 +3214,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
         return { ok: false, reason: tr('error.notConnected') };
       }
       if (device.activeProfile !== pressProf) {
-        return { ok: false, reason: tr('mkbw.backup.profileChanged') };
+        return { ok: false, reason: tr('mkbw.keep.profileChanged') };
       }
 
       syncUnionFromStorage(kbKey, noSerial);
@@ -3139,10 +3222,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
         (e) => e.state === 'differs' && confirmedIds.has(e.id),
       );
       if (differing.length === 0) {
-        const reason = hasBlockingJournal.value
-          ? tr('mkbw.refusal.journalBlocking', { k: blockingTargetCount.value })
-          : tr('mkbw.replug.allMatched', { n: 0 });
-        return { ok: false, reason };
+        if (!hasBlockingJournal.value) return { ok: true };
+        return { ok: false, reason: tr('mkbw.refusal.journalBlocking', { k: blockingTargetCount.value }) };
       }
 
       const connAtStart = device.connection;
@@ -3157,8 +3238,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
             { exclusive: true, what: tr('mkbw.backup.what') },
           );
         } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          return { ok: false, reason: tr('mkbw.facts.readFailed', { error: msg }) };
+          return { ok: false, reason: tr('mkbw.facts.readFailed', { error: readErrorText(err) }) };
         }
         if (
           device.connection !== connAtStart
@@ -3168,7 +3248,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
         ) {
           return {
             ok: false,
-            reason: device.connection !== connAtStart || !device.connected
+            reason: device.connection !== connAtStart || !device.connected || activeKbKey.value !== kbKey
               ? tr('error.notConnected')
               : tr('mkbw.backup.profileChanged'),
           };
@@ -3179,8 +3259,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
         if (!hasBaseline(profAtStart)) {
           try {
             storeBaselineForProfile(profAtStart, backupRes.backup);
-          } catch (err) {
-            return { ok: false, reason: err instanceof Error ? err.message : String(err) };
+          } catch {
+            return { ok: false, reason: tr('mkbw.storage.backupSaveFailed') };
           }
         }
         applyFacts(backupRes.nextConnFacts, backupRes.nextProfileFacts);

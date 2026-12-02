@@ -12,6 +12,8 @@ vi.mock('../src/protocol/constants', async (importOriginal) => {
 });
 
 import { GenericMockTransport, SAVE_GROUP, TransportTimeoutError } from '../src/protocol';
+import { GenericIdentityChangedError, NoEchoError } from '../src/protocol/client';
+import { MkbwSentenceError, readErrorText } from '../src/lib/readErrorText';
 import type { GenericMockName, GenericMockOptions, Performance } from '../src/protocol';
 import { isWriteCommand } from '../src/protocol/safety';
 import { setLocale } from '../src/i18n/locale';
@@ -478,10 +480,9 @@ describe('T5 Keep (WR9, kills M5, M6, M7, M9): keepCurrentValues()', () => {
     // Existing baseline is NEVER replaced — deep-equal before and after (kills M9).
     expect(m2.getBaseline(0)).toEqual(baselineBefore);
 
-    // Guard check: calling keepCurrentValues again when no 'differs' entries remain returns ok: false with existing text.
+    // C3-R6 (a): calling keepCurrentValues again when nothing blocks returns { ok: true }.
     const again = await settle(m2.keepCurrentValues());
-    expect(again.ok).toBe(false);
-    expect(again.reason).toBeTruthy();
+    expect(again).toEqual({ ok: true });
   });
 
   it('with no baseline: reads and stores baseline FIRST (while entries are still open), sends 0 write frames, then removes entries and turns writes on', async () => {
@@ -598,7 +599,7 @@ describe('T6 (kills M4): session and profile safety during runReplugCheck', () =
     await settle(conn1ReadDone.promise);
     expect(m.replugChecking).toBe(true);
 
-    // Disconnect and connect conn2 whose 04 01 read times out cleanly (so conn2 leaves the entry 'stray' and lastReplugCheck null).
+    // Disconnect and connect conn2 whose 04 01 read times out cleanly (so conn2 leaves the entry 'stray' and records a failed result).
     await d.disconnect({ flush: false });
     const conn2 = conn1.reconnect({ quirks: { missing: '04 01' } });
     await settle(d.adoptFromFirmware(conn2, true));
@@ -606,7 +607,10 @@ describe('T6 (kills M4): session and profile safety during runReplugCheck', () =
 
     expect(m.journal).toHaveLength(1);
     expect(m.journal[0].state).toBe('stray');
-    expect(m.lastReplugCheck).toBeNull();
+    const conn2Check = m.lastReplugCheck;
+    expect(conn2Check?.failed).toBe(true);
+    expect(conn2Check?.profile).toBe(0);
+    expect(conn2Check?.message).toBe(tr('mkbw.replug.readFailed', { error: conn2Check!.error! }));
     expect(conn2.hasGenericGrant).toBe(false);
 
     // Now let Check #1 from conn1 resolve -> MUST NOT mutate conn2's journal, storage, lastReplugCheck, or grant (kills M4)!
@@ -620,7 +624,7 @@ describe('T6 (kills M4): session and profile safety during runReplugCheck', () =
     const storedAfter = JSON.parse(localStorage.getItem(storageKey)!);
     expect(storedAfter.journal).toHaveLength(1);
     expect(storedAfter.journal[0].state).toBe('stray');
-    expect(m.lastReplugCheck).toBeNull();
+    expect(m.lastReplugCheck).toEqual(conn2Check);
     expect(conn2.hasGenericGrant).toBe(false);
     expect(m.writesActive).toBe(false);
   });
@@ -829,7 +833,15 @@ describe('T8: read timeout in replug check leaves entries unchanged, sets no sto
     expect(m2.sessionStop).toBeNull();
     expect(m2.boardStop).toBeNull();
     expect(m2.timeouts.perf?.count).toBe(1);
-    expect(m2.lastReplugCheck).toBeNull();
+    expect(m2.lastReplugCheck?.failed).toBe(true);
+    expect(m2.lastReplugCheck?.profile).toBe(0);
+    expect(m2.lastReplugCheck?.checkedCount).toBe(0);
+    expect(m2.lastReplugCheck?.stillDifferentCount).toBe(0);
+    expect(m2.lastReplugCheck?.comparisons).toEqual([]);
+    expect(m2.lastReplugCheck?.error).toBeTruthy();
+    expect(m2.lastReplugCheck?.message).toBe(
+      tr('mkbw.replug.readFailed', { error: m2.lastReplugCheck!.error! }),
+    );
     expect(m2.writesActive).toBe(false);
     expect(replugged.hasGenericGrant).toBe(false);
   });
@@ -2120,18 +2132,19 @@ describe('D. keepCurrentValues() inside the facts-task chain', () => {
     const keepRes = await settle(keepP);
     await settle(m2.waitForFactsRead());
 
-    expect(keepRes.ok).toBe(false);
-    expect(keepRes.reason).toBe(tr('mkbw.replug.allMatched', { n: 0 }));
+    expect(keepRes).toEqual({ ok: true });
     expect(m2.journal).toEqual([]);
     expect(m2.hasBaseline(0)).toBe(false);
     expect(backupCalls).toBe(0);
 
-    // After check's first frame, ONLY the 2 check frames (04 01 01 00 and 04 01 01 01) were sent — 0 frames from Keep.
+    // C3-R3: profile entry check wraps its 2 target reads with 02 03 01 before and after — 0 frames from Keep.
     const checkFirstIdx = conn.frameLog.findIndex((e) => e.req[0] === 0x04 && e.req[1] === 0x01 && e.req[2] === 1 && e.req[3] === 0);
-    const tailFrames = conn.frameLog.slice(checkFirstIdx).map((e) => e.req.slice(0, 4));
+    const tailFrames = conn.frameLog.slice(checkFirstIdx - 1).map((e) => e.req.slice(0, 4));
     expect(tailFrames).toEqual([
+      [0x02, 0x03, 0x01, 0],
       [0x04, 0x01, 1, 0],
       [0x04, 0x01, 1, 1],
+      [0x02, 0x03, 0x01, 0],
     ]);
   });
 
@@ -2330,7 +2343,7 @@ describe('D. keepCurrentValues() inside the facts-task chain', () => {
     await settle(m2.waitForFactsRead());
 
     expect(keepRes.ok).toBe(false);
-    expect(keepRes.reason).toBe(tr('mkbw.backup.profileChanged'));
+    expect(keepRes.reason).toBe(tr('mkbw.keep.profileChanged'));
     expect(backupCalls).toBe(0);
     const checkFirstIdx = conn.frameLog.findIndex((e) => e.req[0] === 0x04 && e.req[1] === 0x01 && e.req[2] === 1 && e.req[3] === 0);
     // Zero backup/baseline reads (03 05) sent by Keep after check started.
@@ -2459,5 +2472,2091 @@ describe('D. keepCurrentValues() inside the facts-task chain', () => {
     expect(m2.hasBlockingJournal).toBe(true);
     expect(m2.writesActive).toBe(false);
     expect(conn.hasGenericGrant).toBe(false);
+  });
+});
+
+// ========================================================================= E. v6.43 (C3-R3 … C3-R6)
+
+/** Pokes profile `p`'s RAM perf bytes of (row, col) so they differ from what they are now (mock RAM only, flash untouched). */
+function pokeRamPerf(mock: GenericMockTransport, p: number, row: number, col: number): void {
+  const st = (mock as unknown as { storage: { ram: { profiles: { perf: Map<string, number[]> }[] } } }).storage;
+  const bytes = st.ram.profiles[p].perf.get(`${row}:${col}`)!;
+  bytes[1] = bytes[1] < 200 ? bytes[1] + 7 : bytes[1] - 7;
+}
+
+describe('E. v6.43 (C3-R3 … C3-R6)', () => {
+  it('E1 (v, proof C3-R3): a profile-1 entry is never cleared by profile-2 values when the keyboard moves to 2 while the check reads; mutates nothing and follows to 2', async () => {
+    onTestFinished(pauseProfilePoll());
+    const { device, mkbw, mock } = await connectAndEnable('g60');
+    const kbKey = mkbw.activeKbKey!;
+    const storageKey = `${MKBW_RECORD_PREFIX}${kbKey}`;
+
+    // Profile 2's (1,0) is the entry's `before`; profile 1's RAM value is different (a stray value).
+    mock.setHardwareProfile(2);
+    const p2Actual = await settle(mock.getPerformance({ row: 1, col: 0 }));
+    pokeRamPerf(mock, 1, 1, 0);
+    mock.setHardwareProfile(1);
+    const p1Actual = await settle(mock.getPerformance({ row: 1, col: 0 }));
+    mock.setHardwareProfile(0);
+    expect(perfRecordEqual(p1Actual, p2Actual)).toBe(false);
+
+    const stored = JSON.parse(localStorage.getItem(storageKey)!);
+    stored.journal = [{
+      id: 'c-p1:1', profile: 1, kind: 'perf', applied: 'onCommit',
+      targets: [{ target: 'perf:1,0', before: p2Actual }], state: 'stray',
+    }];
+    localStorage.setItem(storageKey, JSON.stringify(stored));
+    await device.disconnect({ flush: false });
+
+    const conn = mock.reconnect({ quirks: {} });
+    setActivePinia(createPinia());
+    const d2 = useDeviceStore();
+    const m2 = useMkbwStore();
+    await settle(d2.adoptFromFirmware(conn, true));
+    await settle(m2.waitForFactsRead());
+    expect(d2.activeProfile).toBe(0);
+    expect(m2.journal).toHaveLength(1);
+
+    // Hold the replug check's exclusive read.
+    const gate = deferred<void>();
+    const origWithTransport = d2.withTransport;
+    let gated = false;
+    vi.spyOn(d2, 'withTransport').mockImplementation(async (fn, opts) => {
+      if (!gated && opts?.exclusive && opts.what === tr('mkbw.replug.what')) {
+        gated = true;
+        return origWithTransport(async (t) => { await gate.promise; return fn(t); }, opts);
+      }
+      return origWithTransport(fn, opts);
+    });
+
+    // Keyboard switches to profile 1 (app follows), then user presses profile key again -> profile 2.
+    conn.setHardwareProfile(1);
+    const sw = d2.profileChangedOnKeyboard(1);
+    await settle(Promise.resolve());
+    conn.setHardwareProfile(2);
+    gate.resolve();
+    await settle(sw);
+    await settle(m2.waitForFactsRead());
+
+    // Profile 1 still holds the stray value p1Actual: entry stays, lastReplugCheck stays null, no stop, timeouts unchanged.
+    expect(m2.journal.map((e) => ({ id: e.id, state: e.state }))).toEqual([{ id: 'c-p1:1', state: 'stray' }]);
+    const storedAfter = JSON.parse(localStorage.getItem(storageKey)!);
+    expect(storedAfter.journal.map((e: { id: string; state: string }) => ({ id: e.id, state: e.state }))).toEqual([
+      { id: 'c-p1:1', state: 'stray' },
+    ]);
+    expect(m2.lastReplugCheck).toBeNull();
+    expect(m2.sessionStop).toBeNull();
+    expect(m2.boardStop).toBeNull();
+    expect(m2.timeouts).toEqual({});
+    // Follow call moved the app to profile 2 (kills removing the follow call).
+    expect(d2.activeProfile).toBe(2);
+  });
+
+  it('E1b (v, trailing 02 03 01): keyboard switches from 1 to 2 AFTER start 02 03 01 and before target read -> trailing 02 03 01 catches it, mutates nothing, and follows to 2', async () => {
+    onTestFinished(pauseProfilePoll());
+    const { device, mkbw, mock } = await connectAndEnable('g60');
+    const kbKey = mkbw.activeKbKey!;
+    const storageKey = `${MKBW_RECORD_PREFIX}${kbKey}`;
+
+    mock.setHardwareProfile(2);
+    const p2Actual = await settle(mock.getPerformance({ row: 1, col: 0 }));
+    pokeRamPerf(mock, 1, 1, 0);
+    mock.setHardwareProfile(0);
+
+    const stored = JSON.parse(localStorage.getItem(storageKey)!);
+    stored.journal = [{
+      id: 'c-p1:1', profile: 1, kind: 'perf', applied: 'onCommit',
+      targets: [{ target: 'perf:1,0', before: p2Actual }], state: 'stray',
+    }];
+    localStorage.setItem(storageKey, JSON.stringify(stored));
+    await device.disconnect({ flush: false });
+
+    const conn = mock.reconnect({ quirks: {} });
+    setActivePinia(createPinia());
+    const d2 = useDeviceStore();
+    const m2 = useMkbwStore();
+    await settle(d2.adoptFromFirmware(conn, true));
+    await settle(m2.waitForFactsRead());
+
+    // After the check's start 02 03 01 replies 1, move hardware profile to 2 BEFORE the target read (04 01) runs
+    // so the target read returns profile 2's value (matching `before`) and the trailing 02 03 01 replies 2.
+    let insideReplug = false;
+    const origWithTransport = d2.withTransport;
+    vi.spyOn(d2, 'withTransport').mockImplementation(async (fn, opts) => {
+      if (opts?.exclusive && opts.what === tr('mkbw.replug.what')) {
+        insideReplug = true;
+        try {
+          return await origWithTransport(fn, opts);
+        } finally {
+          insideReplug = false;
+        }
+      }
+      return origWithTransport(fn, opts);
+    });
+    const origGetPerf = conn.getPerformance.bind(conn);
+    let flipped = false;
+    vi.spyOn(conn, 'getPerformance').mockImplementation(async (pos) => {
+      if (insideReplug && !flipped) {
+        flipped = true;
+        conn.setHardwareProfile(2);
+      }
+      return origGetPerf(pos);
+    });
+
+    conn.setHardwareProfile(1);
+    await settle(d2.profileChangedOnKeyboard(1));
+    await settle(m2.waitForFactsRead());
+
+    expect(flipped).toBe(true);
+    expect(m2.journal.map((e) => ({ id: e.id, state: e.state }))).toEqual([{ id: 'c-p1:1', state: 'stray' }]);
+    expect(m2.lastReplugCheck).toBeNull();
+    expect(m2.sessionStop).toBeNull();
+    expect(m2.boardStop).toBeNull();
+    expect(d2.activeProfile).toBe(2);
+  });
+
+  it('E2 (w): when the first 02 03 01 differs from profAtStart, 0 target frames are sent, nothing is mutated, and app follows to the real profile', async () => {
+    onTestFinished(pauseProfilePoll());
+    const { device, mkbw, mock } = await connectAndEnable('g60');
+    const kbKey = mkbw.activeKbKey!;
+    const storageKey = `${MKBW_RECORD_PREFIX}${kbKey}`;
+
+    mock.setHardwareProfile(2);
+    const p2Actual = await settle(mock.getPerformance({ row: 1, col: 0 }));
+    pokeRamPerf(mock, 1, 1, 0);
+    mock.setHardwareProfile(0);
+
+    const stored = JSON.parse(localStorage.getItem(storageKey)!);
+    stored.journal = [{
+      id: 'c-p1:1', profile: 1, kind: 'perf', applied: 'onCommit',
+      targets: [{ target: 'perf:1,0', before: p2Actual }], state: 'stray',
+    }];
+    localStorage.setItem(storageKey, JSON.stringify(stored));
+    await device.disconnect({ flush: false });
+
+    const conn = mock.reconnect({ quirks: {} });
+    setActivePinia(createPinia());
+    const d2 = useDeviceStore();
+    const m2 = useMkbwStore();
+    await settle(d2.adoptFromFirmware(conn, true));
+    await settle(m2.waitForFactsRead());
+
+    const gate = deferred<void>();
+    const origWithTransport = d2.withTransport;
+    let gated = false;
+    let insideReplug = false;
+    let checkFrames: number[][] = [];
+    vi.spyOn(d2, 'withTransport').mockImplementation(async (fn, opts) => {
+      if (!gated && opts?.exclusive && opts.what === tr('mkbw.replug.what')) {
+        gated = true;
+        return origWithTransport(async (t) => {
+          await gate.promise;
+          const start = conn.frameLog.length;
+          insideReplug = true;
+          try {
+            return await fn(t);
+          } finally {
+            insideReplug = false;
+            checkFrames = conn.frameLog.slice(start).map((e) => Array.from(e.req.slice(0, 4)));
+          }
+        }, opts);
+      }
+      return origWithTransport(fn, opts);
+    });
+
+    let perfCallsInsideReplug = 0;
+    const origGetPerf = conn.getPerformance.bind(conn);
+    vi.spyOn(conn, 'getPerformance').mockImplementation(async (pos) => {
+      if (insideReplug) perfCallsInsideReplug++;
+      return origGetPerf(pos);
+    });
+    conn.setHardwareProfile(1);
+    const sw = d2.profileChangedOnKeyboard(1);
+    await settle(sw);
+    conn.setHardwareProfile(2);
+    gate.resolve();
+    await settle(m2.waitForFactsRead());
+
+    // Only the single leading 02 03 01 was sent inside the check; 0 target frames (04 01) and no trailing 02 03 01.
+    expect(perfCallsInsideReplug).toBe(0);
+    expect(checkFrames).toEqual([[0x02, 0x03, 0x01, 0]]);
+    expect(m2.journal.map((e) => ({ id: e.id, state: e.state }))).toEqual([{ id: 'c-p1:1', state: 'stray' }]);
+    expect(m2.lastReplugCheck).toBeNull();
+    expect(m2.sessionStop).toBeNull();
+    expect(m2.boardStop).toBeNull();
+    expect(d2.activeProfile).toBe(2);
+  });
+
+  it('E3 (x): timeout and NoEcho on either 02 03 01 leave entries unchanged, set failed result, set no stop, keep timeouts; later clean check replaces with failed: false', async () => {
+    onTestFinished(pauseProfilePoll());
+    const cases: Array<{ which: 'first' | 'second'; kind: 'timeout' | 'noEcho' }> = [
+      { which: 'first', kind: 'timeout' },
+      { which: 'first', kind: 'noEcho' },
+      { which: 'second', kind: 'timeout' },
+      { which: 'second', kind: 'noEcho' },
+    ];
+
+    for (const c of cases) {
+      setActivePinia(createPinia());
+      localStorage.clear();
+      const { mock, storageKey } = await triggerTwoEntryTimeoutStop();
+      const storedBefore = localStorage.getItem(storageKey);
+
+      const conn = mock.replug({ quirks: {} });
+      setActivePinia(createPinia());
+      const d2 = useDeviceStore();
+      const m2 = useMkbwStore();
+
+      let insideReplug = false;
+      let getProfCallInReplug = 0;
+      const origWithTransport = d2.withTransport;
+      vi.spyOn(d2, 'withTransport').mockImplementation(async (fn, opts) => {
+        if (opts?.exclusive && opts.what === tr('mkbw.replug.what')) {
+          insideReplug = true;
+          getProfCallInReplug = 0;
+          try {
+            return await origWithTransport(fn, opts);
+          } finally {
+            insideReplug = false;
+          }
+        }
+        return origWithTransport(fn, opts);
+      });
+
+      const origGetActiveProfile = conn.getActiveProfile.bind(conn);
+      let failActive = true;
+      vi.spyOn(conn, 'getActiveProfile').mockImplementation(async () => {
+        if (insideReplug && failActive) {
+          getProfCallInReplug++;
+          const hit = (c.which === 'first' && getProfCallInReplug === 1)
+            || (c.which === 'second' && getProfCallInReplug === 2);
+          if (hit) {
+            if (c.kind === 'timeout') throw new TransportTimeoutError([0x02, 0x03, 0x01]);
+            throw new NoEchoError([0x02, 0x03, 0x01], [0x00, 0x00, 0x00, 0x00]);
+          }
+        }
+        return origGetActiveProfile();
+      });
+
+      await settle(d2.adoptFromFirmware(conn, true));
+      await settle(m2.waitForFactsRead());
+
+      // Entries unchanged in memory and storage; failed result recorded; no stop; timeouts unchanged.
+      expect(m2.journal.map((e) => e.state)).toEqual(['stray', 'stray']);
+      expect(localStorage.getItem(storageKey)).toBe(storedBefore);
+      expect(m2.sessionStop).toBeNull();
+      expect(m2.boardStop).toBeNull();
+      expect(m2.timeouts.perf?.count).toBe(1);
+      expect(m2.replugChecking).toBe(false);
+      expect(m2.lastReplugCheck?.failed).toBe(true);
+      expect(m2.lastReplugCheck?.profile).toBe(0);
+      expect(m2.lastReplugCheck?.checkedCount).toBe(0);
+      expect(m2.lastReplugCheck?.stillDifferentCount).toBe(0);
+      expect(m2.lastReplugCheck?.comparisons).toEqual([]);
+      expect(m2.lastReplugCheck?.error).toBeTruthy();
+      expect(m2.lastReplugCheck?.message).toBe(
+        tr('mkbw.replug.readFailed', { error: m2.lastReplugCheck!.error! }),
+      );
+
+      // A later clean check replaces the failed result with failed: false.
+      failActive = false;
+      const cleanRes = await settle(m2.runReplugCheck());
+      expect(cleanRes.failed).toBe(false);
+      expect(cleanRes.profile).toBe(0);
+      expect(cleanRes.checkedCount).toBe(2);
+      expect(cleanRes.stillDifferentCount).toBe(0);
+      expect(m2.lastReplugCheck?.failed).toBe(false);
+      expect(m2.lastReplugCheck?.profile).toBe(0);
+      expect(m2.lastReplugCheck?.message).toBe(tr('mkbw.replug.allMatched', { n: 2 }));
+      expect(m2.journal).toEqual([]);
+
+      await d2.disconnect({ flush: false });
+    }
+  });
+
+  it('E4 (y): a global-only check (profile === null) sends no 02 03 01 and records profile: null', async () => {
+    onTestFinished(pauseProfilePoll());
+    const { device, mkbw, mock } = await connectAndEnable('g60');
+    const kbKey = mkbw.activeKbKey!;
+    const storageKey = `${MKBW_RECORD_PREFIX}${kbKey}`;
+
+    const sleepBefore = await settle(mock.getRgbSleep());
+    const stored = JSON.parse(localStorage.getItem(storageKey)!);
+    stored.journal = [{
+      id: 'c-global:1',
+      profile: null,
+      kind: 'rgbSleep',
+      applied: 'atOnce',
+      targets: [{ target: 'rgbSleep', before: sleepBefore }],
+      state: 'stray',
+    }];
+    localStorage.setItem(storageKey, JSON.stringify(stored));
+    await device.disconnect({ flush: false });
+
+    const conn = mock.reconnect({ quirks: {} });
+    setActivePinia(createPinia());
+    const d2 = useDeviceStore();
+    const m2 = useMkbwStore();
+
+    let checkFrames: number[][] = [];
+    const origWithTransport = d2.withTransport;
+    vi.spyOn(d2, 'withTransport').mockImplementation(async (fn, opts) => {
+      if (opts?.exclusive && opts.what === tr('mkbw.replug.what')) {
+        return origWithTransport(async (t) => {
+          const start = conn.frameLog.length;
+          try {
+            return await fn(t);
+          } finally {
+            checkFrames = conn.frameLog.slice(start).map((e) => Array.from(e.req.slice(0, 4)));
+          }
+        }, opts);
+      }
+      return origWithTransport(fn, opts);
+    });
+
+    await settle(d2.adoptFromFirmware(conn, true));
+    await settle(m2.waitForFactsRead());
+
+    expect(checkFrames).toEqual([[0x02, 0x0D, 0x01, 0]]);
+    expect(checkFrames.some((f) => f[0] === 0x02 && f[1] === 0x03 && f[2] === 0x01)).toBe(false);
+    expect(m2.journal).toEqual([]);
+    expect(m2.lastReplugCheck?.profile).toBeNull();
+    expect(m2.lastReplugCheck?.failed).toBe(false);
+    expect(m2.lastReplugCheck?.checkedCount).toBe(1);
+    expect(m2.lastReplugCheck?.stillDifferentCount).toBe(0);
+    expect(m2.lastReplugCheck?.message).toBe(tr('mkbw.replug.allMatched', { n: 1 }));
+  });
+
+  it('E5a (z, proof C3-R4): route symmetry — switching to clear profile 1 while writes are off auto-resumes identically to switching via profile 2', async () => {
+    onTestFinished(pauseProfilePoll());
+    const { mock, storageKey } = await triggerTwoEntryTimeoutStop();
+
+    // A profile-2 entry whose before equals profile 2's RAM (it will clear).
+    mock.setHardwareProfile(2);
+    const p2Actual = await settle(mock.getPerformance({ row: 1, col: 0 }));
+    mock.setHardwareProfile(0);
+    const stored = JSON.parse(localStorage.getItem(storageKey)!);
+    stored.journal.push({
+      id: 'c-p2:1', profile: 2, kind: 'perf', applied: 'onCommit',
+      targets: [{ target: 'perf:1,0', before: p2Actual }], state: 'stray',
+    });
+    localStorage.setItem(storageKey, JSON.stringify(stored));
+
+    // Reconnect without replug: profile 0's two entries still differ, so writes stay off.
+    const conn = mock.reconnect({ quirks: {} });
+    setActivePinia(createPinia());
+    const d2 = useDeviceStore();
+    const m2 = useMkbwStore();
+    await settle(d2.adoptFromFirmware(conn, true));
+    await settle(m2.waitForFactsRead());
+    expect(m2.journal.filter((e) => e.profile === 0).map((e) => e.state)).toEqual(['differs', 'differs']);
+    expect(m2.writesActive).toBe(false);
+
+    // Route A: keyboard -> profile 1 (no entries).
+    conn.setHardwareProfile(1);
+    await settle(d2.profileChangedOnKeyboard(1));
+    await settle(m2.waitForFactsRead());
+    const p1First = { writesEnabled: m2.writesEnabled, writesActive: m2.writesActive, grant: conn.hasGenericGrant };
+
+    // Route B: keyboard -> profile 2 (its entry clears), then back to profile 1.
+    conn.setHardwareProfile(2);
+    await settle(d2.profileChangedOnKeyboard(2));
+    await settle(m2.waitForFactsRead());
+    conn.setHardwareProfile(1);
+    await settle(d2.profileChangedOnKeyboard(1));
+    await settle(m2.waitForFactsRead());
+    const p1Second = { writesEnabled: m2.writesEnabled, writesActive: m2.writesActive, grant: conn.hasGenericGrant };
+
+    expect(p1First).toEqual({ writesEnabled: true, writesActive: true, grant: true });
+    expect(p1Second).toEqual(p1First);
+  });
+
+  it('E5b (z, three never cases): profile switch while writes are off NEVER auto-resumes after Tắt ghi, under a session stop, or on noserial', async () => {
+    onTestFinished(pauseProfilePoll());
+
+    // (1) After "Tắt ghi" (turnedOffInConnection)
+    {
+      const { device, mkbw, mock } = await connectAndEnable('g60');
+      await settle(mkbw.disableWrites());
+      expect(mkbw.writesEnabled).toBe(false);
+      expect(mock.hasGenericGrant).toBe(false);
+
+      mock.setHardwareProfile(1);
+      await settle(device.profileChangedOnKeyboard(1));
+      await settle(mkbw.waitForFactsRead());
+
+      expect(mkbw.writesEnabled).toBe(false);
+      expect(mkbw.writesActive).toBe(false);
+      expect(mock.hasGenericGrant).toBe(false);
+      await device.disconnect({ flush: false });
+    }
+
+    // (2) Under a session stop
+    {
+      setActivePinia(createPinia());
+      localStorage.clear();
+      const { device, sync, mock } = await connectAndEnable('g60');
+      const p0 = await settle(mock.getPerformance({ row: 1, col: 0 }));
+      const nextPress = p0.normalPress === 1.5 ? 1.8 : 1.5;
+      // Trigger a timeout session stop on profile 0; writes are off for this connection.
+      const connStop = mock.reconnect({ quirks: { timeoutOn: '04 01 01 00' } });
+      await device.disconnect({ flush: false });
+      setActivePinia(createPinia());
+      const d2 = useDeviceStore();
+      const s2 = useSyncStore();
+      const m2 = useMkbwStore();
+      await settle(d2.adoptFromFirmware(connStop, true));
+      await settle(m2.waitForFactsRead());
+      expect(m2.writesActive).toBe(true);
+      s2.enqueue(makePerfJob(1, 0, p0, nextPress));
+      await settle(s2.flush()).catch(() => undefined);
+      expect(m2.sessionStop).not.toBeNull();
+      expect(m2.writesEnabled).toBe(false);
+      expect(connStop.hasGenericGrant).toBe(false);
+
+      // Switch to clear profile 1 -> must NOT auto-resume under sessionStop!
+      connStop.setHardwareProfile(1);
+      await settle(d2.profileChangedOnKeyboard(1));
+      await settle(m2.waitForFactsRead());
+
+      expect(m2.writesEnabled).toBe(false);
+      expect(m2.writesActive).toBe(false);
+      expect(connStop.hasGenericGrant).toBe(false);
+      void sync;
+      await d2.disconnect({ flush: false });
+    }
+
+    // (3) On noserial (no stored opt-in)
+    {
+      setActivePinia(createPinia());
+      localStorage.clear();
+      const { device, mock } = await connectAndEnable('g60', {
+        latencyMs: 0,
+        quirks: { serial: '000000000000000000000000' },
+      });
+      await device.disconnect({ flush: false });
+
+      const conn2 = mock.reconnect({ quirks: { serial: '000000000000000000000000' } });
+      setActivePinia(createPinia());
+      const d2 = useDeviceStore();
+      const m2 = useMkbwStore();
+      await settle(d2.adoptFromFirmware(conn2, true));
+      await settle(m2.waitForFactsRead());
+      expect(m2.activeNoSerial).toBe(true);
+      expect(m2.writesEnabled).toBe(false);
+
+      conn2.setHardwareProfile(1);
+      await settle(d2.profileChangedOnKeyboard(1));
+      await settle(m2.waitForFactsRead());
+
+      expect(m2.writesEnabled).toBe(false);
+      expect(m2.writesActive).toBe(false);
+      expect(conn2.hasGenericGrant).toBe(false);
+      await d2.disconnect({ flush: false });
+    }
+  });
+
+  it('E6 (aa): ReplugCheckResult carries the checked profile (profile 2 on success, failure, and empty n:0)', async () => {
+    onTestFinished(pauseProfilePoll());
+    const { device, mkbw, mock } = await connectAndEnable('g60');
+    const kbKey = mkbw.activeKbKey!;
+    const storageKey = `${MKBW_RECORD_PREFIX}${kbKey}`;
+
+    mock.setHardwareProfile(2);
+    const p2Actual = await settle(mock.getPerformance({ row: 1, col: 0 }));
+    mock.setHardwareProfile(0);
+
+    const stored = JSON.parse(localStorage.getItem(storageKey)!);
+    stored.journal = [{
+      id: 'c-p2:1',
+      profile: 2,
+      kind: 'perf',
+      applied: 'onCommit',
+      targets: [{ target: 'perf:1,0', before: p2Actual }],
+      state: 'stray',
+    }];
+    localStorage.setItem(storageKey, JSON.stringify(stored));
+    await device.disconnect({ flush: false });
+
+    const conn = mock.reconnect({ quirks: {} });
+    setActivePinia(createPinia());
+    const d2 = useDeviceStore();
+    const m2 = useMkbwStore();
+    await settle(d2.adoptFromFirmware(conn, true));
+    await settle(m2.waitForFactsRead());
+
+    // Switch to profile 2 -> automatic check clears c-p2:1 and records profile: 2, failed: false.
+    conn.setHardwareProfile(2);
+    await settle(d2.profileChangedOnKeyboard(2));
+    await settle(m2.waitForFactsRead());
+
+    expect(m2.lastReplugCheck?.profile).toBe(2);
+    expect(m2.lastReplugCheck?.failed).toBe(false);
+    expect(m2.lastReplugCheck?.checkedCount).toBe(1);
+    expect(m2.lastReplugCheck?.stillDifferentCount).toBe(0);
+
+    // Manual runReplugCheck() with nothing open on profile 2 carries profile: 2, failed: false, n:0.
+    const emptyRes = await settle(m2.runReplugCheck());
+    expect(emptyRes.profile).toBe(2);
+    expect(emptyRes.failed).toBe(false);
+    expect(emptyRes.checkedCount).toBe(0);
+    expect(emptyRes.message).toBe(tr('mkbw.replug.allMatched', { n: 0 }));
+    expect(m2.lastReplugCheck).toEqual(emptyRes);
+  });
+
+  it('E7 (ab, C3-R6): Keep returns ok:true when nothing is left, journalBlocking when another blocks, keep.profileChanged with 0 frames, and backupSaveFailed on store failure', async () => {
+    onTestFinished(pauseProfilePoll());
+
+    // (1) None of the pressed entries left + nothing blocks -> { ok: true }, 0 frames.
+    //     None of the pressed entries left + another entry still blocks -> journalBlocking, 0 frames.
+    {
+      const { device, mkbw, mock } = await connectAndEnable('g60');
+      const kbKey = mkbw.activeKbKey!;
+      const storageKey = `${MKBW_RECORD_PREFIX}${kbKey}`;
+
+      const p0a = await settle(mock.getPerformance({ row: 1, col: 0 }));
+      const p0b = await settle(mock.getPerformance({ row: 1, col: 1 }));
+      const diffB: Performance = {
+        ...p0b,
+        normalPress: p0b.normalPress === 1.3 ? 1.8 : 1.3,
+        normalRelease: p0b.normalPress === 1.3 ? 1.8 : 1.3,
+      };
+      const stored = JSON.parse(localStorage.getItem(storageKey)!);
+      stored.journal = [
+        // Entry A is 'differs' at press time, but matches RAM so the in-flight check clears it.
+        { id: 'c-a:1', profile: 0, kind: 'perf', applied: 'onCommit', targets: [{ target: 'perf:1,0', before: p0a }], state: 'differs' },
+        // Entry B is unchecked ('stray') at press time and differs in RAM -> stays blocking!
+        { id: 'c-b:2', profile: 0, kind: 'perf', applied: 'onCommit', targets: [{ target: 'perf:1,1', before: diffB }], state: 'stray' },
+      ];
+      localStorage.setItem(storageKey, JSON.stringify(stored));
+      await device.disconnect({ flush: false });
+
+      const conn = mock.reconnect({ quirks: {} });
+      setActivePinia(createPinia());
+      const d2 = useDeviceStore();
+      const m2 = useMkbwStore();
+
+      const firstSent = deferred<void>();
+      const holdCheck = deferred<void>();
+      const origGetPerf = conn.getPerformance.bind(conn);
+      let held = false;
+      vi.spyOn(conn, 'getPerformance').mockImplementation(async (pos) => {
+        const res = await origGetPerf(pos);
+        if (!held && pos.row === 1 && pos.col === 0) {
+          held = true;
+          firstSent.resolve();
+          await holdCheck.promise;
+        }
+        return res;
+      });
+
+      await settle(d2.adoptFromFirmware(conn, true));
+      await settle(firstSent.promise);
+
+      // Press Keep while only c-a:1 is 'differs'; check clears c-a:1 and marks c-b:2 'differs'.
+      const keepP = m2.keepCurrentValues();
+      holdCheck.resolve();
+      const resBlocked = await settle(keepP);
+      await settle(m2.waitForFactsRead());
+
+      expect(resBlocked.ok).toBe(false);
+      expect(resBlocked.reason).toBe(tr('mkbw.refusal.journalBlocking', { k: 1 }));
+      expect(m2.journal.map((e) => ({ id: e.id, state: e.state }))).toEqual([{ id: 'c-b:2', state: 'differs' }]);
+
+      // Now Keep removes c-b:2; pressing Keep again when nothing blocks returns { ok: true } with 0 frames.
+      const resKeepB = await settle(m2.keepCurrentValues());
+      expect(resKeepB).toEqual({ ok: true });
+      const fBefore = conn.frameLog.length;
+      const resEmpty = await settle(m2.keepCurrentValues());
+      expect(resEmpty).toEqual({ ok: true });
+      expect(conn.frameLog.slice(fBefore)).toEqual([]);
+      await d2.disconnect({ flush: false });
+    }
+
+    // (2) Profile changed between press and run -> mkbw.keep.profileChanged, 0 frames (checked in vi and en).
+    for (const loc of ['vi', 'en'] as const) {
+      setLocale(loc);
+      setActivePinia(createPinia());
+      localStorage.clear();
+      const { mock, storageKey } = await triggerTwoEntryTimeoutStop();
+      const stored = JSON.parse(localStorage.getItem(storageKey)!);
+      for (const e of stored.journal) e.state = 'differs';
+      stored.baselines = {};
+      stored.optIn = null;
+      localStorage.setItem(storageKey, JSON.stringify(stored));
+
+      const conn = mock.reconnect({ quirks: {} });
+      setActivePinia(createPinia());
+      const d2 = useDeviceStore();
+      const m2 = useMkbwStore();
+
+      const firstSent = deferred<void>();
+      const holdCheck = deferred<void>();
+      const origGetPerf = conn.getPerformance.bind(conn);
+      let held = false;
+      vi.spyOn(conn, 'getPerformance').mockImplementation(async (pos) => {
+        const res = await origGetPerf(pos);
+        if (!held && pos.row === 1 && pos.col === 0) {
+          held = true;
+          firstSent.resolve();
+          await holdCheck.promise;
+        }
+        return res;
+      });
+
+      await settle(d2.adoptFromFirmware(conn, true));
+      await settle(firstSent.promise);
+
+      let backupCalls = 0;
+      const origWithTransport = d2.withTransport;
+      vi.spyOn(d2, 'withTransport').mockImplementation(async (fn, opts) => {
+        if (opts?.exclusive && opts.what === tr('mkbw.backup.what')) backupCalls++;
+        return origWithTransport(fn, opts);
+      });
+
+      const keepP = m2.keepCurrentValues();
+      conn.setHardwareProfile(1);
+      d2.activeProfile = 1;
+      holdCheck.resolve();
+      const res = await settle(keepP);
+      await settle(m2.waitForFactsRead());
+
+      expect(res).toEqual({ ok: false, reason: tr('mkbw.keep.profileChanged') });
+      expect(res.reason).not.toBe(tr('mkbw.backup.profileChanged'));
+      expect(backupCalls).toBe(0);
+      const checkFirstIdx = conn.frameLog.findIndex((e) => e.req[0] === 0x04 && e.req[1] === 0x01 && e.req[2] === 1 && e.req[3] === 0);
+      expect(conn.frameLog.slice(checkFirstIdx).some((e) => e.req[0] === 0x03 && e.req[1] === 0x05)).toBe(false);
+      await d2.disconnect({ flush: false });
+    }
+    setLocale('vi');
+
+    // (3) Baseline store failure -> exact tr('mkbw.storage.backupSaveFailed'), never a raw message, entries untouched.
+    {
+      setActivePinia(createPinia());
+      localStorage.clear();
+      const { mock, storageKey } = await triggerTwoEntryTimeoutStop();
+      const stored = JSON.parse(localStorage.getItem(storageKey)!);
+      for (const e of stored.journal) e.state = 'differs';
+      stored.baselines = {};
+      localStorage.setItem(storageKey, JSON.stringify(stored));
+
+      const conn = mock.reconnect({ quirks: {} });
+      setActivePinia(createPinia());
+      const d2 = useDeviceStore();
+      const m2 = useMkbwStore();
+      await settle(d2.adoptFromFirmware(conn, true));
+      await settle(m2.waitForFactsRead());
+
+      const proto = Object.getPrototypeOf(localStorage) as Storage;
+      const origSetItem = proto.setItem;
+      vi.spyOn(proto, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
+        if (k.startsWith(MKBW_BACKUP_PREFIX)) throw new Error('raw-quota-boom');
+        return origSetItem.call(this, k, v);
+      });
+
+      const res = await settle(m2.keepCurrentValues());
+      expect(res).toEqual({ ok: false, reason: tr('mkbw.storage.backupSaveFailed') });
+      expect(res.reason).not.toContain('raw-quota-boom');
+      expect(m2.journal).toHaveLength(2);
+      expect(m2.hasBaseline(0)).toBe(false);
+      const storedAfter = JSON.parse(localStorage.getItem(storageKey)!);
+      expect(storedAfter.journal).toHaveLength(2);
+      await d2.disconnect({ flush: false });
+    }
+  });
+
+  it('E8 (v6.43 C3-R3/C3-R5): differing first or trailing 02 03 01 preserves a prior non-null clean or failed lastReplugCheck deep-equal and follows the keyboard', async () => {
+    onTestFinished(pauseProfilePoll());
+
+    async function seedP0AndP1() {
+      setActivePinia(createPinia());
+      localStorage.clear();
+      const { device, mkbw, mock } = await connectAndEnable('g60');
+      const kbKey = mkbw.activeKbKey!;
+      const storageKey = `${MKBW_RECORD_PREFIX}${kbKey}`;
+
+      const p0Actual = await settle(mock.getPerformance({ row: 1, col: 0 }));
+      mock.setHardwareProfile(2);
+      const p2Actual = await settle(mock.getPerformance({ row: 1, col: 0 }));
+      pokeRamPerf(mock, 1, 1, 0);
+      mock.setHardwareProfile(0);
+
+      const stored = JSON.parse(localStorage.getItem(storageKey)!);
+      stored.journal = [
+        {
+          id: 'c-p0:1',
+          profile: 0,
+          kind: 'perf',
+          applied: 'onCommit',
+          targets: [{ target: 'perf:1,0', before: p0Actual }],
+          state: 'stray',
+        },
+        {
+          id: 'c-p1:1',
+          profile: 1,
+          kind: 'perf',
+          applied: 'onCommit',
+          targets: [{ target: 'perf:1,0', before: p2Actual }],
+          state: 'stray',
+        },
+      ];
+      localStorage.setItem(storageKey, JSON.stringify(stored));
+      await device.disconnect({ flush: false });
+      return { mock, storageKey };
+    }
+
+    // (1) Prior CLEAN result + differing FIRST 02 03 01 -> 0 target frames, entries untouched, lastReplugCheck deep-equal, app follows to 2.
+    {
+      const { mock, storageKey } = await seedP0AndP1();
+      const conn = mock.reconnect({ quirks: {} });
+      setActivePinia(createPinia());
+      const d2 = useDeviceStore();
+      const m2 = useMkbwStore();
+      await settle(d2.adoptFromFirmware(conn, true));
+      await settle(m2.waitForFactsRead());
+
+      expect(m2.lastReplugCheck).not.toBeNull();
+      expect(m2.lastReplugCheck?.failed).toBe(false);
+      expect(m2.lastReplugCheck?.checkedCount).toBe(1);
+      expect(m2.lastReplugCheck?.profile).toBe(0);
+      const snapshot = JSON.parse(JSON.stringify(m2.lastReplugCheck));
+
+      const gate = deferred<void>();
+      const origWithTransport = d2.withTransport;
+      let gated = false;
+      let insideReplug = false;
+      let checkFrames: number[][] = [];
+      vi.spyOn(d2, 'withTransport').mockImplementation(async (fn, opts) => {
+        if (!gated && opts?.exclusive && opts.what === tr('mkbw.replug.what')) {
+          gated = true;
+          return origWithTransport(async (t) => {
+            await gate.promise;
+            const start = conn.frameLog.length;
+            insideReplug = true;
+            try {
+              return await fn(t);
+            } finally {
+              insideReplug = false;
+              checkFrames = conn.frameLog.slice(start).map((e) => Array.from(e.req.slice(0, 4)));
+            }
+          }, opts);
+        }
+        return origWithTransport(fn, opts);
+      });
+
+      let perfCallsInsideReplug = 0;
+      const origGetPerf = conn.getPerformance.bind(conn);
+      vi.spyOn(conn, 'getPerformance').mockImplementation(async (pos) => {
+        if (insideReplug) perfCallsInsideReplug++;
+        return origGetPerf(pos);
+      });
+
+      conn.setHardwareProfile(1);
+      await settle(d2.profileChangedOnKeyboard(1));
+      conn.setHardwareProfile(2);
+      gate.resolve();
+      await settle(m2.waitForFactsRead());
+
+      expect(perfCallsInsideReplug).toBe(0);
+      expect(checkFrames).toEqual([[0x02, 0x03, 0x01, 0]]);
+      expect(m2.journal.map((e) => ({ id: e.id, state: e.state }))).toEqual([{ id: 'c-p1:1', state: 'stray' }]);
+      const storedAfter = JSON.parse(localStorage.getItem(storageKey)!);
+      expect(storedAfter.journal.map((e: { id: string; state: string }) => ({ id: e.id, state: e.state }))).toEqual([
+        { id: 'c-p1:1', state: 'stray' },
+      ]);
+      expect(m2.lastReplugCheck).toEqual(snapshot);
+      expect(d2.activeProfile).toBe(2);
+      await d2.disconnect({ flush: false });
+    }
+
+    // (2) Prior CLEAN result + differing TRAILING 02 03 01 -> entries untouched, lastReplugCheck deep-equal, app follows to 2.
+    {
+      const { mock, storageKey } = await seedP0AndP1();
+      const conn = mock.reconnect({ quirks: {} });
+      setActivePinia(createPinia());
+      const d2 = useDeviceStore();
+      const m2 = useMkbwStore();
+      await settle(d2.adoptFromFirmware(conn, true));
+      await settle(m2.waitForFactsRead());
+
+      expect(m2.lastReplugCheck).not.toBeNull();
+      expect(m2.lastReplugCheck?.failed).toBe(false);
+      expect(m2.lastReplugCheck?.checkedCount).toBe(1);
+      const snapshot = JSON.parse(JSON.stringify(m2.lastReplugCheck));
+
+      let insideReplug = false;
+      const origWithTransport = d2.withTransport;
+      vi.spyOn(d2, 'withTransport').mockImplementation(async (fn, opts) => {
+        if (opts?.exclusive && opts.what === tr('mkbw.replug.what')) {
+          insideReplug = true;
+          try {
+            return await origWithTransport(fn, opts);
+          } finally {
+            insideReplug = false;
+          }
+        }
+        return origWithTransport(fn, opts);
+      });
+      const origGetPerf = conn.getPerformance.bind(conn);
+      let flipped = false;
+      vi.spyOn(conn, 'getPerformance').mockImplementation(async (pos) => {
+        if (insideReplug && !flipped) {
+          flipped = true;
+          conn.setHardwareProfile(2);
+        }
+        return origGetPerf(pos);
+      });
+
+      conn.setHardwareProfile(1);
+      await settle(d2.profileChangedOnKeyboard(1));
+      await settle(m2.waitForFactsRead());
+
+      expect(flipped).toBe(true);
+      expect(m2.journal.map((e) => ({ id: e.id, state: e.state }))).toEqual([{ id: 'c-p1:1', state: 'stray' }]);
+      const storedAfter = JSON.parse(localStorage.getItem(storageKey)!);
+      expect(storedAfter.journal.map((e: { id: string; state: string }) => ({ id: e.id, state: e.state }))).toEqual([
+        { id: 'c-p1:1', state: 'stray' },
+      ]);
+      expect(m2.lastReplugCheck).toEqual(snapshot);
+      expect(d2.activeProfile).toBe(2);
+      await d2.disconnect({ flush: false });
+    }
+
+    // (3) Prior FAILED result + differing 02 03 01 -> failed result stays deep-equal, entries untouched, app follows to 2.
+    {
+      const { mock, storageKey } = await seedP0AndP1();
+      const conn = mock.reconnect({ quirks: {} });
+      setActivePinia(createPinia());
+      const d2 = useDeviceStore();
+      const m2 = useMkbwStore();
+
+      // Fail profile 0's initial check once via timeout so lastReplugCheck holds a failed result (profile: 0).
+      let failOnce = true;
+      const origGetPerf = conn.getPerformance.bind(conn);
+      vi.spyOn(conn, 'getPerformance').mockImplementation(async (pos) => {
+        if (failOnce) {
+          failOnce = false;
+          throw new TransportTimeoutError([0x04, 0x01]);
+        }
+        return origGetPerf(pos);
+      });
+
+      await settle(d2.adoptFromFirmware(conn, true));
+      await settle(m2.waitForFactsRead());
+
+      expect(m2.lastReplugCheck?.failed).toBe(true);
+      expect(m2.lastReplugCheck?.profile).toBe(0);
+      expect(m2.lastReplugCheck?.error).toBeTruthy();
+      const failedSnapshot = JSON.parse(JSON.stringify(m2.lastReplugCheck));
+
+      const gate = deferred<void>();
+      const origWithTransport = d2.withTransport;
+      let gated = false;
+      vi.spyOn(d2, 'withTransport').mockImplementation(async (fn, opts) => {
+        if (!gated && opts?.exclusive && opts.what === tr('mkbw.replug.what')) {
+          gated = true;
+          return origWithTransport(async (t) => {
+            await gate.promise;
+            return fn(t);
+          }, opts);
+        }
+        return origWithTransport(fn, opts);
+      });
+
+      conn.setHardwareProfile(1);
+      await settle(d2.profileChangedOnKeyboard(1));
+      conn.setHardwareProfile(2);
+      gate.resolve();
+      await settle(m2.waitForFactsRead());
+
+      expect(m2.journal.find((e) => e.id === 'c-p1:1')?.state).toBe('stray');
+      const storedAfter = JSON.parse(localStorage.getItem(storageKey)!);
+      expect(storedAfter.journal.find((e: { id: string }) => e.id === 'c-p1:1')?.state).toBe('stray');
+      expect(m2.lastReplugCheck).toEqual(failedSnapshot);
+      expect(d2.activeProfile).toBe(2);
+      await d2.disconnect({ flush: false });
+    }
+  });
+});
+
+// ========================================================================= F. reviewer gaps G-C3-1 … G-C3-5
+
+describe('F. reviewer gaps G-C3-1 … G-C3-5', () => {
+  it('G-C3-1 (kills W7): switching to a clear profile while writes are off sends 0 backup/facts reads and stores no baseline in all four never cases', async () => {
+    onTestFinished(pauseProfilePoll());
+
+    async function assertNoSwitchFactsRead(
+      device: ReturnType<typeof useDeviceStore>,
+      mkbw: ReturnType<typeof useMkbwStore>,
+      conn: GenericMockTransport,
+      storageKey: string | null,
+    ) {
+      let backupCalls = 0;
+      const origWithTransport = device.withTransport;
+      const spy = vi.spyOn(device, 'withTransport').mockImplementation(async (fn, opts) => {
+        if (opts?.exclusive && opts.what === tr('mkbw.backup.what')) backupCalls++;
+        return origWithTransport(fn, opts);
+      });
+
+      const fBeforeSwitch = conn.frameLog.length;
+      conn.setHardwareProfile(1);
+      await settle(device.profileChangedOnKeyboard(1));
+      await settle(mkbw.waitForFactsRead());
+      spy.mockRestore();
+
+      expect(backupCalls).toBe(0);
+      // Only device.profileChangedOnKeyboard's own 02 03 01 and layer-0 row reads (03 01 00 <row>) may appear — 0 store profile-read frames.
+      const storeFrames = conn.frameLog.slice(fBeforeSwitch).filter((e) => {
+        const isProfileRead = e.req[0] === 0x02 && e.req[1] === 0x03 && e.req[2] === 0x01;
+        const isLayer0RowRead = e.req[0] === 0x03 && e.req[1] === 0x01 && e.req[2] === 0x00;
+        return !isProfileRead && !isLayer0RowRead;
+      });
+      expect(storeFrames).toEqual([]);
+      expect(mkbw.hasBaseline(1)).toBe(false);
+      if (storageKey) {
+        const raw = localStorage.getItem(storageKey);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          expect(parsed.baselines?.['1']).toBeUndefined();
+        }
+      }
+      expect(mkbw.writesEnabled).toBe(false);
+      expect(conn.hasGenericGrant).toBe(false);
+    }
+
+    // (a) After "Tắt ghi" (turnedOffInConnection)
+    {
+      const { device, mkbw, mock } = await connectAndEnable('g60');
+      const storageKey = `${MKBW_RECORD_PREFIX}${mkbw.activeKbKey!}`;
+      await settle(mkbw.disableWrites());
+      expect(mkbw.writesEnabled).toBe(false);
+      expect(mkbw.hasBaseline(1)).toBe(false);
+
+      await assertNoSwitchFactsRead(device, mkbw, mock, storageKey);
+      await device.disconnect({ flush: false });
+    }
+
+    // (b) Under a session stop
+    {
+      setActivePinia(createPinia());
+      localStorage.clear();
+      const { device, mock } = await connectAndEnable('g60');
+      const p0 = await settle(mock.getPerformance({ row: 1, col: 0 }));
+      const nextPress = p0.normalPress === 1.5 ? 1.8 : 1.5;
+      const connStop = mock.reconnect({ quirks: { timeoutOn: '04 01 01 00' } });
+      await device.disconnect({ flush: false });
+
+      setActivePinia(createPinia());
+      const d2 = useDeviceStore();
+      const s2 = useSyncStore();
+      const m2 = useMkbwStore();
+      await settle(d2.adoptFromFirmware(connStop, true));
+      await settle(m2.waitForFactsRead());
+      const storageKey = `${MKBW_RECORD_PREFIX}${m2.activeKbKey!}`;
+
+      s2.enqueue(makePerfJob(1, 0, p0, nextPress));
+      await settle(s2.flush()).catch(() => undefined);
+      expect(m2.sessionStop).not.toBeNull();
+      expect(m2.writesEnabled).toBe(false);
+      expect(m2.hasBaseline(1)).toBe(false);
+
+      await assertNoSwitchFactsRead(d2, m2, connStop, storageKey);
+      await d2.disconnect({ flush: false });
+    }
+
+    // (c) With dirty state (page entry dirty=true after a failed later save on profile 2, reconnected on profile 0 in the same page so sessionStop is null and allGlobalChecksPass is true)
+    {
+      setActivePinia(createPinia());
+      localStorage.clear();
+      const { device, mkbw, mock } = await connectAndEnable('g60');
+      const storageKey = `${MKBW_RECORD_PREFIX}${mkbw.activeKbKey!}`;
+      mock.setHardwareProfile(2);
+      const p2Actual = await settle(mock.getPerformance({ row: 1, col: 0 }));
+      mock.setHardwareProfile(0);
+      const stored = JSON.parse(localStorage.getItem(storageKey)!);
+      stored.journal = [{
+        id: 'c-p2-dirty:1',
+        profile: 2,
+        kind: 'perf',
+        applied: 'onCommit',
+        targets: [{ target: 'perf:1,0', before: p2Actual }],
+        state: 'stray',
+      }];
+      localStorage.setItem(storageKey, JSON.stringify(stored));
+      await device.disconnect({ flush: false });
+
+      const proto = Object.getPrototypeOf(localStorage) as Storage;
+      const origSetItem = proto.setItem;
+      const setItemSpy = vi.spyOn(proto, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
+        if (k === storageKey) throw new DOMException('QuotaExceededError', 'QuotaExceededError');
+        return origSetItem.call(this, k, v);
+      });
+
+      const conn1 = mock.reconnect({ quirks: {} });
+      setActivePinia(createPinia());
+      const d2 = useDeviceStore();
+      const m2 = useMkbwStore();
+      await settle(d2.adoptFromFirmware(conn1, true));
+      await settle(m2.waitForFactsRead());
+
+      // Switch to profile 2 -> replug check clears c-p2-dirty:1 in memory, fails record save -> sets dirty=true, metaDirty=true, sessionStop='storage'.
+      conn1.setHardwareProfile(2);
+      await settle(d2.profileChangedOnKeyboard(2));
+      await settle(m2.waitForFactsRead());
+      expect(m2.sessionStop?.kind).toBe('storage');
+
+      // Reconnect on profile 0 in the SAME Pinia while record-key setItem still throws -> sessionStop resets to null,
+      // flushDirtyPageEntry fails so dirty stays true, allGlobalChecksPass stays true (probe keys succeed), writes stay off.
+      await d2.disconnect({ flush: false });
+      const conn2 = conn1.reconnect({ quirks: {} });
+      conn2.setHardwareProfile(0);
+      await settle(d2.adoptFromFirmware(conn2, true));
+      await settle(m2.waitForFactsRead());
+      expect(m2.sessionStop).toBeNull();
+      expect(m2.allGlobalChecksPass).toBe(true);
+      expect(m2.writesEnabled).toBe(false);
+      expect(m2.hasBaseline(1)).toBe(false);
+
+      await assertNoSwitchFactsRead(d2, m2, conn2, storageKey);
+      setItemSpy.mockRestore();
+      await d2.disconnect({ flush: false });
+    }
+
+    // (d) noserial (no stored opt-in)
+    {
+      setActivePinia(createPinia());
+      localStorage.clear();
+      const { device, mock } = await connectAndEnable('g60', {
+        latencyMs: 0,
+        quirks: { serial: '000000000000000000000000' },
+      });
+      await device.disconnect({ flush: false });
+
+      const conn2 = mock.reconnect({ quirks: { serial: '000000000000000000000000' } });
+      setActivePinia(createPinia());
+      const d2 = useDeviceStore();
+      const m2 = useMkbwStore();
+      await settle(d2.adoptFromFirmware(conn2, true));
+      await settle(m2.waitForFactsRead());
+      expect(m2.activeNoSerial).toBe(true);
+      expect(m2.writesEnabled).toBe(false);
+      expect(m2.hasBaseline(1)).toBe(false);
+
+      await assertNoSwitchFactsRead(d2, m2, conn2, null);
+      await d2.disconnect({ flush: false });
+    }
+  });
+
+  it('G-C3-2 (kills R1): direct runReplugCheck() while disconnected or on AE64 returns empty result, calls 0 withTransport, and leaves lastReplugCheck unchanged', async () => {
+    onTestFinished(pauseProfilePoll());
+
+    // (a) While not connected (after a disconnect)
+    {
+      const { device, mkbw } = await connectAndEnable('g60');
+      await device.disconnect({ flush: false });
+      expect(device.connected).toBe(false);
+
+      const prevCheck = JSON.parse(JSON.stringify(mkbw.lastReplugCheck));
+      const wtSpy = vi.spyOn(device, 'withTransport');
+
+      const res = await settle(mkbw.runReplugCheck());
+
+      expect(res).toEqual({
+        checkedCount: 0,
+        stillDifferentCount: 0,
+        comparisons: [],
+        message: '',
+        profile: null,
+        failed: false,
+      });
+      expect(res.message).not.toBe(tr('mkbw.replug.allMatched', { n: 0 }));
+      expect(wtSpy).not.toHaveBeenCalled();
+      expect(mkbw.lastReplugCheck).toEqual(prevCheck);
+    }
+
+    // (b) While connected to an AE64 demo
+    {
+      setActivePinia(createPinia());
+      localStorage.clear();
+      const device = useDeviceStore();
+      const mkbw = useMkbwStore();
+      await settle(device.connectDemo());
+      expect(device.connected).toBe(true);
+      expect(device.support).toBe('ae64');
+
+      const prevCheck = JSON.parse(JSON.stringify(mkbw.lastReplugCheck));
+      const wtSpy = vi.spyOn(device, 'withTransport');
+
+      const res = await settle(mkbw.runReplugCheck());
+
+      expect(res).toEqual({
+        checkedCount: 0,
+        stillDifferentCount: 0,
+        comparisons: [],
+        message: '',
+        profile: null,
+        failed: false,
+      });
+      expect(res.message).not.toBe(tr('mkbw.replug.allMatched', { n: 0 }));
+      expect(wtSpy).not.toHaveBeenCalled();
+      expect(mkbw.lastReplugCheck).toEqual(prevCheck);
+      await device.disconnect({ flush: false });
+    }
+  });
+
+  it('G-C3-3 (kills P10): Keep with no baseline when storing the backup throws returns backupSaveFailed, leaves entries unchanged, stores no baseline, and sends only read frames', async () => {
+    onTestFinished(pauseProfilePoll());
+    const { mock, storageKey } = await triggerTwoEntryTimeoutStop();
+    const stored = JSON.parse(localStorage.getItem(storageKey)!);
+    for (const e of stored.journal) e.state = 'differs';
+    stored.baselines = {};
+    localStorage.setItem(storageKey, JSON.stringify(stored));
+
+    const conn = mock.reconnect({ quirks: {} });
+    setActivePinia(createPinia());
+    const d2 = useDeviceStore();
+    const m2 = useMkbwStore();
+    await settle(d2.adoptFromFirmware(conn, true));
+    await settle(m2.waitForFactsRead());
+
+    expect(m2.hasBaseline(0)).toBe(false);
+    const journalBefore = m2.journal.map((e) => ({ id: e.id, state: e.state }));
+    expect(journalBefore).toHaveLength(2);
+    expect(journalBefore.every((e) => e.state === 'differs')).toBe(true);
+    const storedRawBefore = localStorage.getItem(storageKey);
+
+    const proto = Object.getPrototypeOf(localStorage) as Storage;
+    const origSetItem = proto.setItem;
+    const setItemSpy = vi.spyOn(proto, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
+      if (k.startsWith(MKBW_BACKUP_PREFIX)) throw new DOMException('QuotaExceededError', 'QuotaExceededError');
+      return origSetItem.call(this, k, v);
+    });
+
+    const fBefore = conn.frameLog.length;
+    const res = await settle(m2.keepCurrentValues());
+    setItemSpy.mockRestore();
+
+    expect(res).toEqual({ ok: false, reason: tr('mkbw.storage.backupSaveFailed') });
+    expect(m2.journal.map((e) => ({ id: e.id, state: e.state }))).toEqual(journalBefore);
+    expect(localStorage.getItem(storageKey)).toBe(storedRawBefore);
+    expect(m2.hasBaseline(0)).toBe(false);
+    expect(JSON.parse(localStorage.getItem(storageKey)!).baselines['0']).toBeUndefined();
+    expect(conn.frameLog.slice(fBefore).length).toBeGreaterThan(0);
+    expect(writeFramesSince(conn, fBefore)).toBe(0);
+    await d2.disconnect({ flush: false });
+  });
+
+  it('G-C3-4 (kills P17 both ways): Keep queued behind check that clears X returns journalBlocking when Y still blocks and ok:true when both clear, with 0 frames from Keep', async () => {
+    onTestFinished(pauseProfilePoll());
+
+    // Case 1: X is 'differs' (matches RAM -> check clears X), Y is 'stray' (differs in RAM -> check marks Y 'differs') -> journalBlocking {k:1}.
+    {
+      const { device, mkbw, mock } = await connectAndEnable('g60');
+      const kbKey = mkbw.activeKbKey!;
+      const storageKey = `${MKBW_RECORD_PREFIX}${kbKey}`;
+
+      const p0Actual = await settle(mock.getPerformance({ row: 1, col: 0 }));
+      const p1Actual = await settle(mock.getPerformance({ row: 1, col: 1 }));
+      const p1Diff: Performance = {
+        ...p1Actual,
+        normalPress: p1Actual.normalPress === 1.3 ? 1.8 : 1.3,
+        normalRelease: p1Actual.normalPress === 1.3 ? 1.8 : 1.3,
+      };
+      const stored = JSON.parse(localStorage.getItem(storageKey)!);
+      stored.baselines = {};
+      stored.optIn = null;
+      stored.journal = [
+        { id: 'c-x:1', profile: 0, kind: 'perf', applied: 'onCommit', targets: [{ target: 'perf:1,0', before: p0Actual }], state: 'differs' },
+        { id: 'c-y:2', profile: 0, kind: 'perf', applied: 'onCommit', targets: [{ target: 'perf:1,1', before: p1Diff }], state: 'stray' },
+      ];
+      localStorage.setItem(storageKey, JSON.stringify(stored));
+      await device.disconnect({ flush: false });
+
+      const conn = mock.reconnect({ quirks: {} });
+      setActivePinia(createPinia());
+      const d2 = useDeviceStore();
+      const m2 = useMkbwStore();
+
+      const firstSent = deferred<void>();
+      const holdCheck = deferred<void>();
+      const origGetPerf = conn.getPerformance.bind(conn);
+      let held = false;
+      vi.spyOn(conn, 'getPerformance').mockImplementation(async (pos) => {
+        const res = await origGetPerf(pos);
+        if (!held && pos.row === 1 && pos.col === 0) {
+          held = true;
+          firstSent.resolve();
+          await holdCheck.promise;
+        }
+        return res;
+      });
+
+      let backupCalls = 0;
+      const origWithTransport = d2.withTransport;
+      vi.spyOn(d2, 'withTransport').mockImplementation(async (fn, opts) => {
+        if (opts?.exclusive && opts.what === tr('mkbw.backup.what')) backupCalls++;
+        return origWithTransport(fn, opts);
+      });
+
+      await settle(d2.adoptFromFirmware(conn, true));
+      await settle(firstSent.promise);
+
+      expect(m2.journal.find((e) => e.id === 'c-x:1')?.state).toBe('differs');
+      expect(m2.journal.find((e) => e.id === 'c-y:2')?.state).toBe('stray');
+      const keepP = m2.keepCurrentValues();
+
+      holdCheck.resolve();
+      const keepRes = await settle(keepP);
+      await settle(m2.waitForFactsRead());
+
+      expect(keepRes).toEqual({ ok: false, reason: tr('mkbw.refusal.journalBlocking', { k: 1 }) });
+      expect(backupCalls).toBe(0);
+      expect(m2.journal.map((e) => ({ id: e.id, state: e.state }))).toEqual([{ id: 'c-y:2', state: 'differs' }]);
+      const checkFirstIdx = conn.frameLog.findIndex((e) => e.req[0] === 0x04 && e.req[1] === 0x01 && e.req[2] === 1 && e.req[3] === 0);
+      expect(conn.frameLog.slice(checkFirstIdx - 1).map((e) => e.req.slice(0, 4))).toEqual([
+        [0x02, 0x03, 0x01, 0],
+        [0x04, 0x01, 1, 0],
+        [0x04, 0x01, 1, 1],
+        [0x02, 0x03, 0x01, 0],
+      ]);
+      await d2.disconnect({ flush: false });
+    }
+
+    // Case 2: same press (X 'differs', Y 'stray'), but the check clears BOTH -> { ok: true }, 0 frames from Keep.
+    {
+      setActivePinia(createPinia());
+      localStorage.clear();
+      const { device, mkbw, mock } = await connectAndEnable('g60');
+      const kbKey = mkbw.activeKbKey!;
+      const storageKey = `${MKBW_RECORD_PREFIX}${kbKey}`;
+
+      const p0Actual = await settle(mock.getPerformance({ row: 1, col: 0 }));
+      const p1Actual = await settle(mock.getPerformance({ row: 1, col: 1 }));
+      const stored = JSON.parse(localStorage.getItem(storageKey)!);
+      stored.baselines = {};
+      stored.optIn = null;
+      stored.journal = [
+        { id: 'c-x:1', profile: 0, kind: 'perf', applied: 'onCommit', targets: [{ target: 'perf:1,0', before: p0Actual }], state: 'differs' },
+        { id: 'c-y:2', profile: 0, kind: 'perf', applied: 'onCommit', targets: [{ target: 'perf:1,1', before: p1Actual }], state: 'stray' },
+      ];
+      localStorage.setItem(storageKey, JSON.stringify(stored));
+      await device.disconnect({ flush: false });
+
+      const conn = mock.reconnect({ quirks: {} });
+      setActivePinia(createPinia());
+      const d2 = useDeviceStore();
+      const m2 = useMkbwStore();
+
+      const firstSent = deferred<void>();
+      const holdCheck = deferred<void>();
+      const origGetPerf = conn.getPerformance.bind(conn);
+      let held = false;
+      vi.spyOn(conn, 'getPerformance').mockImplementation(async (pos) => {
+        const res = await origGetPerf(pos);
+        if (!held && pos.row === 1 && pos.col === 0) {
+          held = true;
+          firstSent.resolve();
+          await holdCheck.promise;
+        }
+        return res;
+      });
+
+      let backupCalls = 0;
+      const origWithTransport = d2.withTransport;
+      vi.spyOn(d2, 'withTransport').mockImplementation(async (fn, opts) => {
+        if (opts?.exclusive && opts.what === tr('mkbw.backup.what')) backupCalls++;
+        return origWithTransport(fn, opts);
+      });
+
+      await settle(d2.adoptFromFirmware(conn, true));
+      await settle(firstSent.promise);
+
+      expect(m2.journal.find((e) => e.id === 'c-x:1')?.state).toBe('differs');
+      expect(m2.journal.find((e) => e.id === 'c-y:2')?.state).toBe('stray');
+      const keepP = m2.keepCurrentValues();
+
+      holdCheck.resolve();
+      const keepRes = await settle(keepP);
+      await settle(m2.waitForFactsRead());
+
+      expect(keepRes).toEqual({ ok: true });
+      expect(backupCalls).toBe(0);
+      expect(m2.journal).toEqual([]);
+      const checkFirstIdx = conn.frameLog.findIndex((e) => e.req[0] === 0x04 && e.req[1] === 0x01 && e.req[2] === 1 && e.req[3] === 0);
+      expect(conn.frameLog.slice(checkFirstIdx - 1).map((e) => e.req.slice(0, 4))).toEqual([
+        [0x02, 0x03, 0x01, 0],
+        [0x04, 0x01, 1, 0],
+        [0x04, 0x01, 1, 1],
+        [0x02, 0x03, 0x01, 0],
+      ]);
+      await d2.disconnect({ flush: false });
+    }
+  });
+
+  it('G-C3-5 (kills Z1 — both lines separately and together): disconnect resets replugChecking at once and clears stale check tokens across reconnect', async () => {
+    onTestFinished(pauseProfilePoll());
+
+    async function setupHeldReconnectPair() {
+      setActivePinia(createPinia());
+      localStorage.clear();
+      const { mock } = await triggerTwoEntryTimeoutStop();
+      const conn1 = mock.replug({ quirks: {} });
+      setActivePinia(createPinia());
+      const d2 = useDeviceStore();
+      const m2 = useMkbwStore();
+
+      const entered1 = deferred<void>();
+      const gate1 = deferred<void>();
+      const entered2 = deferred<void>();
+      const gate2 = deferred<void>();
+      const origWithTransport = d2.withTransport;
+      let checkCount = 0;
+      vi.spyOn(d2, 'withTransport').mockImplementation(async (fn, opts) => {
+        if (opts?.exclusive && opts.what === tr('mkbw.replug.what')) {
+          checkCount++;
+          const which = checkCount;
+          if (which === 1) {
+            return origWithTransport(async (t) => {
+              entered1.resolve();
+              await gate1.promise;
+              return fn(t);
+            }, opts);
+          }
+          if (which === 2) {
+            return origWithTransport(async (t) => {
+              entered2.resolve();
+              await gate2.promise;
+              return fn(t);
+            }, opts);
+          }
+        }
+        return origWithTransport(fn, opts);
+      });
+
+      await settle(d2.adoptFromFirmware(conn1, true));
+      await settle(entered1.promise);
+      expect(m2.replugChecking).toBe(true);
+
+      // Disconnect while check #1's exclusive read is still held -> replugChecking MUST be false AT ONCE (kills removing replugChecking.value = false).
+      await d2.disconnect({ flush: false });
+      expect(m2.replugChecking).toBe(false);
+
+      // Reconnect with check #2 also held -> replugChecking is true.
+      const conn2 = conn1.replug({ quirks: {} });
+      await settle(d2.adoptFromFirmware(conn2, true));
+      await settle(entered2.promise);
+      expect(m2.replugChecking).toBe(true);
+
+      return { d2, m2, gate1, gate2 };
+    }
+
+    // Sequence 1: old check #1 settles while new check #2 is still held -> stays true until check #2 finishes.
+    {
+      const { d2, m2, gate1, gate2 } = await setupHeldReconnectPair();
+
+      gate1.resolve();
+      await flushPromises();
+      await settle(Promise.resolve());
+      expect(m2.replugChecking).toBe(true);
+
+      gate2.resolve();
+      await settle(m2.waitForFactsRead());
+      expect(m2.replugChecking).toBe(false);
+      await d2.disconnect({ flush: false });
+    }
+
+    // Sequence 2: new check #2 finishes while old check #1 is STILL held -> MUST become false immediately (kills removing activeReplugChecks.clear() alone).
+    {
+      const { d2, m2, gate1, gate2 } = await setupHeldReconnectPair();
+
+      gate2.resolve();
+      await settle(m2.waitForFactsRead());
+      expect(m2.replugChecking).toBe(false);
+
+      // Clean up old held check #1 -> replugChecking stays false.
+      gate1.resolve();
+      await flushPromises();
+      await settle(Promise.resolve());
+      expect(m2.replugChecking).toBe(false);
+      await d2.disconnect({ flush: false });
+    }
+  });
+});
+
+// ========================================================================= G. v6.43b read error text (N-C3FU-1)
+
+describe('G. v6.43b read error text (N-C3FU-1)', () => {
+  const HEX_PAIR_RE = /\b[0-9a-f]{2}[ :][0-9a-f]{2}\b/i;
+
+  function assertCleanUserSentence(text: string): void {
+    expect(text).not.toMatch(HEX_PAIR_RE);
+    expect(text).not.toContain('Reply to');
+    expect(text).not.toContain('short reply');
+    expect(text.endsWith('..')).toBe(false);
+  }
+
+  it('G1 (unit): readErrorText maps every error class and tagged MKB-W sentence passthrough in vi and en', () => {
+    for (const loc of ['vi', 'en'] as const) {
+      setLocale(loc);
+
+      const timeoutText = readErrorText(new TransportTimeoutError([0x02, 0x03, 0x01]));
+      expect(timeoutText).toBe(tr('mkbw.readWhy.timeout'));
+      assertCleanUserSentence(timeoutText);
+
+      const noEchoText = readErrorText(new NoEchoError([0x02, 0x03, 0x01], [0x00, 0x00, 0x00, 0x00]));
+      expect(noEchoText).toBe(tr('mkbw.readWhy.mismatch'));
+      assertCleanUserSentence(noEchoText);
+
+      for (const lostErr of [
+        new Error(tr('error.notConnected')),
+        new Error(tr('error.disconnected')),
+        new Error(tr('error.connectionClosed')),
+        new GenericIdentityChangedError('board', '00300001 -> 00300002'),
+        new DOMException('device closed', 'InvalidStateError'),
+        new DOMException('device gone', 'NotFoundError'),
+      ]) {
+        const lostText = readErrorText(lostErr);
+        expect(lostText).toBe(tr('mkbw.readWhy.lost'));
+        assertCleanUserSentence(lostText);
+      }
+
+      // Tagged MKB-W sentence passthrough
+      const profChanged = tr('mkbw.backup.profileChanged');
+      expect(readErrorText(new MkbwSentenceError(profChanged))).toBe(profChanged);
+      const saveFailed = tr('mkbw.storage.backupSaveFailed');
+      expect(readErrorText(new MkbwSentenceError(saveFailed))).toBe(saveFailed);
+
+      // Unknown errors (including raw English/protocol strings) map to mkbw.readWhy.error
+      for (const unknownErr of [
+        new Error('Reply to 02 03 01 did not echo its address.'),
+        new Error('short reply'),
+        new TypeError('unexpected 04:01 failure'),
+        'raw string error',
+      ]) {
+        const errText = readErrorText(unknownErr);
+        expect(errText).toBe(tr('mkbw.readWhy.error'));
+        assertCleanUserSentence(errText);
+      }
+    }
+    setLocale('vi');
+  });
+
+  it('G2 (replug check, vi & en): timeout, NoEcho, short 02 03 01 reply, closed transport, and unknown Error produce exact mapped lastReplugCheck.message with no hex/English/double-period', async () => {
+    onTestFinished(pauseProfilePoll());
+
+    const scenarios: Array<{
+      label: string;
+      expectedKey: 'mkbw.readWhy.timeout' | 'mkbw.readWhy.mismatch' | 'mkbw.readWhy.lost' | 'mkbw.readWhy.error';
+      inject: (conn: GenericMockTransport) => void;
+    }> = [
+      {
+        label: 'timeout',
+        expectedKey: 'mkbw.readWhy.timeout',
+        inject: (conn) => {
+          vi.spyOn(conn, 'getActiveProfile').mockRejectedValueOnce(new TransportTimeoutError([0x02, 0x03, 0x01]));
+        },
+      },
+      {
+        label: 'noEcho',
+        expectedKey: 'mkbw.readWhy.mismatch',
+        inject: (conn) => {
+          vi.spyOn(conn, 'getActiveProfile').mockRejectedValueOnce(new NoEchoError([0x02, 0x03, 0x01], [0x00, 0x00, 0x00, 0x00]));
+        },
+      },
+      {
+        label: 'short020301',
+        expectedKey: 'mkbw.readWhy.mismatch',
+        inject: (conn) => {
+          vi.spyOn(conn, 'getActiveProfile').mockResolvedValueOnce(undefined as unknown as number);
+        },
+      },
+      {
+        label: 'closed',
+        expectedKey: 'mkbw.readWhy.lost',
+        inject: (conn) => {
+          vi.spyOn(conn, 'getPerformance').mockRejectedValueOnce(new Error(tr('error.connectionClosed')));
+        },
+      },
+      {
+        label: 'unknown',
+        expectedKey: 'mkbw.readWhy.error',
+        inject: (conn) => {
+          vi.spyOn(conn, 'getPerformance').mockRejectedValueOnce(new Error('Reply to 04 01 short reply.'));
+        },
+      },
+    ];
+
+    for (const loc of ['vi', 'en'] as const) {
+      setLocale(loc);
+      for (const sc of scenarios) {
+        setActivePinia(createPinia());
+        localStorage.clear();
+        const { mock } = await triggerTwoEntryTimeoutStop();
+        const conn = mock.replug({ quirks: {} });
+        setActivePinia(createPinia());
+        const d2 = useDeviceStore();
+        const m2 = useMkbwStore();
+
+        let armed = false;
+        const origWithTransport = d2.withTransport;
+        vi.spyOn(d2, 'withTransport').mockImplementation(async (fn, opts) => {
+          if (!armed && opts?.exclusive && opts.what === tr('mkbw.replug.what')) {
+            armed = true;
+            sc.inject(conn);
+          }
+          return origWithTransport(fn, opts);
+        });
+
+        await settle(d2.adoptFromFirmware(conn, true));
+        await settle(m2.waitForFactsRead());
+
+        const expectedSentence = tr(sc.expectedKey);
+        const expectedMessage = tr('mkbw.replug.readFailed', { error: expectedSentence });
+        expect(m2.lastReplugCheck?.failed, `${loc}/${sc.label}`).toBe(true);
+        expect(m2.lastReplugCheck?.error, `${loc}/${sc.label}`).toBe(expectedSentence);
+        expect(m2.lastReplugCheck?.message, `${loc}/${sc.label}`).toBe(expectedMessage);
+        assertCleanUserSentence(m2.lastReplugCheck!.message);
+        assertCleanUserSentence(m2.lastReplugCheck!.error!);
+        await d2.disconnect({ flush: false });
+      }
+    }
+    setLocale('vi');
+  });
+
+  it('G3 (case-3 facts read, vi & en): timeout, NoEcho, closed transport, unknown Error, and MkbwSentenceError produce exact mapped factsReadError with no hex/English/double-period', async () => {
+    onTestFinished(pauseProfilePoll());
+
+    const scenarios: Array<{
+      label: string;
+      expected: () => string;
+      inject: (conn: GenericMockTransport, isInsideBackup: () => boolean) => void;
+    }> = [
+      {
+        label: 'timeout',
+        expected: () => tr('mkbw.readWhy.timeout'),
+        inject: (conn) => {
+          vi.spyOn(conn, 'getLayoutStyle').mockRejectedValueOnce(new TransportTimeoutError([0x03, 0x05, 0x00]));
+        },
+      },
+      {
+        label: 'noEcho',
+        expected: () => tr('mkbw.readWhy.mismatch'),
+        inject: (conn, isInsideBackup) => {
+          const origGetProf = conn.getActiveProfile.bind(conn);
+          let calls = 0;
+          vi.spyOn(conn, 'getActiveProfile').mockImplementation(async () => {
+            if (isInsideBackup()) {
+              calls++;
+              if (calls === 2) throw new NoEchoError([0x02, 0x03, 0x01], [0x00, 0x00, 0x00, 0x00]);
+            }
+            return origGetProf();
+          });
+        },
+      },
+      {
+        label: 'closed',
+        expected: () => tr('mkbw.readWhy.lost'),
+        inject: (conn) => {
+          vi.spyOn(conn, 'getLayoutStyle').mockRejectedValueOnce(new Error(tr('error.connectionClosed')));
+        },
+      },
+      {
+        label: 'unknown',
+        expected: () => tr('mkbw.readWhy.error'),
+        inject: (conn) => {
+          vi.spyOn(conn, 'getLayoutStyle').mockRejectedValueOnce(new Error('Reply to 03 05 short reply.'));
+        },
+      },
+      {
+        label: 'mkbwSentencePassthrough',
+        expected: () => tr('mkbw.backup.profileChanged'),
+        inject: (conn, isInsideBackup) => {
+          // Make the trailing getActiveProfile() inside readProfileBackupFromTransport disagree -> throws MkbwSentenceError(mkbw.backup.profileChanged).
+          const origGetProf = conn.getActiveProfile.bind(conn);
+          let calls = 0;
+          vi.spyOn(conn, 'getActiveProfile').mockImplementation(async () => {
+            const real = await origGetProf();
+            if (isInsideBackup()) {
+              calls++;
+              if (calls === 2) return (real + 1) % 4;
+            }
+            return real;
+          });
+        },
+      },
+    ];
+
+    for (const loc of ['vi', 'en'] as const) {
+      setLocale(loc);
+      for (const sc of scenarios) {
+        setActivePinia(createPinia());
+        localStorage.clear();
+        const { device, mkbw, mock } = await connectAndEnable('g60');
+        expect(mkbw.writesEnabled).toBe(true);
+
+        let armed = false;
+        let insideBackup = false;
+        const origWithTransport = device.withTransport;
+        vi.spyOn(device, 'withTransport').mockImplementation(async (fn, opts) => {
+          if (!armed && opts?.exclusive && opts.what === tr('mkbw.backup.what')) {
+            armed = true;
+            sc.inject(mock, () => insideBackup);
+            return origWithTransport(async (t) => {
+              insideBackup = true;
+              try {
+                return await fn(t);
+              } finally {
+                insideBackup = false;
+              }
+            }, opts);
+          }
+          return origWithTransport(fn, opts);
+        });
+
+        mock.setHardwareProfile(1);
+        device.activeProfile = 1;
+        await settle(mkbw.waitForFactsRead());
+
+        const expectedMessage = tr('mkbw.facts.readFailed', { error: sc.expected() });
+        expect(mkbw.factsReadError, `${loc}/${sc.label}`).toBe(expectedMessage);
+        assertCleanUserSentence(mkbw.factsReadError!);
+        expect(mkbw.writesEnabled).toBe(true);
+        await device.disconnect({ flush: false });
+      }
+    }
+    setLocale('vi');
+  });
+
+  it('G4 (Keep failed baseline read): returns exact mapped mkbw.facts.readFailed sentence with no raw error text or double period', async () => {
+    onTestFinished(pauseProfilePoll());
+    const { mock, storageKey } = await triggerTwoEntryTimeoutStop();
+    const stored = JSON.parse(localStorage.getItem(storageKey)!);
+    for (const e of stored.journal) e.state = 'differs';
+    stored.baselines = {};
+    localStorage.setItem(storageKey, JSON.stringify(stored));
+
+    const conn = mock.reconnect({ quirks: {} });
+    setActivePinia(createPinia());
+    const d2 = useDeviceStore();
+    const m2 = useMkbwStore();
+    await settle(d2.adoptFromFirmware(conn, true));
+    await settle(m2.waitForFactsRead());
+
+    vi.spyOn(conn, 'getLayoutStyle').mockRejectedValueOnce(new TransportTimeoutError([0x03, 0x05, 0x00]));
+    const res = await settle(m2.keepCurrentValues());
+    expect(res).toEqual({
+      ok: false,
+      reason: tr('mkbw.facts.readFailed', { error: tr('mkbw.readWhy.timeout') }),
+    });
+    assertCleanUserSentence(res.reason!);
+    await d2.disconnect({ flush: false });
+  });
+
+  it('G5 (kills ~2116 MkbwSentenceError tag): case-3 facts read when backup setItem throws sets exact factsReadError with backupSaveFailed and single trailing period', async () => {
+    onTestFinished(pauseProfilePoll());
+    const { device, mkbw, mock } = await connectAndEnable('g60');
+    expect(mkbw.writesEnabled).toBe(true);
+    expect(mkbw.hasBaseline(1)).toBe(false);
+
+    const proto = Object.getPrototypeOf(localStorage) as Storage;
+    const origSetItem = proto.setItem;
+    const spy = vi.spyOn(proto, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
+      if (k.startsWith(MKBW_BACKUP_PREFIX)) throw new DOMException('QuotaExceededError', 'QuotaExceededError');
+      return origSetItem.call(this, k, v);
+    });
+
+    mock.setHardwareProfile(1);
+    device.activeProfile = 1;
+    await settle(mkbw.waitForFactsRead());
+    spy.mockRestore();
+
+    const expected = tr('mkbw.facts.readFailed', { error: tr('mkbw.storage.backupSaveFailed') });
+    expect(mkbw.factsReadError).toBe(expected);
+    expect(mkbw.factsReadError!.endsWith('.')).toBe(true);
+    expect(mkbw.factsReadError!.endsWith('..')).toBe(false);
+    assertCleanUserSentence(mkbw.factsReadError!);
+    expect(mkbw.hasBaseline(1)).toBe(false);
+    await device.disconnect({ flush: false });
+  });
+
+  it('G6 (kills ~2126 and ~2104 MkbwSentenceError tags): facts read when record save fails or record is unreadable sets exact factsReadError with backupSaveFailed and single trailing period', async () => {
+    onTestFinished(pauseProfilePoll());
+    const expected = tr('mkbw.facts.readFailed', { error: tr('mkbw.storage.backupSaveFailed') });
+
+    // (a) Record save fails after writeStoredBackup succeeds (~2126 path)
+    {
+      const { device, mkbw, mock } = await connectAndEnable('g60');
+      const storageKey = `${MKBW_RECORD_PREFIX}${mkbw.activeKbKey!}`;
+      expect(mkbw.writesEnabled).toBe(true);
+      expect(mkbw.hasBaseline(1)).toBe(false);
+
+      const proto = Object.getPrototypeOf(localStorage) as Storage;
+      const origSetItem = proto.setItem;
+      const spy = vi.spyOn(proto, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
+        if (k === storageKey) throw new DOMException('QuotaExceededError', 'QuotaExceededError');
+        return origSetItem.call(this, k, v);
+      });
+
+      mock.setHardwareProfile(1);
+      device.activeProfile = 1;
+      await settle(mkbw.waitForFactsRead());
+      spy.mockRestore();
+
+      expect(mkbw.factsReadError).toBe(expected);
+      expect(mkbw.factsReadError!.endsWith('.')).toBe(true);
+      expect(mkbw.factsReadError!.endsWith('..')).toBe(false);
+      assertCleanUserSentence(mkbw.factsReadError!);
+      expect(mkbw.hasBaseline(1)).toBe(false);
+      await device.disconnect({ flush: false });
+    }
+
+    // (b) unreadableRecord !== null when storeBaselineForProfile runs (~2104 path)
+    {
+      setActivePinia(createPinia());
+      localStorage.clear();
+      const { device, mkbw, mock } = await connectAndEnable('g60');
+      const storageKey = `${MKBW_RECORD_PREFIX}${mkbw.activeKbKey!}`;
+      expect(mkbw.writesEnabled).toBe(true);
+
+      // Corrupt the stored record, switch profile so bump() refreshes unreadableRecord, then run retryFactsRead().
+      localStorage.setItem(storageKey, '{corrupt-json');
+      mock.setHardwareProfile(1);
+      device.activeProfile = 1;
+      await settle(mkbw.waitForFactsRead());
+      expect(mkbw.unreadableRecord).not.toBeNull();
+
+      const ok = await settle(mkbw.retryFactsRead());
+      expect(ok).toBe(false);
+      expect(mkbw.factsReadError).toBe(expected);
+      expect(mkbw.factsReadError!.endsWith('.')).toBe(true);
+      expect(mkbw.factsReadError!.endsWith('..')).toBe(false);
+      assertCleanUserSentence(mkbw.factsReadError!);
+      await device.disconnect({ flush: false });
+    }
+  });
+
+  it('G7 (kills ~2067 MkbwSentenceError tag): keyboard changes profile between start and end 02 03 01 of readProfileBackupFromTransport during case-3 facts read and Keep baseline read', async () => {
+    onTestFinished(pauseProfilePoll());
+    const expected = tr('mkbw.facts.readFailed', { error: tr('mkbw.backup.profileChanged') });
+
+    // (a) Case-3 facts read
+    {
+      const { device, mkbw, mock } = await connectAndEnable('g60');
+      expect(mkbw.writesEnabled).toBe(true);
+
+      let insideBackup = false;
+      let getProfCalls = 0;
+      const origWithTransport = device.withTransport;
+      vi.spyOn(device, 'withTransport').mockImplementation(async (fn, opts) => {
+        if (opts?.exclusive && opts.what === tr('mkbw.backup.what')) {
+          return origWithTransport(async (t) => {
+            insideBackup = true;
+            try {
+              return await fn(t);
+            } finally {
+              insideBackup = false;
+            }
+          }, opts);
+        }
+        return origWithTransport(fn, opts);
+      });
+      const origGetProf = mock.getActiveProfile.bind(mock);
+      vi.spyOn(mock, 'getActiveProfile').mockImplementation(async () => {
+        if (insideBackup) {
+          getProfCalls++;
+          if (getProfCalls === 2) mock.setHardwareProfile(2);
+        }
+        return origGetProf();
+      });
+
+      mock.setHardwareProfile(1);
+      device.activeProfile = 1;
+      await settle(mkbw.waitForFactsRead());
+
+      expect(getProfCalls).toBe(2);
+      expect(mkbw.factsReadError).toBe(expected);
+      expect(mkbw.factsReadError!.endsWith('.')).toBe(true);
+      expect(mkbw.factsReadError!.endsWith('..')).toBe(false);
+      assertCleanUserSentence(mkbw.factsReadError!);
+      await device.disconnect({ flush: false });
+    }
+
+    // (b) Keep baseline read
+    {
+      setActivePinia(createPinia());
+      localStorage.clear();
+      const { mock, storageKey } = await triggerTwoEntryTimeoutStop();
+      const stored = JSON.parse(localStorage.getItem(storageKey)!);
+      for (const e of stored.journal) e.state = 'differs';
+      stored.baselines = {};
+      localStorage.setItem(storageKey, JSON.stringify(stored));
+
+      const conn = mock.reconnect({ quirks: {} });
+      setActivePinia(createPinia());
+      const d2 = useDeviceStore();
+      const m2 = useMkbwStore();
+      await settle(d2.adoptFromFirmware(conn, true));
+      await settle(m2.waitForFactsRead());
+
+      let insideBackup = false;
+      let getProfCalls = 0;
+      const origWithTransport = d2.withTransport;
+      vi.spyOn(d2, 'withTransport').mockImplementation(async (fn, opts) => {
+        if (opts?.exclusive && opts.what === tr('mkbw.backup.what')) {
+          return origWithTransport(async (t) => {
+            insideBackup = true;
+            try {
+              return await fn(t);
+            } finally {
+              insideBackup = false;
+            }
+          }, opts);
+        }
+        return origWithTransport(fn, opts);
+      });
+      const origGetProf = conn.getActiveProfile.bind(conn);
+      vi.spyOn(conn, 'getActiveProfile').mockImplementation(async () => {
+        if (insideBackup) {
+          getProfCalls++;
+          if (getProfCalls === 2) conn.setHardwareProfile(2);
+        }
+        return origGetProf();
+      });
+
+      const keepRes = await settle(m2.keepCurrentValues());
+      expect(getProfCalls).toBe(2);
+      expect(keepRes).toEqual({ ok: false, reason: expected });
+      expect(keepRes.reason!.endsWith('.')).toBe(true);
+      expect(keepRes.reason!.endsWith('..')).toBe(false);
+      assertCleanUserSentence(keepRes.reason!);
+      await d2.disconnect({ flush: false });
+    }
+  });
+
+  it('G8 (kills LOST_ERROR_KEYS match removal): readErrorText maps error.notConnected to mkbw.readWhy.lost in vi and en', () => {
+    for (const loc of ['vi', 'en'] as const) {
+      setLocale(loc);
+      expect(readErrorText(new Error(tr('error.notConnected')))).toBe(tr('mkbw.readWhy.lost'));
+      expect(readErrorText(new Error(tr('error.disconnected')))).toBe(tr('mkbw.readWhy.lost'));
+      expect(readErrorText(new Error(tr('error.connectionClosed')))).toBe(tr('mkbw.readWhy.lost'));
+    }
+    setLocale('vi');
+  });
+
+  it('G9 (kills N12): a replug check dropped mid-read by disconnect, reconnect, profile change, or keyboard change never writes a failed result', async () => {
+    onTestFinished(pauseProfilePoll());
+
+    // (a) Disconnect (and reconnect) while the check's exclusive read is held, then the held read rejects.
+    {
+      const { mock } = await triggerTwoEntryTimeoutStop();
+      const conn1 = mock.replug({ quirks: {} });
+      setActivePinia(createPinia());
+      const d2 = useDeviceStore();
+      const m2 = useMkbwStore();
+
+      const entered1 = deferred<void>();
+      const gate1 = deferred<void>();
+      const origWithTransport = d2.withTransport;
+      let heldFirst = false;
+      vi.spyOn(d2, 'withTransport').mockImplementation(async (fn, opts) => {
+        if (!heldFirst && opts?.exclusive && opts.what === tr('mkbw.replug.what')) {
+          heldFirst = true;
+          return origWithTransport(async (t) => {
+            entered1.resolve();
+            await gate1.promise;
+            return fn(t);
+          }, opts);
+        }
+        return origWithTransport(fn, opts);
+      });
+
+      await settle(d2.adoptFromFirmware(conn1, true));
+      await settle(entered1.promise);
+      expect(m2.lastReplugCheck).toBeNull();
+
+      // Disconnect while held, then reject the held read -> lastReplugCheck MUST stay null.
+      await d2.disconnect({ flush: false });
+      gate1.reject(new TransportTimeoutError([0x04, 0x01]));
+      await flushPromises();
+      await settle(Promise.resolve());
+      expect(m2.lastReplugCheck).toBeNull();
+    }
+
+    // (a2) Disconnect AND reconnect on a new connection before the old held read rejects -> new connection's clean result is untouched.
+    {
+      setActivePinia(createPinia());
+      localStorage.clear();
+      const { mock } = await triggerTwoEntryTimeoutStop();
+      const conn1 = mock.replug({ quirks: {} });
+      setActivePinia(createPinia());
+      const d2 = useDeviceStore();
+      const m2 = useMkbwStore();
+
+      const entered1 = deferred<void>();
+      const gate1 = deferred<void>();
+      const origWithTransport = d2.withTransport;
+      let heldFirst = false;
+      vi.spyOn(d2, 'withTransport').mockImplementation(async (fn, opts) => {
+        if (!heldFirst && opts?.exclusive && opts.what === tr('mkbw.replug.what')) {
+          heldFirst = true;
+          return origWithTransport(async (t) => {
+            entered1.resolve();
+            await gate1.promise;
+            return fn(t);
+          }, opts);
+        }
+        return origWithTransport(fn, opts);
+      });
+
+      await settle(d2.adoptFromFirmware(conn1, true));
+      await settle(entered1.promise);
+
+      await d2.disconnect({ flush: false });
+      const conn2 = conn1.replug({ quirks: {} });
+      await settle(d2.adoptFromFirmware(conn2, true));
+      await settle(m2.waitForFactsRead());
+
+      expect(m2.lastReplugCheck?.failed).toBe(false);
+      expect(m2.lastReplugCheck?.checkedCount).toBe(2);
+      const conn2Snapshot = JSON.parse(JSON.stringify(m2.lastReplugCheck));
+
+      // Now reject conn1's stale held read -> must NOT overwrite conn2's clean result with a failed result.
+      gate1.reject(new TransportTimeoutError([0x04, 0x01]));
+      await flushPromises();
+      await settle(Promise.resolve());
+      expect(m2.lastReplugCheck).toEqual(conn2Snapshot);
+      expect(m2.lastReplugCheck?.failed).toBe(false);
+      await d2.disconnect({ flush: false });
+    }
+
+    // (b) App's active profile changes while check read is held, then held read rejects with TransportTimeoutError -> prior result preserved.
+    {
+      setActivePinia(createPinia());
+      localStorage.clear();
+      const { device, mkbw, mock } = await connectAndEnable('g60');
+      const kbKey = mkbw.activeKbKey!;
+      const storageKey = `${MKBW_RECORD_PREFIX}${kbKey}`;
+
+      const p0Actual = await settle(mock.getPerformance({ row: 1, col: 0 }));
+      mock.setHardwareProfile(1);
+      const p1Actual = await settle(mock.getPerformance({ row: 1, col: 0 }));
+      mock.setHardwareProfile(0);
+
+      const stored = JSON.parse(localStorage.getItem(storageKey)!);
+      stored.journal = [
+        {
+          id: 'c-p0:1',
+          profile: 0,
+          kind: 'perf',
+          applied: 'onCommit',
+          targets: [{ target: 'perf:1,0', before: p0Actual }],
+          state: 'stray',
+        },
+        {
+          id: 'c-p1:1',
+          profile: 1,
+          kind: 'perf',
+          applied: 'onCommit',
+          targets: [{ target: 'perf:1,0', before: p1Actual }],
+          state: 'stray',
+        },
+      ];
+      localStorage.setItem(storageKey, JSON.stringify(stored));
+      await device.disconnect({ flush: false });
+
+      const conn = mock.reconnect({ quirks: {} });
+      setActivePinia(createPinia());
+      const d2 = useDeviceStore();
+      const m2 = useMkbwStore();
+      await settle(d2.adoptFromFirmware(conn, true));
+      await settle(m2.waitForFactsRead());
+
+      // Known prior result from profile 0's clean check.
+      expect(m2.lastReplugCheck?.failed).toBe(false);
+      expect(m2.lastReplugCheck?.profile).toBe(0);
+      expect(m2.lastReplugCheck?.checkedCount).toBe(1);
+      const priorSnapshot = JSON.parse(JSON.stringify(m2.lastReplugCheck));
+
+      const enteredP1 = deferred<void>();
+      const gateP1 = deferred<void>();
+      const origWithTransport = d2.withTransport;
+      let heldP1 = false;
+      vi.spyOn(d2, 'withTransport').mockImplementation(async (fn, opts) => {
+        if (!heldP1 && opts?.exclusive && opts.what === tr('mkbw.replug.what')) {
+          heldP1 = true;
+          return origWithTransport(async (t) => {
+            enteredP1.resolve();
+            await gateP1.promise;
+            return fn(t);
+          }, opts);
+        }
+        return origWithTransport(fn, opts);
+      });
+
+      // Switch keyboard & app to profile 1 -> check #1 enters and holds.
+      conn.setHardwareProfile(1);
+      const sw1 = d2.profileChangedOnKeyboard(1);
+      await settle(enteredP1.promise);
+
+      // While profile 1's check is held, keyboard & app move on to profile 2 (no blocking entries on profile 2).
+      conn.setHardwareProfile(2);
+      const sw2 = d2.profileChangedOnKeyboard(2);
+      await settle(sw2);
+
+      // Now reject profile 1's stale held read with a timeout -> must NOT overwrite priorSnapshot with { failed: true, profile: 1 }.
+      gateP1.reject(new TransportTimeoutError([0x04, 0x01]));
+      await settle(sw1);
+      await settle(m2.waitForFactsRead());
+
+      expect(m2.lastReplugCheck).toEqual(priorSnapshot);
+      expect(m2.lastReplugCheck?.failed).toBe(false);
+      expect(m2.lastReplugCheck?.profile).toBe(0);
+      await d2.disconnect({ flush: false });
+    }
+
+    // (c) Different keyboard (g12) connects while g60's check read is held, then g60's held read rejects -> g12's lastReplugCheck stays null.
+    {
+      setActivePinia(createPinia());
+      localStorage.clear();
+      const { mock } = await triggerTwoEntryTimeoutStop();
+      const conn1 = mock.replug({ quirks: {} });
+      setActivePinia(createPinia());
+      const d2 = useDeviceStore();
+      const m2 = useMkbwStore();
+
+      const entered1 = deferred<void>();
+      const gate1 = deferred<void>();
+      const origWithTransport = d2.withTransport;
+      let heldFirst = false;
+      vi.spyOn(d2, 'withTransport').mockImplementation(async (fn, opts) => {
+        if (!heldFirst && opts?.exclusive && opts.what === tr('mkbw.replug.what')) {
+          heldFirst = true;
+          return origWithTransport(async (t) => {
+            entered1.resolve();
+            await gate1.promise;
+            return fn(t);
+          }, opts);
+        }
+        return origWithTransport(fn, opts);
+      });
+
+      await settle(d2.adoptFromFirmware(conn1, true));
+      await settle(entered1.promise);
+      const g60Key = m2.activeKbKey;
+      expect(g60Key).toBeTruthy();
+
+      await d2.disconnect({ flush: false });
+      await settle(d2.connectGenericMock('g12', { latencyMs: 0 }));
+      await settle(m2.waitForFactsRead());
+      expect(m2.activeKbKey).toBeTruthy();
+      expect(m2.activeKbKey).not.toBe(g60Key);
+      expect(m2.lastReplugCheck).toBeNull();
+
+      gate1.reject(new TransportTimeoutError([0x04, 0x01]));
+      await flushPromises();
+      await settle(Promise.resolve());
+      expect(m2.lastReplugCheck).toBeNull();
+      await d2.disconnect({ flush: false });
+    }
   });
 });

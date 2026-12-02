@@ -1006,9 +1006,11 @@ describe('MKB-W i18n keys (DESIGN §14.2–§14.16)', () => {
       expect(enStr, `hex bytes in en ${key}`).not.toMatch(hexBytePair);
       expect(viStr.endsWith('{reason}.'), `trailing "{reason}." in vi ${key}`).toBe(false);
       expect(enStr.endsWith('{reason}.'), `trailing "{reason}." in en ${key}`).toBe(false);
+      expect(viStr.endsWith('{error}.'), `trailing "{error}." in vi ${key}`).toBe(false);
+      expect(enStr.endsWith('{error}.'), `trailing "{error}." in en ${key}`).toBe(false);
     }
 
-    // Every leaf text that can fill a `{reason}` slot (E1–E7, feature checks, read-only targets, refusals, stops, E3 why, restore errors, out-of-scope).
+    // Every leaf text that can fill a `{reason}` or `{error}` slot (E1–E7, feature checks, read-only targets, refusals, stops, E3 why, read why, restore errors, out-of-scope).
     const reasonFillers: (keyof typeof mkbwVi)[] = [
       'mkbw.scope.macro',
       'mkbw.scope.polling',
@@ -1024,7 +1026,11 @@ describe('MKB-W i18n keys (DESIGN §14.2–§14.16)', () => {
       'mkbw.e7.unreadable',
       'mkbw.e7.newerVersion',
       'mkbw.feat.notRead',
-      'mkbw.facts.readFailed',
+      'mkbw.readWhy.timeout',
+      'mkbw.readWhy.mismatch',
+      'mkbw.readWhy.lost',
+      'mkbw.readWhy.error',
+      'mkbw.keep.profileChanged',
       'mkbw.feat.profiles',
       'mkbw.feat.noEcho',
       'mkbw.feat.noStep',
