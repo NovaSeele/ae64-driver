@@ -4559,4 +4559,140 @@ describe('G. v6.43b read error text (N-C3FU-1)', () => {
       await d2.disconnect({ flush: false });
     }
   });
+
+  it('G10 (G-C3FU-1, kills N3g): a differing trailing 02 03 01 read on the old connection never moves a new connection to that profile', async () => {
+    onTestFinished(pauseProfilePoll());
+    const { mock } = await triggerTwoEntryTimeoutStop();
+    const conn1 = mock.reconnect({ quirks: {} });
+    setActivePinia(createPinia());
+    const d2 = useDeviceStore();
+    const m2 = useMkbwStore();
+
+    // The keyboard moves to profile 2 during the check's first target read -> the trailing 02 03 01 reads 2.
+    let movedOnce = false;
+    const origGetPerf = conn1.getPerformance.bind(conn1);
+    vi.spyOn(conn1, 'getPerformance').mockImplementation(async (pos) => {
+      if (!movedOnce) { movedOnce = true; conn1.setHardwareProfile(2); }
+      return origGetPerf(pos);
+    });
+
+    // Hold the connect-time check after its reads end (the trailing 02 03 01 has answered 2).
+    const readsDone = deferred<void>();
+    const gate = deferred<void>();
+    const origWithTransport = d2.withTransport;
+    let held = false;
+    vi.spyOn(d2, 'withTransport').mockImplementation(async (fn, opts) => {
+      if (!held && opts?.exclusive && opts.what === tr('mkbw.replug.what')) {
+        held = true;
+        return origWithTransport(async (t) => {
+          const out = await fn(t);
+          readsDone.resolve();
+          await gate.promise;
+          return out;
+        }, opts);
+      }
+      return origWithTransport(fn, opts);
+    });
+
+    await settle(d2.adoptFromFirmware(conn1, true));
+    await settle(readsDone.promise);
+    expect(movedOnce).toBe(true);
+
+    // While held: disconnect and reconnect with the hardware on profile 0 as a new connection.
+    await d2.disconnect({ flush: false });
+    const conn2 = conn1.reconnect({ quirks: {} });
+    conn2.setHardwareProfile(0);
+    await settle(d2.adoptFromFirmware(conn2, true));
+    await settle(m2.waitForFactsRead());
+    expect(d2.activeProfile).toBe(0);
+    clearToasts();
+
+    // Release the old check: its follow call must not act on the new connection.
+    gate.resolve();
+    await flushPromises();
+    await settle(Promise.resolve());
+    await flushPromises();
+
+    expect(d2.activeProfile).toBe(0);
+    const texts = useToast().items.value.map((i) => i.text ?? (i as unknown as { message?: string }).message);
+    expect(texts).not.toContain(tr('device.keyboardSwitched', { n: 3 }));
+    await d2.disconnect({ flush: false });
+  });
+
+  // C4 note: relies on retryFactsRead running outside the facts chain (true at 0c37357); when C4 chains it, this test needs another writes-on route or N4b becomes equivalent.
+  it('G11 (G-C3FU-2, kills N4b): a stale profile-2 auto-resume task never runs on profile 3: the failed case-3 read keeps writes on (C3-R1)', async () => {
+    onTestFinished(pauseProfilePoll());
+    const { mock } = await triggerTwoEntryTimeoutStop();
+
+    // Reconnect without replug: profile 0's two entries still differ, so writes stay off.
+    const conn = mock.reconnect({ quirks: {} });
+    setActivePinia(createPinia());
+    const d2 = useDeviceStore();
+    const m2 = useMkbwStore();
+    await settle(d2.adoptFromFirmware(conn, true));
+    await settle(m2.waitForFactsRead());
+    expect(m2.journal.map((e) => e.state)).toEqual(['differs', 'differs']);
+    expect(m2.writesEnabled).toBe(false);
+
+    const failFacts = (req: readonly number[]) => (req[0] === 0x03 && req[1] === 0x05 && req[2] === 0 ? null : undefined);
+
+    // 1) Keyboard -> clear profile 1 while its facts read times out: auto-resume fails, writes stay off, factsReadError set.
+    conn.setReplyOverride(failFacts);
+    conn.setHardwareProfile(1);
+    await settle(d2.profileChangedOnKeyboard(1));
+    await settle(m2.waitForFactsRead());
+    conn.setReplyOverride(undefined);
+    expect(m2.writesEnabled).toBe(false);
+    expect(m2.factsReadError).not.toBeNull();
+
+    // 2) Keyboard -> blocking profile 0: hold its replug check after its reads end.
+    const gate = deferred<void>();
+    const readsDone = deferred<void>();
+    const orig = d2.withTransport;
+    let held = false;
+    vi.spyOn(d2, 'withTransport').mockImplementation(async (fn, opts) => {
+      if (!held && opts?.exclusive && opts.what === tr('mkbw.replug.what')) {
+        held = true;
+        return orig(async (t) => {
+          const out = await fn(t);
+          readsDone.resolve();
+          await gate.promise;
+          return out;
+        }, opts);
+      }
+      return orig(fn, opts);
+    });
+    conn.setHardwareProfile(0);
+    const sw0 = d2.profileChangedOnKeyboard(0);
+    await settle(readsDone.promise);
+
+    // 3) While the check is held: keyboard -> clear profile 2 with writes off -> guarded auto-resume task queues.
+    conn.setHardwareProfile(2);
+    await settle(d2.profileChangedOnKeyboard(2));
+    expect(m2.writesEnabled).toBe(false);
+
+    // 4) Call retryFactsRead(): profile 2 reads and writes go on.
+    expect(await settle(m2.retryFactsRead())).toBe(true);
+    expect(m2.writesEnabled).toBe(true);
+    expect(m2.factsReadError).toBeNull();
+
+    // 5) Keyboard -> clear profile 3 while writes are on: case-3 facts read queues and 03 05 00 times out.
+    conn.setReplyOverride(failFacts);
+    conn.setHardwareProfile(3);
+    await settle(d2.profileChangedOnKeyboard(3));
+
+    // 6) Release the held check; every queued task runs.
+    gate.resolve();
+    await settle(sw0);
+    await settle(m2.waitForFactsRead());
+    conn.setReplyOverride(undefined);
+
+    expect(d2.activeProfile).toBe(3);
+    expect(m2.profileFactsReady).toBe(false);
+    expect(m2.factsReadError).not.toBeNull();
+    // C3-R1: a failed case-3 read never turns writes off. Without the stale guard (N4b) the profile-2 task runs
+    // tryAutoResume on profile 3, whose failed facts read sets writesEnabled = false.
+    expect(m2.writesEnabled).toBe(true);
+    await d2.disconnect({ flush: false });
+  });
 });
