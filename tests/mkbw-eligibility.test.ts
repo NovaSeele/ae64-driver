@@ -1418,14 +1418,14 @@ describe('DESIGN v6.15 V14-2 … V14-5 (MW9-37, MW9-38)', () => {
     expect(m.writesActive).toBe(false);
     expect(mock.hasGenericGrant).toBe(false);
 
-    // Switch to profile 1 -> clearing replug check removes the entry -> MUST NOT grant!
+    // Switch to profile 1 -> automatic replug check clears the entry -> MUST NOT grant!
     mock.setHardwareProfile(1);
     d.activeProfile = 1;
     await m.waitForFactsRead();
     expect(mock.hasGenericGrant).toBe(false);
     expect(m.writesEnabled).toBe(false);
 
-    const rc = await m.runReplugCheck();
+    const rc = m.lastReplugCheck!;
     expect(rc.checkedCount).toBe(1);
     expect(rc.stillDifferentCount).toBe(0);
     expect(m.journal).toHaveLength(0);
@@ -1969,8 +1969,15 @@ describe('Reviewer T2 & T3 (mutants B17 & B18)', () => {
 
       // Reconnect in the SAME page while record saves STILL throw -> sessionStop clears, valid stored opt-in holds,
       // E1–E7 all pass, AND BOTH item 4 (mem.dirty) AND item 5 (hasBlockingJournal) are true simultaneously!
-      const m2 = mock.reconnect({ quirks: {} });
-      await d.adoptFromFirmware(m2, true);
+      // Keep missing '04 01' on reconnect so C3's automatic replug check times out cleanly without attempting a
+      // failing record save (which would trigger an F13 storage sessionStop, item 2).
+      const m2 = mock.reconnect({ quirks: { missing: '04 01' } });
+      vi.useFakeTimers();
+      try {
+        await advanceUntilSettled(d.adoptFromFirmware(m2, true).then(() => m.waitForFactsRead()));
+      } finally {
+        vi.useRealTimers();
+      }
       expect(m.allGlobalChecksPass).toBe(true);
       expect(m.sessionStop).toBeNull();
       expect(m.hasValidStoredOptIn).toBe(true);
@@ -1978,14 +1985,13 @@ describe('Reviewer T2 & T3 (mutants B17 & B18)', () => {
       expect(m.blockingTargetCount).toBe(1);
       expect(m2.hasGenericGrant).toBe(false);
 
-      const pNext = await m2.getPerformance({ row: 1, col: 0 });
       for (const loc of ['vi', 'en'] as const) {
         setLocale(loc);
         clearToasts();
         const expectedF13 = tr('mkbw.storage.stopSaveFailed');
         const journalBanner = tr('mkbw.refusal.journalBlocking', { k: 1 });
         const f0 = m2.frameLog.length;
-        s.enqueue(perfJobForElig(1, 0, pNext, 1.4));
+        s.enqueue(perfJobForElig(1, 0, p0, 1.4));
         await expect(s.flush()).rejects.toThrow(expectedF13);
         expect(m.refusalReason('perf')).toBe(expectedF13);
         const toastText = useToast().items.value.at(-1)?.text ?? '';

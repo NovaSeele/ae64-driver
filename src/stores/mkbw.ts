@@ -863,6 +863,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
   let factsReadSeq = 0;
   let pendingFactsRead: Promise<void> | null = null;
   let pendingLaterSaveFailed = false;
+  let replugCheckSeq = 0;
+  const activeReplugChecks = new Set<number>();
 
   const activeKbKey = ref<string | null>(null);
   const activeNoSerial = ref(false);
@@ -879,6 +881,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
   const connFacts = shallowRef<ConnFacts | null>(null);
   const profileFacts = shallowRef<ProfileFacts | null>(null);
   const lastReplugCheck = shallowRef<ReplugCheckResult | null>(null);
+  const replugChecking = ref(false);
   /** Connection-scoped baselines for `noserial` keyboards (WR5: never persisted, never shared across connections). */
   const connNoserialBaselines = new Map<number, MkbwBackup>();
   /** Bumped on mutations to `pageMap`, `localStorage`, `connNoserialBaselines`, etc. so computed views refresh. */
@@ -1254,6 +1257,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
     connFacts.value = null;
     profileFacts.value = null;
     lastReplugCheck.value = null;
+    activeReplugChecks.clear();
+    replugChecking.value = false;
     pendingLaterSaveFailed = false;
     pendingFactsRead = null;
     connNoserialHadOpen = false;
@@ -2276,6 +2281,19 @@ export const useMkbwStore = defineStore('mkbw', () => {
     return true;
   }
 
+  /**
+   * Case-3 facts read (§14.3.1, C3-R1): reads the active profile's facts while writes are already on (after a
+   * profile change, clearing replug check, or Keep). On failure or profile change, never turns `writesEnabled` off;
+   * updates Lock 1 via `syncGrant()` while still on `(conn, prof)` so global kinds stay granted when the read fails.
+   */
+  async function runCase3FactsRead(conn: number, prof: number): Promise<void> {
+    if (device.connection !== conn || device.activeProfile !== prof || !device.connected) return;
+    await runFactsRead({ saveBaselineIfMissing: true });
+    if (device.connection !== conn || device.activeProfile !== prof || !device.connected) return;
+    syncGrant();
+    bump();
+  }
+
   async function waitForFactsRead(): Promise<void> {
     while (pendingFactsRead) {
       const cur = pendingFactsRead;
@@ -2284,12 +2302,19 @@ export const useMkbwStore = defineStore('mkbw', () => {
     }
   }
 
-  function scheduleFactsTask(fn: () => Promise<unknown>): void {
-    const p = fn().then(() => undefined, () => undefined);
-    pendingFactsRead = p;
-    void p.finally(() => {
-      if (pendingFactsRead === p) pendingFactsRead = null;
+  function enqueueFactsTask<T>(fn: () => Promise<T>): Promise<T> {
+    const prev = pendingFactsRead;
+    const result = prev ? prev.then(() => fn(), () => fn()) : fn();
+    const chain = result.then(() => undefined, () => undefined);
+    pendingFactsRead = chain;
+    void chain.finally(() => {
+      if (pendingFactsRead === chain) pendingFactsRead = null;
     });
+    return result;
+  }
+
+  function scheduleFactsTask(fn: () => Promise<unknown>): void {
+    void enqueueFactsTask(fn).catch(() => undefined);
   }
 
   // ------------------------------------------------------------------ Connection & profile watchers
@@ -2322,8 +2347,16 @@ export const useMkbwStore = defineStore('mkbw', () => {
       wasConnectedGeneric = true;
       hydratePageEntry(key, noSerial);
       bump();
-      // S2PB-1 (MW9-25): auto-resume runs the facts read asynchronously; NEVER grants synchronously before reading facts!
-      if (hasValidStoredOptIn.value && sessionStop.value === null && allGlobalChecksPass.value && !hasBlockingJournal.value && !pageMap.get(key)?.dirty) {
+      // C3 (§14.11): automatically check blocking journal entries on connect BEFORE any grant or auto-resume.
+      if (hasBlockingJournal.value) {
+        const conn = device.connection;
+        const prof = device.activeProfile;
+        scheduleFactsTask(async () => {
+          if (device.connection !== conn || device.activeProfile !== prof || !device.connected) return;
+          if (hasBlockingJournal.value) await runReplugCheck();
+        });
+      } else if (hasValidStoredOptIn.value && sessionStop.value === null && allGlobalChecksPass.value && !pageMap.get(key)?.dirty) {
+        // S2PB-1 (MW9-25): auto-resume runs the facts read asynchronously; NEVER grants synchronously before reading facts!
         scheduleFactsTask(() => tryAutoResume());
       }
     } else {
@@ -2337,23 +2370,31 @@ export const useMkbwStore = defineStore('mkbw', () => {
     { flush: 'sync', immediate: true },
   );
 
-  // D1 / V14-3 (§14.3.1 case 3, MW9-27, MW9-38): profile change drops profile-tagged kinds from the grant AT ONCE and reads the new profile's facts ONLY while writes are on.
+  // D1 / V14-3 / MW6-11 (§14.3.1 case 3, §14.11, MW9-27, MW9-38): profile change drops profile-tagged kinds from the
+  // grant AT ONCE (or ends the grant synchronously when the new profile has blocking journal entries), then schedules
+  // the replug check if blocking entries exist, or reads the new profile's facts ONLY while writes are on.
   watch(
     () => device.activeProfile,
     (nextProf, prevProf) => {
       if (nextProf === prevProf || !wasConnectedGeneric || device.status !== 'connected' || device.support !== 'generic') return;
-      // profileFactsReady is now false (profile !== nextProf) -> syncGrant immediately narrows Lock 1 without profile-tagged kinds (or stays ungranted when writes are off).
+      // profileFactsReady is now false (profile !== nextProf) -> syncGrant immediately narrows Lock 1 without profile-tagged kinds
+      // (or ends the grant synchronously via t.endGenericWrites() when hasBlockingJournal is true).
       syncGrant();
       bump();
       const kbKey = activeKbKey.value;
       if (!kbKey) return;
-      if (writesEnabled.value && sessionStop.value === null && allGlobalChecksPass.value && !hasBlockingJournal.value) {
+      const conn = device.connection;
+      if (hasBlockingJournal.value) {
         scheduleFactsTask(async () => {
-          const ok = await runFactsRead({ saveBaselineIfMissing: true });
-          if (ok) syncGrant();
-          else syncGrant();
-          bump();
+          if (device.connection !== conn || device.activeProfile !== nextProf || !device.connected) return;
+          if (hasBlockingJournal.value) await runReplugCheck();
+          if (device.connection !== conn || device.activeProfile !== nextProf || !device.connected) return;
+          if (writesEnabled.value && !profileFactsReady.value && sessionStop.value === null && allGlobalChecksPass.value && !hasBlockingJournal.value) {
+            await runCase3FactsRead(conn, nextProf);
+          }
         });
+      } else if (writesEnabled.value && sessionStop.value === null && allGlobalChecksPass.value) {
+        scheduleFactsTask(() => runCase3FactsRead(conn, nextProf));
       }
     },
     { flush: 'sync' },
@@ -2957,10 +2998,19 @@ export const useMkbwStore = defineStore('mkbw', () => {
    * Replug check (§14.11): reads every target of every open journal entry for `profile === null` and the
    * active profile inside one exclusive read, compares each with `before`, removes entries where every target
    * matches, marks differing entries `'differs'`, and NEVER resets `timeouts[kind]` (WR15 / C1).
+   * If connection or activeProfile changes (or the read throws), mutates nothing and never escapes as an unhandled rejection.
    * If all blocking entries clear and a valid opt-in + E1–E7 hold, runs auto-resume (facts read → single grant).
    */
   async function runReplugCheck(): Promise<ReplugCheckResult> {
-    syncUnionFromStorage(activeKbKey.value, activeNoSerial.value);
+    const connAtStart = device.connection;
+    const profAtStart = device.activeProfile;
+    const kbKeyAtStart = activeKbKey.value;
+    const noSerialAtStart = activeNoSerial.value;
+    if (!device.connected || device.support !== 'generic' || !kbKeyAtStart) {
+      return { checkedCount: 0, stillDifferentCount: 0, comparisons: [], message: '' };
+    }
+
+    syncUnionFromStorage(kbKeyAtStart, noSerialAtStart);
     const checkable = [...blockingJournalEntries.value];
     if (checkable.length === 0) {
       const res: ReplugCheckResult = {
@@ -2978,36 +3028,53 @@ export const useMkbwStore = defineStore('mkbw', () => {
     const matchedIds = new Set<string>();
     const differingIds = new Set<string>();
 
-    await device.withTransport(async (t) => {
-      for (const entry of checkable) {
-        let entryAllMatched = entry.targets.length > 0;
-        for (const tg of entry.targets) {
-          const { matched, actual } = await readAndCompareTarget(t, tg.target, tg.before);
-          comparisons.push({ id: entry.id, target: tg.target, matched, before: tg.before, actual });
-          if (!matched) entryAllMatched = false;
+    const checkToken = ++replugCheckSeq;
+    activeReplugChecks.add(checkToken);
+    replugChecking.value = true;
+    try {
+      await device.withTransport(async (t) => {
+        for (const entry of checkable) {
+          let entryAllMatched = entry.targets.length > 0;
+          for (const tg of entry.targets) {
+            const { matched, actual } = await readAndCompareTarget(t, tg.target, tg.before);
+            comparisons.push({ id: entry.id, target: tg.target, matched, before: tg.before, actual });
+            if (!matched) entryAllMatched = false;
+          }
+          if (entryAllMatched) matchedIds.add(entry.id);
+          else differingIds.add(entry.id);
         }
-        if (entryAllMatched) matchedIds.add(entry.id);
-        else differingIds.add(entry.id);
-      }
-    }, { exclusive: true, what: tr('mkbw.replug.what') });
+      }, { exclusive: true, what: tr('mkbw.replug.what') });
+    } catch {
+      return { checkedCount: 0, stillDifferentCount: 0, comparisons: [], message: '' };
+    } finally {
+      activeReplugChecks.delete(checkToken);
+      replugChecking.value = activeReplugChecks.size > 0;
+    }
+
+    // Session & profile guard (§14.11 C3): if connection or activeProfile changed during the exclusive read, mutate nothing.
+    if (
+      device.connection !== connAtStart
+      || device.activeProfile !== profAtStart
+      || !device.connected
+      || activeKbKey.value !== kbKeyAtStart
+    ) {
+      return { checkedCount: 0, stillDifferentCount: 0, comparisons: [], message: '' };
+    }
 
     // Remove matched entries and mark differing entries 'differs' (D2 / V14-1 per unique id). Never touch timeouts[kind] (WR15/C1).
-    const kbKey = activeKbKey.value;
-    if (kbKey) {
-      const mem = getOrCreatePageEntry(kbKey);
-      mem.journal = mem.journal
-        .filter((e) => !matchedIds.has(e.id))
-        .map((e) => (differingIds.has(e.id) ? { ...e, state: 'differs' as const } : e));
-      if (!activeNoSerial.value) {
-        const saved = mutateStoredRecord(kbKey, false, (rec) => {
-          rec.journal = rec.journal
-            .filter((e) => !matchedIds.has(e.id))
-            .map((e) => (differingIds.has(e.id) ? { ...e, state: 'differs' as const } : e));
-        });
-        if (!saved) handleLaterSaveFailure(device.transport, false);
-      }
-      bump();
+    const mem = getOrCreatePageEntry(kbKeyAtStart);
+    mem.journal = mem.journal
+      .filter((e) => !matchedIds.has(e.id))
+      .map((e) => (differingIds.has(e.id) ? { ...e, state: 'differs' as const } : e));
+    if (!noSerialAtStart) {
+      const saved = mutateStoredRecord(kbKeyAtStart, false, (rec) => {
+        rec.journal = rec.journal
+          .filter((e) => !matchedIds.has(e.id))
+          .map((e) => (differingIds.has(e.id) ? { ...e, state: 'differs' as const } : e));
+      });
+      if (!saved) handleLaterSaveFailure(device.transport, false);
     }
+    bump();
 
     const checkedCount = comparisons.length;
     const stillDifferentCount = comparisons.filter((c) => !c.matched).length;
@@ -3018,14 +3085,145 @@ export const useMkbwStore = defineStore('mkbw', () => {
     lastReplugCheck.value = res;
 
     // Writes resume automatically ONLY after facts read completes AND writes were not turned off (§14.3.1, §14.4.2, V14-3).
+    // C3-R1: call tryAutoResume() (case 2) ONLY when writesEnabled is false; when writes are already on (case 3:
+    // profile switch), call syncGrant() here and let the watcher's continuation run the case-3 facts read.
     if (!hasBlockingJournal.value) {
-      if (hasValidStoredOptIn.value && !turnedOffInConnection.value && sessionStop.value === null) {
+      if (!writesEnabled.value && hasValidStoredOptIn.value && !turnedOffInConnection.value && sessionStop.value === null) {
         await tryAutoResume();
       } else {
         syncGrant();
       }
     }
     return res;
+  }
+
+  /**
+   * "Giữ giá trị hiện tại" (§14.11 WR9, C3, C3-R2): runs inside the facts-task chain so it never interleaves with a
+   * replug check or facts read. Captures the press-time connection, active profile, and confirmed `'differs'` ids
+   * synchronously before enqueueing so a queued Keep never removes entries from another connection, another profile,
+   * or a later check. Ensures the active profile has a baseline (reading one first if missing, never replacing an
+   * existing baseline), sending only read frames and never touching `timeouts[kind]` (WR15/C1).
+   */
+  function keepCurrentValues(): Promise<{ ok: boolean; reason?: string }> {
+    const tPress = device.transport;
+    const kbKeyPress = activeKbKey.value;
+    if (!(tPress instanceof BaseTransport) || tPress.support !== 'generic' || !device.connected || !kbKeyPress) {
+      return Promise.resolve({ ok: false, reason: tr('error.notConnected') });
+    }
+    const pressConn = device.connection;
+    const pressProf = device.activeProfile;
+    const confirmedIds = new Set(
+      blockingJournalEntries.value.filter((e) => e.state === 'differs').map((e) => e.id),
+    );
+
+    return enqueueFactsTask(async () => {
+      const t = device.transport;
+      const kbKey = activeKbKey.value;
+      const noSerial = activeNoSerial.value;
+      if (
+        device.connection !== pressConn
+        || !(t instanceof BaseTransport)
+        || t.support !== 'generic'
+        || !device.connected
+        || !kbKey
+        || kbKey !== kbKeyPress
+      ) {
+        return { ok: false, reason: tr('error.notConnected') };
+      }
+      if (device.activeProfile !== pressProf) {
+        return { ok: false, reason: tr('mkbw.backup.profileChanged') };
+      }
+
+      syncUnionFromStorage(kbKey, noSerial);
+      const differing = blockingJournalEntries.value.filter(
+        (e) => e.state === 'differs' && confirmedIds.has(e.id),
+      );
+      if (differing.length === 0) {
+        const reason = hasBlockingJournal.value
+          ? tr('mkbw.refusal.journalBlocking', { k: blockingTargetCount.value })
+          : tr('mkbw.replug.allMatched', { n: 0 });
+        return { ok: false, reason };
+      }
+
+      const connAtStart = device.connection;
+      const profAtStart = device.activeProfile;
+      const differingIds = new Set(differing.map((e) => e.id));
+
+      if (!hasBaseline(profAtStart)) {
+        let backupRes: { backup: MkbwBackup; nextConnFacts: ConnFacts; nextProfileFacts: ProfileFacts };
+        try {
+          backupRes = await device.withTransport(
+            (trp) => readProfileBackupFromTransport(trp),
+            { exclusive: true, what: tr('mkbw.backup.what') },
+          );
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          return { ok: false, reason: tr('mkbw.facts.readFailed', { error: msg }) };
+        }
+        if (
+          device.connection !== connAtStart
+          || device.activeProfile !== profAtStart
+          || !device.connected
+          || activeKbKey.value !== kbKey
+        ) {
+          return {
+            ok: false,
+            reason: device.connection !== connAtStart || !device.connected
+              ? tr('error.notConnected')
+              : tr('mkbw.backup.profileChanged'),
+          };
+        }
+        if (backupRes.backup.global.activeProfile !== profAtStart) {
+          return { ok: false, reason: tr('mkbw.backup.profileChanged') };
+        }
+        if (!hasBaseline(profAtStart)) {
+          try {
+            storeBaselineForProfile(profAtStart, backupRes.backup);
+          } catch (err) {
+            return { ok: false, reason: err instanceof Error ? err.message : String(err) };
+          }
+        }
+        applyFacts(backupRes.nextConnFacts, backupRes.nextProfileFacts);
+      }
+
+      // With no await since the guard, remove the 'differs' entries from pageMap and (unless noserial) storage; never touch timeouts[kind].
+      const mem = getOrCreatePageEntry(kbKey);
+      mem.journal = mem.journal.filter((e) => !differingIds.has(e.id));
+      if (!noSerial) {
+        const saved = mutateStoredRecord(kbKey, false, (rec) => {
+          rec.journal = rec.journal.filter((e) => !differingIds.has(e.id));
+        });
+        if (!saved) handleLaterSaveFailure(device.transport, false);
+      }
+      bump();
+
+      if (!hasBlockingJournal.value) {
+        if (
+          !writesEnabled.value
+          && hasValidStoredOptIn.value
+          && !turnedOffInConnection.value
+          && sessionStop.value === null
+          && boardStop.value === null
+          && allGlobalChecksPass.value
+          && !pageMap.get(kbKey)?.dirty
+        ) {
+          await tryAutoResume();
+        } else if (
+          writesEnabled.value
+          && !profileFactsReady.value
+          && sessionStop.value === null
+          && boardStop.value === null
+          && allGlobalChecksPass.value
+          && !pageMap.get(kbKey)?.dirty
+        ) {
+          syncGrant();
+          await runCase3FactsRead(connAtStart, profAtStart);
+        } else {
+          syncGrant();
+        }
+      }
+      return { ok: true };
+    });
   }
 
   // ------------------------------------------------------------------ Write report (§14.16, F12, S2PB-5)
@@ -3146,6 +3344,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     factsReadError,
     writeLog,
     lastReplugCheck,
+    replugChecking,
     denyEntry,
     isNotReleased,
     globalChecks,
@@ -3178,6 +3377,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     requestDiscardUnreadableRecord,
     requestRetryAfterUpdate,
     runReplugCheck,
+    keepCurrentValues,
     buildWriteReport,
     tryAutoResume,
     retryFactsRead,
