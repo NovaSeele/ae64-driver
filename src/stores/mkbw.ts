@@ -2851,9 +2851,11 @@ export const useMkbwStore = defineStore('mkbw', () => {
     showStopToast(anyFailed ? `${toastBase} ${tr('mkbw.storage.stopSaveFailed')}` : toastBase);
   }
 
-  function onBoardStop(t: Ae64Transport, info: GenericBatchFailureInfo): void {
+  function onBoardStop(t: Ae64Transport, info: GenericBatchFailureInfo): string {
+    // v6.44: board stop stores and returns the stop toast's sentence, never raw info.reason.
     const toastText = tr('mkbw.stop.boardToast', { name: device.displayName, what: info.label });
-    setBoardStop(t, info, info.reason, toastText);
+    setBoardStop(t, info, toastText, toastText);
+    return toastText;
   }
 
   function onTimeoutStop(t: Ae64Transport, info: GenericBatchFailureInfo): string {
