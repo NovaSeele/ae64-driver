@@ -995,6 +995,50 @@ describe('MKB-W i18n keys (DESIGN §14.2–§14.16)', () => {
     expect('mkbw.e7.stopped' in mkbwEn).toBe(false);
   });
 
+  it('pins every DESIGN v6.44 §14.18 restore string character-for-character in vi and en', () => {
+    const v644Table: [keyof typeof mkbwVi, string, string][] = [
+      ['mkbw.restore.jobSelect', 'chọn profile {n}', 'selecting profile {n}'],
+      ['mkbw.restore.jobName', 'tên profile {n}', 'the name of profile {n}'],
+      ['mkbw.restore.jobLightBase', 'cài đặt vùng đèn {area}', 'lighting area {area} settings'],
+      ['mkbw.restore.jobPalette', 'bảng màu vùng đèn {area}', 'lighting area {area} palette'],
+      ['mkbw.restore.jobLedPage', 'màu từng phím vùng đèn {area}, trang {page}', 'lighting area {area} key colours, page {page}'],
+      ['mkbw.restore.jobKeymap', 'keymap lớp {layer}, phím {key}', 'keymap of layer {layer}, key {key}'],
+      ['mkbw.restore.jobAdvancedClear', 'xóa phím nâng cao {keys}', 'clearing advanced key {keys}'],
+      ['mkbw.restore.jobAdvanced', 'phím nâng cao {keys}', 'advanced key {keys}'],
+      ['mkbw.restore.jobPerf', 'hành trình phím {key}', 'travel of key {key}'],
+      ['mkbw.restore.phaseVerify', 'lần đọc lại sau khôi phục', 'the read after the restore'],
+      ['mkbw.restore.verifyMismatch',
+        'Bàn phím vẫn khác bản sao lưu ở {n} giá trị.',
+        'The keyboard still differs from the backup in {n} values.'],
+      ['mkbw.restore.noBackup',
+        'Không khôi phục được: không đọc được bản sao lưu của profile {n} trên máy này.',
+        'Cannot restore: the backup of profile {n} on this computer cannot be read.'],
+      ['mkbw.restore.cannotWrite',
+        'Không khôi phục được: ứng dụng không ghi {what}.',
+        'Cannot restore: the app does not write {what}.'],
+      ['mkbw.restore.limit.keymap', 'chỉ các mã phím đã thấy trên bàn phím này', 'only key codes seen on this keyboard'],
+      ['mkbw.restore.limit.perf', 'khoảng hành trình bàn phím cho phép', 'the travel range the keyboard allows'],
+      ['mkbw.restore.limit.advanced', 'các giá trị phím nâng cao ứng dụng ghi được', 'the advanced key values the app writes'],
+      ['mkbw.restore.limit.lighting', 'các giá trị đèn bàn phím đã báo', 'the lighting values the keyboard reported'],
+      ['mkbw.restore.limit.profileName', 'độ dài tên profile', 'the profile name length'],
+      ['mkbw.restore.limit.profileSelect', 'số profile của bàn phím', 'the keyboard\'s profile count'],
+      ['mkbw.restore.limit.rgbSleep', 'khoảng thời gian bàn phím cho phép', 'the time range the keyboard allows'],
+    ];
+
+    expect(v644Table).toHaveLength(20);
+    for (const [key, expectedVi, expectedEn] of v644Table) {
+      expect(mkbwVi[key], `vi raw ${key}`).toBe(expectedVi);
+      expect(mkbwEn[key], `en raw ${key}`).toBe(expectedEn);
+      if (!expectedVi.includes('{')) {
+        setLocale('vi');
+        expect(tr(key), `vi tr ${key}`).toBe(expectedVi);
+        setLocale('en');
+        expect(tr(key), `en tr ${key}`).toBe(expectedEn);
+      }
+    }
+    setLocale('vi');
+  });
+
   it('DESIGN v6.37 rules over all mkbw.* keys: no protocol bytes, no trailing "{reason}.", every {reason} filler ends with "." or "…", and every shipped WRITE_DENYLIST reason has mkbw.e3.why.* in both languages', async () => {
     const hexBytePair = /\b[0-9A-Fa-f]{2} [0-9A-Fa-f]{2}\b/;
     const keys = Object.keys(mkbwVi) as (keyof typeof mkbwVi)[];
@@ -1075,10 +1119,53 @@ describe('MKB-W i18n keys (DESIGN §14.2–§14.16)', () => {
       'mkbw.restore.whyOtherProfile',
       'mkbw.restore.whyTimeout',
       'mkbw.restore.whyError',
+      'mkbw.restore.verifyMismatch',
+      'mkbw.restore.noBackup',
+      'mkbw.restore.cannotWrite',
     ];
     for (const key of reasonFillers) {
+      expect(mkbwVi[key], `vi reason sentence start ${key}`).toMatch(/^(?:\{\w+\}|\p{Lu})/u);
+      expect(mkbwEn[key], `en reason sentence start ${key}`).toMatch(/^(?:\{\w+\}|\p{Lu})/u);
       expect(mkbwVi[key], `vi reason sentence ending ${key}`).toMatch(/[.…]$/);
       expect(mkbwEn[key], `en reason sentence ending ${key}`).toMatch(/[.…]$/);
+    }
+
+    // DESIGN v6.37 / v6.44: phrases sitting inside a sentence ({what}, {why}, {profile}, {limit}) start lowercase with no final period.
+    const lowerPhrases: (keyof typeof mkbwVi)[] = [
+      'mkbw.profile.global',
+      'mkbw.backup.what',
+      'mkbw.replug.what',
+      'mkbw.banner.sessionWhyF4',
+      'mkbw.banner.sessionWhyTimeout',
+      'mkbw.banner.sessionWhyRefused',
+      'mkbw.banner.sessionWhyStorage',
+      'mkbw.banner.sessionWhyUnexpected',
+      'mkbw.restore.phaseProfile',
+      'mkbw.restore.phasePlanA',
+      'mkbw.restore.phasePlanB',
+      'mkbw.restore.phaseVerify',
+      'mkbw.restore.jobSelect',
+      'mkbw.restore.jobName',
+      'mkbw.restore.jobLightBase',
+      'mkbw.restore.jobPalette',
+      'mkbw.restore.jobLedPage',
+      'mkbw.restore.jobKeymap',
+      'mkbw.restore.jobAdvancedClear',
+      'mkbw.restore.jobAdvanced',
+      'mkbw.restore.jobPerf',
+      'mkbw.restore.limit.keymap',
+      'mkbw.restore.limit.perf',
+      'mkbw.restore.limit.advanced',
+      'mkbw.restore.limit.lighting',
+      'mkbw.restore.limit.profileName',
+      'mkbw.restore.limit.profileSelect',
+      'mkbw.restore.limit.rgbSleep',
+    ];
+    for (const key of lowerPhrases) {
+      expect(mkbwVi[key], `vi lower phrase start ${key}`).toMatch(/^\p{Ll}/u);
+      expect(mkbwEn[key], `en lower phrase start ${key}`).toMatch(/^\p{Ll}/u);
+      expect(mkbwVi[key], `vi phrase no final period ${key}`).not.toMatch(/[.…?!]$/);
+      expect(mkbwEn[key], `en phrase no final period ${key}`).not.toMatch(/[.…?!]$/);
     }
 
     // V37-2 (§14.15): every reason in the real shipped WRITE_DENYLIST has mkbw.e3.why.<reason> in vi and en.

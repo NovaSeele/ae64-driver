@@ -19,7 +19,7 @@ function sanitiseProductName(raw: string): string {
   return Array.from(cleaned).slice(0, MAX_PRODUCT_NAME_CHARS).join('').trim();
 }
 
-const hex4 = (n: number): string => (n & 0xffff).toString(16).toUpperCase().padStart(4, '0');
+export const hex4 = (n: number): string => (n & 0xffff).toString(16).toUpperCase().padStart(4, '0');
 
 /**
  * Display name for a generic board (DESIGN MKB §7):

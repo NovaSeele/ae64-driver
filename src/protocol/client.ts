@@ -305,6 +305,11 @@ export abstract class BaseTransport implements Ae64Transport {
     return this.#addressFailures.has(addressFailureKey(address));
   }
 
+  /** Read-only snapshot of keycodes seen in `03 01`, `03 03`, and `03 06` replies on this generic connection (W3). */
+  seenCodesSnapshot(): ReadonlySet<number> {
+    return new Set(this.#facts.seenCodes);
+  }
+
   /** True once a later generic `01 02` or `01 01` disagrees with the classification read; always false on AE64/demo (DESIGN §14.15 KS3d–KS3g). */
   get identityChanged(): boolean {
     return this.#identityChanged !== null;
@@ -950,6 +955,11 @@ export abstract class BaseTransport implements Ae64Transport {
       const slice = leds.slice(p * LED_RECORDS_PER_PACKET, Math.min(n, (p + 1) * LED_RECORDS_PER_PACKET));
       await this.write([FAMILY.LIGHTING, 0x04, area, p, ...c.encodeColors(slice)]);
     }
+  }
+
+  /** Write a single `05 04` LED page through the same write path and Lock 1 / Lock 2 checks as `writeLedMatrix` (DESIGN §14.12). */
+  async writeLedPage(area: number, page: number, leds: readonly LedRecord[]): Promise<void> {
+    await this.write([FAMILY.LIGHTING, 0x04, area, page, ...c.encodeColors(Array.from(leds))]);
   }
 
   // ------------------------------------------------------------------ 06 advanced
