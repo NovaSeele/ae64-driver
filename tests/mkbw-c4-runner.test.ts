@@ -185,6 +185,12 @@ afterEach(async () => {
   setLocale('vi');
 });
 
+/** C4A-R1 (v6.39): a false end with no stop returns summarize(problems), the shared sync.failed phrase: source 'other'. */
+function expectSummaryEnd(o: BatchOutcome): void {
+  expect(o.text.startsWith(tr('sync.failed', { labels: '' }))).toBe(true);
+  expect(o.source).toBe('other');
+}
+
 describe('MKB-W C4a runner primitives (onJobDrop, DropSource, step-5, v6.44 boardStop, queue gate)', () => {
   it('T1: rule (a) other-profile drop tags otherProfile on onJobDrop and BatchOutcome', async () => {
     const { perf0, perf1 } = await setupGeneric('g60');
@@ -201,7 +207,7 @@ describe('MKB-W C4a runner primitives (onJobDrop, DropSource, step-5, v6.44 boar
     expect(onJobDrop1).toHaveBeenCalledWith('hành trình phím Esc', tr('sync.otherProfile'), 'otherProfile');
     expect(outcome1.reported).toBe(true);
     expect(outcome1.text).toContain(tr('sync.otherProfile'));
-    expect(outcome1.source).toBe('otherProfile');
+    expectSummaryEnd(outcome1); // C4A-R1: was 'otherProfile'
 
     // (b) Step-1 keyboard switched profile on its own (guard.moved !== null) -> otherProfile
     await resetEnv();
@@ -216,7 +222,7 @@ describe('MKB-W C4a runner primitives (onJobDrop, DropSource, step-5, v6.44 boar
     expect(ok2).toBe(false);
     expect(onJobDrop2).toHaveBeenCalledTimes(1);
     expect(onJobDrop2).toHaveBeenCalledWith('hành trình phím Tab', tr('sync.keyboardChangedProfile'), 'otherProfile');
-    expect(outcome2.source).toBe('otherProfile');
+    expectSummaryEnd(outcome2); // C4A-R1: was 'otherProfile'
 
     // (c) One other-profile job + one valid current-profile job -> only the other-profile job drops with otherProfile
     await resetEnv();
@@ -232,7 +238,7 @@ describe('MKB-W C4a runner primitives (onJobDrop, DropSource, step-5, v6.44 boar
     expect(ok3).toBe(false);
     expect(onJobDrop3).toHaveBeenCalledTimes(1);
     expect(onJobDrop3).toHaveBeenCalledWith('hành trình phím Q', tr('sync.otherProfile'), 'otherProfile');
-    expect(outcome3.source).toBe('otherProfile');
+    expectSummaryEnd(outcome3); // C4A-R1: was 'otherProfile'
   });
 
   it('T2: step-1 02 03 01 TransportTimeoutError gives timeout; step-1 non-timeout error gives other', async () => {
@@ -311,7 +317,7 @@ describe('MKB-W C4a runner primitives (onJobDrop, DropSource, step-5, v6.44 boar
     });
     expect(okContract).toBe(false);
     expect(onJobDropContract).toHaveBeenCalledWith('hành trình phím Esc', tr('mkbw.contract.refused'), 'own');
-    expect(outcomeContract.source).toBe('own');
+    expectSummaryEnd(outcomeContract); // C4A-R1: was 'own'
 
     // (b) Send-path contract refusal (undeclared target in frame, 0 frames sent) -> 'own'
     const onJobDropSendContract = vi.fn<(label: string, reason: string, source: DropSource) => void>();
@@ -333,7 +339,7 @@ describe('MKB-W C4a runner primitives (onJobDrop, DropSource, step-5, v6.44 boar
     });
     expect(okSendContract).toBe(false);
     expect(onJobDropSendContract).toHaveBeenCalledWith('hành trình phím 1', tr('mkbw.contract.refused'), 'own');
-    expect(outcomeSendContract.source).toBe('own');
+    expectSummaryEnd(outcomeSendContract); // C4A-R1: was 'own'
 
     // (c) Lock-2 refusal (out-of-range travel 5.0 mm -> mkbw.contract.refused) -> 'own'
     const onJobDropLock2 = vi.fn<(label: string, reason: string, source: DropSource) => void>();
@@ -346,7 +352,7 @@ describe('MKB-W C4a runner primitives (onJobDrop, DropSource, step-5, v6.44 boar
     });
     expect(okLock2).toBe(false);
     expect(onJobDropLock2).toHaveBeenCalledWith('hành trình phím 2', tr('mkbw.contract.refused'), 'own');
-    expect(outcomeLock2.source).toBe('own');
+    expectSummaryEnd(outcomeLock2); // C4A-R1: was 'own'
 
     // (d) Lock-2 refusal with WR10 addressFailureText -> 'own'
     const wr10Text = tr('mkbw.feat.noEcho', { cmd: '02 0C 00' });
@@ -360,7 +366,7 @@ describe('MKB-W C4a runner primitives (onJobDrop, DropSource, step-5, v6.44 boar
     });
     expect(okWr10).toBe(false);
     expect(onJobDropWr10).toHaveBeenCalledWith('hành trình phím 3', wr10Text, 'own');
-    expect(outcomeWr10.source).toBe('own');
+    expectSummaryEnd(outcomeWr10); // C4A-R1: was 'own'
 
     // (e) Edit-mode checkJobRow refusal -> 'own'
     const rowReason = tr('mkbw.feat.perfRange');
@@ -374,7 +380,7 @@ describe('MKB-W C4a runner primitives (onJobDrop, DropSource, step-5, v6.44 boar
     });
     expect(okRow).toBe(false);
     expect(onJobDropRow).toHaveBeenCalledWith('hành trình phím 4', rowReason, 'own');
-    expect(outcomeRow.source).toBe('own');
+    expectSummaryEnd(outcomeRow); // C4A-R1: was 'own'
 
     // (f) Contract atOnce mismatch -> 'own', and step-1 NoEchoError (WR10 02 03 01) -> 'own'
     sync.setGenericHooks({});
@@ -390,7 +396,7 @@ describe('MKB-W C4a runner primitives (onJobDrop, DropSource, step-5, v6.44 boar
       outcome: outcomeAtOnce,
     })).toBe(false);
     expect(onJobDropAtOnce).toHaveBeenCalledWith('hành trình phím 5', tr('mkbw.contract.refused'), 'own');
-    expect(outcomeAtOnce.source).toBe('own');
+    expectSummaryEnd(outcomeAtOnce); // C4A-R1: was 'own'
 
     await resetEnv();
     const { mock: mockNoEcho, perf0: pNoEcho } = await setupGeneric('g60');
@@ -404,7 +410,7 @@ describe('MKB-W C4a runner primitives (onJobDrop, DropSource, step-5, v6.44 boar
       outcome: outcomeNoEcho,
     })).toBe(false);
     expect(onJobDropNoEcho).toHaveBeenCalledWith('hành trình phím 6', tr('mkbw.feat.noEcho', { cmd: '02 03 01' }), 'own');
-    expect(outcomeNoEcho.source).toBe('own');
+    expectSummaryEnd(outcomeNoEcho); // C4A-R1: was 'own'
   });
 
   it('T4: readback mismatch board stop stores and returns mkbw.stop.boardToast (own); throwing or non-string hook falls back to raw (other)', async () => {

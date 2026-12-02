@@ -1631,11 +1631,8 @@ export const useSyncStore = defineStore('sync', () => {
       // toast fired; any other end is reported by its stop toast, drop toast or the disconnect toast.
       if (silentFailure) return fail(reported, lock1Reason ?? tr('sync.error'), lock1Reason ? 'own' : 'other');
       const endText = closedWithoutStop ? tr('sync.lost') : (lastError.value ?? dropReason);
-      const endSource: DropSource = closedWithoutStop
-        ? 'lost'
-        : (stopReason !== null
-          ? stopSource
-          : (problems.length && problems.every((p) => p.source === problems[0].source) ? problems[0].source : 'other'));
+      // C4A-R1 (v6.39): with no stop the end text is summarize(problems) (sync.failed, a shared phrase) or sync.error: 'other'.
+      const endSource: DropSource = closedWithoutStop ? 'lost' : (stopReason !== null ? stopSource : 'other');
       return fail(reported || boardOrSessionStop || transportClosed, endText, endSource);
     }
 
@@ -1648,10 +1645,8 @@ export const useSyncStore = defineStore('sync', () => {
       lastError.value = summarize(problems);
       lastProblem.value = lastError.value;
       state.value = queued.size ? 'pending' : 'saved';
-      const endSource: DropSource = problems.every((p) => p.source === problems[0].source)
-        ? problems[0].source
-        : 'other';
-      return fail(reported, lastError.value, endSource);
+      // C4A-R1 (v6.39): the end text is summarize(problems), a shared AE64 phrase, never an MKB-W sentence: 'other'.
+      return fail(reported, lastError.value, 'other');
     }
 
     lastError.value = null;
