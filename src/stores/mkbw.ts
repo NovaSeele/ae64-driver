@@ -2176,8 +2176,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
     }
   }
 
-  /** Step 2 of the turn-on card (§14.4.1, §14.5 item 1): exclusive backup of active profile + fill per-feature checks. */
-  async function takeOptInBackup(opts: { now?: Date } = {}): Promise<MkbwBackupExport> {
+  /** Unchained body of takeOptInBackup (v6.44 (R-a)). */
+  async function takeOptInBackupBody(opts: { now?: Date } = {}): Promise<MkbwBackupExport> {
     const { backup, nextConnFacts, nextProfileFacts } = await device.withTransport(
       (t) => readProfileBackupFromTransport(t),
       { exclusive: true, what: tr('mkbw.backup.what') },
@@ -2194,8 +2194,13 @@ export const useMkbwStore = defineStore('mkbw', () => {
     return { backup, fileName, json };
   }
 
-  /** Manual re-backup ("Sao lưu lại", §14.5 item 3): replaces the active profile's baseline. */
-  async function rebackupProfile(opts: { now?: Date } = {}): Promise<MkbwBackupExport> {
+  /** Step 2 of the turn-on card (§14.4.1, §14.5 item 1, v6.44 (R-a)): exclusive backup of active profile + fill per-feature checks. */
+  function takeOptInBackup(opts: { now?: Date } = {}): Promise<MkbwBackupExport> {
+    return enqueueFactsTask(() => takeOptInBackupBody(opts));
+  }
+
+  /** Unchained body of rebackupProfile (v6.44 (R-a)). */
+  async function rebackupProfileBody(opts: { now?: Date } = {}): Promise<MkbwBackupExport> {
     const { backup, nextConnFacts, nextProfileFacts } = await device.withTransport(
       (t) => readProfileBackupFromTransport(t),
       { exclusive: true, what: tr('mkbw.backup.what') },
@@ -2210,14 +2215,24 @@ export const useMkbwStore = defineStore('mkbw', () => {
     return { backup, fileName, json };
   }
 
-  /** Probing per-feature facts without saving a backup (useful for card checks or tests). */
-  async function probeFeatures(): Promise<void> {
+  /** Manual re-backup ("Sao lưu lại", §14.5 item 3, v6.44 (R-a)): replaces the active profile's baseline. */
+  function rebackupProfile(opts: { now?: Date } = {}): Promise<MkbwBackupExport> {
+    return enqueueFactsTask(() => rebackupProfileBody(opts));
+  }
+
+  /** Unchained body of probeFeatures (v6.44 (R-a)). */
+  async function probeFeaturesBody(): Promise<void> {
     const { nextConnFacts, nextProfileFacts } = await device.withTransport(
       (t) => readProfileBackupFromTransport(t),
       { exclusive: true, what: tr('mkbw.backup.what') },
     );
     applyFacts(nextConnFacts, nextProfileFacts);
     syncGrant();
+  }
+
+  /** Probing per-feature facts without saving a backup (useful for card checks or tests, v6.44 (R-a)). */
+  function probeFeatures(): Promise<void> {
+    return enqueueFactsTask(() => probeFeaturesBody());
   }
 
   /** Auto-resume (§14.3.1 case 2, §14.4.2, S2PB-1): runs the facts read BEFORE issuing any grant (kills MW9-25). */
@@ -2258,8 +2273,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
     return true;
   }
 
-  /** "Đọc lại" button after a failed case-2 or case-3 facts read (§14.3.1). */
-  async function retryFactsRead(): Promise<boolean> {
+  /** Unchained body of retryFactsRead (v6.44 (R-a)). */
+  async function retryFactsReadBody(): Promise<boolean> {
     const ok = await runFactsRead({ saveBaselineIfMissing: true });
     if (!ok) {
       syncGrant();
@@ -2282,6 +2297,11 @@ export const useMkbwStore = defineStore('mkbw', () => {
     }
     bump();
     return true;
+  }
+
+  /** "Đọc lại" button after a failed case-2 or case-3 facts read (§14.3.1, v6.44 (R-a)). */
+  function retryFactsRead(): Promise<boolean> {
+    return enqueueFactsTask(() => retryFactsReadBody());
   }
 
   /**
@@ -2356,7 +2376,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
         const prof = device.activeProfile;
         scheduleFactsTask(async () => {
           if (device.connection !== conn || device.activeProfile !== prof || !device.connected) return;
-          if (hasBlockingJournal.value) await runReplugCheck();
+          // v6.44 (R-a): inside a chain task, call the unchained body to avoid deadlock.
+          if (hasBlockingJournal.value) await runReplugCheckBody();
         });
       } else if (hasValidStoredOptIn.value && sessionStop.value === null && allGlobalChecksPass.value && !pageMap.get(key)?.dirty) {
         // S2PB-1 (MW9-25): auto-resume runs the facts read asynchronously; NEVER grants synchronously before reading facts!
@@ -2390,7 +2411,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
       if (hasBlockingJournal.value) {
         scheduleFactsTask(async () => {
           if (device.connection !== conn || device.activeProfile !== nextProf || !device.connected) return;
-          if (hasBlockingJournal.value) await runReplugCheck();
+          // v6.44 (R-a): inside a chain task, call the unchained body to avoid deadlock.
+          if (hasBlockingJournal.value) await runReplugCheckBody();
           if (device.connection !== conn || device.activeProfile !== nextProf || !device.connected) return;
           if (writesEnabled.value && !profileFactsReady.value && sessionStop.value === null && allGlobalChecksPass.value && !hasBlockingJournal.value) {
             await runCase3FactsRead(conn, nextProf);
@@ -3014,13 +3036,13 @@ export const useMkbwStore = defineStore('mkbw', () => {
   }
 
   /**
-   * Replug check (§14.11): reads every target of every open journal entry for `profile === null` and the
-   * active profile inside one exclusive read, compares each with `before`, removes entries where every target
-   * matches, marks differing entries `'differs'`, and NEVER resets `timeouts[kind]` (WR15 / C1).
+   * Unchained body of runReplugCheck (§14.11, v6.44 (R-a)): reads every target of every open journal entry for
+   * `profile === null` and the active profile inside one exclusive read, compares each with `before`, removes entries
+   * where every target matches, marks differing entries `'differs'`, and NEVER resets `timeouts[kind]` (WR15 / C1).
    * If connection or activeProfile changes (or the read throws), mutates nothing and never escapes as an unhandled rejection.
    * If all blocking entries clear and a valid opt-in + E1–E7 hold, runs auto-resume (facts read → single grant).
    */
-  async function runReplugCheck(): Promise<ReplugCheckResult> {
+  async function runReplugCheckBody(): Promise<ReplugCheckResult> {
     const connAtStart = device.connection;
     const profAtStart = device.activeProfile;
     const kbKeyAtStart = activeKbKey.value;
@@ -3180,6 +3202,11 @@ export const useMkbwStore = defineStore('mkbw', () => {
       }
     }
     return res;
+  }
+
+  /** Page-called "Đọc lại" replug check (§14.11, v6.44 (R-a)): runs through the facts-task chain. */
+  function runReplugCheck(): Promise<ReplugCheckResult> {
+    return enqueueFactsTask(() => runReplugCheckBody());
   }
 
   /**

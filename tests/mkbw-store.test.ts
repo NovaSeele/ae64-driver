@@ -198,8 +198,10 @@ describe('MW9-20 end-to-end (carry-over item 6, reviewer-exact)', () => {
     expect(mNext.hasBlockingJournal).toBe(true);
     expect(mNext.writesActive).toBe(false);
 
-    // Run replug check: reads both targets, asserts each actual equals its `before`, and removes both entries
-    const check = await mNext.runReplugCheck();
+    // Connect-time automatic replug check reads both targets, asserts each actual equals its `before`, and removes both entries
+    await mNext.waitForFactsRead();
+    const check = mNext.lastReplugCheck!;
+    expect(check).not.toBeNull();
     expect(check.checkedCount).toBe(2);
     expect(check.stillDifferentCount).toBe(0);
     expect(check.comparisons).toHaveLength(2);
@@ -275,8 +277,10 @@ describe('RG6 store parts: stops, WR7 + WR15/C1 timeouts, journal, X1/X2, WR6 at
     expect(m2.globalChecks.find((c) => c.id === 'E7')!.ok).toBe(false);
     expect(m2.writesActive).toBe(false);
 
-    // Clean replug check clears the journal and reports allMatched, while boardStop stays!
-    const rc = await m2.runReplugCheck();
+    // Clean connect-time replug check clears the journal and reports allMatched, while boardStop stays!
+    await m2.waitForFactsRead();
+    const rc = m2.lastReplugCheck!;
+    expect(rc).not.toBeNull();
     expect(rc.checkedCount).toBe(2);
     expect(rc.stillDifferentCount).toBe(0);
     expect(rc.message).toBe(tr('mkbw.replug.allMatched', { n: 2 }));
@@ -2056,8 +2060,10 @@ describe('DESIGN v6.17 S2F-4 & S2F-5 (MW6-29, MW6-30, MW6-31) + Reviewer T1 & T4
     expect(m.retryAfterUpdateReady).toBe(false);
     expect(m.enableWrites({ tryAgainAfterUpdate: true }).ok).toBe(false);
 
-    // Replug check reads flash (equals p0) and clears the journal -> NOW retry flow is offered!
-    const rc = await m.runReplugCheck();
+    // Connect-time replug check reads flash (equals p0) and clears the journal -> NOW retry flow is offered!
+    await m.waitForFactsRead();
+    const rc = m.lastReplugCheck!;
+    expect(rc).not.toBeNull();
     expect(rc.checkedCount).toBe(1);
     expect(rc.stillDifferentCount).toBe(0);
     expect(m.hasBlockingJournal).toBe(false);

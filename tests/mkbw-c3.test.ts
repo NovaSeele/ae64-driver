@@ -1433,19 +1433,25 @@ describe('B. Keep and replugChecking lead-mutant gaps (L3, L4, L5, L9, L11)', ()
     expect(reconnected.hasGenericGrant).toBe(true);
   });
 
-  it('L11: two overlapping direct runReplugCheck() calls keep replugChecking true after the first resolves until the second finishes', async () => {
+  // v6.44 (R-a): runReplugCheck is now chained on a single connection, so overlapping checks occur across reconnect
+  // while an older connection's check is still unwinding in withTransport. Still kills L11 (unconditional replugChecking = false in finally).
+  it('L11: an old connection replug check finishing while a new connection check is running keeps replugChecking true until the new check finishes', async () => {
     onTestFinished(pauseProfilePoll());
-    const { d2, m2 } = await reachNoBaselineDiffersState();
+    const { d2, m2, reconnected } = await reachNoBaselineDiffersState();
     expect(m2.replugChecking).toBe(false);
 
     const gate1 = deferred<void>();
     const gate2 = deferred<void>();
+    const started1 = deferred<void>();
+    const started2 = deferred<void>();
     const origWithTransport = d2.withTransport;
     let calls = 0;
     vi.spyOn(d2, 'withTransport').mockImplementation(async (fn, opts) => {
       if (opts?.exclusive && opts.what === tr('mkbw.replug.what')) {
         const idx = ++calls;
         return origWithTransport(async (t) => {
+          if (idx === 1) started1.resolve();
+          else if (idx === 2) started2.resolve();
           await (idx === 1 ? gate1.promise : gate2.promise);
           return fn(t);
         }, opts);
@@ -1453,20 +1459,30 @@ describe('B. Keep and replugChecking lead-mutant gaps (L3, L4, L5, L9, L11)', ()
       return origWithTransport(fn, opts);
     });
 
+    // 1) Hold connection 1's replug check inside withTransport.
     const p1 = m2.runReplugCheck();
-    const p2 = m2.runReplugCheck();
+    await settle(started1.promise);
+    expect(calls).toBe(1);
+    expect(m2.replugChecking).toBe(true);
+
+    // 2) Disconnect and reconnect: connection 2's automatic replug check starts and holds on gate2.
+    await d2.disconnect({ flush: false });
+    const conn2 = reconnected.reconnect({ quirks: {} });
+    await settle(d2.adoptFromFirmware(conn2, true));
+    await settle(started2.promise);
     expect(calls).toBe(2);
     expect(m2.replugChecking).toBe(true);
 
-    // First resolves while second is still waiting -> replugChecking MUST remain true (kills L11).
+    // 3) Old connection's check finishes while connection 2's check is still waiting -> replugChecking MUST remain true (kills L11).
     gate1.resolve();
     await settle(p1);
     expect(m2.replugChecking).toBe(true);
 
-    // Second resolves -> replugChecking becomes false.
+    // 4) New connection's check finishes -> replugChecking becomes false.
     gate2.resolve();
-    await settle(p2);
+    await settle(m2.waitForFactsRead());
     expect(m2.replugChecking).toBe(false);
+    await d2.disconnect({ flush: false });
   });
 });
 
@@ -4619,7 +4635,9 @@ describe('G. v6.43b read error text (N-C3FU-1)', () => {
     await d2.disconnect({ flush: false });
   });
 
-  // C4 note: relies on retryFactsRead running outside the facts chain (true at 0c37357); when C4 chains it, this test needs another writes-on route or N4b becomes equivalent.
+  // v6.44 (R-a) C4c route: retryFactsRead is now chained, so we takeOptInBackup() on profile 1 before holding P0's
+  // check (leaving writes off with optInBackupTaken + connFacts ready), then call enableWrites() synchronously on
+  // profile 2 while P0's check is held, then switch to profile 3 with failFacts. Still kills mutant N4b.
   it('G11 (G-C3FU-2, kills N4b): a stale profile-2 auto-resume task never runs on profile 3: the failed case-3 read keeps writes on (C3-R1)', async () => {
     onTestFinished(pauseProfilePoll());
     const { mock } = await triggerTwoEntryTimeoutStop();
@@ -4636,7 +4654,8 @@ describe('G. v6.43b read error text (N-C3FU-1)', () => {
 
     const failFacts = (req: readonly number[]) => (req[0] === 0x03 && req[1] === 0x05 && req[2] === 0 ? null : undefined);
 
-    // 1) Keyboard -> clear profile 1 while its facts read times out: auto-resume fails, writes stay off, factsReadError set.
+    // 1) Keyboard -> clear profile 1 while its facts read times out (writes stay off), then takeOptInBackup() on
+    // profile 1 so optInBackupTaken and connection facts are populated while writes remain off.
     conn.setReplyOverride(failFacts);
     conn.setHardwareProfile(1);
     await settle(d2.profileChangedOnKeyboard(1));
@@ -4644,6 +4663,9 @@ describe('G. v6.43b read error text (N-C3FU-1)', () => {
     conn.setReplyOverride(undefined);
     expect(m2.writesEnabled).toBe(false);
     expect(m2.factsReadError).not.toBeNull();
+    await settle(m2.takeOptInBackup());
+    expect(m2.optInBackupTaken).toBe(true);
+    expect(m2.writesEnabled).toBe(false);
 
     // 2) Keyboard -> blocking profile 0: hold its replug check after its reads end.
     const gate = deferred<void>();
@@ -4671,10 +4693,10 @@ describe('G. v6.43b read error text (N-C3FU-1)', () => {
     await settle(d2.profileChangedOnKeyboard(2));
     expect(m2.writesEnabled).toBe(false);
 
-    // 4) Call retryFactsRead(): profile 2 reads and writes go on.
-    expect(await settle(m2.retryFactsRead())).toBe(true);
+    // 4) Call enableWrites() (synchronous, outside the chain) on profile 2: writes go on while P0's check is held.
+    const enabled = m2.enableWrites();
+    expect(enabled.ok, enabled.reason).toBe(true);
     expect(m2.writesEnabled).toBe(true);
-    expect(m2.factsReadError).toBeNull();
 
     // 5) Keyboard -> clear profile 3 while writes are on: case-3 facts read queues and 03 05 00 times out.
     conn.setReplyOverride(failFacts);
@@ -4693,6 +4715,437 @@ describe('G. v6.43b read error text (N-C3FU-1)', () => {
     // C3-R1: a failed case-3 read never turns writes off. Without the stale guard (N4b) the profile-2 task runs
     // tryAutoResume on profile 3, whose failed facts read sets writesEnabled = false.
     expect(m2.writesEnabled).toBe(true);
+    await d2.disconnect({ flush: false });
+  });
+});
+
+// ========================================================================= C4c
+
+describe('C4c: page reads on the facts chain', () => {
+  async function setupHeldConnectCheck() {
+    const { mock } = await triggerTwoEntryTimeoutStop();
+    const conn = mock.reconnect({ quirks: {} });
+    setActivePinia(createPinia());
+    const d2 = useDeviceStore();
+    const m2 = useMkbwStore();
+
+    const gate = deferred<void>();
+    const readsDone = deferred<void>();
+    const orig = d2.withTransport;
+    let held = false;
+    vi.spyOn(d2, 'withTransport').mockImplementation(async (fn, opts) => {
+      if (!held && opts?.exclusive && opts.what === tr('mkbw.replug.what')) {
+        held = true;
+        return orig(async (t) => {
+          const out = await fn(t);
+          readsDone.resolve();
+          await gate.promise;
+          return out;
+        }, opts);
+      }
+      return orig(fn, opts);
+    });
+
+    await settle(d2.adoptFromFirmware(conn, true));
+    await settle(readsDone.promise);
+    return { d2, m2, conn, gate };
+  }
+
+  async function connectFreshGeneric() {
+    vi.useFakeTimers();
+    const device = useDeviceStore();
+    const mkbw = useMkbwStore();
+    await settle(device.connectGenericMock('g60', { latencyMs: 0 }));
+    const mock = device.transport as GenericMockTransport;
+    clearToasts();
+    return { device, mkbw, mock };
+  }
+
+  function trackExclusiveTransportOrder(device: ReturnType<typeof useDeviceStore>, mock: GenericMockTransport) {
+    const events: Array<{ phase: 'enter' | 'exit'; frames: number }> = [];
+    const orig = device.withTransport;
+    vi.spyOn(device, 'withTransport').mockImplementation(async (fn, opts) => {
+      if (opts?.exclusive) {
+        events.push({ phase: 'enter', frames: mock.frameLog.length });
+        try {
+          return await orig(fn, opts);
+        } finally {
+          events.push({ phase: 'exit', frames: mock.frameLog.length });
+        }
+      }
+      return orig(fn, opts);
+    });
+    return events;
+  }
+
+  function assertTwoBackupReadsSequential(
+    frames: readonly { req: readonly number[] }[],
+    events: readonly { phase: 'enter' | 'exit'; frames: number }[],
+    f0: number,
+  ) {
+    expect(events.map((e) => e.phase)).toEqual(['enter', 'exit', 'enter', 'exit']);
+    const firstDoneOffset = events[1].frames - f0;
+    expect(events[2].frames - f0).toBe(firstDoneOffset);
+    expect(firstDoneOffset).toBeGreaterThan(6);
+
+    const row0Indices: number[] = [];
+    for (let i = 0; i < frames.length; i++) {
+      const r = frames[i].req;
+      if (r[0] === 0x03 && r[1] === 0x05 && r[2] === 0) row0Indices.push(i);
+    }
+    expect(row0Indices).toEqual([0, firstDoneOffset]);
+    for (const start of row0Indices) {
+      for (let row = 0; row < 6; row++) {
+        expect(frames[start + row].req.slice(0, 3)).toEqual([0x03, 0x05, row]);
+      }
+    }
+  }
+
+  it('takeOptInBackup waits for a held chain task before sending any frame, then runs', async () => {
+    onTestFinished(pauseProfilePoll());
+    const { d2, m2, conn, gate } = await setupHeldConnectCheck();
+    const framesWhileHeld = conn.frameLog.length;
+
+    let settled = false;
+    const p = m2.takeOptInBackup().finally(() => { settled = true; });
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(100);
+    await flushPromises();
+
+    expect(settled).toBe(false);
+    expect(conn.frameLog.length).toBe(framesWhileHeld);
+
+    gate.resolve();
+    const res = await settle(p);
+    await settle(m2.waitForFactsRead());
+
+    expect(conn.frameLog.length).toBeGreaterThan(framesWhileHeld);
+    expect(res.backup.global.activeProfile).toBe(0);
+    expect(m2.optInBackupTaken).toBe(true);
+    await d2.disconnect({ flush: false });
+  });
+
+  it('rebackupProfile waits for a held chain task before sending any frame, then runs', async () => {
+    onTestFinished(pauseProfilePoll());
+    const { d2, m2, conn, gate } = await setupHeldConnectCheck();
+    const framesWhileHeld = conn.frameLog.length;
+
+    let settled = false;
+    const p = m2.rebackupProfile().finally(() => { settled = true; });
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(100);
+    await flushPromises();
+
+    expect(settled).toBe(false);
+    expect(conn.frameLog.length).toBe(framesWhileHeld);
+
+    gate.resolve();
+    const res = await settle(p);
+    await settle(m2.waitForFactsRead());
+
+    expect(conn.frameLog.length).toBeGreaterThan(framesWhileHeld);
+    expect(res.backup.global.activeProfile).toBe(0);
+    expect(m2.hasBaseline(0)).toBe(true);
+    await d2.disconnect({ flush: false });
+  });
+
+  it('probeFeatures waits for a held chain task before sending any frame, then runs', async () => {
+    onTestFinished(pauseProfilePoll());
+    const { d2, m2, conn, gate } = await setupHeldConnectCheck();
+    const framesWhileHeld = conn.frameLog.length;
+
+    let settled = false;
+    const p = m2.probeFeatures().finally(() => { settled = true; });
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(100);
+    await flushPromises();
+
+    expect(settled).toBe(false);
+    expect(conn.frameLog.length).toBe(framesWhileHeld);
+
+    gate.resolve();
+    await settle(p);
+    await settle(m2.waitForFactsRead());
+
+    expect(conn.frameLog.length).toBeGreaterThan(framesWhileHeld);
+    expect(m2.factsReadDone).toBe(true);
+    expect(m2.profileFactsReady).toBe(true);
+    await d2.disconnect({ flush: false });
+  });
+
+  it('retryFactsRead waits for a held chain task before sending any frame, then runs', async () => {
+    onTestFinished(pauseProfilePoll());
+    const { d2, m2, conn, gate } = await setupHeldConnectCheck();
+    const framesWhileHeld = conn.frameLog.length;
+
+    let settled = false;
+    const p = m2.retryFactsRead().finally(() => { settled = true; });
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(100);
+    await flushPromises();
+
+    expect(settled).toBe(false);
+    expect(conn.frameLog.length).toBe(framesWhileHeld);
+
+    gate.resolve();
+    const ok = await settle(p);
+    await settle(m2.waitForFactsRead());
+
+    expect(ok).toBe(true);
+    expect(conn.frameLog.length).toBeGreaterThan(framesWhileHeld);
+    expect(m2.factsReadDone).toBe(true);
+    expect(m2.profileFactsReady).toBe(true);
+    await d2.disconnect({ flush: false });
+  });
+
+  it('runReplugCheck waits for a held chain task before sending any frame, then runs', async () => {
+    onTestFinished(pauseProfilePoll());
+    const { d2, m2, conn, gate } = await setupHeldConnectCheck();
+    const framesWhileHeld = conn.frameLog.length;
+
+    let settled = false;
+    const p = m2.runReplugCheck().finally(() => { settled = true; });
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(100);
+    await flushPromises();
+
+    expect(settled).toBe(false);
+    expect(conn.frameLog.length).toBe(framesWhileHeld);
+
+    gate.resolve();
+    const res = await settle(p);
+    await settle(m2.waitForFactsRead());
+
+    const sent = conn.frameLog.slice(framesWhileHeld).map((e) => e.req.slice(0, 4));
+    expect(sent).toEqual([
+      [0x02, 0x03, 0x01, 0x00],
+      [0x04, 0x01, 0x01, 0x00],
+      [0x04, 0x01, 0x01, 0x01],
+      [0x02, 0x03, 0x01, 0x00],
+    ]);
+    expect(res.checkedCount).toBe(2);
+    expect(res.stillDifferentCount).toBe(2);
+    expect(res.failed).toBe(false);
+    expect(res.profile).toBe(0);
+    await d2.disconnect({ flush: false });
+  });
+
+  it('two takeOptInBackup calls started together run sequentially without frame interleaving', async () => {
+    onTestFinished(pauseProfilePoll());
+    const { device, mkbw, mock } = await connectFreshGeneric();
+    const events = trackExclusiveTransportOrder(device, mock);
+    const f0 = mock.frameLog.length;
+
+    const p1 = mkbw.takeOptInBackup();
+    const p2 = mkbw.takeOptInBackup();
+
+    const [r1, r2] = await settle(Promise.all([p1, p2]));
+    expect(r1.backup.global.activeProfile).toBe(0);
+    expect(r2.backup.global.activeProfile).toBe(0);
+    assertTwoBackupReadsSequential(mock.frameLog.slice(f0), events, f0);
+  });
+
+  it('two rebackupProfile calls started together run sequentially without frame interleaving', async () => {
+    onTestFinished(pauseProfilePoll());
+    const { device, mkbw, mock } = await connectFreshGeneric();
+    const events = trackExclusiveTransportOrder(device, mock);
+    const f0 = mock.frameLog.length;
+
+    const p1 = mkbw.rebackupProfile();
+    const p2 = mkbw.rebackupProfile();
+
+    const [r1, r2] = await settle(Promise.all([p1, p2]));
+    expect(r1.backup.global.activeProfile).toBe(0);
+    expect(r2.backup.global.activeProfile).toBe(0);
+    assertTwoBackupReadsSequential(mock.frameLog.slice(f0), events, f0);
+  });
+
+  it('two probeFeatures calls started together run sequentially without frame interleaving', async () => {
+    onTestFinished(pauseProfilePoll());
+    const { device, mkbw, mock } = await connectFreshGeneric();
+    const events = trackExclusiveTransportOrder(device, mock);
+    const f0 = mock.frameLog.length;
+
+    const p1 = mkbw.probeFeatures();
+    const p2 = mkbw.probeFeatures();
+
+    await settle(Promise.all([p1, p2]));
+    expect(mkbw.factsReadDone).toBe(true);
+    assertTwoBackupReadsSequential(mock.frameLog.slice(f0), events, f0);
+  });
+
+  it('two retryFactsRead calls started together run sequentially without frame interleaving', async () => {
+    onTestFinished(pauseProfilePoll());
+    const { device, mkbw, mock } = await connectFreshGeneric();
+    const events = trackExclusiveTransportOrder(device, mock);
+    const f0 = mock.frameLog.length;
+
+    const p1 = mkbw.retryFactsRead();
+    const p2 = mkbw.retryFactsRead();
+
+    const [ok1, ok2] = await settle(Promise.all([p1, p2]));
+    expect(ok1).toBe(true);
+    expect(ok2).toBe(true);
+    assertTwoBackupReadsSequential(mock.frameLog.slice(f0), events, f0);
+  });
+
+  it('two runReplugCheck calls started together run sequentially without frame interleaving', async () => {
+    onTestFinished(pauseProfilePoll());
+    const { mock } = await triggerTwoEntryTimeoutStop();
+    const conn = mock.reconnect({ quirks: {} });
+    setActivePinia(createPinia());
+    const d2 = useDeviceStore();
+    const m2 = useMkbwStore();
+    await settle(d2.adoptFromFirmware(conn, true));
+    await settle(m2.waitForFactsRead());
+
+    const events = trackExclusiveTransportOrder(d2, conn);
+    const f0 = conn.frameLog.length;
+    const p1 = m2.runReplugCheck();
+    const p2 = m2.runReplugCheck();
+
+    const [r1, r2] = await settle(Promise.all([p1, p2]));
+    expect(r1.checkedCount).toBe(2);
+    expect(r2.checkedCount).toBe(2);
+    expect(events.map((e) => e.phase)).toEqual(['enter', 'exit', 'enter', 'exit']);
+    expect(events[1].frames - f0).toBe(4);
+    expect(events[2].frames - f0).toBe(4);
+    expect(conn.frameLog.slice(f0).map((e) => e.req.slice(0, 4))).toEqual([
+      [0x02, 0x03, 0x01, 0x00],
+      [0x04, 0x01, 0x01, 0x00],
+      [0x04, 0x01, 0x01, 0x01],
+      [0x02, 0x03, 0x01, 0x00],
+      [0x02, 0x03, 0x01, 0x00],
+      [0x04, 0x01, 0x01, 0x00],
+      [0x04, 0x01, 0x01, 0x01],
+      [0x02, 0x03, 0x01, 0x00],
+    ]);
+    await d2.disconnect({ flush: false });
+  });
+
+  it('mixed page actions (runReplugCheck + takeOptInBackup) started together run sequentially without frame interleaving', async () => {
+    onTestFinished(pauseProfilePoll());
+    const { mock } = await triggerTwoEntryTimeoutStop();
+    const conn = mock.reconnect({ quirks: {} });
+    setActivePinia(createPinia());
+    const d2 = useDeviceStore();
+    const m2 = useMkbwStore();
+    await settle(d2.adoptFromFirmware(conn, true));
+    await settle(m2.waitForFactsRead());
+
+    const events = trackExclusiveTransportOrder(d2, conn);
+    const f0 = conn.frameLog.length;
+    const p1 = m2.runReplugCheck();
+    const p2 = m2.takeOptInBackup();
+
+    const [checkRes, backupRes] = await settle(Promise.all([p1, p2]));
+    expect(checkRes.checkedCount).toBe(2);
+    expect(backupRes.backup.global.activeProfile).toBe(0);
+    expect(events.map((e) => e.phase)).toEqual(['enter', 'exit', 'enter', 'exit']);
+    expect(events[1].frames - f0).toBe(4);
+    expect(events[2].frames - f0).toBe(4);
+
+    const frames = conn.frameLog.slice(f0);
+    expect(frames.slice(0, 4).map((e) => e.req.slice(0, 4))).toEqual([
+      [0x02, 0x03, 0x01, 0x00],
+      [0x04, 0x01, 0x01, 0x00],
+      [0x04, 0x01, 0x01, 0x01],
+      [0x02, 0x03, 0x01, 0x00],
+    ]);
+    for (let row = 0; row < 6; row++) {
+      expect(frames[4 + row].req.slice(0, 3)).toEqual([0x03, 0x05, row]);
+    }
+    await d2.disconnect({ flush: false });
+  });
+
+  it('watcher chain tasks call runReplugCheckBody without deadlocking (connect and profile switch)', async () => {
+    onTestFinished(pauseProfilePoll());
+    const { mock } = await triggerTwoEntryTimeoutStop();
+    const conn = mock.reconnect({ quirks: {} });
+    setActivePinia(createPinia());
+    const d2 = useDeviceStore();
+    const m2 = useMkbwStore();
+
+    // 1) Connect watcher schedules runReplugCheckBody inside scheduleFactsTask -> completes without deadlock.
+    await settle(d2.adoptFromFirmware(conn, true));
+    await settle(m2.waitForFactsRead());
+    expect(m2.lastReplugCheck?.profile).toBe(0);
+    expect(m2.lastReplugCheck?.checkedCount).toBe(2);
+    expect(m2.lastReplugCheck?.stillDifferentCount).toBe(2);
+
+    // 2) Switch away to clear profile 1, then back to blocking profile 0 -> profile watcher calls runReplugCheckBody
+    // inside scheduleFactsTask and completes without deadlock.
+    conn.setHardwareProfile(1);
+    await settle(d2.profileChangedOnKeyboard(1));
+    await settle(m2.waitForFactsRead());
+
+    conn.setHardwareProfile(0);
+    await settle(d2.profileChangedOnKeyboard(0));
+    await settle(m2.waitForFactsRead());
+    expect(m2.lastReplugCheck?.profile).toBe(0);
+    expect(m2.lastReplugCheck?.checkedCount).toBe(2);
+    expect(m2.lastReplugCheck?.stillDifferentCount).toBe(2);
+    await d2.disconnect({ flush: false });
+  });
+
+  it('runReplugCheck ("Đọc lại") started while a clearing connect-time check is in flight runs after it, reads the empty journal, and sends no frame of its own', async () => {
+    onTestFinished(pauseProfilePoll());
+    const { mock } = await triggerTwoEntryTimeoutStop();
+    const replugged = mock.replug({ quirks: {} });
+    setActivePinia(createPinia());
+    const d2 = useDeviceStore();
+    const m2 = useMkbwStore();
+
+    // Hold the connect-time replug check after its reads end so runReplugCheck() queues while blocking entries are open.
+    const gate = deferred<void>();
+    const readsDone = deferred<void>();
+    const orig = d2.withTransport;
+    let replugWithTransportCalls = 0;
+    vi.spyOn(d2, 'withTransport').mockImplementation(async (fn, opts) => {
+      if (opts?.exclusive && opts.what === tr('mkbw.replug.what')) {
+        replugWithTransportCalls++;
+        if (replugWithTransportCalls === 1) {
+          return orig(async (t) => {
+            const out = await fn(t);
+            readsDone.resolve();
+            await gate.promise;
+            return out;
+          }, opts);
+        }
+      }
+      return orig(fn, opts);
+    });
+
+    await settle(d2.adoptFromFirmware(replugged, true));
+    await settle(readsDone.promise);
+    // Keep auto-resume from running after the connect-time check clears the journal so any frame after readsDone would be from runReplugCheck().
+    await settle(m2.disableWrites());
+    expect(m2.hasBlockingJournal).toBe(true);
+
+    const framesAfterConnectReads = replugged.frameLog.length;
+    let settled = false;
+    const p = m2.runReplugCheck().finally(() => { settled = true; });
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(100);
+    await flushPromises();
+    expect(settled).toBe(false);
+    expect(replugged.frameLog.length).toBe(framesAfterConnectReads);
+
+    // Release the connect-time check: it clears the journal, then queued runReplugCheck() sees nothing left and sends 0 frames.
+    gate.resolve();
+    const res = await settle(p);
+    await settle(m2.waitForFactsRead());
+
+    expect(m2.journal).toEqual([]);
+    expect(replugWithTransportCalls).toBe(1);
+    expect(replugged.frameLog.length).toBe(framesAfterConnectReads);
+    expect(res.checkedCount).toBe(0);
+    expect(res.stillDifferentCount).toBe(0);
+    expect(res.comparisons).toEqual([]);
+    expect(res.failed).toBe(false);
+    expect(res.profile).toBe(0);
+    expect(res.message).toBe(tr('mkbw.replug.allMatched', { n: 0 }));
+    expect(m2.lastReplugCheck).toEqual(res);
     await d2.disconnect({ flush: false });
   });
 });
