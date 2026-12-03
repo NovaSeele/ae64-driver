@@ -146,6 +146,7 @@ export const mkbwEn: Record<keyof typeof mkbwVi, string> = {
   'mkbw.restore.outOfLimit': 'Cannot restore: {what} in the file is outside the limit ({limit}).',
   'mkbw.restore.axisDiffers': 'The axis value differs from the backup; the keyboard sets it itself.',
   'mkbw.restore.sensorDiffers': 'The sensor or calibration values differ from the backup; the app kept the keyboard\'s current values.',
+  'mkbw.restore.journalUnusable': '{m} values in the journal could not be read, so they were not restored; if the keyboard is right, choose "Keep the keyboard\'s values".',
   'mkbw.restore.done': 'Restored {n} values.',
   'mkbw.restore.stopped': 'Restore stopped at {what}: {reason}',
   'mkbw.restore.whyLost': 'The connection to the keyboard was lost.',

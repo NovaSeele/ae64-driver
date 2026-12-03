@@ -230,6 +230,7 @@ const HEX_BYTES_RE = /^[0-9a-f]{2}(?: [0-9a-f]{2})*$/;
 const BOARD_HEX_RE = /^[0-9a-fA-F]{8}$/;
 const LAYER_KEY_RE = /^[0-3]$/;
 const CELL_KEY_RE = /^([0-5]),([0-9]|1[0-9]|20)$/;
+const UINT_KEY_RE = /^(?:0|[1-9]\d*)$/;
 
 const TOP_KEYS = ['schema', 'buildVersion', 'at', 'identity', 'global', 'lighting', 'keymap', 'perf', 'advanced', 'name'] as const;
 const IDENTITY_KEYS = ['vendorId', 'productId', 'productName', 'boardIdHex', 'protocol', 'firmware', 'stepUm', 'layoutRowsHex'] as const;
@@ -288,6 +289,12 @@ function checkExactKeys(
 function parseCellKey(cell: string): KeyPos | null {
   const m = CELL_KEY_RE.exec(cell);
   return m ? { row: Number(m[1]), col: Number(m[2]) } : null;
+}
+
+function parseUintKey(raw: string): number | null {
+  if (!UINT_KEY_RE.test(raw)) return null;
+  const n = Number(raw);
+  return Number.isSafeInteger(n) ? n : null;
 }
 
 function checkPreds(obj: Record<string, unknown>, fields: readonly string[], pred: (v: unknown) => boolean, path: string): string | null {
@@ -712,13 +719,142 @@ export function normalizeBackupSource(backup: MkbwBackup): RestoreProfileData {
   return { profile: backup.global.activeProfile, select: null, profileNames, lightBase, palette, ledPages, keymap, perf, advanced, rgbSleep: backup.global.rgbSleep };
 }
 
+export interface JournalSourceContext {
+  profileCount: number;
+  ledPageCount(area: number): number | null;
+}
+
+type ParsedJournalTarget =
+  | { kind: 'profileSelect'; value: number }
+  | { kind: 'profileName'; key: number; value: string }
+  | { kind: 'rgbSleep'; value: number }
+  | { kind: 'lightBase'; key: number; value: LightingBase }
+  | { kind: 'palette'; key: number; value: PaletteEntry[] }
+  | { kind: 'ledPage'; key: string; value: LedRecord[] }
+  | { kind: 'keymap'; key: string; value: number }
+  | { kind: 'perf'; key: string; value: Performance }
+  | { kind: 'adv'; key: string; value: AdvancedRecord };
+
+function parseUsableJournalTarget(
+  target: string,
+  before: unknown,
+  ctx: JournalSourceContext,
+): ParsedJournalTarget | null {
+  if (target === 'profileSelect') {
+    if (!Number.isInteger(ctx.profileCount) || !isInt(before, 0, ctx.profileCount - 1)) return null;
+    return { kind: 'profileSelect', value: before };
+  }
+  if (target.startsWith('profileName:')) {
+    const k = parseUintKey(target.slice(12));
+    if (k === null || !Number.isInteger(ctx.profileCount) || k >= ctx.profileCount || typeof before !== 'string') return null;
+    return { kind: 'profileName', key: k, value: before };
+  }
+  if (target === 'rgbSleep') {
+    return isU16(before) ? { kind: 'rgbSleep', value: before } : null;
+  }
+  if (target.startsWith('lightBase:')) {
+    const area = parseUintKey(target.slice(10));
+    if (area === null || !isByte(area)) return null;
+    const v = validateLightingBase(before, area, 'before');
+    return typeof v === 'string' ? null : { kind: 'lightBase', key: area, value: v };
+  }
+  if (target.startsWith('palette:')) {
+    const area = parseUintKey(target.slice(8));
+    if (area === null || !isByte(area)) return null;
+    const v = validatePalette(before, 'before');
+    return typeof v === 'string' ? null : { kind: 'palette', key: area, value: v };
+  }
+  if (target.startsWith('ledPage:')) {
+    const parts = target.slice(8).split(',');
+    if (parts.length !== 2) return null;
+    const area = parseUintKey(parts[0]);
+    const page = parseUintKey(parts[1]);
+    if (area === null || !isByte(area) || page === null) return null;
+    const pageCount = ctx.ledPageCount(area);
+    let isLast: boolean;
+    if (pageCount === null) {
+      // v6.45e (MW7-43): when count is unknown before Plan A's 02 08 00 read, validate shape (1..15) only;
+      // pruneSourceLedPages applies the exact length/index rule right after Plan A's read.
+      if (page >= MAX_LED_PAGES) return null;
+      isLast = true;
+    } else {
+      if (!isInt(pageCount, 1, MAX_LED_PAGES) || page >= pageCount) return null;
+      isLast = page === pageCount - 1;
+    }
+    const v = validateLedPageValue(before, isLast, 'before');
+    return typeof v === 'string' ? null : { kind: 'ledPage', key: `${area},${page}`, value: v };
+  }
+  if (target.startsWith('keymap:')) {
+    const rest = target.slice(7);
+    const colon = rest.indexOf(':');
+    if (colon <= 0) return null;
+    const layerStr = rest.slice(0, colon);
+    const cell = rest.slice(colon + 1);
+    if (!LAYER_KEY_RE.test(layerStr) || !parseCellKey(cell) || !isU16(before)) return null;
+    return { kind: 'keymap', key: `${layerStr},${cell}`, value: before };
+  }
+  if (target.startsWith('perf:')) {
+    const cell = target.slice(5);
+    if (!parseCellKey(cell)) return null;
+    const v = validatePerformance(before, 'before');
+    return typeof v === 'string' ? null : { kind: 'perf', key: cell, value: v };
+  }
+  if (target.startsWith('adv:')) {
+    const cell = target.slice(4);
+    const pos = parseCellKey(cell);
+    if (!pos) return null;
+    const v = validateAdvanced(before, pos, 'before');
+    return typeof v === 'string' ? null : { kind: 'adv', key: cell, value: v };
+  }
+  return null;
+}
+
+/**
+ * Shared predicate (DESIGN v6.45d/v6.45e §14.12, C4D-R1/R2, MW7-43): true only when `target` is a valid
+ * journal target and `before` passes the exact record validator that `validateBackupFile` applies to that kind
+ * (when `ledPageCount(area)` is `null`, checks LED page record shape with `isLast = true` until Plan A reads `02 08 00`).
+ */
+export function journalBeforeUsable(target: string, before: unknown, ctx: JournalSourceContext): boolean {
+  return parseUsableJournalTarget(target, before, ctx) !== null;
+}
+
+/**
+ * Re-checks every `ledPage` entry in `source` using exact per-area page counts from Plan A's `02 08 00` read
+ * (DESIGN v6.45e §14.12, MW7-43). Drops any page whose area count is still unknown (`null`), out of range,
+ * or whose record length fails `validateLedPageValue(recs, page === count - 1)`.
+ */
+export function pruneSourceLedPages(
+  source: RestoreProfileData,
+  ledPageCount: (area: number) => number | null,
+): RestoreProfileData {
+  if (source.ledPages.size === 0) return source;
+  const kept = new Map<string, readonly LedRecord[]>();
+  for (const [key, recs] of source.ledPages) {
+    const parts = key.split(',');
+    if (parts.length !== 2) continue;
+    const area = parseUintKey(parts[0]);
+    const page = parseUintKey(parts[1]);
+    if (area === null || !isByte(area) || page === null) continue;
+    const count = ledPageCount(area);
+    if (count === null || !isInt(count, 1, MAX_LED_PAGES) || page >= count) continue;
+    const v = validateLedPageValue(recs, page === count - 1, 'before');
+    if (typeof v === 'string') continue;
+    kept.set(key, v);
+  }
+  return { ...source, ledPages: kept };
+}
+
 /**
  * Normalizes a chronological list of `MkbwJournalEntry` records into one `RestoreProfileData`.
- * When multiple entries touch the same target, the earliest entry's `before` wins (original saved value).
+ * The earliest entry that names a target decides it: if its `before` fails `journalBeforeUsable`, the target
+ * stays out of the source and later entries for that target are ignored (DESIGN v6.45d C4D-R1/R2).
  * `profile` is taken only from entries with a non-null `entry.profile` (throwing if two different profiles appear);
- * `select` holds the earliest integer `profileSelect` `before` (or `null`) without affecting `profile`.
+ * `select` holds the earliest usable `profileSelect` `before` (or `null`) without affecting `profile`.
  */
-export function normalizeJournalSource(entries: readonly MkbwJournalEntry[]): RestoreProfileData {
+export function normalizeJournalSource(
+  entries: readonly MkbwJournalEntry[],
+  ctx: JournalSourceContext,
+): RestoreProfileData {
   let profile: number | null = null;
   let select: number | null = null;
   const profileNames = new Map<number, string>();
@@ -729,6 +865,7 @@ export function normalizeJournalSource(entries: readonly MkbwJournalEntry[]): Re
   const perf = new Map<string, Performance>();
   const advanced = new Map<string, AdvancedRecord>();
   let rgbSleep: number | null = null;
+  const decided = new Set<string>();
 
   for (const entry of entries) {
     if (entry.profile !== null) {
@@ -738,35 +875,20 @@ export function normalizeJournalSource(entries: readonly MkbwJournalEntry[]): Re
       profile = entry.profile;
     }
     for (const { target, before } of entry.targets) {
-      if (target === 'profileSelect') {
-        if (select === null && typeof before === 'number' && Number.isInteger(before)) select = before;
-      } else if (target.startsWith('profileName:')) {
-        const p = Number(target.slice(12));
-        if (Number.isInteger(p) && typeof before === 'string' && !profileNames.has(p)) profileNames.set(p, before);
-      } else if (target === 'rgbSleep') {
-        if (rgbSleep === null && typeof before === 'number' && Number.isInteger(before)) rgbSleep = before;
-      } else if (target.startsWith('lightBase:')) {
-        const area = Number(target.slice(10));
-        if (Number.isInteger(area) && isPlainObject(before) && !lightBase.has(area)) lightBase.set(area, { ...(before as unknown as LightingBase) });
-      } else if (target.startsWith('palette:')) {
-        const area = Number(target.slice(8));
-        if (Number.isInteger(area) && Array.isArray(before) && !palette.has(area)) palette.set(area, (before as PaletteEntry[]).map((e) => ({ ...e })));
-      } else if (target.startsWith('ledPage:')) {
-        const key = target.slice(8);
-        if (Array.isArray(before) && !ledPages.has(key)) ledPages.set(key, (before as LedRecord[]).map((r) => ({ ...r })));
-      } else if (target.startsWith('keymap:')) {
-        const rest = target.slice(7);
-        const colon = rest.indexOf(':');
-        if (colon > 0 && typeof before === 'number') {
-          const k = `${rest.slice(0, colon)},${rest.slice(colon + 1)}`;
-          if (!keymap.has(k)) keymap.set(k, before);
-        }
-      } else if (target.startsWith('perf:')) {
-        const cell = target.slice(5);
-        if (isPlainObject(before) && !perf.has(cell)) perf.set(cell, { ...(before as unknown as Performance) });
-      } else if (target.startsWith('adv:')) {
-        const cell = target.slice(4);
-        if (isPlainObject(before) && !advanced.has(cell)) advanced.set(cell, structuredClone(before as unknown as AdvancedRecord));
+      if (decided.has(target)) continue;
+      decided.add(target);
+      const parsed = parseUsableJournalTarget(target, before, ctx);
+      if (parsed === null) continue;
+      switch (parsed.kind) {
+        case 'profileSelect': select = parsed.value; break;
+        case 'profileName': profileNames.set(parsed.key, parsed.value); break;
+        case 'rgbSleep': rgbSleep = parsed.value; break;
+        case 'lightBase': lightBase.set(parsed.key, parsed.value); break;
+        case 'palette': palette.set(parsed.key, parsed.value); break;
+        case 'ledPage': ledPages.set(parsed.key, parsed.value); break;
+        case 'keymap': keymap.set(parsed.key, parsed.value); break;
+        case 'perf': perf.set(parsed.key, parsed.value); break;
+        case 'adv': advanced.set(parsed.key, parsed.value); break;
       }
     }
   }

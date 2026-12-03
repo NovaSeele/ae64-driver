@@ -33,10 +33,11 @@ import { useMkbwStore } from '../src/stores/mkbw';
 import type { MkbwBackup, MkbwBackupLightingArea, MkbwHexRecord, MkbwJournalEntry } from '../src/stores/mkbw';
 import {
   buildPhase1, buildPhaseFrames, buildPlanA, buildPlanB, buildRestoreSource, buildRgbSleep,
-  compareAfterRestore, findNeverWritten, identityFromBackup, identityMismatch,
-  normalizeBackupSource, normalizeJournalSource, precheckFile, restoreLimitKey, validateBackupFile,
+  compareAfterRestore, findNeverWritten, identityFromBackup, identityMismatch, journalBeforeUsable,
+  normalizeBackupSource, normalizeJournalSource, precheckFile, pruneSourceLedPages, restoreLimitKey,
+  validateBackupFile,
 } from '../src/lib/mkbwRestore';
-import type { RestoreIdentity, RestoreProfileData } from '../src/lib/mkbwRestore';
+import type { JournalSourceContext, RestoreIdentity, RestoreProfileData } from '../src/lib/mkbwRestore';
 import { installLocks, removeLocks } from './fake-locks';
 
 const ALL_KINDS: readonly WriteKind[] = [
@@ -1489,7 +1490,208 @@ describe('compareAfterRestore (DESIGN §14.12 sensor block exceptions)', () => {
 
 // ========================================================================= 6. Journal-entry source
 
-describe('normalizeJournalSource (DESIGN §14.11 WR11, §14.12)', () => {
+describe('normalizeJournalSource & journalBeforeUsable (DESIGN §14.11 WR11, §14.12, v6.45d C4D-R1/R2)', () => {
+  const defaultCtx: JournalSourceContext = {
+    profileCount: 4,
+    ledPageCount: (area) => (area === 0 ? 7 : null),
+  };
+
+  const validPerf = (): Performance => ({
+    mode: 0,
+    normalPress: 2.0,
+    normalRelease: 2.0,
+    rtFirstTouch: 0.5,
+    rtPress: 0.5,
+    rtRelease: 0.5,
+    pressDeadStroke: 0.1,
+    releaseDeadStroke: 0.1,
+    axis: 0,
+    calibrate: 0,
+    axisV2Id: 1,
+    axisRangeMax: 3500,
+    axisCoefficient: 1000,
+  });
+
+  const validLightBase = (area = 0, brightness = 100): LightingBase => ({
+    area,
+    open: true,
+    openMode: 1,
+    mode: 1,
+    brightness,
+    speed: 2,
+    direction: 0,
+    paletteIndex: 0,
+  });
+
+  const validPalette = (r = 10): PaletteEntry[] =>
+    Array.from({ length: PALETTE_SIZE }, (_, i) => ({ r: (r + i) & 0xff, g: 20, b: 30, hue: i }));
+
+  const validLedPage = (len: number, r = 10): LedRecord[] =>
+    Array.from({ length: len }, () => ({ r, g: 20, b: 30, custom: true }));
+
+  it('journalBeforeUsable validates every target kind with validateBackupFile rules, ledPage last-page/unknown-count, and keymap 0x10000', () => {
+    const ctx: JournalSourceContext = {
+      profileCount: 4,
+      ledPageCount: (area) => (area === 0 ? 9 : null),
+    };
+
+    // perf:<cell> (including 0.001 mm grid pin: 1.0005 is off-grid -> unusable)
+    expect(journalBeforeUsable('perf:1,0', validPerf(), ctx)).toBe(true);
+    expect(journalBeforeUsable('perf:1,0', { mode: 1 }, ctx)).toBe(false);
+    expect(journalBeforeUsable('perf:1,0', { ...validPerf(), normalPress: 1.0005 }, ctx)).toBe(false);
+    expect(journalBeforeUsable('perf:1,0', { ...validPerf(), normalPress: 1.5004 }, ctx)).toBe(false);
+    expect(journalBeforeUsable('perf:6,0', validPerf(), ctx)).toBe(false);
+
+    // adv:<cell>
+    const dks: AdvancedRecord = {
+      mode: 1, row: 1, col: 0, type: 'DKS', keycodes: [4, 5, 0, 0], travels: [0xff, 0, 0, 0], deadzones: [1.5, 3.0],
+    };
+    expect(journalBeforeUsable('adv:1,0', dks, ctx)).toBe(true);
+    expect(journalBeforeUsable('adv:1,0', { mode: 0, row: 1, col: 0, type: 'NONE' }, ctx)).toBe(true);
+    expect(journalBeforeUsable('adv:1,0', {}, ctx)).toBe(false);
+    expect(journalBeforeUsable('adv:1,1', dks, ctx)).toBe(false); // row/col mismatch with cell
+
+    // lightBase:<area>
+    expect(journalBeforeUsable('lightBase:0', validLightBase(0), ctx)).toBe(true);
+    expect(journalBeforeUsable('lightBase:0', validLightBase(1), ctx)).toBe(false); // area mismatch
+    expect(journalBeforeUsable('lightBase:0', { ...validLightBase(0), open: false }, ctx)).toBe(false); // open !== (openMode !== 0)
+
+    // palette:<area>
+    expect(journalBeforeUsable('palette:0', validPalette(), ctx)).toBe(true);
+    expect(journalBeforeUsable('palette:0', validPalette().slice(0, PALETTE_SIZE - 1), ctx)).toBe(false);
+    expect(journalBeforeUsable('palette:0', [{ r: 256, g: 0, b: 0, hue: 0 }, ...validPalette().slice(1)], ctx)).toBe(false);
+
+    // ledPage:<area>,<page> (non-last full 15, last 1..15, out-of-range page, unknown area count shape check v6.45e)
+    expect(journalBeforeUsable('ledPage:0,0', validLedPage(LED_RECORDS_PER_PACKET), ctx)).toBe(true);
+    expect(journalBeforeUsable('ledPage:0,0', validLedPage(6), ctx)).toBe(false); // short non-last page
+    expect(journalBeforeUsable('ledPage:0,8', validLedPage(6), ctx)).toBe(true); // short last page (page === count - 1)
+    expect(journalBeforeUsable('ledPage:0,8', [], ctx)).toBe(false); // empty last page
+    expect(journalBeforeUsable('ledPage:0,9', validLedPage(LED_RECORDS_PER_PACKET), ctx)).toBe(false); // page out of range
+    expect(journalBeforeUsable('ledPage:1,0', validLedPage(LED_RECORDS_PER_PACKET), ctx)).toBe(true); // unknown count -> shape check (1..15)
+    expect(journalBeforeUsable('ledPage:1,0', validLedPage(6), ctx)).toBe(true); // unknown count -> accepts 1..15 until Plan A reads 02 08 00
+    expect(journalBeforeUsable('ledPage:1,0', [], ctx)).toBe(false); // unknown count still rejects empty
+    expect(journalBeforeUsable('ledPage:1,0', validLedPage(LED_RECORDS_PER_PACKET + 1), ctx)).toBe(false); // unknown count still rejects > 15
+    expect(journalBeforeUsable('ledPage:1,9', validLedPage(LED_RECORDS_PER_PACKET), ctx)).toBe(false); // page >= MAX_LED_PAGES
+    expect(journalBeforeUsable('ledPage:2,0', validLedPage(LED_RECORDS_PER_PACKET), { profileCount: 4, ledPageCount: () => 0 })).toBe(false); // known 0 pages -> unusable
+
+    // keymap:<layer>:<row>,<col>
+    expect(journalBeforeUsable('keymap:0:1,0', 0x0004, ctx)).toBe(true);
+    expect(journalBeforeUsable('keymap:3:5,20', 0xffff, ctx)).toBe(true);
+    expect(journalBeforeUsable('keymap:0:1,0', 0x10000, ctx)).toBe(false);
+    expect(journalBeforeUsable('keymap:0:1,0', 1.5, ctx)).toBe(false);
+    expect(journalBeforeUsable('keymap:4:1,0', 0x0004, ctx)).toBe(false); // layer out of 0–3
+    expect(journalBeforeUsable('keymap:0:6,0', 0x0004, ctx)).toBe(false); // row out of 0–5
+
+    // profileName:<k>
+    expect(journalBeforeUsable('profileName:3', 'Work', ctx)).toBe(true);
+    expect(journalBeforeUsable('profileName:4', 'Work', ctx)).toBe(false); // k >= profileCount
+    expect(journalBeforeUsable('profileName:0', 123, ctx)).toBe(false); // non-string
+
+    // rgbSleep
+    expect(journalBeforeUsable('rgbSleep', 0, ctx)).toBe(true);
+    expect(journalBeforeUsable('rgbSleep', 0xffff, ctx)).toBe(true);
+    expect(journalBeforeUsable('rgbSleep', 0x10000, ctx)).toBe(false);
+    expect(journalBeforeUsable('rgbSleep', -1, ctx)).toBe(false);
+
+    // profileSelect
+    expect(journalBeforeUsable('profileSelect', 0, ctx)).toBe(true);
+    expect(journalBeforeUsable('profileSelect', 3, ctx)).toBe(true);
+    expect(journalBeforeUsable('profileSelect', 4, ctx)).toBe(false); // === profileCount
+    expect(journalBeforeUsable('profileSelect', -1, ctx)).toBe(false);
+
+    // unknown target
+    expect(journalBeforeUsable('macro:0', [1, 2, 3], ctx)).toBe(false);
+    expect(journalBeforeUsable('unknown', 'x', ctx)).toBe(false);
+  });
+
+  it('pruneSourceLedPages (v6.45e MW7-43) keeps valid pages and removes short non-last, out-of-range, and unknown-count pages', () => {
+    const unknownCtx: JournalSourceContext = { profileCount: 4, ledPageCount: () => null };
+    const entries: MkbwJournalEntry[] = [{
+      id: 'p:1', profile: 0, kind: 'ledPage', applied: 'onCommit', state: 'differs',
+      targets: [
+        { target: 'ledPage:0,0', before: validLedPage(LED_RECORDS_PER_PACKET, 10) }, // valid full non-last
+        { target: 'ledPage:0,1', before: validLedPage(6, 20) }, // short non-last -> must be pruned once count=9 is known
+        { target: 'ledPage:0,8', before: validLedPage(6, 30) }, // valid short last (page === 8)
+        { target: 'ledPage:0,7', before: validLedPage(LED_RECORDS_PER_PACKET, 40) }, // valid full non-last (page 7 of 9)
+        { target: 'ledPage:1,0', before: validLedPage(LED_RECORDS_PER_PACKET, 50) }, // area 1 still unknown -> must be pruned
+        { target: 'ledPage:2,3', before: validLedPage(LED_RECORDS_PER_PACKET, 60) }, // page 3 >= count 3 -> must be pruned
+      ],
+    }];
+
+    // Before Plan A's read (unknown count): all 6 pass shape validation
+    const raw = normalizeJournalSource(entries, unknownCtx);
+    expect([...raw.ledPages.keys()].sort()).toEqual(['0,0', '0,1', '0,7', '0,8', '1,0', '2,3']);
+
+    // After Plan A's read: area 0 has 9 pages, area 1 is unknown (null), area 2 has 3 pages
+    const pruned = pruneSourceLedPages(raw, (area) => (area === 0 ? 9 : area === 2 ? 3 : null));
+    expect([...pruned.ledPages.keys()].sort()).toEqual(['0,0', '0,7', '0,8']);
+    expect(pruned.ledPages.get('0,0')).toEqual(validLedPage(LED_RECORDS_PER_PACKET, 10));
+    expect(pruned.ledPages.get('0,8')).toEqual(validLedPage(6, 30));
+    // Original source map was not mutated
+    expect(raw.ledPages.size).toBe(6);
+  });
+
+  it('normalizeJournalSource: earliest entry decides each target in both [bad, good] and [good, bad] orders', () => {
+    const pGood = validPerf();
+    const advGood: AdvancedRecord = { mode: 0, row: 1, col: 0, type: 'NONE' };
+    const lbGood = validLightBase(0, 80);
+    const palGood = validPalette(50);
+    const ledGood = validLedPage(LED_RECORDS_PER_PACKET, 50);
+
+    const badEntry: MkbwJournalEntry = {
+      id: 'e:bad', profile: 0, kind: 'perf', applied: 'onCommit', state: 'differs',
+      targets: [
+        { target: 'perf:1,0', before: { mode: 1 } },
+        { target: 'adv:1,0', before: {} },
+        { target: 'lightBase:0', before: { mode: 1 } },
+        { target: 'palette:0', before: [] },
+        { target: 'ledPage:0,0', before: validLedPage(3) },
+        { target: 'keymap:0:1,0', before: 1.5 },
+        { target: 'profileName:0', before: 42 },
+        { target: 'rgbSleep', before: 0x10000 },
+        { target: 'profileSelect', before: 4 },
+      ],
+    };
+    const goodEntry: MkbwJournalEntry = {
+      id: 'e:good', profile: 0, kind: 'perf', applied: 'onCommit', state: 'differs',
+      targets: [
+        { target: 'perf:1,0', before: pGood },
+        { target: 'adv:1,0', before: advGood },
+        { target: 'lightBase:0', before: lbGood },
+        { target: 'palette:0', before: palGood },
+        { target: 'ledPage:0,0', before: ledGood },
+        { target: 'keymap:0:1,0', before: 4 },
+        { target: 'profileName:0', before: 'Main' },
+        { target: 'rgbSleep', before: 15 },
+        { target: 'profileSelect', before: 2 },
+      ],
+    };
+
+    // [bad, good]: earliest was unusable -> every target stays OUT of source despite later good entry
+    const badFirst = normalizeJournalSource([badEntry, goodEntry], defaultCtx);
+    expect(badFirst.perf.size).toBe(0);
+    expect(badFirst.advanced.size).toBe(0);
+    expect(badFirst.lightBase.size).toBe(0);
+    expect(badFirst.palette.size).toBe(0);
+    expect(badFirst.ledPages.size).toBe(0);
+    expect(badFirst.keymap.size).toBe(0);
+    expect(badFirst.profileNames.size).toBe(0);
+    expect(badFirst.rgbSleep).toBeNull();
+    expect(badFirst.select).toBeNull();
+
+    // [good, bad]: earliest was usable -> every target holds the earliest validated value
+    const goodFirst = normalizeJournalSource([goodEntry, badEntry], defaultCtx);
+    expect(goodFirst.perf.get('1,0')).toEqual(pGood);
+    expect(goodFirst.advanced.get('1,0')).toEqual(advGood);
+    expect(goodFirst.lightBase.get(0)).toEqual(lbGood);
+    expect(goodFirst.palette.get(0)).toEqual(palGood);
+    expect(goodFirst.ledPages.get('0,0')).toEqual(ledGood);
+    expect(goodFirst.keymap.get('0,1,0')).toBe(4);
+    expect(goodFirst.profileNames.get(0)).toBe('Main');
+    expect(goodFirst.rgbSleep).toBe(15);
+    expect(goodFirst.select).toBe(2);
+  });
+
   it('builds plans and compares from journal entries, preserving earliest before on duplicate targets and handling WR11 advanced+perf entries', async () => {
     const { backup, keys } = await readMockBackup('g60');
     const fullRead = normalizeBackupSource(backup);
@@ -1527,7 +1729,7 @@ describe('normalizeJournalSource (DESIGN §14.11 WR11, §14.12)', () => {
       { id: 'c1:5', profile: null, kind: 'rgbSleep', applied: 'atOnce', state: 'differs', targets: [{ target: 'rgbSleep', before: 20 }] },
     ];
 
-    const src = normalizeJournalSource(entries);
+    const src = normalizeJournalSource(entries, defaultCtx);
     expect(src.profile).toBe(1);
     expect(src.perf.get(c0)).toEqual(p0Orig); // earliest entry won!
     expect(src.advanced.get(c1)).toEqual(dksBefore);
@@ -1564,7 +1766,7 @@ describe('normalizeJournalSource (DESIGN §14.11 WR11, §14.12)', () => {
     // Global-only journal entry (e.g. godd rgbSleep) produces null profile -> no phase 1 / plan A / plan B
     const globalOnly = normalizeJournalSource([
       { id: 'c2:1', profile: null, kind: 'rgbSleep', applied: 'atOnce', state: 'differs', targets: [{ target: 'rgbSleep', before: 10 }] },
-    ]);
+    ], defaultCtx);
     expect(globalOnly.profile).toBeNull();
     expect(buildPhase1(globalOnly.profile, 0)).toBeNull();
     expect(buildPlanA(globalOnly, boardRead, opts)).toEqual([]);
@@ -1573,30 +1775,27 @@ describe('normalizeJournalSource (DESIGN §14.11 WR11, §14.12)', () => {
   });
 
   it('normalizeJournalSource: for every target kind the earliest entry\'s before wins', () => {
-    const lb = (brightness: number) => ({ mode: 1, brightness, speed: 2, direction: 0, colorIndex: 0 });
-    const pal = (r: number) => [{ r, g: 0, b: 0, hue: 0 }];
-    const led = (r: number) => [{ r, g: 0, b: 0, custom: true }];
     const entry = (id: string, n: number): MkbwJournalEntry => ({
       id, profile: 1, kind: 'keymap', applied: 'onCommit', state: 'differs',
       targets: [
         { target: 'profileSelect', before: n },
         { target: 'profileName:1', before: `Name${n}` },
         { target: 'rgbSleep', before: n },
-        { target: 'lightBase:0', before: lb(n) },
-        { target: 'palette:0', before: pal(n) },
-        { target: 'ledPage:0,3', before: led(n) },
+        { target: 'lightBase:0', before: validLightBase(0, n) },
+        { target: 'palette:0', before: validPalette(n) },
+        { target: 'ledPage:0,3', before: validLedPage(LED_RECORDS_PER_PACKET, n) },
         { target: 'keymap:0:1,0', before: n },
       ],
     });
-    const src = normalizeJournalSource([entry('c1:1', 2), entry('c1:2', 3), entry('c1:3', 4)]);
+    const src = normalizeJournalSource([entry('c1:1', 1), entry('c1:2', 2), entry('c1:3', 3)], defaultCtx);
     expect(src.profile).toBe(1);
-    expect(src.select).toBe(2);
-    expect(src.profileNames.get(1)).toBe('Name2');
-    expect(src.rgbSleep).toBe(2);
-    expect(src.lightBase.get(0)).toEqual(lb(2));
-    expect(src.palette.get(0)).toEqual(pal(2));
-    expect(src.ledPages.get('0,3')).toEqual(led(2));
-    expect(src.keymap.get('0,1,0')).toBe(2);
+    expect(src.select).toBe(1);
+    expect(src.profileNames.get(1)).toBe('Name1');
+    expect(src.rgbSleep).toBe(1);
+    expect(src.lightBase.get(0)).toEqual(validLightBase(0, 1));
+    expect(src.palette.get(0)).toEqual(validPalette(1));
+    expect(src.ledPages.get('0,3')).toEqual(validLedPage(LED_RECORDS_PER_PACKET, 1));
+    expect(src.keymap.get('0,1,0')).toBe(1);
   });
 
   it('normalizeJournalSource: profileSelect entry does not override profile of earlier profile edits (v6.45)', async () => {
@@ -1612,7 +1811,7 @@ describe('normalizeJournalSource (DESIGN §14.11 WR11, §14.12)', () => {
       { id: 'c1:2', profile: null, kind: 'profileSelect', applied: 'atOnce', state: 'differs', targets: [{ target: 'profileSelect', before: 0 }] },
     ];
 
-    const src = normalizeJournalSource(entries);
+    const src = normalizeJournalSource(entries, defaultCtx);
     expect(src.profile).toBe(1);
     expect(src.select).toBe(0);
     expect(buildPhase1(src.profile, 1)).toBeNull();
@@ -1631,9 +1830,9 @@ describe('normalizeJournalSource (DESIGN §14.11 WR11, §14.12)', () => {
       id, profile, kind: 'keymap', applied: 'onCommit', state: 'differs',
       targets: [{ target: 'keymap:0:1,0', before: 4 }],
     });
-    expect(() => normalizeJournalSource([mk('c1:1', 0), mk('c1:2', null), mk('c1:3', 1)]))
+    expect(() => normalizeJournalSource([mk('c1:1', 0), mk('c1:2', null), mk('c1:3', 1)], defaultCtx))
       .toThrow('normalizeJournalSource: entries of two profiles');
-    expect(() => normalizeJournalSource([mk('c1:1', 2), mk('c1:2', 1)]))
+    expect(() => normalizeJournalSource([mk('c1:1', 2), mk('c1:2', 1)], defaultCtx))
       .toThrow('normalizeJournalSource: entries of two profiles');
   });
 
@@ -1642,7 +1841,7 @@ describe('normalizeJournalSource (DESIGN §14.11 WR11, §14.12)', () => {
       { id: 'c1:1', profile: null, kind: 'rgbSleep', applied: 'atOnce', state: 'differs', targets: [{ target: 'rgbSleep', before: 15 }] },
       { id: 'c1:2', profile: null, kind: 'profileSelect', applied: 'atOnce', state: 'differs', targets: [{ target: 'profileSelect', before: 3 }] },
       { id: 'c1:3', profile: null, kind: 'profileName', applied: 'atOnce', state: 'differs', targets: [{ target: 'profileName:3', before: 'P4' }] },
-    ]);
+    ], defaultCtx);
     expect(src.profile).toBeNull();
     expect(src.select).toBe(3);
     expect(src.rgbSleep).toBe(15);
@@ -1652,7 +1851,7 @@ describe('normalizeJournalSource (DESIGN §14.11 WR11, §14.12)', () => {
   it('normalizeJournalSource: no profileSelect entry gives select null', () => {
     const src = normalizeJournalSource([
       { id: 'c1:1', profile: 2, kind: 'keymap', applied: 'onCommit', state: 'differs', targets: [{ target: 'keymap:0:1,0', before: 4 }] },
-    ]);
+    ], defaultCtx);
     expect(src.profile).toBe(2);
     expect(src.select).toBeNull();
   });
@@ -1664,11 +1863,11 @@ describe('normalizeJournalSource (DESIGN §14.11 WR11, §14.12)', () => {
     expect(src.select).toBeNull();
   });
 
-  it('normalizeJournalSource: non-integer profileSelect before gives select null', () => {
-    for (const bad of [1.5, '0', null, undefined, Number.NaN]) {
+  it('normalizeJournalSource: non-integer or out-of-range profileSelect before gives select null', () => {
+    for (const bad of [1.5, '0', null, undefined, Number.NaN, -1, 4]) {
       const src = normalizeJournalSource([
         { id: 'c1:1', profile: null, kind: 'profileSelect', applied: 'atOnce', state: 'differs', targets: [{ target: 'profileSelect', before: bad }] },
-      ]);
+      ], defaultCtx);
       expect(src.profile).toBeNull();
       expect(src.select).toBeNull();
     }

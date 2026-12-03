@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it as vitestIt, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import { flushPromises } from '@vue/test-utils';
+import { watch } from 'vue';
 
 vi.mock('../src/protocol/constants', async (importOriginal) => {
   const orig = await importOriginal<typeof import('../src/protocol/constants')>();
@@ -11,11 +12,11 @@ vi.mock('../src/protocol/constants', async (importOriginal) => {
 
 import {
   FAMILY, GenericMockTransport, LED_RECORDS_PER_PACKET, SAVE_GROUP, TransportTimeoutError,
-  createGenericMock,
+  WRITE_DENYLIST, createGenericMock,
 } from '../src/protocol';
 import type {
   AdvancedRecord, Bytes, GenericMockName, GenericMockOptions, KeyPos, LedRecord, LightingBase,
-  PaletteEntry, Performance,
+  PaletteEntry, Performance, WriteDenyEntry,
 } from '../src/protocol';
 import { WRITE_MOCK_NAMES } from '../src/protocol/mockGeneric';
 import type { WriteMockName } from '../src/protocol/mockGeneric';
@@ -1708,11 +1709,14 @@ describe('RG7 queue gate, slot serialization, pins (a)–(e), disableWrites/enab
     // Queue a pre-click edit on k1 (MUST be written by Step 3 flush — kills MW7-19!).
     sync.enqueue(makePerfEditJob(k1, beforePerf1, 1.7));
 
-    // Capture writesActive during Step 8's read (while restoreRunning is true and BEFORE Plan B's journalStart adds an in-flight entry).
+    // Capture writesActive AND canWriteKind(k) during Step 8's read (while restoreRunning is true, writesActive is STILL true, and BEFORE Plan B's journalStart adds an in-flight entry — kills N49!).
+    const ALL_KINDS: WriteKind[] = ['lightBase', 'palette', 'ledPage', 'keymap', 'perf', 'advanced', 'profileSelect', 'profileName', 'rgbSleep'];
     let writesActiveDuringRead = false;
+    let canWriteDuringRead: Record<string, boolean> = {};
     const origGetAreas = mock.getLightingAreas.bind(mock);
     vi.spyOn(mock, 'getLightingAreas').mockImplementationOnce(async () => {
       writesActiveDuringRead = mkbw.restoreRunning && mkbw.writesActive;
+      canWriteDuringRead = Object.fromEntries(ALL_KINDS.map((k) => [k, mkbw.canWriteKind(k)]));
       return origGetAreas();
     });
 
@@ -1736,11 +1740,12 @@ describe('RG7 queue gate, slot serialization, pins (a)–(e), disableWrites/enab
     // Pre-click edit on k1 was written by Step 3 flush (NOT dropped!).
     expect((await mock.getPerformance(k1)).normalPress).toBe(1.7);
 
-    // While restore runs: restoreRunning true, canWriteKind false for all kinds, featureChecks & writesActive UNCHANGED (kills MW7-19)!
+    // While restore runs: restoreRunning true, canWriteKind false for all kinds (including during Plan A read while writesActive is still true — kills N49), featureChecks & writesActive UNCHANGED (kills MW7-19)!
     expect(mkbw.restoreRunning).toBe(true);
     expect(writesActiveDuringRead).toBe(true);
     expect(mkbw.featureChecks.perf.ok).toBe(true);
-    for (const k of ['lightBase', 'palette', 'ledPage', 'keymap', 'perf', 'advanced', 'profileSelect', 'profileName', 'rgbSleep'] as WriteKind[]) {
+    for (const k of ALL_KINDS) {
+      expect(canWriteDuringRead[k], `canWriteKind(${k}) during Plan A read`).toBe(false);
       expect(mkbw.canWriteKind(k)).toBe(false);
       expect(device.canWrite(k)).toBe(false);
     }
@@ -1818,17 +1823,26 @@ describe('RG7 queue gate, slot serialization, pins (a)–(e), disableWrites/enab
     expect(mock.hasGenericGrant).toBe(false);
   });
 
-  it('RG7 v6.26 (MW7-17, MW7-23): unexpected throw inside restore still releases slot, hold, history, and flag', async () => {
+  it('RG7 v6.26/v6.45d (MW7-17, MW7-23, C4D-R3): unexpected throw inside restore resolves with stopped + toast + lastErrorDetail and releases slot, hold, history, and flag', async () => {
     const { device, sync, mkbw, history, mock } = await connectAndEnable('g60');
     const k0 = device.keys[0];
     const beforePerf = await mock.getPerformance(k0);
 
-    // Force an unexpected throw inside the slot (bypassing runRestorePhase's catch via followRestoredProfile or validate).
+    // Force an unexpected throw inside the slot before phase 1 (step label defaults to phasePlanA).
     vi.spyOn(mock, 'addressFailures', 'get').mockImplementationOnce(() => {
       throw new TypeError('unexpected-boom');
     });
 
-    await expect(mkbw.restoreFromBaseline(0)).rejects.toThrow('unexpected-boom');
+    clearToasts();
+    sync.lastErrorDetail = null;
+    const expectedMsg = tr('mkbw.restore.stopped', {
+      what: tr('mkbw.restore.phasePlanA'),
+      reason: tr('mkbw.restore.whyError'),
+    });
+    const res = await mkbw.restoreFromBaseline(0);
+    expect(res).toEqual({ ok: false, message: expectedMsg });
+    expect(useToast().items.value.some((item) => item.kind === 'error' && item.text === expectedMsg)).toBe(true);
+    expect(sync.lastErrorDetail).toContain('unexpected-boom');
 
     // Everything released cleanly: flag off, hold 0, slot free, history resumed, subsequent edits flush!
     expect(mkbw.restoreRunning).toBe(false);
@@ -2896,5 +2910,916 @@ describe('RGB sleep (v6.45c) and mutant kills D17 & D13', () => {
     );
     expect(k1Writes).toHaveLength(0);
     expect((await mock.getPerformance(k1)).normalPress).toBe(origPerf1.normalPress);
+  }, 30000);
+});
+
+// =========================================================================
+// 11. v6.45d / v6.45e (C4D-R1, C4D-R2, C4D-R3, MW7-43): journal before validation, LED page recovery, journalUnusable, no slot rejection
+// =========================================================================
+describe('v6.45d/v6.45e (C4D-R1, C4D-R2, C4D-R3, MW7-43): journal before validation, LED pages, journalUnusable, and slot throw catch', () => {
+  const doneWithUnusable = (n: number, m: number): string =>
+    `${tr('mkbw.restore.done', { n })} ${tr('mkbw.restore.journalUnusable', { m })}`;
+
+  it('R1a: [malformed perf on k0, good perf on k0] -> earliest decides, 0 write frames for k0, both entries stay, result done {n: 0} + journalUnusable {m: 1}', async () => {
+    const { device, sync, mkbw, mock } = await connectAndEnable('g60');
+    const k0 = device.keys[0];
+    const p0Orig = await mock.getPerformance(k0);
+    expect(await sync.runGenericBatch([makePerfEditJob(k0, p0Orig, 1.4, 0)])).toBe(true);
+
+    const kbKey = mkbw.activeKbKey!;
+    seedStoredRecord(kbKey, {
+      journal: [
+        {
+          id: 'r1a:1', profile: 0, kind: 'perf', applied: 'onCommit',
+          targets: [{ target: `perf:${k0.row},${k0.col}`, before: 'not-a-perf-object' }], state: 'differs',
+        },
+        {
+          id: 'r1a:2', profile: 0, kind: 'perf', applied: 'onCommit',
+          targets: [{ target: `perf:${k0.row},${k0.col}`, before: p0Orig }], state: 'differs',
+        },
+      ],
+    });
+    mkbw.refresh();
+
+    const start = mock.frameLog.length;
+    const res = await mkbw.restoreJournal();
+    expect(res).toEqual({ ok: true, message: doneWithUnusable(0, 1) });
+    const k0Writes = writeFramesSince(mock, start).filter(
+      (f) => f[0] === FAMILY.PERFORMANCE && f[1] === 0x02 && f[2] === k0.row && f[3] === k0.col,
+    );
+    expect(k0Writes).toHaveLength(0);
+    expect(mkbw.journal.map((e) => e.id)).toEqual(['r1a:1', 'r1a:2']);
+    const stored = JSON.parse(localStorage.getItem(`${MKBW_RECORD_PREFIX}${kbKey}`)!) as MkbwRecord;
+    expect(stored.journal.map((e) => e.id)).toEqual(['r1a:1', 'r1a:2']);
+  }, 30000);
+
+  it('R1b: [good perf on k0, malformed perf on k0] -> k0 written from p0Orig, first entry removed, second stays, result done {n: 1} + journalUnusable {m: 1}', async () => {
+    const { device, sync, mkbw, mock } = await connectAndEnable('g60');
+    const k0 = device.keys[0];
+    const p0Orig = await mock.getPerformance(k0);
+    expect(await sync.runGenericBatch([makePerfEditJob(k0, p0Orig, 1.4, 0)])).toBe(true);
+
+    const kbKey = mkbw.activeKbKey!;
+    seedStoredRecord(kbKey, {
+      journal: [
+        {
+          id: 'r1b:1', profile: 0, kind: 'perf', applied: 'onCommit',
+          targets: [{ target: `perf:${k0.row},${k0.col}`, before: p0Orig }], state: 'differs',
+        },
+        {
+          id: 'r1b:2', profile: 0, kind: 'perf', applied: 'onCommit',
+          targets: [{ target: `perf:${k0.row},${k0.col}`, before: 42 }], state: 'differs',
+        },
+      ],
+    });
+    mkbw.refresh();
+
+    const start = mock.frameLog.length;
+    const res = await mkbw.restoreJournal();
+    expect(res).toEqual({ ok: true, message: doneWithUnusable(1, 1) });
+    const k0Writes = writeFramesSince(mock, start).filter(
+      (f) => f[0] === FAMILY.PERFORMANCE && f[1] === 0x02 && f[2] === k0.row && f[3] === k0.col,
+    );
+    expect(k0Writes).toHaveLength(1);
+    expect((await mock.getPerformance(k0)).normalPress).toBe(p0Orig.normalPress);
+    expect(mkbw.journal.map((e) => e.id)).toEqual(['r1b:2']);
+    const stored = JSON.parse(localStorage.getItem(`${MKBW_RECORD_PREFIX}${kbKey}`)!) as MkbwRecord;
+    expect(stored.journal.map((e) => e.id)).toEqual(['r1b:2']);
+  }, 30000);
+
+  it('R2a: adv entry with before {} -> 0 frames for cell, entry stays, resolves with journalUnusable {m: 1} and no verify mismatch text', async () => {
+    const { device, mkbw, mock } = await connectAndEnable('g60');
+    const k0 = device.keys[0];
+    const kbKey = mkbw.activeKbKey!;
+    seedStoredRecord(kbKey, {
+      journal: [{
+        id: 'r2a:1', profile: 0, kind: 'advanced', applied: 'onCommit',
+        targets: [{ target: `adv:${k0.row},${k0.col}`, before: {} }], state: 'differs',
+      }],
+    });
+    mkbw.refresh();
+
+    const start = mock.frameLog.length;
+    const res = await mkbw.restoreJournal();
+    expect(res).toEqual({ ok: true, message: doneWithUnusable(0, 1) });
+    expect(res.message).not.toContain('vẫn khác bản sao lưu');
+    expect(writeFramesSince(mock, start).filter((f) => f[0] === FAMILY.ADVANCED)).toHaveLength(0);
+    expect(mkbw.journal.map((e) => e.id)).toEqual(['r2a:1']);
+    const stored = JSON.parse(localStorage.getItem(`${MKBW_RECORD_PREFIX}${kbKey}`)!) as MkbwRecord;
+    expect(stored.journal.map((e) => e.id)).toEqual(['r2a:1']);
+  }, 30000);
+
+  it('v6.45e scope (lead F8): journal restore of profile 0 ignores an unusable entry of profile 1 (exact done {n: 1}, no journalUnusable, that entry stays)', async () => {
+    const { device, sync, mkbw, mock } = await connectAndEnable('g60');
+    const k0 = device.keys[0];
+    const origPerf = await mock.getPerformance(k0);
+    expect(await sync.runGenericBatch([makePerfEditJob(k0, origPerf, 1.5, 0)])).toBe(true);
+    const kbKey = mkbw.activeKbKey!;
+    seedStoredRecord(kbKey, {
+      journal: [
+        {
+          id: 'f8good:1', profile: 0, kind: 'perf', applied: 'onCommit',
+          targets: [{ target: `perf:${k0.row},${k0.col}`, before: origPerf }], state: 'differs',
+        },
+        {
+          id: 'f8other:1', profile: 1, kind: 'perf', applied: 'onCommit',
+          targets: [{ target: `perf:${k0.row},${k0.col}`, before: 'not-a-perf-object' }], state: 'differs',
+        },
+      ],
+    });
+    mkbw.refresh();
+
+    const res = await mkbw.restoreJournal();
+    expect(res).toEqual({ ok: true, message: tr('mkbw.restore.done', { n: 1 }) });
+    expect((await mock.getPerformance(k0)).normalPress).toBe(origPerf.normalPress);
+    expect(mkbw.journal.map((e) => e.id)).toEqual(['f8other:1']);
+  }, 30000);
+
+  it('v6.45e scope (lead F9): baseline restore does not count an unusable global entry it does not hold (select before 99 stays, no journalUnusable)', async () => {
+    const { device, sync, mkbw, mock } = await connectAndEnable('g60');
+    const k0 = device.keys[0];
+    const origPerf = await mock.getPerformance(k0);
+    expect(await sync.runGenericBatch([makePerfEditJob(k0, origPerf, 1.5, 0)])).toBe(true);
+    const kbKey = mkbw.activeKbKey!;
+    seedStoredRecord(kbKey, {
+      journal: [
+        {
+          id: 'f9perf:1', profile: 0, kind: 'perf', applied: 'onCommit',
+          targets: [{ target: `perf:${k0.row},${k0.col}`, before: origPerf }], state: 'differs',
+        },
+        {
+          id: 'f9sel:1', profile: null, kind: 'profileSelect', applied: 'atOnce',
+          targets: [{ target: 'profileSelect', before: 99 }], state: 'differs',
+        },
+      ],
+    });
+    mkbw.refresh();
+
+    const res = await mkbw.restoreFromBaseline(0);
+    expect(res).toEqual({ ok: true, message: tr('mkbw.restore.done', { n: 1 }) });
+    expect(mkbw.journal.map((e) => e.id)).toEqual(['f9sel:1']);
+  }, 30000);
+
+  it('v6.45e scope (lead F15): a journal of global entries counts the start profile, not the trailing select\'s profile', async () => {
+    const { device, mkbw, mock } = await connectAndEnable('g60');
+    expect(device.activeProfile).toBe(0);
+    const k0 = device.keys[0];
+    const kbKey = mkbw.activeKbKey!;
+    seedStoredRecord(kbKey, {
+      journal: [
+        {
+          id: 'f15sel:1', profile: null, kind: 'profileSelect', applied: 'atOnce',
+          targets: [{ target: 'profileSelect', before: 1 }], state: 'differs',
+        },
+        {
+          id: 'f15p1:1', profile: 1, kind: 'perf', applied: 'onCommit',
+          targets: [{ target: `perf:${k0.row},${k0.col}`, before: 'not-a-perf-object' }], state: 'differs',
+        },
+      ],
+    });
+    mkbw.refresh();
+
+    const res = await mkbw.restoreJournal();
+    expect(res.ok, res.message).toBe(true);
+    expect(res.message).not.toContain(tr('mkbw.restore.journalUnusable', { m: 1 }));
+    expect(device.activeProfile).toBe(1);
+    expect(await mock.getActiveProfile()).toBe(1);
+    expect(mkbw.journal.map((e) => e.id)).toEqual(['f15p1:1']);
+  }, 30000);
+
+  it('R2b: perf entry with before { mode: 1 } -> resolves with journalUnusable {m: 1} and no RangeError, 0 frames for cell, entry stays', async () => {
+    const { device, mkbw, mock } = await connectAndEnable('g60');
+    const k0 = device.keys[0];
+    const kbKey = mkbw.activeKbKey!;
+    seedStoredRecord(kbKey, {
+      journal: [{
+        id: 'r2b:1', profile: 0, kind: 'perf', applied: 'onCommit',
+        targets: [{ target: `perf:${k0.row},${k0.col}`, before: { mode: 1 } }], state: 'differs',
+      }],
+    });
+    mkbw.refresh();
+
+    const start = mock.frameLog.length;
+    const res = await mkbw.restoreJournal();
+    expect(res).toEqual({ ok: true, message: doneWithUnusable(0, 1) });
+    expect(res.message).not.toContain('RangeError');
+    expect(writeFramesSince(mock, start).filter((f) => f[0] === FAMILY.PERFORMANCE && f[1] === 0x02)).toHaveLength(0);
+    expect(mkbw.journal.map((e) => e.id)).toEqual(['r2b:1']);
+    const stored = JSON.parse(localStorage.getItem(`${MKBW_RECORD_PREFIX}${kbKey}`)!) as MkbwRecord;
+    expect(stored.journal.map((e) => e.id)).toEqual(['r2b:1']);
+  }, 30000);
+
+  it('R2c: keymap entry with before 1.5 -> 0 frames for it, entry stays, resolves with journalUnusable {m: 1}', async () => {
+    const { device, mkbw, mock } = await connectAndEnable('g60');
+    const k0 = device.keys[0];
+    const kbKey = mkbw.activeKbKey!;
+    seedStoredRecord(kbKey, {
+      journal: [{
+        id: 'r2c:1', profile: 0, kind: 'keymap', applied: 'onCommit',
+        targets: [{ target: `keymap:0:${k0.row},${k0.col}`, before: 1.5 }], state: 'differs',
+      }],
+    });
+    mkbw.refresh();
+
+    const start = mock.frameLog.length;
+    const res = await mkbw.restoreJournal();
+    expect(res).toEqual({ ok: true, message: doneWithUnusable(0, 1) });
+    expect(writeFramesSince(mock, start).filter((f) => f[0] === FAMILY.LAYOUT)).toHaveLength(0);
+    expect(mkbw.journal.map((e) => e.id)).toEqual(['r2c:1']);
+    const stored = JSON.parse(localStorage.getItem(`${MKBW_RECORD_PREFIX}${kbKey}`)!) as MkbwRecord;
+    expect(stored.journal.map((e) => e.id)).toEqual(['r2c:1']);
+  }, 30000);
+
+  it('Select out of range: profileSelect before === profileCount -> no 02 03 02 frame, entry stays, resolves with journalUnusable {m: 1}', async () => {
+    const { device, mkbw, mock } = await connectAndEnable('g60');
+    const kbKey = mkbw.activeKbKey!;
+    expect(device.profileCount).toBe(4);
+    seedStoredRecord(kbKey, {
+      journal: [{
+        id: 'sel:1', profile: null, kind: 'profileSelect', applied: 'atOnce',
+        targets: [{ target: 'profileSelect', before: device.profileCount }], state: 'differs',
+      }],
+    });
+    mkbw.refresh();
+
+    const start = mock.frameLog.length;
+    const res = await mkbw.restoreJournal();
+    expect(res).toEqual({ ok: true, message: doneWithUnusable(0, 1) });
+    const selectFrames = writeFramesSince(mock, start).filter(
+      (f) => f[0] === FAMILY.GLOBAL && f[1] === 0x03 && f[2] === 0x02,
+    );
+    expect(selectFrames).toHaveLength(0);
+    expect(mkbw.journal.map((e) => e.id)).toEqual(['sel:1']);
+    const stored = JSON.parse(localStorage.getItem(`${MKBW_RECORD_PREFIX}${kbKey}`)!) as MkbwRecord;
+    expect(stored.journal.map((e) => e.id)).toEqual(['sel:1']);
+  }, 30000);
+
+  it('Mixed: good perf on k0 and bad perf on k1 -> k0 restored and removed, k1 stays, result done {n: 1} + journalUnusable {m: 1}', async () => {
+    const { device, sync, mkbw, mock } = await connectAndEnable('g60');
+    const k0 = device.keys[0];
+    const k1 = device.keys[1];
+    const p0Orig = await mock.getPerformance(k0);
+    expect(await sync.runGenericBatch([makePerfEditJob(k0, p0Orig, 1.4, 0)])).toBe(true);
+
+    const kbKey = mkbw.activeKbKey!;
+    seedStoredRecord(kbKey, {
+      journal: [
+        {
+          id: 'mix:1', profile: 0, kind: 'perf', applied: 'onCommit',
+          targets: [{ target: `perf:${k0.row},${k0.col}`, before: p0Orig }], state: 'differs',
+        },
+        {
+          id: 'mix:2', profile: 0, kind: 'perf', applied: 'onCommit',
+          targets: [{ target: `perf:${k1.row},${k1.col}`, before: { mode: 1 } }], state: 'differs',
+        },
+      ],
+    });
+    mkbw.refresh();
+
+    const start = mock.frameLog.length;
+    const res = await mkbw.restoreJournal();
+    expect(res).toEqual({ ok: true, message: doneWithUnusable(1, 1) });
+    const writes = writeFramesSince(mock, start).filter((f) => f[0] === FAMILY.PERFORMANCE && f[1] === 0x02);
+    expect(writes).toHaveLength(1);
+    expect([writes[0][2], writes[0][3]]).toEqual([k0.row, k0.col]);
+    expect((await mock.getPerformance(k0)).normalPress).toBe(p0Orig.normalPress);
+    expect(mkbw.journal.map((e) => e.id)).toEqual(['mix:2']);
+    const stored = JSON.parse(localStorage.getItem(`${MKBW_RECORD_PREFIX}${kbKey}`)!) as MkbwRecord;
+    expect(stored.journal.map((e) => e.id)).toEqual(['mix:2']);
+  }, 30000);
+
+  it('C4D-R1 on baseline restore: entry with unusable before stays in memory and storage and appends journalUnusable {m: 1}', async () => {
+    const { device, sync, mkbw, mock } = await connectAndEnable('g60');
+    const k0 = device.keys[0];
+    const p0Orig = await mock.getPerformance(k0);
+    expect(await sync.runGenericBatch([makePerfEditJob(k0, p0Orig, 1.4, 0)])).toBe(true);
+
+    const kbKey = mkbw.activeKbKey!;
+    seedStoredRecord(kbKey, {
+      journal: [
+        {
+          id: 'base:1', profile: 0, kind: 'perf', applied: 'onCommit',
+          targets: [{ target: `perf:${k0.row},${k0.col}`, before: p0Orig }], state: 'differs',
+        },
+        {
+          id: 'base:2', profile: 0, kind: 'perf', applied: 'onCommit',
+          targets: [{ target: `perf:${k0.row},${k0.col}`, before: { mode: 1 } }], state: 'differs',
+        },
+      ],
+    });
+    mkbw.refresh();
+
+    const res = await mkbw.restoreFromBaseline(0);
+    expect(res).toEqual({ ok: true, message: doneWithUnusable(1, 1) });
+    expect(mkbw.journal.map((e) => e.id)).toEqual(['base:2']);
+    const stored = JSON.parse(localStorage.getItem(`${MKBW_RECORD_PREFIX}${kbKey}`)!) as MkbwRecord;
+    expect(stored.journal.map((e) => e.id)).toEqual(['base:2']);
+  }, 30000);
+
+  it('v6.45e scope: baseline restore of profile 1 ignores unusable entry of profile 2 (exact done {n}, no journalUnusable, profile-2 entry stays)', async () => {
+    const { device, sync, mkbw, mock } = await connectAndEnable('g60');
+    const k0 = device.keys[0];
+
+    await device.switchProfile(1);
+    await mkbw.waitForFactsRead();
+    await mkbw.rebackupProfile();
+    const p1Orig = await mock.getPerformance(k0);
+    expect(await sync.runGenericBatch([makePerfEditJob(k0, p1Orig, 1.4, 1)])).toBe(true);
+
+    const kbKey = mkbw.activeKbKey!;
+    seedStoredRecord(kbKey, {
+      journal: [
+        {
+          id: 'scope:1', profile: 1, kind: 'perf', applied: 'onCommit',
+          targets: [{ target: `perf:${k0.row},${k0.col}`, before: p1Orig }], state: 'differs',
+        },
+        {
+          id: 'scope:2', profile: 2, kind: 'perf', applied: 'onCommit',
+          targets: [{ target: `perf:${k0.row},${k0.col}`, before: { mode: 1 } }], state: 'differs',
+        },
+      ],
+    });
+    mkbw.refresh();
+
+    const res = await mkbw.restoreFromBaseline(1);
+    expect(res).toEqual({ ok: true, message: tr('mkbw.restore.done', { n: 1 }) });
+    expect(mkbw.journal.map((e) => e.id)).toEqual(['scope:2']);
+    const stored = JSON.parse(localStorage.getItem(`${MKBW_RECORD_PREFIX}${kbKey}`)!) as MkbwRecord;
+    expect(stored.journal.map((e) => e.id)).toEqual(['scope:2']);
+  }, 30000);
+
+  it('v6.45e (MW7-43): fresh connection with blocking LED page journal (no facts read, unknown ledCount) writes page, ends done {n: 1}, and removes entry', async () => {
+    // Obtain kbKey for g60, then start a clean Pinia app with a fresh transport that never ran facts read or 02 08 00.
+    const probeDevice = useDeviceStore();
+    const probeMkbw = useMkbwStore();
+    await probeDevice.connectGenericMock('g60', { latencyMs: 0 });
+    const kbKey = probeMkbw.activeKbKey!;
+    await probeDevice.disconnect({ flush: false });
+
+    setActivePinia(createPinia());
+    clearToasts();
+    localStorage.clear();
+
+    const desiredPage0: LedRecord[] = Array.from(
+      { length: LED_RECORDS_PER_PACKET },
+      (_, i) => ({ r: (10 + i * 7) & 0xff, g: 40, b: 90, custom: true }),
+    );
+    seedStoredRecord(kbKey, {
+      journal: [{
+        id: 'mw743:1', profile: 0, kind: 'ledPage', applied: 'onCommit', state: 'differs',
+        targets: [{ target: 'ledPage:0,0', before: desiredPage0 }],
+      }],
+    });
+
+    const device = useDeviceStore();
+    const mkbw = useMkbwStore();
+    await device.connectGenericMock('g60', { latencyMs: 0 });
+    await mkbw.waitForFactsRead();
+    const mock = device.transport as GenericMockTransport;
+
+    // Preconditions: no facts read, no lighting page read 02 08 00, ledCount(0) is unknown (0).
+    expect(mkbw.factsReadDone).toBe(false);
+    expect(mock.ledCount(0)).toBe(0);
+    expect(mkbw.hasBlockingJournal).toBe(true);
+
+    const start = mock.frameLog.length;
+    const res = await mkbw.restoreJournal();
+    expect(res).toEqual({ ok: true, message: tr('mkbw.restore.done', { n: 1 }) });
+
+    const ledWrites = writeFramesSince(mock, start).filter(
+      (f) => f[0] === FAMILY.LIGHTING && f[1] === 0x04 && f[2] === 0 && f[3] === 0,
+    );
+    expect(ledWrites).toHaveLength(1);
+    expect(mkbw.journal).toHaveLength(0);
+    const stored = JSON.parse(localStorage.getItem(`${MKBW_RECORD_PREFIX}${kbKey}`)!) as MkbwRecord;
+    expect(stored.journal).toHaveLength(0);
+    const afterPage0 = (await mock.readLedMatrix(0, [0])).slice(0, LED_RECORDS_PER_PACKET);
+    expect(afterPage0).toEqual(desiredPage0);
+  }, 30000);
+
+  it('v6.45e (MW7-43): non-last LED page with fewer records than a full page (judged by Plan A read) sends 0 frames, keeps entry, and reports journalUnusable {m: 1}', async () => {
+    const probeDevice = useDeviceStore();
+    const probeMkbw = useMkbwStore();
+    await probeDevice.connectGenericMock('g60', { latencyMs: 0 });
+    const kbKey = probeMkbw.activeKbKey!;
+    await probeDevice.disconnect({ flush: false });
+
+    setActivePinia(createPinia());
+    clearToasts();
+    localStorage.clear();
+
+    const shortNonLastPage: LedRecord[] = Array.from(
+      { length: 6 },
+      (_, i) => ({ r: 20 + i, g: 30, b: 40, custom: true }),
+    );
+    seedStoredRecord(kbKey, {
+      journal: [{
+        id: 'mw743:2', profile: 0, kind: 'ledPage', applied: 'onCommit', state: 'differs',
+        targets: [{ target: 'ledPage:0,0', before: shortNonLastPage }],
+      }],
+    });
+
+    const device = useDeviceStore();
+    const mkbw = useMkbwStore();
+    await device.connectGenericMock('g60', { latencyMs: 0 });
+    await mkbw.waitForFactsRead();
+    const mock = device.transport as GenericMockTransport;
+
+    expect(mkbw.factsReadDone).toBe(false);
+    expect(mock.ledCount(0)).toBe(0);
+
+    const start = mock.frameLog.length;
+    const res = await mkbw.restoreJournal();
+    expect(res).toEqual({ ok: true, message: doneWithUnusable(0, 1) });
+    // Plan A's 02 08 00 read populated ledCount(0) (> 0) and judged page 0 as non-last -> 0 write frames!
+    expect(mock.ledCount(0)).toBeGreaterThan(0);
+    expect(writeFramesSince(mock, start)).toHaveLength(0);
+    expect(mkbw.journal.map((e) => e.id)).toEqual(['mw743:2']);
+    const stored = JSON.parse(localStorage.getItem(`${MKBW_RECORD_PREFIX}${kbKey}`)!) as MkbwRecord;
+    expect(stored.journal.map((e) => e.id)).toEqual(['mw743:2']);
+  }, 30000);
+
+  it('v6.45e: clean restore has no journalUnusable sentence, and pins exact vi/en journalUnusable texts with toBe', async () => {
+    const { device, sync, mkbw, mock } = await connectAndEnable('g60');
+    const k0 = device.keys[0];
+    const p0Orig = await mock.getPerformance(k0);
+    expect(await sync.runGenericBatch([makePerfEditJob(k0, p0Orig, 1.4, 0)])).toBe(true);
+
+    // Clean baseline restore -> exact done sentence only, no journalUnusable sentence
+    setLocale('vi');
+    const cleanRes = await mkbw.restoreFromBaseline(0);
+    expect(cleanRes.ok).toBe(true);
+    expect(cleanRes.message).toBe('Đã khôi phục 1 giá trị.');
+
+    // Pin exact vi and en texts of mkbw.restore.journalUnusable on real restoreJournal() results
+    const kbKey = mkbw.activeKbKey!;
+    seedStoredRecord(kbKey, {
+      journal: [{
+        id: 'txt:1', profile: 0, kind: 'perf', applied: 'onCommit', state: 'differs',
+        targets: [{ target: `perf:${k0.row},${k0.col}`, before: { mode: 1 } }],
+      }],
+    });
+    mkbw.refresh();
+
+    setLocale('vi');
+    expect(tr('mkbw.restore.journalUnusable', { m: 1 })).toBe(
+      '1 giá trị trong nhật ký không đọc được nên chưa khôi phục; nếu phím đang đúng, chọn "Giữ giá trị hiện tại".',
+    );
+    const resVi = await mkbw.restoreJournal();
+    expect(resVi.ok).toBe(true);
+    expect(resVi.message).toBe(
+      'Đã khôi phục 0 giá trị. 1 giá trị trong nhật ký không đọc được nên chưa khôi phục; nếu phím đang đúng, chọn "Giữ giá trị hiện tại".',
+    );
+
+    setLocale('en');
+    expect(tr('mkbw.restore.journalUnusable', { m: 1 })).toBe(
+      '1 values in the journal could not be read, so they were not restored; if the keyboard is right, choose "Keep the keyboard\'s values".',
+    );
+    const resEn = await mkbw.restoreJournal();
+    expect(resEn.ok).toBe(true);
+    expect(resEn.message).toBe(
+      'Restored 0 values. 1 values in the journal could not be read, so they were not restored; if the keyboard is right, choose "Keep the keyboard\'s values".',
+    );
+  }, 30000);
+
+  it('C4D-R3: unexpected throw during Phase 1 reports phaseProfile; throw after session ends reports whyLost', async () => {
+    const { device, sync, mkbw } = await connectAndEnable('g60');
+    await device.switchProfile(1);
+    await mkbw.waitForFactsRead();
+
+    // 1) Throw inside Phase 1 (followRestoredProfile) while live -> phaseProfile + whyError
+    vi.spyOn(device, 'followRestoredProfile').mockRejectedValueOnce(new Error('phase1-boom'));
+    clearToasts();
+    sync.lastErrorDetail = null;
+    const expected1 = tr('mkbw.restore.stopped', {
+      what: tr('mkbw.restore.phaseProfile'),
+      reason: tr('mkbw.restore.whyError'),
+    });
+    const res1 = await mkbw.restoreFromBaseline(0);
+    expect(res1).toEqual({ ok: false, message: expected1 });
+    expect(sync.lastErrorDetail).toBe('phase1-boom');
+    expect(useToast().items.value.some((item) => item.kind === 'error' && item.text === expected1)).toBe(true);
+
+    // 2) Throw during Phase 1 after session drops -> phaseProfile + whyLost
+    vi.spyOn(device, 'followRestoredProfile').mockImplementationOnce(async () => {
+      await device.disconnect({ flush: false });
+      throw new Error('post-disconnect-boom');
+    });
+    sync.lastErrorDetail = null;
+    const expected2 = tr('mkbw.restore.stopped', {
+      what: tr('mkbw.restore.phaseProfile'),
+      reason: tr('mkbw.restore.whyLost'),
+    });
+    const res2 = await mkbw.restoreFromBaseline(0);
+    expect(res2).toEqual({ ok: false, message: expected2 });
+    expect(sync.lastErrorDetail).toBe('post-disconnect-boom');
+  }, 30000);
+});
+
+// =========================================================================
+// 12. C4d part-2 mutant kills (N60, N61, N62, N13, N12, N56, N16, N19, N67a, N67b, N68, N49)
+// =========================================================================
+describe('C4d part-2 mutant kills (N60, N61, N62, N13, N12, N56, N16, N19, N67a, N67b, N68, N49)', () => {
+  it('N60: baseline stored under slot 0 with global.activeProfile = 1 gives noBackup {n: 1} with 0 frames', async () => {
+    const { mkbw, mock, backup } = await connectAndEnable('g60');
+    const kbKey = mkbw.activeKbKey!;
+    const rec = JSON.parse(localStorage.getItem(`${MKBW_RECORD_PREFIX}${kbKey}`)!) as MkbwRecord;
+    const backupId = rec.baselines[0];
+    expect(backupId).toBeTruthy();
+
+    // Valid mkb-backup/1 file (passes validateBackupFile) whose global.activeProfile disagrees with slot 0.
+    const wrongProfileBackup = structuredClone(backup);
+    wrongProfileBackup.global.activeProfile = 1;
+    localStorage.setItem(`${MKBW_BACKUP_PREFIX}${backupId}`, JSON.stringify(wrongProfileBackup));
+
+    const start = mock.frameLog.length;
+    const res = await mkbw.restoreFromBaseline(0);
+    expect(res).toEqual({ ok: false, message: tr('mkbw.restore.noBackup', { n: 1 }) });
+    expect(rawFramesSince(mock, start)).toHaveLength(0);
+  }, 30000);
+
+  it('N61: unreadable or newer-version stored record refuses restoreFromFile(valid) with e7 text and 0 frames (reads included)', async () => {
+    const { mkbw, mock, backup } = await connectAndEnable('g60');
+    const kbKey = mkbw.activeKbKey!;
+
+    // 1) Newer version stored record -> mkbw.e7.newerVersion, 0 frames
+    localStorage.setItem(`${MKBW_RECORD_PREFIX}${kbKey}`, JSON.stringify({ v: 99 }));
+    mkbw.refresh();
+    const startNewer = mock.frameLog.length;
+    const resNewer = await mkbw.restoreFromFile(backup);
+    expect(resNewer).toEqual({ ok: false, message: tr('mkbw.e7.newerVersion') });
+    expect(rawFramesSince(mock, startNewer)).toHaveLength(0);
+
+    // 2) Corrupt / unreadable stored record -> mkbw.e7.unreadable, 0 frames
+    localStorage.setItem(`${MKBW_RECORD_PREFIX}${kbKey}`, '{not-valid-json');
+    mkbw.refresh();
+    const startBad = mock.frameLog.length;
+    const resBad = await mkbw.restoreFromFile(backup);
+    expect(resBad).toEqual({ ok: false, message: tr('mkbw.e7.unreadable') });
+    expect(rawFramesSince(mock, startBad)).toHaveLength(0);
+  }, 30000);
+
+  it('N62: denylisted board refuses restore at KS1 check with deniedText(entry) and 0 frames', async () => {
+    const { mkbw, mock } = await connectAndEnable('g60');
+    const entry: WriteDenyEntry = { all: true, reason: 'notReleased', since: '0.3.1' };
+    const denylist = WRITE_DENYLIST as WriteDenyEntry[];
+    denylist.push(entry);
+    mkbw.refresh();
+    try {
+      expect(mkbw.denyEntry).toEqual(entry);
+      const start = mock.frameLog.length;
+      const res = await mkbw.restoreFromBaseline(0);
+      expect(res).toEqual({ ok: false, message: deniedText(entry) });
+      expect(rawFramesSince(mock, start)).toHaveLength(0);
+    } finally {
+      denylist.length = 0;
+      mkbw.refresh();
+    }
+  }, 30000);
+
+  it('N13: active profile mismatch at start of Plan A read returns stopped {phasePlanA, whyOtherProfile} with 0 write frames and 0 Plan A record reads', async () => {
+    const { device, sync, mkbw, mock } = await connectAndEnable('g60');
+    const k0 = device.keys[0];
+    const p0Orig = await mock.getPerformance(k0);
+    expect(await sync.runGenericBatch([makePerfEditJob(k0, p0Orig, 1.4, 0)])).toBe(true);
+
+    // Make Plan A's start 02 03 01 read report profile 1 while restoring profile 0.
+    vi.spyOn(mock, 'getActiveProfile').mockResolvedValueOnce(1);
+    const areasSpy = vi.spyOn(mock, 'getLightingAreas');
+    const perfSpy = vi.spyOn(mock, 'getPerformance');
+    const keymapSpy = vi.spyOn(mock, 'getKeymapRow');
+
+    const start = mock.frameLog.length;
+    const res = await mkbw.restoreFromBaseline(0);
+    expect(res).toEqual({
+      ok: false,
+      message: tr('mkbw.restore.stopped', {
+        what: tr('mkbw.restore.phasePlanA'),
+        reason: tr('mkbw.restore.whyOtherProfile'),
+      }),
+    });
+    expect(writeFramesSince(mock, start)).toHaveLength(0);
+    expect(areasSpy).not.toHaveBeenCalled();
+    expect(perfSpy).not.toHaveBeenCalled();
+    expect(keymapSpy).not.toHaveBeenCalled();
+  }, 30000);
+
+  it('N12: active profile changing during Plan A reads returns stopped {phasePlanA, profileChanged} with 0 write frames', async () => {
+    const { device, sync, mkbw, mock } = await connectAndEnable('g60');
+    const k0 = device.keys[0];
+    const p0Orig = await mock.getPerformance(k0);
+    expect(await sync.runGenericBatch([makePerfEditJob(k0, p0Orig, 1.4, 0)])).toBe(true);
+
+    let profileMoved = false;
+    const origGetActive = mock.getActiveProfile.bind(mock);
+    vi.spyOn(mock, 'getActiveProfile').mockImplementation(async () => (profileMoved ? 1 : origGetActive()));
+    const origGetPerf = mock.getPerformance.bind(mock);
+    vi.spyOn(mock, 'getPerformance').mockImplementationOnce(async (pos) => {
+      profileMoved = true;
+      return origGetPerf(pos);
+    });
+
+    const start = mock.frameLog.length;
+    const res = await mkbw.restoreFromBaseline(0);
+    expect(res).toEqual({
+      ok: false,
+      message: tr('mkbw.restore.stopped', {
+        what: tr('mkbw.restore.phasePlanA'),
+        reason: tr('mkbw.backup.profileChanged'),
+      }),
+    });
+    expect(writeFramesSince(mock, start)).toHaveLength(0);
+  }, 30000);
+
+  it('N56: failing Phase 1 profileSelect names phaseProfile, leaves activeProfile unchanged, fires no profile listener, and makes 0 Plan A reads', async () => {
+    const { device, mkbw, mock } = await connectAndEnable('g60');
+    await device.switchProfile(1);
+    await mkbw.waitForFactsRead();
+    expect(device.activeProfile).toBe(1);
+
+    const listener = vi.fn();
+    const offListener = device.onProfileChanged(listener);
+    const followSpy = vi.spyOn(device, 'followRestoredProfile');
+    const areasSpy = vi.spyOn(mock, 'getLightingAreas');
+    const perfSpy = vi.spyOn(mock, 'getPerformance');
+    vi.spyOn(mock, 'setActiveProfile').mockRejectedValueOnce(new TransportTimeoutError([0x02, 0x03, 0x02]));
+
+    try {
+      const res = await mkbw.restoreFromBaseline(0);
+      expect(res.ok).toBe(false);
+      expect(res.message).toContain(tr('mkbw.restore.phaseProfile'));
+      expect(res.message).toContain(tr('mkbw.restore.jobSelect', { n: 1 }));
+      expect(res.message).not.toContain(tr('mkbw.restore.phasePlanA'));
+      expect(device.activeProfile).toBe(1);
+      expect(followSpy).not.toHaveBeenCalled();
+      expect(listener).not.toHaveBeenCalled();
+      expect(areasSpy).not.toHaveBeenCalled();
+      expect(perfSpy).not.toHaveBeenCalled();
+    } finally {
+      offListener();
+    }
+  }, 30000);
+
+  it('N16: releasing held restore A after disconnect/reconnect and restore B start does not clear restoreRunning or queue gate for B', async () => {
+    const { device, sync, mkbw, mock: mock1 } = await connectAndEnable('g60');
+    const k0 = device.keys[0];
+    const p0 = await mock1.getPerformance(k0);
+
+    // Hold restore A inside Plan A's read on session 1.
+    const holdA = deferred<void>();
+    const enteredA = deferred<void>();
+    const origAreas1 = mock1.getLightingAreas.bind(mock1);
+    vi.spyOn(mock1, 'getLightingAreas').mockImplementationOnce(async () => {
+      enteredA.resolve();
+      await holdA.promise;
+      return origAreas1();
+    });
+
+    const restoreAP = mkbw.restoreFromBaseline(0);
+    await enteredA.promise;
+    expect(mkbw.restoreRunning).toBe(true);
+
+    // Disconnect session 1 and connect session 2 while restore A is still held.
+    mock1.replug();
+    const mock2 = createGenericMock('g60', { latencyMs: 0 });
+    await reconnectMock(mock2);
+    await mkbw.waitForFactsRead();
+    expect(mkbw.restoreRunning).toBe(false);
+
+    // Start restore B on session 2 and hold it inside Plan A's read.
+    const holdB = deferred<void>();
+    const enteredB = deferred<void>();
+    const origAreas2 = mock2.getLightingAreas.bind(mock2);
+    vi.spyOn(mock2, 'getLightingAreas').mockImplementationOnce(async () => {
+      enteredB.resolve();
+      await holdB.promise;
+      return origAreas2();
+    });
+
+    const restoreBP = mkbw.restoreFromBaseline(0);
+    await enteredB.promise;
+    expect(mkbw.restoreRunning).toBe(true);
+
+    // Release restore A so its finally unwinds while restore B is still active!
+    holdA.resolve();
+    const resA = await restoreAP;
+    expect(resA.ok).toBe(false);
+
+    // B's restoreRunning flag MUST stay true and queue gate MUST still refuse edits!
+    expect(mkbw.restoreRunning).toBe(true);
+    clearToasts();
+    sync.enqueue(makePerfEditJob(k0, p0, 1.5, 0));
+    expect(sync.pendingCount()).toBe(0);
+    expect(useToast().items.value.some((item) => item.text === tr('mkbw.restore.running'))).toBe(true);
+
+    // Release restore B and confirm clean finish.
+    holdB.resolve();
+    const resB = await restoreBP;
+    expect(resB.ok, resB.message).toBe(true);
+    expect(mkbw.restoreRunning).toBe(false);
+  }, 30000);
+
+  it('N19: stale session whyLost result from runRestoreInSlot shows no toast on the new connection', async () => {
+    const { mkbw, mock: mock1 } = await connectAndEnable('g60');
+
+    // Hold restore 1 inside runRestoreInSlot so disconnect returns whyLost (not PIN_E).
+    const hold = deferred<void>();
+    const entered = deferred<void>();
+    const origAreas1 = mock1.getLightingAreas.bind(mock1);
+    vi.spyOn(mock1, 'getLightingAreas').mockImplementationOnce(async () => {
+      entered.resolve();
+      await hold.promise;
+      return origAreas1();
+    });
+
+    const restore1P = mkbw.restoreFromBaseline(0);
+    await entered.promise;
+
+    // Disconnect and reconnect to a new session BEFORE restore 1 returns.
+    mock1.replug();
+    const mock2 = createGenericMock('g60', { latencyMs: 0 });
+    await reconnectMock(mock2);
+    await mkbw.waitForFactsRead();
+
+    clearToasts();
+    const shownTexts: string[] = [];
+    const stopWatch = watch(
+      useToast().items,
+      (next) => { for (const item of next) shownTexts.push(item.text); },
+      { flush: 'sync' },
+    );
+    try {
+      hold.resolve();
+      const res1 = await restore1P;
+      expect(res1.ok).toBe(false);
+      expect(res1.message).toContain(tr('mkbw.restore.whyLost'));
+      expect(shownTexts).toEqual([]);
+      expect(useToast().items.value).toHaveLength(0);
+    } finally {
+      stopWatch();
+    }
+  }, 30000);
+
+  it('N67a: Plan B stop leaving a blocking entry on the same profile runs one replug check through the chain after finally', async () => {
+    const { device, sync, mkbw, mock } = await connectAndEnable('g60');
+    const k0 = device.keys[0];
+    const p0Orig = await mock.getPerformance(k0);
+    expect(await sync.runGenericBatch([makePerfEditJob(k0, p0Orig, 1.4, 0)])).toBe(true);
+    expect(mkbw.profileFactsReady).toBe(true);
+    expect(mkbw.lastReplugCheck).toBeNull();
+
+    // Fail Plan B's write on k0 with a timeout so a stray blocking entry stays on profile 0 (same profile, facts still ready).
+    let failedFrameIdx = -1;
+    let postFailPerfReads = 0;
+    const origGetPerf = mock.getPerformance.bind(mock);
+    vi.spyOn(mock, 'getPerformance').mockImplementation(async (pos) => {
+      if (failedFrameIdx >= 0 && pos.row === k0.row && pos.col === k0.col) postFailPerfReads++;
+      return origGetPerf(pos);
+    });
+    vi.spyOn(mock, 'setPerformance').mockImplementationOnce(async () => {
+      failedFrameIdx = mock.frameLog.length;
+      throw new TransportTimeoutError([0x04, 0x02, k0.row, k0.col]);
+    });
+
+    const res = await mkbw.restoreFromBaseline(0);
+    expect(res.ok).toBe(false);
+    await mkbw.waitForFactsRead();
+
+    // The finally scheduled exactly one replug check through the chain (reading k0 once and clearing the matched stray entry).
+    expect(mkbw.lastReplugCheck).not.toBeNull();
+    expect(mkbw.lastReplugCheck!.checkedCount).toBe(1);
+    expect(postFailPerfReads).toBe(1);
+    const replugReads = rawFramesSince(mock, failedFrameIdx).filter(
+      (f) => f[0] === FAMILY.PERFORMANCE && f[1] === 0x01 && f[2] === k0.row && f[3] === k0.col,
+    );
+    expect(replugReads).toHaveLength(1);
+  }, 30000);
+
+  it('N67b: writes on with facts not ready on the same profile schedules one case-3 facts read after restore finally', async () => {
+    const { device, mkbw, mock } = await connectAndEnable('g60');
+
+    // Create a valid baseline for profile 1, then return to profile 0 (profileFacts is now profile 0).
+    await device.switchProfile(1);
+    await mkbw.waitForFactsRead();
+    await mkbw.rebackupProfile();
+    await device.switchProfile(0);
+    await mkbw.waitForFactsRead();
+
+    // Switch back to profile 1 while failing its case-3 facts read so profileFactsReady is false while writesEnabled stays true.
+    vi.spyOn(mock, 'getLayoutStyle').mockRejectedValueOnce(new TransportTimeoutError([0x03, 0x05, 0]));
+    await device.switchProfile(1);
+    await mkbw.waitForFactsRead();
+    expect(device.activeProfile).toBe(1);
+    expect(mkbw.writesEnabled).toBe(true);
+    expect(mkbw.profileFactsReady).toBe(false);
+    expect(mkbw.hasBlockingJournal).toBe(false);
+
+    // Same-profile restore of profile 1: finally must schedule ONE case-3 facts read (03 05 00).
+    const start = mock.frameLog.length;
+    const res = await mkbw.restoreFromBaseline(1);
+    expect(res.ok, res.message).toBe(true);
+    await mkbw.waitForFactsRead();
+
+    expect(mkbw.profileFactsReady).toBe(true);
+    const row0Reads = rawFramesSince(mock, start).filter(
+      (f) => f[0] === FAMILY.LAYOUT && f[1] === 0x05 && f[2] === 0,
+    );
+    expect(row0Reads).toHaveLength(1);
+  }, 30000);
+
+  it('N68: with writes on, switching P -> Q -> P while a chain task is held (and restoring back to P with P facts ready) runs no case-3 read for P', async () => {
+    const { device, mkbw, mock } = await connectAndEnable('g60');
+    expect(device.activeProfile).toBe(0);
+    expect(mkbw.writesEnabled).toBe(true);
+    expect(mkbw.profileFactsReady).toBe(true);
+
+    // Part 1: Hold a chain task (probeFeatures), switch 0 -> 1 -> 0 while held so profile-0 facts stay ready.
+    const chainHold = deferred<void>();
+    const chainEntered = deferred<void>();
+    const origAreas = mock.getLightingAreas.bind(mock);
+    vi.spyOn(mock, 'getLightingAreas').mockImplementationOnce(async () => {
+      chainEntered.resolve();
+      await chainHold.promise;
+      return origAreas();
+    });
+
+    const startWatcher = mock.frameLog.length;
+    const probeP = mkbw.probeFeatures();
+    await chainEntered.promise;
+
+    const toQ = device.profileChangedOnKeyboard(1);
+    const backToP = device.profileChangedOnKeyboard(0);
+    expect(device.activeProfile).toBe(0);
+    expect(mkbw.profileFactsReady).toBe(true);
+
+    chainHold.resolve();
+    await probeP;
+    await toQ;
+    await backToP;
+    await mkbw.waitForFactsRead();
+
+    // Only probeFeatures itself sent 03 05 00 (1 read); NO extra case-3 read ran for profile 0!
+    const watcherRow0Reads = rawFramesSince(mock, startWatcher).filter(
+      (f) => f[0] === FAMILY.LAYOUT && f[1] === 0x05 && f[2] === 0,
+    );
+    expect(watcherRow0Reads).toHaveLength(1);
+
+    // Part 2: Hold chain on P, switch P -> Q (so profileFacts stays at P), then restoreFromBaseline(0) (Q -> P):
+    // after finally, curProf (0) !== startProfile (1) invokes scheduleProfileWatcherWork with profileFactsReady === true -> 0 case-3 reads!
+    const hold2 = deferred<void>();
+    const entered2 = deferred<void>();
+    vi.spyOn(mock, 'getLightingAreas').mockImplementationOnce(async () => {
+      entered2.resolve();
+      await hold2.promise;
+      return origAreas();
+    });
+    const probe2 = mkbw.probeFeatures();
+    await entered2.promise;
+    const toQ2 = device.profileChangedOnKeyboard(1);
+    // Wait for probe2 (which exits without applying facts since activeProfile moved to 1) & toQ2; fail profile 1's case-3 read so profileFacts stays on profile 0!
+    vi.spyOn(mock, 'getLayoutStyle').mockRejectedValueOnce(new TransportTimeoutError([0x03, 0x05, 0]));
+    hold2.resolve();
+    await probe2;
+    await toQ2;
+    await mkbw.waitForFactsRead();
+    expect(device.activeProfile).toBe(1);
+    expect(mkbw.profileFactsReady).toBe(false);
+
+    const startRestore = mock.frameLog.length;
+    const res = await mkbw.restoreFromBaseline(0);
+    expect(res.ok, res.message).toBe(true);
+    await mkbw.waitForFactsRead();
+    expect(device.activeProfile).toBe(0);
+    expect(mkbw.profileFactsReady).toBe(true);
+    // 0 case-3 facts reads (03 05 00) ran for profile 0 after the restore!
+    const postRestoreRow0Reads = rawFramesSince(mock, startRestore).filter(
+      (f) => f[0] === FAMILY.LAYOUT && f[1] === 0x05 && f[2] === 0,
+    );
+    expect(postRestoreRow0Reads).toHaveLength(0);
+  }, 30000);
+
+  it('N49: inside Plan A getLightingAreas read spy (while writesActive is still true), canWriteKind(k) is false for every WriteKind', async () => {
+    const { mkbw, mock } = await connectAndEnable('g60');
+    const allKinds: WriteKind[] = [
+      'lightBase', 'palette', 'ledPage', 'keymap', 'perf', 'advanced', 'profileSelect', 'profileName', 'rgbSleep',
+    ];
+    let sawRead = false;
+    let writesActiveAtRead = false;
+    let canWriteMap: Record<string, boolean> = {};
+    const origGetAreas = mock.getLightingAreas.bind(mock);
+    vi.spyOn(mock, 'getLightingAreas').mockImplementationOnce(async () => {
+      sawRead = true;
+      writesActiveAtRead = mkbw.writesActive;
+      canWriteMap = Object.fromEntries(allKinds.map((k) => [k, mkbw.canWriteKind(k)]));
+      return origGetAreas();
+    });
+
+    const res = await mkbw.restoreFromBaseline(0);
+    expect(res.ok, res.message).toBe(true);
+    expect(sawRead).toBe(true);
+    expect(writesActiveAtRead).toBe(true);
+    for (const k of allKinds) {
+      expect(canWriteMap[k], `canWriteKind(${k}) during Plan A read`).toBe(false);
+    }
   }, 30000);
 });

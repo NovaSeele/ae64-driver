@@ -165,12 +165,68 @@ async function setupHeldConnectCheck(holdSecond = false, opts: { withProfile1Bas
 }
 
 function readStoredBaselines(storageKey: string): Record<number, { id: string; raw: string | null }> {
-  const rec = JSON.parse(localStorage.getItem(storageKey)!) as MkbwRecord;
+  const raw = localStorage.getItem(storageKey);
+  if (!raw) return {};
+  const rec = JSON.parse(raw) as MkbwRecord;
   const out: Record<number, { id: string; raw: string | null }> = {};
   for (const [k, id] of Object.entries(rec.baselines)) {
     out[Number(k)] = { id, raw: localStorage.getItem(`${MKBW_BACKUP_PREFIX}${id}`) };
   }
   return out;
+}
+
+function storedBackupKeys(): string[] {
+  const keys: string[] = [];
+  for (let i = 0; i < localStorage.length; i++) {
+    const k = localStorage.key(i);
+    if (k && k.startsWith(MKBW_BACKUP_PREFIX)) keys.push(k);
+  }
+  return keys.sort();
+}
+
+function snapshotFeatureChecks(mkbw: ReturnType<typeof useMkbwStore>) {
+  return JSON.parse(JSON.stringify(mkbw.featureChecks));
+}
+
+/**
+ * Intercepts the LAST read of `readProfileBackupFromTransport` (its 2nd `02 03 01` `getActiveProfile` call),
+ * lets that read finish normally so `readProfileBackupFromTransport` resolves, and runs `afterRead` before returning.
+ */
+function hookLastBackupRead(mock: GenericMockTransport, afterRead: () => Promise<void> | void) {
+  const orig = mock.getActiveProfile.bind(mock);
+  let calls = 0;
+  const spy = vi.spyOn(mock, 'getActiveProfile').mockImplementation(async () => {
+    const prof = await orig();
+    calls++;
+    if (calls === 2) await afterRead();
+    return prof;
+  });
+  return { spy, getCalls: () => calls };
+}
+
+/**
+ * Connects a generic mock with an existing profile-0 baseline in storage, no stored optIn,
+ * and no facts read on the current connection (`factsReadDone === false`, `profileFactsReady === false`).
+ */
+async function connectWithExistingBaselineNoFacts() {
+  vi.useFakeTimers();
+  const device = useDeviceStore();
+  const mkbw = useMkbwStore();
+  await settle(device.connectGenericMock('g60', { latencyMs: 0 }));
+  const mock1 = device.transport as GenericMockTransport;
+  await settle(mkbw.takeOptInBackup());
+  const kbKey = mkbw.activeKbKey!;
+  const storageKey = `${MKBW_RECORD_PREFIX}${kbKey}`;
+
+  await device.disconnect({ flush: false });
+  const mock = mock1.reconnect({ quirks: {} });
+  await settle(device.adoptFromFirmware(mock, true));
+  clearToasts();
+
+  expect(mkbw.factsReadDone).toBe(false);
+  expect(mkbw.profileFactsReady).toBe(false);
+  expect(mkbw.hasBaseline(0)).toBe(true);
+  return { device, mkbw, mock, kbKey, storageKey };
 }
 
 beforeEach(() => {
@@ -544,5 +600,461 @@ describe('C4C-R1 (v6.45, MW7-36) — case (b): replug before turn refuses every 
 
     expect(backupCalls).toBe(0);
     expect(m2.writesEnabled).toBe(false);
+  });
+});
+
+describe('C4C-R1 second layer — chain bodies re-check connection and profile AFTER their own read (mutants N26a–N29, N31)', () => {
+  it('N26a: takeOptInBackup rejects with error.notConnected when the connection ends and reconnects during its last read (no applyFacts, no baseline, optInBackupTaken stays false)', async () => {
+    onTestFinished(pauseProfilePoll());
+    vi.useFakeTimers();
+    const device = useDeviceStore();
+    const mkbw = useMkbwStore();
+    await settle(device.connectGenericMock('g60', { latencyMs: 0 }));
+    const mock1 = device.transport as GenericMockTransport;
+    const storageKey = `${MKBW_RECORD_PREFIX}${mkbw.activeKbKey!}`;
+    const checksBefore = snapshotFeatureChecks(mkbw);
+    clearToasts();
+
+    const hook = hookLastBackupRead(mock1, async () => {
+      await device.disconnect({ flush: false });
+      const conn2 = mock1.reconnect({ quirks: {} });
+      await device.adoptFromFirmware(conn2, true);
+    });
+    const out = await settle(
+      mkbw.takeOptInBackup().then((v) => ({ ok: true as const, v }), (e: unknown) => ({ ok: false as const, e })),
+    );
+    expect(hook.getCalls()).toBe(2);
+    expect(out.ok).toBe(false);
+    if (!out.ok) {
+      expect(isReported(out.e)).toBe(true);
+      expect(out.e).toBeInstanceOf(ReportedError);
+      expect((out.e as Error).message).toBe(tr('error.notConnected'));
+    }
+    expect(useToast().items.value.map((t) => ({ kind: t.kind, text: t.text }))).toEqual([
+      { kind: 'error', text: tr('error.notConnected') },
+    ]);
+    expect(mkbw.factsReadDone).toBe(false);
+    expect(mkbw.profileFactsReady).toBe(false);
+    expect(snapshotFeatureChecks(mkbw)).toEqual(checksBefore);
+    expect(mkbw.optInBackupTaken).toBe(false);
+    expect(mkbw.optInBackup).toBeNull();
+    expect(mkbw.hasBaseline(0)).toBe(false);
+    expect(readStoredBaselines(storageKey)).toEqual({});
+    expect(storedBackupKeys()).toEqual([]);
+  });
+
+  // N26a (pure disconnect): the identity comes from the snapshot taken at the read's start, so the body's own
+  // session check refuses with error.notConnected instead of a TypeError on a null device.info.
+  it('N26a (pure disconnect): takeOptInBackup rejects with ReportedError(error.notConnected) when the connection ends without reconnecting during its last read', async () => {
+    onTestFinished(pauseProfilePoll());
+    vi.useFakeTimers();
+    const device = useDeviceStore();
+    const mkbw = useMkbwStore();
+    await settle(device.connectGenericMock('g60', { latencyMs: 0 }));
+    const mock = device.transport as GenericMockTransport;
+    const storageKey = `${MKBW_RECORD_PREFIX}${mkbw.activeKbKey!}`;
+    clearToasts();
+
+    const hook = hookLastBackupRead(mock, async () => {
+      await device.disconnect({ flush: false });
+    });
+    const out = await settle(
+      mkbw.takeOptInBackup().then((v) => ({ ok: true as const, v }), (e: unknown) => ({ ok: false as const, e })),
+    );
+    expect(hook.getCalls()).toBe(2);
+    expect(out.ok).toBe(false);
+    if (!out.ok) {
+      expect(isReported(out.e)).toBe(true);
+      expect(out.e).toBeInstanceOf(ReportedError);
+      expect((out.e as Error).message).toBe(tr('error.notConnected'));
+    }
+    expect(useToast().items.value.map((t) => ({ kind: t.kind, text: t.text }))).toEqual([
+      { kind: 'error', text: tr('error.notConnected') },
+    ]);
+    expect(mkbw.factsReadDone).toBe(false);
+    expect(mkbw.profileFactsReady).toBe(false);
+    expect(mkbw.optInBackupTaken).toBe(false);
+    expect(mkbw.optInBackup).toBeNull();
+    expect(readStoredBaselines(storageKey)).toEqual({});
+    expect(storedBackupKeys()).toEqual([]);
+  });
+
+  it('N26b: takeOptInBackup rejects with mkbw.backup.profileChanged when the profile moves during its last read (optInBackupTaken stays false, no applyFacts, no baseline)', async () => {
+    onTestFinished(pauseProfilePoll());
+    vi.useFakeTimers();
+    const device = useDeviceStore();
+    const mkbw = useMkbwStore();
+    await settle(device.connectGenericMock('g60', { latencyMs: 0 }));
+    const mock = device.transport as GenericMockTransport;
+    const storageKey = `${MKBW_RECORD_PREFIX}${mkbw.activeKbKey!}`;
+    const checksBefore = snapshotFeatureChecks(mkbw);
+    clearToasts();
+
+    // (1) Both keyboard and app profile move to profile 1 before the last read returns.
+    const hook = hookLastBackupRead(mock, () => {
+      mock.setHardwareProfile(1);
+      device.activeProfile = 1;
+    });
+    const out1 = await settle(
+      mkbw.takeOptInBackup().then((v) => ({ ok: true as const, v }), (e: unknown) => ({ ok: false as const, e })),
+    );
+    hook.spy.mockRestore();
+    expect(hook.getCalls()).toBe(2);
+    expect(device.activeProfile).toBe(1);
+    expect(out1.ok).toBe(false);
+    if (!out1.ok) {
+      expect(isReported(out1.e)).toBe(true);
+      expect(out1.e).toBeInstanceOf(ReportedError);
+      expect((out1.e as Error).message).toBe(tr('mkbw.backup.profileChanged'));
+    }
+    expect(useToast().items.value.map((t) => ({ kind: t.kind, text: t.text }))).toEqual([
+      { kind: 'error', text: tr('mkbw.backup.profileChanged') },
+    ]);
+    expect(mkbw.optInBackupTaken).toBe(false);
+    expect(mkbw.optInBackup).toBeNull();
+    expect(mkbw.factsReadDone).toBe(false);
+    expect(mkbw.profileFactsReady).toBe(false);
+    expect(snapshotFeatureChecks(mkbw)).toEqual(checksBefore);
+    expect(mkbw.hasBaseline(0)).toBe(false);
+    expect(mkbw.hasBaseline(1)).toBe(false);
+    expect(readStoredBaselines(storageKey)).toEqual({});
+    expect(storedBackupKeys()).toEqual([]);
+
+    // (2) Keyboard 02 03 01 answers profile 0 while app is still on profile 1 (`backup.global.activeProfile !== pressProfile`).
+    clearToasts();
+    mock.setHardwareProfile(0);
+    const out2 = await settle(
+      mkbw.takeOptInBackup().then((v) => ({ ok: true as const, v }), (e: unknown) => ({ ok: false as const, e })),
+    );
+    expect(out2.ok).toBe(false);
+    if (!out2.ok) {
+      expect(isReported(out2.e)).toBe(true);
+      expect(out2.e).toBeInstanceOf(ReportedError);
+      expect((out2.e as Error).message).toBe(tr('mkbw.backup.profileChanged'));
+    }
+    expect(useToast().items.value.map((t) => ({ kind: t.kind, text: t.text }))).toEqual([
+      { kind: 'error', text: tr('mkbw.backup.profileChanged') },
+    ]);
+    expect(mkbw.optInBackupTaken).toBe(false);
+    expect(mkbw.factsReadDone).toBe(false);
+    expect(mkbw.profileFactsReady).toBe(false);
+    expect(readStoredBaselines(storageKey)).toEqual({});
+    expect(storedBackupKeys()).toEqual([]);
+  });
+
+  it('N27a: rebackupProfile rejects with error.notConnected when the connection ends and reconnects during its last read (no applyFacts, old baseline unchanged)', async () => {
+    onTestFinished(pauseProfilePoll());
+    const { device, mkbw, mock, storageKey } = await connectWithExistingBaselineNoFacts();
+    const baselinesBefore = readStoredBaselines(storageKey);
+    const backupKeysBefore = storedBackupKeys();
+    const checksBefore = snapshotFeatureChecks(mkbw);
+
+    const hook = hookLastBackupRead(mock, async () => {
+      await device.disconnect({ flush: false });
+      const conn2 = mock.reconnect({ quirks: {} });
+      await device.adoptFromFirmware(conn2, true);
+    });
+    const out = await settle(
+      mkbw.rebackupProfile().then((v) => ({ ok: true as const, v }), (e: unknown) => ({ ok: false as const, e })),
+    );
+    expect(hook.getCalls()).toBe(2);
+    expect(out.ok).toBe(false);
+    if (!out.ok) {
+      expect(isReported(out.e)).toBe(true);
+      expect(out.e).toBeInstanceOf(ReportedError);
+      expect((out.e as Error).message).toBe(tr('error.notConnected'));
+    }
+    expect(useToast().items.value.map((t) => ({ kind: t.kind, text: t.text }))).toEqual([
+      { kind: 'error', text: tr('error.notConnected') },
+    ]);
+    expect(mkbw.factsReadDone).toBe(false);
+    expect(mkbw.profileFactsReady).toBe(false);
+    expect(snapshotFeatureChecks(mkbw)).toEqual(checksBefore);
+    expect(readStoredBaselines(storageKey)).toEqual(baselinesBefore);
+    expect(storedBackupKeys()).toEqual(backupKeysBefore);
+  });
+
+  // N27a (pure disconnect): the identity comes from the snapshot taken at the read's start, so the body's own
+  // session check refuses with error.notConnected instead of a TypeError on a null device.info.
+  it('N27a (pure disconnect): rebackupProfile rejects with ReportedError(error.notConnected) when the connection ends without reconnecting during its last read', async () => {
+    onTestFinished(pauseProfilePoll());
+    const { device, mkbw, mock, storageKey } = await connectWithExistingBaselineNoFacts();
+    const baselinesBefore = readStoredBaselines(storageKey);
+    const backupKeysBefore = storedBackupKeys();
+
+    const hook = hookLastBackupRead(mock, async () => {
+      await device.disconnect({ flush: false });
+    });
+    const out = await settle(
+      mkbw.rebackupProfile().then((v) => ({ ok: true as const, v }), (e: unknown) => ({ ok: false as const, e })),
+    );
+    expect(hook.getCalls()).toBe(2);
+    expect(out.ok).toBe(false);
+    if (!out.ok) {
+      expect(isReported(out.e)).toBe(true);
+      expect(out.e).toBeInstanceOf(ReportedError);
+      expect((out.e as Error).message).toBe(tr('error.notConnected'));
+    }
+    expect(useToast().items.value.map((t) => ({ kind: t.kind, text: t.text }))).toEqual([
+      { kind: 'error', text: tr('error.notConnected') },
+    ]);
+    expect(mkbw.factsReadDone).toBe(false);
+    expect(mkbw.profileFactsReady).toBe(false);
+    expect(readStoredBaselines(storageKey)).toEqual(baselinesBefore);
+    expect(storedBackupKeys()).toEqual(backupKeysBefore);
+  });
+
+  it('N27b: rebackupProfile rejects with mkbw.backup.profileChanged when the profile moves during its last read (no applyFacts, old baseline unchanged in storage)', async () => {
+    onTestFinished(pauseProfilePoll());
+    const { device, mkbw, mock, storageKey } = await connectWithExistingBaselineNoFacts();
+    const baselinesBefore = readStoredBaselines(storageKey);
+    const backupKeysBefore = storedBackupKeys();
+    const checksBefore = snapshotFeatureChecks(mkbw);
+
+    // (1) Both keyboard and app profile move to profile 1 before the last read returns.
+    const hook = hookLastBackupRead(mock, () => {
+      mock.setHardwareProfile(1);
+      device.activeProfile = 1;
+    });
+    const out1 = await settle(
+      mkbw.rebackupProfile().then((v) => ({ ok: true as const, v }), (e: unknown) => ({ ok: false as const, e })),
+    );
+    hook.spy.mockRestore();
+    expect(hook.getCalls()).toBe(2);
+    expect(device.activeProfile).toBe(1);
+    expect(out1.ok).toBe(false);
+    if (!out1.ok) {
+      expect(isReported(out1.e)).toBe(true);
+      expect(out1.e).toBeInstanceOf(ReportedError);
+      expect((out1.e as Error).message).toBe(tr('mkbw.backup.profileChanged'));
+    }
+    expect(useToast().items.value.map((t) => ({ kind: t.kind, text: t.text }))).toEqual([
+      { kind: 'error', text: tr('mkbw.backup.profileChanged') },
+    ]);
+    expect(mkbw.factsReadDone).toBe(false);
+    expect(mkbw.profileFactsReady).toBe(false);
+    expect(snapshotFeatureChecks(mkbw)).toEqual(checksBefore);
+    expect(readStoredBaselines(storageKey)).toEqual(baselinesBefore);
+    expect(storedBackupKeys()).toEqual(backupKeysBefore);
+
+    // (2) Keyboard 02 03 01 answers profile 0 while app is on profile 1 (`backup.global.activeProfile !== pressProfile`).
+    clearToasts();
+    mock.setHardwareProfile(0);
+    const out2 = await settle(
+      mkbw.rebackupProfile().then((v) => ({ ok: true as const, v }), (e: unknown) => ({ ok: false as const, e })),
+    );
+    expect(out2.ok).toBe(false);
+    if (!out2.ok) {
+      expect(isReported(out2.e)).toBe(true);
+      expect(out2.e).toBeInstanceOf(ReportedError);
+      expect((out2.e as Error).message).toBe(tr('mkbw.backup.profileChanged'));
+    }
+    expect(useToast().items.value.map((t) => ({ kind: t.kind, text: t.text }))).toEqual([
+      { kind: 'error', text: tr('mkbw.backup.profileChanged') },
+    ]);
+    expect(mkbw.factsReadDone).toBe(false);
+    expect(mkbw.profileFactsReady).toBe(false);
+    expect(readStoredBaselines(storageKey)).toEqual(baselinesBefore);
+    expect(storedBackupKeys()).toEqual(backupKeysBefore);
+  });
+
+  it('N28a: probeFeatures shows error.notConnected toast and leaves featureChecks and facts unchanged when the connection ends and reconnects during its last read', async () => {
+    onTestFinished(pauseProfilePoll());
+    vi.useFakeTimers();
+    const device = useDeviceStore();
+    const mkbw = useMkbwStore();
+    await settle(device.connectGenericMock('g60', { latencyMs: 0 }));
+    const mock1 = device.transport as GenericMockTransport;
+    const storageKey = `${MKBW_RECORD_PREFIX}${mkbw.activeKbKey!}`;
+    const checksBefore = snapshotFeatureChecks(mkbw);
+    clearToasts();
+
+    const hook = hookLastBackupRead(mock1, async () => {
+      await device.disconnect({ flush: false });
+      const conn2 = mock1.reconnect({ quirks: {} });
+      await device.adoptFromFirmware(conn2, true);
+    });
+    await settle(mkbw.probeFeatures());
+    expect(hook.getCalls()).toBe(2);
+    expect(useToast().items.value.map((t) => ({ kind: t.kind, text: t.text }))).toEqual([
+      { kind: 'error', text: tr('error.notConnected') },
+    ]);
+    expect(mkbw.factsReadDone).toBe(false);
+    expect(mkbw.profileFactsReady).toBe(false);
+    expect(snapshotFeatureChecks(mkbw)).toEqual(checksBefore);
+    expect(readStoredBaselines(storageKey)).toEqual({});
+    expect(storedBackupKeys()).toEqual([]);
+  });
+
+  // N28a (pure disconnect): the identity comes from the snapshot taken at the read's start, so the body's own
+  // session check refuses with error.notConnected instead of a TypeError on a null device.info.
+  it('N28a (pure disconnect): probeFeatures shows error.notConnected toast and leaves featureChecks and facts unchanged when the connection ends without reconnecting during its last read', async () => {
+    onTestFinished(pauseProfilePoll());
+    vi.useFakeTimers();
+    const device = useDeviceStore();
+    const mkbw = useMkbwStore();
+    await settle(device.connectGenericMock('g60', { latencyMs: 0 }));
+    const mock = device.transport as GenericMockTransport;
+    const storageKey = `${MKBW_RECORD_PREFIX}${mkbw.activeKbKey!}`;
+    clearToasts();
+
+    let checksRightAfterDisconnect: ReturnType<typeof snapshotFeatureChecks> | null = null;
+    const hook = hookLastBackupRead(mock, async () => {
+      await device.disconnect({ flush: false });
+      checksRightAfterDisconnect = snapshotFeatureChecks(mkbw);
+    });
+    await settle(mkbw.probeFeatures());
+    expect(hook.getCalls()).toBe(2);
+    expect(useToast().items.value.map((t) => ({ kind: t.kind, text: t.text }))).toEqual([
+      { kind: 'error', text: tr('error.notConnected') },
+    ]);
+    expect(mkbw.factsReadDone).toBe(false);
+    expect(mkbw.profileFactsReady).toBe(false);
+    expect(mkbw.featureChecks.rgbSleep).toEqual({ kind: 'rgbSleep', ok: false, reason: tr('mkbw.feat.notRead') });
+    expect(snapshotFeatureChecks(mkbw)).toEqual(checksRightAfterDisconnect);
+    expect(readStoredBaselines(storageKey)).toEqual({});
+    expect(storedBackupKeys()).toEqual([]);
+  });
+
+  it('N28b: probeFeatures skips applyFacts and leaves featureChecks and facts unchanged when the profile moves during its last read', async () => {
+    onTestFinished(pauseProfilePoll());
+    vi.useFakeTimers();
+    const device = useDeviceStore();
+    const mkbw = useMkbwStore();
+    await settle(device.connectGenericMock('g60', { latencyMs: 0 }));
+    const mock = device.transport as GenericMockTransport;
+    const storageKey = `${MKBW_RECORD_PREFIX}${mkbw.activeKbKey!}`;
+    const checksBefore = snapshotFeatureChecks(mkbw);
+    clearToasts();
+
+    // (1) Both keyboard and app profile move to profile 1 before the last read returns.
+    const hook = hookLastBackupRead(mock, () => {
+      mock.setHardwareProfile(1);
+      device.activeProfile = 1;
+    });
+    await settle(mkbw.probeFeatures());
+    hook.spy.mockRestore();
+    expect(hook.getCalls()).toBe(2);
+    expect(device.activeProfile).toBe(1);
+    expect(useToast().items.value).toHaveLength(0);
+    expect(mkbw.factsReadDone).toBe(false);
+    expect(mkbw.profileFactsReady).toBe(false);
+    expect(snapshotFeatureChecks(mkbw)).toEqual(checksBefore);
+    expect(readStoredBaselines(storageKey)).toEqual({});
+    expect(storedBackupKeys()).toEqual([]);
+
+    // (2) Keyboard 02 03 01 answers profile 0 while app is on profile 1 (`nextProfileFacts.profile !== profAtStart`).
+    mock.setHardwareProfile(0);
+    await settle(mkbw.probeFeatures());
+    expect(useToast().items.value).toHaveLength(0);
+    expect(mkbw.factsReadDone).toBe(false);
+    expect(mkbw.profileFactsReady).toBe(false);
+    expect(snapshotFeatureChecks(mkbw)).toEqual(checksBefore);
+    expect(readStoredBaselines(storageKey)).toEqual({});
+    expect(storedBackupKeys()).toEqual([]);
+  });
+
+  it('N29: retryFactsRead resolves false and shows error.notConnected toast when the connection ends during its last read (no applyFacts, no baseline)', async () => {
+    onTestFinished(pauseProfilePoll());
+    vi.useFakeTimers();
+    const device = useDeviceStore();
+    const mkbw = useMkbwStore();
+    await settle(device.connectGenericMock('g60', { latencyMs: 0 }));
+    const mock1 = device.transport as GenericMockTransport;
+    const storageKey = `${MKBW_RECORD_PREFIX}${mkbw.activeKbKey!}`;
+    const checksBefore = snapshotFeatureChecks(mkbw);
+    clearToasts();
+
+    // (1) Connection ends and reconnects to a fresh connection on the same keyboard before the last read returns.
+    let conn2!: GenericMockTransport;
+    const hook1 = hookLastBackupRead(mock1, async () => {
+      await device.disconnect({ flush: false });
+      conn2 = mock1.reconnect({ quirks: {} });
+      await device.adoptFromFirmware(conn2, true);
+    });
+    const ok1 = await settle(mkbw.retryFactsRead());
+    expect(hook1.getCalls()).toBe(2);
+    expect(ok1).toBe(false);
+    expect(useToast().items.value.map((t) => ({ kind: t.kind, text: t.text }))).toEqual([
+      { kind: 'error', text: tr('error.notConnected') },
+    ]);
+    expect(mkbw.factsReadDone).toBe(false);
+    expect(mkbw.profileFactsReady).toBe(false);
+    expect(mkbw.factsReadError).toBeNull();
+    expect(snapshotFeatureChecks(mkbw)).toEqual(checksBefore);
+    expect(mkbw.hasBaseline(0)).toBe(false);
+    expect(readStoredBaselines(storageKey)).toEqual({});
+    expect(storedBackupKeys()).toEqual([]);
+
+    // (2) Connection ends without reconnecting before the last read returns.
+    clearToasts();
+    const hook2 = hookLastBackupRead(conn2, async () => {
+      await device.disconnect({ flush: false });
+    });
+    const ok2 = await settle(mkbw.retryFactsRead());
+    expect(hook2.getCalls()).toBe(2);
+    expect(ok2).toBe(false);
+    expect(useToast().items.value.map((t) => ({ kind: t.kind, text: t.text }))).toEqual([
+      { kind: 'error', text: tr('error.notConnected') },
+    ]);
+    expect(mkbw.factsReadDone).toBe(false);
+    expect(mkbw.profileFactsReady).toBe(false);
+    expect(mkbw.factsReadError).toBeNull();
+    expect(readStoredBaselines(storageKey)).toEqual({});
+    expect(storedBackupKeys()).toEqual([]);
+  });
+
+  it('N31: runFactsRead resolves false with no applyFacts and no stored baseline when keyboard 02 03 01 answers another profile while device.activeProfile has not moved', async () => {
+    onTestFinished(pauseProfilePoll());
+    // Seed a valid stored optIn with NO stored baselines so connect-time auto-resume triggers runFactsRead({ saveBaselineIfMissing: true }).
+    const { mkbw: m1, mock: mock1 } = await connectAndEnable('g60');
+    const kbKey = m1.activeKbKey!;
+    const storageKey = `${MKBW_RECORD_PREFIX}${kbKey}`;
+    const rec = JSON.parse(localStorage.getItem(storageKey)!) as MkbwRecord;
+    for (const id of Object.values(rec.baselines)) {
+      localStorage.removeItem(`${MKBW_BACKUP_PREFIX}${id}`);
+    }
+    rec.baselines = {};
+    localStorage.setItem(storageKey, JSON.stringify(rec));
+
+    // Reconnect on a fresh Pinia store: initGeneric reads 02 03 01 -> profile 0 (so device.activeProfile === 0),
+    // then the keyboard switches hardware profile to 1 before connect-time runFactsRead reads 02 03 01.
+    const conn = mock1.reconnect({ quirks: {} });
+    setActivePinia(createPinia());
+    const d2 = useDeviceStore();
+    const m2 = useMkbwStore();
+    const origGetActive = conn.getActiveProfile.bind(conn);
+    let activeCalls = 0;
+    vi.spyOn(conn, 'getActiveProfile').mockImplementation(async () => {
+      const p = await origGetActive();
+      activeCalls++;
+      if (activeCalls === 1) conn.setHardwareProfile(1);
+      return p;
+    });
+
+    await settle(d2.adoptFromFirmware(conn, true));
+    await settle(m2.waitForFactsRead());
+
+    // Connect-time runFactsRead read both 02 03 01 frames (answering 1) while device.activeProfile stayed 0.
+    expect(activeCalls).toBe(3);
+    expect(d2.activeProfile).toBe(0);
+    expect(m2.writesEnabled).toBe(false);
+    expect(m2.factsReadDone).toBe(false);
+    expect(m2.profileFactsReady).toBe(false);
+    expect(m2.factsReadError).toBeNull();
+    expect(m2.featureChecks.rgbSleep).toEqual({ kind: 'rgbSleep', ok: false, reason: tr('mkbw.feat.notRead') });
+    expect(readStoredBaselines(storageKey)).toEqual({});
+    expect(storedBackupKeys()).toEqual([]);
+
+    // Direct store entry points calling runFactsRead also resolve false with no applyFacts and no stored baseline.
+    expect(await settle(m2.tryAutoResume())).toBe(false);
+    expect(await settle(m2.retryFactsRead())).toBe(false);
+    expect(d2.activeProfile).toBe(0);
+    expect(m2.writesEnabled).toBe(false);
+    expect(m2.factsReadDone).toBe(false);
+    expect(m2.profileFactsReady).toBe(false);
+    expect(m2.factsReadError).toBeNull();
+    expect(readStoredBaselines(storageKey)).toEqual({});
+    expect(storedBackupKeys()).toEqual([]);
   });
 });

@@ -26,11 +26,12 @@ import { deniedText } from '../lib/deniedText';
 import { MkbwSentenceError, readErrorText } from '../lib/readErrorText';
 import {
   buildPhase1, buildPhaseFrames, buildPlanA, buildPlanB, buildRestoreSource, buildRgbSleep,
-  compareAfterRestore, findNeverWritten, identityFromBackup, identityMismatch,
-  normalizeBackupSource, normalizeJournalSource, precheckFile, restoreLimitKey, validateBackupFile,
+  compareAfterRestore, findNeverWritten, identityFromBackup, identityMismatch, journalBeforeUsable,
+  normalizeBackupSource, normalizeJournalSource, precheckFile, pruneSourceLedPages, restoreLimitKey,
+  validateBackupFile,
 } from '../lib/mkbwRestore';
 import type {
-  RestoreIdentity, RestoreJob, RestorePlanOptions, RestoreProfileData,
+  JournalSourceContext, RestoreIdentity, RestoreJob, RestorePlanOptions, RestoreProfileData,
 } from '../lib/mkbwRestore';
 import { useToast } from '../components/ui/toast';
 import { useDeviceStore } from './device';
@@ -1873,10 +1874,23 @@ export const useMkbwStore = defineStore('mkbw', () => {
 
   // ------------------------------------------------------------------ Backups & Facts read (§14.3.1, §14.5)
 
-  function buildBackupIdentity(t: Ae64Transport, layoutRowsHex: string[]): MkbwBackupIdentity {
-    const info = device.info!;
-    const ver = device.version!;
-    const stepUm = !device.unknown.rtPrecision && device.rtPrecision > 0 ? Math.round(device.rtPrecision * 1000) : null;
+  type IdentitySnapshot = { info: NonNullable<typeof device.info>; ver: NonNullable<typeof device.version>; stepUm: number | null };
+
+  /** The device facts a backup identity is built from, taken while the session is known to be live. */
+  function snapshotIdentity(): IdentitySnapshot {
+    return {
+      info: device.info!,
+      ver: device.version!,
+      stepUm: !device.unknown.rtPrecision && device.rtPrecision > 0 ? Math.round(device.rtPrecision * 1000) : null,
+    };
+  }
+
+  function buildBackupIdentity(
+    t: Ae64Transport,
+    layoutRowsHex: string[],
+    snap: IdentitySnapshot = snapshotIdentity(),
+  ): MkbwBackupIdentity {
+    const { info, ver, stepUm } = snap;
     return {
       vendorId: t.identity.vendorId,
       productId: t.identity.productId,
@@ -1899,6 +1913,9 @@ export const useMkbwStore = defineStore('mkbw', () => {
     nextProfileFacts: ProfileFacts;
   }> {
     if (!device.info || !device.version) throw new Error(tr('error.notConnected'));
+    // C4d gap N26a/N27a/N28a: a disconnect during the read nulls device.info; build the identity from the entry
+    // snapshot so the caller's own session check (after this read) refuses with error.notConnected, never a TypeError.
+    const idSnap = snapshotIdentity();
     const base = t instanceof BaseTransport ? t : null;
 
     let waitingReply = false;
@@ -2125,7 +2142,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
           schema: MKBW_BACKUP_SCHEMA,
           buildVersion: appBuildVersion(),
           at: new Date().toISOString(),
-          identity: buildBackupIdentity(t, nextConnFacts.layoutRowsHex),
+          identity: buildBackupIdentity(t, nextConnFacts.layoutRowsHex, idSnap),
           global: { rgbSleep, profileCount: pCount, activeProfile: activeProf },
           lighting: { areas: lightingAreasOut },
           keymap: keymapOut,
@@ -4296,44 +4313,57 @@ export const useMkbwStore = defineStore('mkbw', () => {
     }
   }
 
-  /**
-   * Step 14 (DESIGN v6.45c §14.12, kills MW7-39): true only when EVERY target of `entry` is present in `source`,
-   * so the restore wrote it (or confirmed it equal) and compared it.
-   */
-  function entryCoveredBySource(entry: MkbwJournalEntry, source: RestoreProfileData): boolean {
-    if (entry.targets.length === 0) return false;
+  /** Shared per-kind check (DESIGN v6.45c/v6.45e §14.12): true iff `source` holds `target` for `entryProfile`. */
+  function sourceHoldsTarget(
+    target: string,
+    entryProfile: number | null,
+    source: RestoreProfileData,
+  ): boolean {
     const parseNonNegInt = (raw: string): number | null => {
       if (!/^\d+$/.test(raw)) return null;
       const n = Number(raw);
       return Number.isSafeInteger(n) ? n : null;
     };
-    const sameProfile = entry.profile !== null && entry.profile === source.profile;
-    return entry.targets.every(({ target }) => {
-      if (target === 'rgbSleep') return source.rgbSleep !== null;
-      if (target === 'profileSelect') return source.select !== null;
-      if (target.startsWith('profileName:')) {
-        const k = parseNonNegInt(target.slice(12));
-        return k !== null && source.profileNames.has(k);
-      }
-      if (!sameProfile) return false;
-      if (target.startsWith('perf:')) return source.perf.has(target.slice(5));
-      if (target.startsWith('adv:')) return source.advanced.has(target.slice(4));
-      if (target.startsWith('keymap:')) {
-        const rest = target.slice(7);
-        const colon = rest.indexOf(':');
-        return colon > 0 && source.keymap.has(`${rest.slice(0, colon)},${rest.slice(colon + 1)}`);
-      }
-      if (target.startsWith('lightBase:')) {
-        const area = parseNonNegInt(target.slice(10));
-        return area !== null && source.lightBase.has(area);
-      }
-      if (target.startsWith('palette:')) {
-        const area = parseNonNegInt(target.slice(8));
-        return area !== null && source.palette.has(area);
-      }
-      if (target.startsWith('ledPage:')) return source.ledPages.has(target.slice(8));
-      return false;
-    });
+    if (target === 'rgbSleep') return source.rgbSleep !== null;
+    if (target === 'profileSelect') return source.select !== null;
+    if (target.startsWith('profileName:')) {
+      const k = parseNonNegInt(target.slice(12));
+      return k !== null && source.profileNames.has(k);
+    }
+    if (entryProfile === null || entryProfile !== source.profile) return false;
+    if (target.startsWith('perf:')) return source.perf.has(target.slice(5));
+    if (target.startsWith('adv:')) return source.advanced.has(target.slice(4));
+    if (target.startsWith('keymap:')) {
+      const rest = target.slice(7);
+      const colon = rest.indexOf(':');
+      return colon > 0 && source.keymap.has(`${rest.slice(0, colon)},${rest.slice(colon + 1)}`);
+    }
+    if (target.startsWith('lightBase:')) {
+      const area = parseNonNegInt(target.slice(10));
+      return area !== null && source.lightBase.has(area);
+    }
+    if (target.startsWith('palette:')) {
+      const area = parseNonNegInt(target.slice(8));
+      return area !== null && source.palette.has(area);
+    }
+    if (target.startsWith('ledPage:')) return source.ledPages.has(target.slice(8));
+    return false;
+  }
+
+  /**
+   * Step 14 (DESIGN v6.45c/v6.45d §14.12, C4D-R1, kills MW7-39): true only when EVERY target of `entry`
+   * has a usable `before` (`journalBeforeUsable`) AND is present in `source`, so the restore wrote it
+   * (or confirmed it equal) and compared it.
+   */
+  function entryCoveredBySource(
+    entry: MkbwJournalEntry,
+    source: RestoreProfileData,
+    ctx: JournalSourceContext,
+  ): boolean {
+    if (entry.targets.length === 0) return false;
+    return entry.targets.every(({ target, before }) => (
+      journalBeforeUsable(target, before, ctx) && sourceHoldsTarget(target, entry.profile, source)
+    ));
   }
 
   /** Step 14: settles the journal entries covered by a successful restore in both `pageMap` and storage. */
@@ -4370,7 +4400,10 @@ export const useMkbwStore = defineStore('mkbw', () => {
     shownSnapshot: Readonly<Record<string, number>>,
     isSessionLive: () => boolean,
     history: ReturnType<typeof useHistoryStore>,
+    step: { label: string },
   ): Promise<RestoreResult> {
+    step.label = tr('mkbw.restore.phasePlanA');
+    const startActiveProfile = device.activeProfile;
     syncUnionFromStorage(kbKey, activeNoSerial.value);
 
     // S2PB-5: never write under an unreadable stored record.
@@ -4385,6 +4418,14 @@ export const useMkbwStore = defineStore('mkbw', () => {
     if (denyEntry.value !== null) {
       return { ok: false, message: deniedText(denyEntry.value) };
     }
+
+    const journalCtx: JournalSourceContext = {
+      profileCount: reportedProfileCount.value ?? device.profileCount,
+      ledPageCount: (area) => {
+        const count = t.ledCount(area);
+        return count > 0 ? Math.ceil(count / LED_RECORDS_PER_PACKET) : null;
+      },
+    };
 
     // Step 6 (part 1): resolve & validate source.
     let mode: 'restoreLocal' | 'restoreFile';
@@ -4414,7 +4455,10 @@ export const useMkbwStore = defineStore('mkbw', () => {
       fullProfile = false;
       const curProf = device.activeProfile;
       // Never mix entries of two profiles: active profile + global (`profile === null`) only.
-      source = normalizeJournalSource(journal.value.filter((e) => e.profile === null || e.profile === curProf));
+      source = normalizeJournalSource(
+        journal.value.filter((e) => e.profile === null || e.profile === curProf),
+        journalCtx,
+      );
     }
 
     // Step 5: start check (addressFailures, then shared profileGateReason() for any profile-tagged kind).
@@ -4438,7 +4482,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
       }
     }
 
-    const restoreSource = mode === 'restoreLocal' ? buildRestoreSource(source) : undefined;
+    let restoreSource = mode === 'restoreLocal' ? buildRestoreSource(source) : undefined;
     let writtenJobsCount = 0;
     const hasProfileData = source.profileNames.size > 0
       || source.lightBase.size > 0
@@ -4452,6 +4496,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     const phase1Job = buildPhase1(source.profile, device.activeProfile);
     const ranPhase1 = phase1Job !== null && phase1Job.kind === 'profileSelect';
     if (phase1Job !== null && phase1Job.kind === 'profileSelect') {
+      step.label = tr('mkbw.restore.phaseProfile');
       const res1 = await runRestorePhase(
         t,
         tr('mkbw.restore.phaseProfile'),
@@ -4490,6 +4535,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     });
 
     // Step 8: Plan A's read + findNeverWritten + WR4 file precheckFile (v6.44b V44-1).
+    step.label = tr('mkbw.restore.phasePlanA');
     const lostResult = (what: string): RestoreResult => ({
       ok: false,
       message: tr('mkbw.restore.stopped', { what, reason: tr('mkbw.restore.whyLost') }),
@@ -4519,6 +4565,17 @@ export const useMkbwStore = defineStore('mkbw', () => {
     } else {
       planARead = emptyReadData();
       planAFacts = createGenericFacts();
+    }
+
+    // v6.45e (MW7-43): re-check journal LED pages with exact counts from Plan A's 02 08 00 read before planning.
+    if (req.kind === 'journal' && source.ledPages.size > 0) {
+      const postReadLedPageCount = (area: number): number | null => {
+        if (planAFacts.lightingAreas?.truncated) return null;
+        const count = t.ledCount(area);
+        return count > 0 ? Math.ceil(count / LED_RECORDS_PER_PACKET) : null;
+      };
+      source = pruneSourceLedPages(source, postReadLedPageCount);
+      restoreSource = buildRestoreSource(source);
     }
 
     const planOpts: RestorePlanOptions = {
@@ -4571,6 +4628,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
 
     // Step 10: Re-read 04 01 of every key (exclusive), build Plan B with latest sensor block, batch + commit group 2.
     if (source.perf.size > 0) {
+      step.label = tr('mkbw.restore.phasePlanB');
       if (!isSessionLive()) return lostResult(tr('mkbw.restore.phasePlanB'));
       let rereadPerf: Map<string, Performance>;
       try {
@@ -4603,6 +4661,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
 
     // Step 11: RGB sleep (one-job batch, applied at once).
     if (rgbJob !== null) {
+      step.label = tr('mkbw.restore.phaseRgbSleep');
       if (!isSessionLive()) return lostResult(tr('mkbw.restore.phaseRgbSleep'));
       const resRgb = await runRestorePhase(
         t,
@@ -4619,6 +4678,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     }
 
     // Step 12: Post-restore full read and compareAfterRestore.
+    step.label = tr('mkbw.restore.phaseVerify');
     if (!isSessionLive()) return lostResult(tr('mkbw.restore.phaseVerify'));
     let afterData: RestoreProfileData;
     if (needsProfileOrRgbRead) {
@@ -4657,6 +4717,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     const trailingSelectJob = buildPhase1(source.select, device.activeProfile);
     let ranTrailingSelect = false;
     if (trailingSelectJob !== null && trailingSelectJob.kind === 'profileSelect') {
+      step.label = tr('mkbw.restore.phaseProfile');
       if (!isSessionLive()) return lostResult(tr('mkbw.restore.phaseProfile'));
       const resSel = await runRestorePhase(
         t,
@@ -4675,11 +4736,38 @@ export const useMkbwStore = defineStore('mkbw', () => {
       if (!isSessionLive()) return lostResult(tr('mkbw.restore.phaseProfile'));
     }
 
-    // Step 14 (v6.45c, kills MW7-39): On success only — settle only entries whose every target is covered by `source`.
+    // Step 14 (v6.45c/v6.45d/v6.45e C4D-R1, MW7-39, MW7-43): On success only — settle only entries whose every target
+    // is usable (using live counts now known from Plan A's read) and covered by `source`.
+    const settleCtx: JournalSourceContext = {
+      profileCount: reportedProfileCount.value ?? device.profileCount,
+      ledPageCount: (area) => {
+        if (planAFacts.lightingAreas) {
+          if (planAFacts.lightingAreas.truncated) return 0;
+          const count = t.ledCount(area);
+          return count > 0 ? Math.ceil(count / LED_RECORDS_PER_PACKET) : 0;
+        }
+        const count = t.ledCount(area);
+        return count > 0 ? Math.ceil(count / LED_RECORDS_PER_PACKET) : null;
+      },
+    };
     const coveredIds = new Set(
-      journal.value.filter((e) => entryCoveredBySource(e, source)).map((e) => e.id),
+      journal.value.filter((e) => entryCoveredBySource(e, source, settleCtx)).map((e) => e.id),
     );
     settleRestoredJournal(kbKey, coveredIds);
+
+    // v6.45e: count distinct unusable targets in this restore's own scope (restore's profile or global;
+    // for baseline/file, only targets the source holds).
+    const restoreProfile = source.profile ?? startActiveProfile;
+    const unusableTargets = new Set<string>();
+    for (const entry of journal.value) {
+      if (entry.profile !== null && entry.profile !== restoreProfile) continue;
+      for (const { target, before } of entry.targets) {
+        if (journalBeforeUsable(target, before, settleCtx)) continue;
+        if (req.kind !== 'journal' && !sourceHoldsTarget(target, entry.profile, source)) continue;
+        unusableTargets.add(`${entry.profile ?? 'global'}:${target}`);
+      }
+    }
+
     dismissNoserialNotice(shownSnapshot);
     history.clear();
 
@@ -4706,6 +4794,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     const parts = [tr('mkbw.restore.done', { n: writtenJobsCount })];
     if (cmp.axisDiffers) parts.push(tr('mkbw.restore.axisDiffers'));
     if (cmp.sensorDiffers) parts.push(tr('mkbw.restore.sensorDiffers'));
+    if (unusableTargets.size > 0) parts.push(tr('mkbw.restore.journalUnusable', { m: unusableTargets.size }));
     return { ok: true, message: parts.join(' ') };
   }
 
@@ -4760,8 +4849,18 @@ export const useMkbwStore = defineStore('mkbw', () => {
         result = await sync.runGenericExclusive(
           () => (isSessionLive() ? null : PIN_E),
           async () => {
+            const step = { label: tr('mkbw.restore.phasePlanA') };
             try {
-              return await runRestoreInSlot(req, startTransport, startKbKey, shownSnapshot, isSessionLive, history);
+              return await runRestoreInSlot(req, startTransport, startKbKey, shownSnapshot, isSessionLive, history, step);
+            } catch (err) {
+              // v6.45d (C4D-R3): never reject from inside the slot; map to mkbw.restore.stopped + lastErrorDetail.
+              const raw = err instanceof Error ? err.message : String(err);
+              if (raw) sync.lastErrorDetail = raw;
+              const reason = isSessionLive() ? tr('mkbw.restore.whyError') : tr('mkbw.restore.whyLost');
+              return {
+                ok: false,
+                message: tr('mkbw.restore.stopped', { what: step.label, reason }),
+              };
             } finally {
               // Step 15 (part 1): dropQueued BEFORE slot release, ONLY if this session is still live (pin (c), MW7-30).
               if (isSessionLive()) sync.dropQueued(tr('mkbw.restore.running'));
