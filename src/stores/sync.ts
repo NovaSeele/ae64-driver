@@ -222,6 +222,28 @@ export const SYNC_DEBOUNCE_MS = 350;
 /** Attempts per job before it is dropped (transient USB errors, read-back mismatches). */
 export const MAX_ATTEMPTS = 3;
 
+let devVerifyFailConn: number | null = null;
+
+/** §17 H4f (development only): arm a one-shot read-back failure for edit batches on `conn`. */
+export function armDevVerifyFail(conn: number): void {
+  if (import.meta.env.MODE !== 'development') return;
+  if (devVerifyFailConn !== null) return;
+  devVerifyFailConn = conn;
+}
+
+/** §17 H4f (development only): clear any armed verify failure on disconnect or connection change. */
+export function disarmDevVerifyFail(): void {
+  if (import.meta.env.MODE === 'development') {
+    devVerifyFailConn = null;
+  }
+}
+
+function consumeDevVerifyFail(mode: 'edit' | 'restore', conn: number): boolean {
+  if (mode !== 'edit' || devVerifyFailConn === null || devVerifyFailConn !== conn) return false;
+  devVerifyFailConn = null;
+  return true;
+}
+
 interface Entry { job: SyncJob; attempts: number }
 /** A job given up on, with the bare reason (no label) the drop toast summarizes. */
 interface Dropped { entry: Entry; reason: string }
@@ -1399,6 +1421,7 @@ export const useSyncStore = defineStore('sync', () => {
                 let verifyErr: unknown = null;
                 try {
                   verified = await e.job.verify!(t);
+                  if (import.meta.env.MODE === 'development' && consumeDevVerifyFail(mode, device.connection)) verified = false;
                 } catch (err) {
                   verifyFailed = true;
                   verifyErr = err;

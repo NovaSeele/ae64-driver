@@ -36,7 +36,9 @@ import type {
 import { useToast } from '../components/ui/toast';
 import { useDeviceStore } from './device';
 import { useHistoryStore } from './history';
-import { GenericSideEffectError, JournalSaveError, PermanentSyncError, ReportedError, useSyncStore } from './sync';
+import {
+  GenericSideEffectError, JournalSaveError, PermanentSyncError, ReportedError, disarmDevVerifyFail, useSyncStore,
+} from './sync';
 import type {
   BatchOutcome, DropSource, GenericBatchFailureInfo, GenericJobTarget, GenericJournalStart, GenericWriteLogRecord,
   SyncJob,
@@ -1300,6 +1302,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     factsReadSeq++;
     connNoserialBaselines.clear();
     connOpenModes.clear();
+    if (import.meta.env.MODE === 'development') disarmDevVerifyFail();
   }
 
   // ------------------------------------------------------------------ Reactive state views
@@ -5006,6 +5009,43 @@ export const useMkbwStore = defineStore('mkbw', () => {
     onBatchSuccess,
     enqueueRefusal: () => (restoreRunning.value ? tr('mkbw.restore.running') : null),
   });
+
+  function clearStopRecords(): boolean {
+    if (import.meta.env.MODE !== 'development') return false;
+    const kbKey = activeKbKey.value;
+    if (!kbKey) return false;
+    const mem = getOrCreatePageEntry(kbKey);
+    const prevStop = mem.stop;
+    mem.stop = null;
+    const saved = mutateStoredRecord(kbKey, activeNoSerial.value, (rec) => {
+      rec.stop = null;
+    });
+    if (!saved) {
+      mem.stop = prevStop;
+      bump();
+      return false;
+    }
+    if (mem.pendingRetry) {
+      mem.pendingRetry.detachListener?.();
+      mem.pendingRetry = null;
+    }
+    sessionStop.value = null;
+    bump();
+    syncGrant();
+    return true;
+  }
+
+  if (import.meta.env.MODE === 'development' && typeof window !== 'undefined') {
+    void import('./mkbwH4').then((m) => {
+      (window as unknown as { __mkbwH4?: unknown }).__mkbwH4 = m.createMkbwH4({
+        refusalReason,
+        isRestoreRunning: () => restoreRunning.value,
+        getActiveKbKey: () => activeKbKey.value,
+        clearStopRecords,
+        perfRecordEqual,
+      });
+    });
+  }
 
   return {
     // State
