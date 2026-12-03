@@ -1,8 +1,10 @@
 <script setup lang="ts">
 // Settings page: system mode, polling rate, RGB sleep, shake optimization, profile names (a link to the Profiles page), hardware info.
-import { computed, onMounted, ref } from 'vue';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { useRoute } from 'vue-router';
 import { IconArrowRight, IconRefresh } from '@tabler/icons-vue';
 import PageLayout from '../components/shell/PageLayout.vue';
+import MkbwPageLine from '../components/shell/MkbwPageLine.vue';
 import Card from '../components/ui/Card.vue';
 import Segmented from '../components/ui/Segmented.vue';
 import Switch from '../components/ui/Switch.vue';
@@ -12,24 +14,48 @@ import Dialog from '../components/ui/Dialog.vue';
 import ThemePicker from '../components/settings/ThemePicker.vue';
 import AccentPicker from '../components/settings/AccentPicker.vue';
 import WallpaperCard from '../components/settings/WallpaperCard.vue';
+import GenericWriteCard from '../components/settings/GenericWriteCard.vue';
 import CopyInfo from '../components/settings/CopyInfo.vue';
 import DataLocation from '../components/settings/DataLocation.vue';
 import { POLLING_RATE_HZ } from '../protocol';
 import { useDeviceStore } from '../stores/device';
 import { useSettingsStore } from '../stores/settings';
+import { isMkbwUiShown, isMkbwUnlistedCardShown } from '../lib/mkbwUi';
 import { zoomModifier, currentPlatform } from '../components/ui/zoomHint';
 import { t } from '../i18n/vi';
 
+// Settings can be mounted without a router (older page tests); no router means no ?card=write request.
+const route = useRoute() as ReturnType<typeof useRoute> | undefined;
+const cardQuery = computed(() => route?.query?.card);
 const device = useDeviceStore();
 const settings = useSettingsStore();
 const isGeneric = computed(() => device.support === 'generic');
+const showMkbw = computed(() => isMkbwUiShown(device));
+const showWriteCard = computed(() => showMkbw.value || isMkbwUnlistedCardShown(device));
 const profilesUnknown = computed(() => isGeneric.value && device.unknown.profiles);
+
+const writeCardWrap = ref<HTMLElement | null>(null);
+const writeCardRef = ref<{ focusHeading: () => void } | null>(null);
+
+async function focusWriteCardIfRequested() {
+  if (cardQuery.value !== 'write' || !showWriteCard.value) return;
+  await nextTick();
+  writeCardWrap.value?.scrollIntoView?.({ block: 'start' });
+  writeCardRef.value?.focusHeading();
+}
+
+watch(
+  () => [cardQuery.value, showWriteCard.value] as const,
+  () => { void focusWriteCardIfRequested(); },
+  { immediate: true },
+);
 
 // Controls stay disabled until the values were read from the keyboard (not the built-in defaults),
 // on read-only boards, and while the USB restart after a polling-rate change is in progress.
 const ready = computed(() => settings.loaded && !settings.loadError);
 const busy = computed(() => settings.pollingState === 'applying' || settings.pollingState === 'reconnecting');
 const locked = computed(() => !ready.value || !device.boardAllowed || busy.value);
+const sleepLocked = computed(() => !ready.value || !device.canWrite('rgbSleep') || busy.value);
 
 onMounted(() => {
   if (!settings.loaded) void settings.load();
@@ -99,6 +125,10 @@ const shakeModel = computed({
       <WallpaperCard />
     </div>
 
+    <div v-if="showWriteCard" id="mkbw-write-card" ref="writeCardWrap" class="settings-write-card">
+      <GenericWriteCard ref="writeCardRef" />
+    </div>
+
     <!-- load error -->
     <template v-if="settings.loadError">
       <Card :title="t('settings.loadFailed')" :subtitle="settings.loadError">
@@ -121,6 +151,7 @@ const shakeModel = computed({
       <!-- System mode -->
       <Card v-if="!isGeneric || settings.answered.systemMode" :title="t('settings.systemMode')" :subtitle="t('settings.systemModeDesc')" data-setting="systemMode">
         <div>
+          <p v-if="showMkbw" class="settings-scope" role="note" data-testid="scope-systemMode">{{ t('mkbw.scope.readOnlySetting') }}</p>
           <Segmented
             :model-value="settings.systemMode"
             :options="systemModeOptions"
@@ -134,6 +165,7 @@ const shakeModel = computed({
       <!-- Polling rate -->
       <Card v-if="!isGeneric || settings.answered.pollingRate" :title="t('settings.pollingRate')" :subtitle="t('settings.pollingRateDesc')" data-setting="pollingRate">
         <div>
+          <p v-if="showMkbw" class="settings-scope" role="note" data-testid="scope-pollingRate">{{ t('mkbw.scope.polling') }}</p>
           <div class="settings-rate">
             <Segmented
               :model-value="shownRate"
@@ -156,6 +188,7 @@ const shakeModel = computed({
       <!-- RGB Sleep -->
       <Card v-if="!isGeneric || settings.answered.rgbSleep" :title="t('settings.rgbSleep')" :subtitle="t('settings.rgbSleepDesc')" data-setting="rgbSleep">
         <div class="settings-sleep">
+          <MkbwPageLine kind="rgbSleep" />
           <div class="settings-sleep__presets">
             <Button
               v-for="mins in sleepPresets"
@@ -163,7 +196,7 @@ const shakeModel = computed({
               size="sm"
               :variant="settings.rgbSleep === mins ? 'primary' : 'ghost'"
               :aria-pressed="settings.rgbSleep === mins"
-              :disabled="locked"
+              :disabled="sleepLocked"
               @click="settings.setRgbSleep(mins)"
             >
               {{ mins === 0 ? t('settings.rgbSleepNever') : t('settings.rgbSleepMinutes', { n: mins }) }}
@@ -178,7 +211,7 @@ const shakeModel = computed({
               :decimals="0"
               :unit="t('settings.minutesUnit')"
               :label="t('settings.rgbSleep')"
-              :disabled="locked"
+              :disabled="sleepLocked"
               @update:model-value="(v) => settings.setRgbSleep(v)"
             />
           </div>
@@ -187,9 +220,12 @@ const shakeModel = computed({
 
       <!-- Shake optimization -->
       <Card v-if="!isGeneric || settings.answered.shakeOptimization" :title="t('settings.shakeOptimization')" :subtitle="t('settings.shakeOptimizationDesc')" data-setting="shakeOptimization">
-        <div class="settings-shake">
-          <Switch v-model="shakeModel" :label="t('settings.shakeOptimization')" :disabled="locked" />
-          <span class="settings-shake__state">{{ settings.shakeOptimization ? t('settings.shakeOptimizationOn') : t('settings.shakeOptimizationOff') }}</span>
+        <div class="settings-shake-wrap">
+          <p v-if="showMkbw" class="settings-scope" role="note" data-testid="scope-shakeOptimization">{{ t('mkbw.scope.readOnlySetting') }}</p>
+          <div class="settings-shake">
+            <Switch v-model="shakeModel" :label="t('settings.shakeOptimization')" :disabled="locked" />
+            <span class="settings-shake__state">{{ settings.shakeOptimization ? t('settings.shakeOptimizationOn') : t('settings.shakeOptimizationOff') }}</span>
+          </div>
         </div>
       </Card>
 
@@ -315,6 +351,21 @@ const shakeModel = computed({
   max-width: 1200px;
   margin: 0 auto var(--s-4);
   width: 100%;
+}
+.settings-write-card {
+  max-width: 1200px;
+  margin: 0 auto var(--s-4);
+  width: 100%;
+}
+.settings-scope {
+  margin: 0 0 var(--s-2);
+  font-size: var(--fs-label);
+  color: var(--fg-2);
+  overflow-wrap: anywhere;
+}
+.settings-shake-wrap {
+  display: flex;
+  flex-direction: column;
 }
 .settings-loading {
   grid-column: 1 / -1;

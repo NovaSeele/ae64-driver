@@ -8,7 +8,9 @@ import { useCalibrationStore } from '../../stores/calibration';
 import { useDeviceStore } from '../../stores/device';
 import { useFirmwareStore } from '../../stores/firmware';
 import { useHistoryStore } from '../../stores/history';
+import { useMkbwStore } from '../../stores/mkbw';
 import { useSyncStore } from '../../stores/sync';
+import { isMkbwUiShown } from '../../lib/mkbwUi';
 import { NAV } from '../../router';
 import { t } from '../../i18n/vi';
 
@@ -17,6 +19,15 @@ const history = useHistoryStore();
 const sync = useSyncStore();
 const device = useDeviceStore();
 const isGeneric = computed(() => device.support === 'generic');
+const showMkbw = computed(() => isMkbwUiShown(device));
+// Lazy instantiation (RG6(u)): never create the mkbw store on AE64 or while notReleased applies.
+const mkbw = computed(() => (showMkbw.value ? useMkbwStore() : null));
+const showRight = computed(() => {
+  if (!isGeneric.value) return true;
+  const s = mkbw.value;
+  if (!s) return false;
+  return s.writesActive || s.writesEnabled || s.boardStop !== null || s.sessionStop !== null || s.hasBlockingJournal;
+});
 const calibration = useCalibrationStore();
 const calibrating = computed(() => calibration.phase !== 'idle' || device.calibrationLocked());
 const firmware = useFirmwareStore();
@@ -26,6 +37,8 @@ const fwPill = computed(() => (firmware.active ? t(firmware.rescue ? 'fw.pillRes
 const histBlock = computed(() => {
   if (fwPill.value) return fwPill.value;
   if (calibrating.value) return t('history.disabledCalibrating');
+  if (mkbw.value && (mkbw.value.boardStop !== null || mkbw.value.sessionStop !== null)) return t('mkbw.history.locked');
+  if (mkbw.value?.restoreRunning) return t('mkbw.restore.running');
   if (history.suspended) return t('history.disabledDraft');
   return null;
 });
@@ -47,7 +60,7 @@ const savedTip = computed(() => (sync.lastProblem ? t('sync.lastProblem', { msg:
       <span v-if="nav" class="tile" :style="{ '--f': nav.tone }"><component :is="nav.icon" :size="18" stroke-width="1.5" aria-hidden="true" /></span>
       <h2 class="top__title">{{ title }}</h2>
     </div>
-    <div v-if="!isGeneric" class="top__right">
+    <div v-if="showRight" class="top__right">
       <!-- Always wrapped (disabled when not saved): the live region is never re-created, so "Saved" is still announced. -->
       <Tooltip :text="savedTip" placement="bottom" :disabled="!saved || !!fwPill">
         <div
@@ -70,7 +83,7 @@ const savedTip = computed(() => (sync.lastProblem ? t('sync.lastProblem', { msg:
           </Tooltip>
           <span v-else-if="!fwPill">{{ busy ? t('sync.writing') : t('sync.saved') }}</span>
           <span v-if="saved && !fwPill" id="sync-saved-help" hidden>{{ savedTip }}</span>
-          <button v-if="!fwPill && sync.state === 'error'" type="button" class="pill__retry" :aria-label="t('sync.retry')" :title="t('sync.retry')" @click="sync.retry()">
+          <button v-if="!fwPill && !isGeneric && sync.state === 'error'" type="button" class="pill__retry" :aria-label="t('sync.retry')" :title="t('sync.retry')" @click="sync.retry()">
             <IconRefresh :size="14" stroke-width="1.5" />
           </button>
         </div>
