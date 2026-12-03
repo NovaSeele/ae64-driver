@@ -18,6 +18,7 @@ import {
 } from '../../data/appSettings';
 import { useUserPresetsStore } from '../../stores/userPresets';
 import { useFirmwareStore } from '../../stores/firmware';
+import { FIRMWARE_UI_HIDDEN } from '../../config/firmwareUi';
 import { themeChoice } from '../../theme';
 import { locale } from '../../i18n/locale';
 import { t } from '../../i18n/vi';
@@ -210,7 +211,7 @@ async function run(kind: 'import' | 'reset'): Promise<void> {
           <p class="dl__note">{{ t('appcfg.note') }}</p>
           <p v-if="err" class="dl__err" role="alert"><IconAlertCircle :size="15" stroke-width="1.75" aria-hidden="true" /><span>{{ err }}</span></p>
         </div>
-        <div class="dl__labs" role="group" aria-labelledby="dl-labs">
+        <div v-if="!FIRMWARE_UI_HIDDEN" class="dl__labs" role="group" aria-labelledby="dl-labs">
           <h5 id="dl-labs" class="micro dl__labs-title">{{ t('labs.title') }}</h5>
           <Switch v-model="labsFirmware" :label="t('labs.firmware')" describedby="dl-labs-help" :disabled="firmware.active" />
           <p id="dl-labs-help" class="dl__labs-help">

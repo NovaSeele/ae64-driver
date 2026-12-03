@@ -5,6 +5,7 @@ import { computed } from 'vue';
 import { useRouter } from 'vue-router';
 import { IconAlertTriangle, IconCpu, IconDeviceGamepad2, IconInfoCircle, IconPlayerPlay, IconRefresh, IconSettings } from '@tabler/icons-vue';
 import Button from '../ui/Button.vue';
+import { FIRMWARE_UI_HIDDEN } from '../../config/firmwareUi';
 import { useDeviceStore } from '../../stores/device';
 import { useFirmwareStore } from '../../stores/firmware';
 import { useGamepadStore } from '../../stores/gamepad';
@@ -19,7 +20,7 @@ const gp = useGamepadStore();
 const title = computed(() => t(({ max: 'gp.maxTitle', stock: 'gp.stockTitle', error: 'gp.errorTitle', newer: 'gp.newerTitle' } as const)[props.kind]));
 const body = computed(() => {
   if (props.kind === 'max') return t('gp.maxBody');
-  if (props.kind === 'stock') return t('gp.stockBody', { version: device.info?.firmware ?? '—' });
+  if (props.kind === 'stock') return t(FIRMWARE_UI_HIDDEN ? 'gp.stockBodyNoFw' : 'gp.stockBody', { version: device.info?.firmware ?? '—' });
   if (props.kind === 'error') return t('gp.errorBody');
   return t('gp.newerBody', { proto: gp.newerProto ?? `AGP1 v${gp.protocolVersion ?? '?'}` });
 });
@@ -46,8 +47,8 @@ const toFirmware = () => void router.push(firmware.enabled ? '/firmware' : '/set
       <ul v-if="facts.length" class="gpn__facts">
         <li v-for="f in facts" :key="f"><IconInfoCircle :size="16" stroke-width="1.75" aria-hidden="true" /><span>{{ t(f) }}</span></li>
       </ul>
-      <div v-if="kind === 'error' || kind === 'newer' || kind === 'stock' || canDemo" class="gpn__actions">
-        <Button v-if="kind === 'stock'" :variant="canDemo ? 'secondary' : 'primary'" :icon="firmware.enabled ? IconCpu : IconSettings" @click="toFirmware">
+      <div v-if="kind === 'error' || kind === 'newer' || (kind === 'stock' && !FIRMWARE_UI_HIDDEN) || canDemo" class="gpn__actions">
+        <Button v-if="kind === 'stock' && !FIRMWARE_UI_HIDDEN" :variant="canDemo ? 'secondary' : 'primary'" :icon="firmware.enabled ? IconCpu : IconSettings" @click="toFirmware">
           {{ t(firmware.enabled ? 'gp.openFirmware' : 'gp.enableExperimental') }}
         </Button>
         <Button v-if="kind === 'error'" variant="primary" :icon="IconRefresh" @click="gp.load(true)">{{ t('gp.retry') }}</Button>

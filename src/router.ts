@@ -9,6 +9,7 @@ import {
 } from '@tabler/icons-vue';
 import type { MessageKey } from './i18n/vi';
 import OverviewPage from './pages/OverviewPage.vue';
+import { FIRMWARE_UI_HIDDEN } from './config/firmwareUi';
 import { useDeviceStore } from './stores/device';
 
 declare module 'vue-router' {
@@ -132,7 +133,7 @@ export interface FirmwareGate {
 
 /**
  * DESIGN FW §3.4, §3.8: while a firmware session runs (or rescue mode) every path other than /firmware goes back to it; with
- * the switch off and nothing running, /firmware goes to /settings (where the switch is).
+ * the switch off and nothing running, /firmware goes to / when hidden (Settings has no switch) or /settings otherwise.
  */
 export function installFirmwareGuard(r: Router, gate: () => FirmwareGate): void {
   r.beforeEach((to) => {
@@ -141,7 +142,9 @@ export function installFirmwareGuard(r: Router, gate: () => FirmwareGate): void 
       if (to.path === '/firmware') return;
       return { path: '/firmware', query: g.rescue ? { rescue: '1' } : {} };
     }
-    if (to.path === '/firmware' && !g.enabled) return { path: '/settings' };
+    if (to.path === '/firmware' && (FIRMWARE_UI_HIDDEN || !g.enabled)) {
+      return { path: FIRMWARE_UI_HIDDEN ? '/' : '/settings' };
+    }
   });
 }
 
