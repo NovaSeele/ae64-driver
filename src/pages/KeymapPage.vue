@@ -3,6 +3,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { IconAlertTriangle, IconInfoCircle, IconRefresh, IconRotateDot } from '@tabler/icons-vue';
 import PageLayout from '../components/shell/PageLayout.vue';
+import MkbwPageLine from '../components/shell/MkbwPageLine.vue';
 import type { LegendItem } from '../components/keyboard/SelectionBar.vue';
 import KeyboardView from '../components/keyboard/KeyboardView.vue';
 import KeyPicker from '../components/ui/KeyPicker.vue';
@@ -12,6 +13,7 @@ import Card from '../components/ui/Card.vue';
 import Dialog from '../components/ui/Dialog.vue';
 import { useToast } from '../components/ui/toast';
 import { useDeviceStore } from '../stores/device';
+import { isMkbwUiShown } from '../lib/mkbwUi';
 import { useSelectionStore } from '../stores/selection';
 import { BULK_CONFIRM_KEYS, LAYER_NAMES, isFnSwitch, needsAssignConfirm, useKeymapStore } from '../stores/keymap';
 import type { DefaultDiff, FactoryKey, KeycodePlan, LayerIndex } from '../stores/keymap';
@@ -40,8 +42,41 @@ onMounted(() => {
 onBeforeUnmount(() => offProfile?.());
 
 const isGeneric = computed(() => device.support === 'generic');
-const readOnly = computed(() => !device.boardAllowed);
+const showMkbw = computed(() => isMkbwUiShown(device));
+const readOnly = computed(() => !device.canWrite('keymap'));
 const ready = computed(() => !keymap.loading && !keymap.loadError && keymap.loadedProfile === device.activeProfile);
+
+const blockedCellReasons = computed<string[]>(() => {
+  if (!showMkbw.value || !sel.ids.length) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const id of sel.ids) {
+    const r = keymap.cellReadOnlyReason(keymap.activeLayer, id);
+    if (r && !seen.has(r)) {
+      seen.add(r);
+      out.push(r);
+    }
+  }
+  return out;
+});
+const allSelectedBlocked = computed(() =>
+  showMkbw.value && sel.ids.length > 0 && sel.ids.every((id) => keymap.isCellReadOnly(keymap.activeLayer, id)),
+);
+const transparentReason = computed(() => (showMkbw.value ? keymap.keycodeReason(0x0001) : null));
+const transparentDisabled = computed(() =>
+  readOnly.value || allSelectedBlocked.value || (showMkbw.value && !keymap.isKeycodeAllowed(0x0001)),
+);
+const genericCodeReason = computed<((code: number) => string | null) | undefined>(() =>
+  showMkbw.value ? (c: number) => keymap.keycodeReason(c) : undefined,
+);
+
+watch(readOnly, (ro) => {
+  if (!ro) return;
+  confirmRestoreOpen.value = false;
+  confirmAssignOpen.value = false;
+  pending.value = null;
+  restoreDiff.value = null;
+});
 
 const LAYER_LABEL = ['keymap.layerMain', 'keymap.layerFn1', 'keymap.layerFn2', 'keymap.layerFn3'] as const;
 /** Selection bar "Keycap: …" (DESIGN B §3.4): the function on the layer shown; ▽ and — only while some key has them. */
@@ -133,7 +168,8 @@ function assign(ids: number[], code: number) {
 }
 
 function onPickKeycode(code: number) {
-  if (!ready.value || readOnly.value || !sel.ids.length) return;
+  if (!ready.value || readOnly.value || allSelectedBlocked.value || !sel.ids.length) return;
+  if (showMkbw.value && !keymap.isKeycodeAllowed(code)) return;
   const ids = [...sel.ids];
   const plan = keymap.planKeycode(ids, code);
   fnRefused.value = fnRefusedText(plan.fnBlocked);
@@ -151,7 +187,7 @@ function doAssign() {
   const p = pending.value;
   confirmAssignOpen.value = false;
   pending.value = null;
-  if (p) assign(p.ids, p.code);
+  if (p && !readOnly.value && ready.value) assign(p.ids, p.code);
 }
 
 async function checkRestoreDefault() {
@@ -177,7 +213,7 @@ function doRestoreDefault() {
   const diff = restoreDiff.value;
   confirmRestoreOpen.value = false;
   restoreDiff.value = null;
-  if (!diff) return;
+  if (!diff || readOnly.value || !ready.value) return;
   const written = keymap.applyDefault(restoreLayer.value, diff.defaultCodes);
   if (!written) {
     toast.show(t('keymap.restoreDefaultNothingWritten'), 'warn');
@@ -225,6 +261,7 @@ function doRestoreDefault() {
 
     <div class="km-content">
       <p v-if="readOnly && !isGeneric" class="km-warn">{{ t('keymap.readOnly') }}</p>
+      <MkbwPageLine kind="keymap" />
 
       <Card v-if="keymap.loadError" :title="t('keymap.loadFailed')" :subtitle="keymap.loadError">
         <div><Button :icon="IconRefresh" :loading="keymap.loading" @click="keymap.load(true)">{{ t('keymap.reload') }}</Button></div>
@@ -254,23 +291,44 @@ function doRestoreDefault() {
         </div>
 
         <p v-if="fnRefused && sel.count > 0" class="km-warn" role="status" data-test="fn-rule-refused">{{ fnRefused }}</p>
+        <p
+          v-for="(reason, i) in blockedCellReasons"
+          :key="i"
+          class="km-warn"
+          role="note"
+          data-testid="keymap-blocked-cell"
+        >
+          {{ reason }}
+        </p>
 
         <Card v-if="sel.count > 0" class="km-picker-card">
-          <fieldset class="km-fieldset" :disabled="readOnly">
+          <fieldset class="km-fieldset" :disabled="readOnly || allSelectedBlocked">
             <div class="km-head">
               <strong class="km-head__title">{{ editingLabel }}</strong>
               <span class="km-head__cur num">{{ currentText }}</span>
             </div>
             <div class="km-quick">
-              <Button size="sm" :disabled="readOnly" :title="t('keymap.transparentHintShort')" @click="onPickKeycode(0x0001)">
+              <Button
+                size="sm"
+                data-testid="keymap-quick-transparent"
+                :disabled="transparentDisabled"
+                :aria-description="transparentReason ?? undefined"
+                :title="transparentReason ?? t('keymap.transparentHintShort')"
+                @click="onPickKeycode(0x0001)"
+              >
                 ▽ {{ t('keymap.quickTransparent') }}
               </Button>
-              <Button size="sm" :disabled="readOnly" :title="t('keymap.emptyHintShort')" @click="onPickKeycode(0x0000)">
+              <Button size="sm" :disabled="readOnly || allSelectedBlocked" :title="t('keymap.emptyHintShort')" @click="onPickKeycode(0x0000)">
                 — {{ t('keymap.quickEmpty') }}
               </Button>
               <span class="km-quick__hint">{{ t('keymap.transparentHintShort') }} {{ t('keymap.emptyHintShort') }}</span>
             </div>
-            <KeyPicker :current="selectedCurrentCode" :target="`${keymap.activeLayer}:${sel.ids.join(',')}`" @pick="onPickKeycode" />
+            <KeyPicker
+              :current="selectedCurrentCode"
+              :target="`${keymap.activeLayer}:${sel.ids.join(',')}`"
+              :code-disabled-reason="genericCodeReason"
+              @pick="onPickKeycode"
+            />
           </fieldset>
         </Card>
         <Card v-else class="km-empty-card">

@@ -5,6 +5,7 @@
 import { IconBorderOuter, IconChevronDown, IconKeyboard } from '@tabler/icons-vue';
 import { computed, onBeforeUnmount, onMounted, reactive, ref, useId, watch } from 'vue';
 import PageLayout from '../components/shell/PageLayout.vue';
+import MkbwPageLine from '../components/shell/MkbwPageLine.vue';
 import KeyboardView from '../components/keyboard/KeyboardView.vue';
 import SelectionBar from '../components/keyboard/SelectionBar.vue';
 import type { LegendItem } from '../components/keyboard/SelectionBar.vue';
@@ -25,10 +26,12 @@ import Slider from '../components/ui/Slider.vue';
 import ColorPicker from '../components/ui/ColorPicker.vue';
 import Switch from '../components/ui/Switch.vue';
 import { useDeviceStore } from '../stores/device';
+import { useMkbwStore } from '../stores/mkbw';
 import { useSelectionStore } from '../stores/selection';
 import { useSyncStore } from '../stores/sync';
 import { LED_MATRIX_TOTAL, hexToRgb, rgbToHex, useLightingStore } from '../stores/lighting';
 import type { LiveLedFrame } from '../stores/lighting';
+import { isMkbwUiShown } from '../lib/mkbwUi';
 import { inkFor } from '../colorInk';
 import { bandGradient, ledGlow } from '../ledGlow';
 import type { LedGlow, RingSide } from '../ledGlow';
@@ -48,6 +51,8 @@ const sync = useSyncStore();
 const lighting = useLightingStore();
 
 const isGeneric = computed(() => device.support === 'generic');
+const showMkbw = computed(() => isMkbwUiShown(device));
+const mkbw = computed(() => (showMkbw.value ? useMkbwStore() : null));
 const boardForEffects = computed(() => (isGeneric.value ? undefined : device.info?.boardIdHex));
 
 type TabId = 'keys' | 'strip';
@@ -55,8 +60,16 @@ const activeTab = ref<TabId>('keys');
 /** Firmware lighting area of the active tab: 0 = keys, 1 = edge strip. */
 const area = computed<0 | 1>(() => (activeTab.value === 'keys' ? 0 : 1));
 
-const hasArea0 = computed(() => (!isGeneric.value ? true : lighting.area0Available || lighting.area0Unsupported));
-const hasArea1 = computed(() => (!isGeneric.value ? true : lighting.area1Available || lighting.area1Unsupported));
+const hasArea0 = computed(() => {
+  if (!isGeneric.value) return true;
+  if (lighting.area0Available || lighting.area0Unsupported) return true;
+  return Boolean(showMkbw.value && mkbw.value?.writesActive && lighting.area0Shape !== null);
+});
+const hasArea1 = computed(() => {
+  if (!isGeneric.value) return true;
+  if (lighting.area1Available || lighting.area1Unsupported) return true;
+  return Boolean(showMkbw.value && mkbw.value?.writesActive && lighting.area1Shape !== null);
+});
 
 const tabItems = computed(() => {
   const all = [
@@ -86,7 +99,50 @@ function onTabKey(e: KeyboardEvent) {
 // What the page may show and edit: nothing is real until this profile's lighting has been read.
 const ready = computed(() => !lighting.loading && lighting.loadedProfile === device.activeProfile);
 const readOnly = computed(() => !device.boardAllowed);
-const locked = computed(() => !ready.value || readOnly.value);
+const canWriteBase = computed(() => {
+  if (!isGeneric.value) return device.boardAllowed;
+  if (!device.canWrite('lightBase')) return false;
+  const m = mkbw.value;
+  return m ? m.canWriteLightArea(area.value) : false;
+});
+const canWritePal = computed(() => {
+  if (!isGeneric.value) return device.boardAllowed;
+  if (!device.canWrite('palette')) return false;
+  const m = mkbw.value;
+  return m ? m.canWriteLightArea(area.value) : false;
+});
+const canWriteLed = computed(() => {
+  if (!isGeneric.value) return device.boardAllowed;
+  if (!device.canWrite('ledPage')) return false;
+  const m = mkbw.value;
+  return m ? m.canWriteLedArea(area.value) : false;
+});
+const baseLocked = computed(() => !ready.value || !canWriteBase.value);
+const paletteLocked = computed(() => !ready.value || !canWritePal.value || !powered.value);
+const ledLocked = computed(() => !ready.value || !canWriteLed.value);
+
+const areaLightReadOnlyReason = computed<string | null>(() => {
+  if (!showMkbw.value || !ready.value) return null;
+  const m = mkbw.value;
+  if (!m || !m.writesActive) return null;
+  if (!device.canWrite('lightBase') || m.canWriteLightArea(area.value)) return null;
+  return m.checkJobRow('lightBase', [{ target: `lightBase:${area.value}`, before: null }]);
+});
+
+const areaLedReadOnlyReason = computed<string | null>(() => {
+  if (!showMkbw.value || !ready.value || areaLightReadOnlyReason.value !== null) return null;
+  if (!activeAreaAvailable.value || activeAreaUnsupported.value) return null;
+  const m = mkbw.value;
+  if (!m || !m.writesActive || m.canWriteLedArea(area.value)) return null;
+  return m.checkJobRow('ledPage', [{ target: `ledPage:${area.value},0`, before: null }]);
+});
+
+function extraAreaReadOnlyReason(id: number): string | null {
+  if (!showMkbw.value || !ready.value) return null;
+  const m = mkbw.value;
+  if (!m || !m.writesActive || !device.canWrite('lightBase')) return null;
+  return m.checkJobRow('lightBase', [{ target: `lightBase:${id}`, before: null }]);
+}
 
 const activeAreaUnsupported = computed(() => (isGeneric.value
   ? (area.value === 0 ? lighting.area0Unsupported : lighting.area1Unsupported)
@@ -117,7 +173,7 @@ const palette = computed(() => (area.value === 0 ? lighting.area0Palette : light
 const modeCount = computed(() => (area.value === 0 ? lighting.area0ModeCount : lighting.area1ModeCount));
 const powered = computed(() => base.value.open);
 /** Effect, tuning and palette do nothing while the area is off. */
-const tuneLocked = computed(() => locked.value || !powered.value);
+const tuneLocked = computed(() => baseLocked.value || !powered.value);
 
 const areaName = () => t(area.value === 0 ? 'lighting.tabKeys' : 'lighting.tabStrip');
 const baseLabel = () => t('lighting.syncBase', { area: areaName() });
@@ -450,22 +506,48 @@ const stripPresets = computed(() => [
 ]);
 
 // ------------------------------------------------------------------ Power / direction / effect
-const openOptions = computed(() => (area.value === 0
-  ? [
+const openOptions = computed(() => {
+  if (showMkbw.value) {
+    const onMode = lighting.knownOpenMode(area.value);
+    const canOn = lighting.canTurnOn(area.value);
+    return [
       { value: 0, label: t('lighting.modeOff') },
-      { value: 1, label: t('lighting.modeBottom') },
-      { value: 2, label: t('lighting.modeTop') },
-      { value: 3, label: t('lighting.modeBoth') },
-    ]
-  : [
-      { value: 0, label: t('lighting.modeOff') },
-      { value: 1, label: t('lighting.modeOn') },
-    ]));
+      {
+        value: onMode ?? 1,
+        label: t('lighting.modeOn'),
+        disabled: !canOn,
+        title: lighting.openModeReason(area.value) ?? undefined,
+      },
+    ];
+  }
+  return area.value === 0
+    ? [
+        { value: 0, label: t('lighting.modeOff') },
+        { value: 1, label: t('lighting.modeBottom') },
+        { value: 2, label: t('lighting.modeTop') },
+        { value: 3, label: t('lighting.modeBoth') },
+      ]
+    : [
+        { value: 0, label: t('lighting.modeOff') },
+        { value: 1, label: t('lighting.modeOn') },
+      ];
+});
 
 const openModel = computed<number>({
-  get: () => (base.value.open ? base.value.openMode || 1 : 0),
+  get: () => {
+    if (!base.value.open) return 0;
+    if (showMkbw.value) return lighting.knownOpenMode(area.value) ?? (base.value.openMode || 1);
+    return base.value.openMode || 1;
+  },
   set: (val: number | null) => {
+    if (baseLocked.value) return;
     const openMode = val ?? 0;
+    if (showMkbw.value && openMode !== 0) {
+      const known = lighting.knownOpenMode(area.value);
+      if (known === null) return;
+      lighting.applyBase(area.value, { open: true, openMode: known }, baseLabel());
+      return;
+    }
     lighting.applyBase(area.value, { openMode, open: openMode !== 0 }, baseLabel());
   },
 });
@@ -473,6 +555,7 @@ const openModel = computed<number>({
 const directionModel = computed<number>({
   get: () => base.value.direction,
   set: (val: number | null) => {
+    if (tuneLocked.value) return;
     lighting.applyBase(area.value, { direction: val ?? 0 }, baseLabel());
   },
 });
@@ -507,6 +590,7 @@ const effectBtnTitle = (n: number) => {
 };
 
 function onEffect(index: number) {
+  if (tuneLocked.value) return;
   previewCtl.end();
   lighting.applyBase(area.value, { mode: index }, baseLabel());
 }
@@ -662,6 +746,7 @@ function onTuneCancel(field: TuneField) {
 }
 function onTuneCommit(field: TuneField, value: number) {
   delete drafts[draftKey(field)];
+  if (tuneLocked.value) return;
   lighting.applyBase(area.value, { [field]: value }, baseLabel(), field);
 }
 
@@ -689,11 +774,13 @@ const editingHex = computed<string>({
 
 function onPaletteCommit(hex: string) {
   paletteDrafts[area.value] = null;
+  if (paletteLocked.value) return;
   lighting.applyPaletteColor(area.value, editingSlot.value, hexToRgb(hex), paletteLabel(), 'color');
 }
 
 function onSwatch(index: number) {
   paletteDrafts[area.value] = null;
+  if (tuneLocked.value) return;
   if (index > 0) editingSlots[area.value] = index;
   lighting.applyBase(area.value, { paletteIndex: index }, baseLabel());
 }
@@ -720,8 +807,11 @@ const palOpen = ref(false);
 const colorBtn = ref<HTMLElement | null>(null);
 const colorOpen = ref(false);
 const palIsRainbow = computed(() => base.value.paletteIndex === 0);
-watch([area, palIsRainbow, tuneLocked], () => { palOpen.value = false; });
-watch([area, locked], () => { colorOpen.value = false; });
+watch([area, palIsRainbow, paletteLocked], () => { palOpen.value = false; });
+watch([area, ledLocked], () => {
+  colorOpen.value = false;
+  confirmClear.value = false;
+});
 
 // ------------------------------------------------------------------ Per-key / per-LED colours
 const picked = reactive<Record<number, string>>({ 0: '#ffffff', 1: '#ffffff' });
@@ -756,18 +846,21 @@ const applyText = computed(() => {
 });
 
 function onApplyColor() {
+  if (ledLocked.value) return;
   const rgb = hexToRgb(picked[area.value]);
   if (area.value === 0) lighting.applyKeyColors(sel.ids, rgb, matrixLabel());
   else lighting.applyStripColors([...stripSelection.value], rgb, matrixLabel());
 }
 
 function onClearSelected() {
+  if (ledLocked.value) return;
   if (area.value === 0) lighting.clearKeyColors(sel.ids, matrixLabel());
   else lighting.clearStripColors([...stripSelection.value], matrixLabel());
 }
 
 function onClearAll() {
   confirmClear.value = false;
+  if (ledLocked.value) return;
   if (area.value === 0) lighting.clearAllKeyColors(matrixLabel());
   else lighting.clearAllStripColors(matrixLabel());
 }
@@ -817,7 +910,7 @@ const showsAlt = computed(() => (['lighting.showsLive', 'lighting.showsSim', 'li
         <span v-for="it in tabItems" :id="`lighting-tab-sub-${it.id}`" :key="it.id" class="sr-only">{{ it.sub }}</span>
         <div v-if="!isGeneric || (activeAreaAvailable && !activeAreaUnsupported)" class="wb__group">
           <span class="wb__label">{{ t('lighting.powerTitle') }}</span>
-          <Segmented v-model="openModel" :options="openOptions" :label="t('lighting.powerTitle')" :disabled="locked" />
+          <Segmented v-model="openModel" :options="openOptions" :label="t('lighting.powerTitle')" :disabled="baseLocked" />
           <InfoTip :text="t(area === 0 ? 'lighting.powerHintKeys' : 'lighting.powerHintStrip')" />
         </div>
         <div v-if="!isGeneric" class="wb__group wb__live">
@@ -831,6 +924,13 @@ const showsAlt = computed(() => (['lighting.showsLive', 'lighting.showsSim', 'li
       </div>
 
       <p v-if="readOnly && !isGeneric" class="lighting-notice" role="status">{{ t('lighting.readOnly') }}</p>
+      <MkbwPageLine kind="lightBase" />
+      <p v-if="showMkbw && !baseLocked && !lighting.canTurnOn(area)" class="lighting-notice" role="note" data-testid="lighting-w5-note">
+        {{ lighting.openModeReason(area) }}
+      </p>
+      <p v-if="areaLightReadOnlyReason" class="lighting-notice" role="note" data-testid="lighting-area-readonly">
+        {{ areaLightReadOnlyReason }}
+      </p>
 
       <!-- keyboard (keys are only selectable on the keys tab) with the edge strip as a ring on its frame (AE64 only) -->
       <div v-if="showKeyboard" ref="boardEl" class="wb__board">
@@ -897,8 +997,8 @@ const showsAlt = computed(() => (['lighting.showsLive', 'lighting.showsSim', 'li
         </span>
         <span class="sb__hint">{{ t('lighting.stripHint') }}</span>
         <div class="sb__actions">
-          <Button v-for="p in stripPresets" :key="p.id" size="sm" variant="ghost" :disabled="locked" @click="onStripPreset(p.id)">{{ p.label }}</Button>
-          <Button size="sm" variant="ghost" :disabled="locked || !stripSelection.size" @click="onStripPreset('none')">{{ t('sel.clear') }}</Button>
+          <Button v-for="p in stripPresets" :key="p.id" size="sm" variant="ghost" :disabled="ledLocked" @click="onStripPreset(p.id)">{{ p.label }}</Button>
+          <Button size="sm" variant="ghost" :disabled="ledLocked || !stripSelection.size" @click="onStripPreset('none')">{{ t('sel.clear') }}</Button>
         </div>
       </div>
       <span v-if="previewCue" class="fx-try" :class="{ 'fx-try--none': previewCue.none }" aria-hidden="true" data-testid="preview-cue">
@@ -1080,6 +1180,7 @@ const showsAlt = computed(() => (['lighting.showsLive', 'lighting.showsSim', 'li
                   aria-haspopup="dialog"
                   :aria-expanded="palOpen"
                   :aria-label="t('lighting.editColorAria', { n: editingSlot })"
+                  :disabled="paletteLocked"
                   @click="palOpen = !palOpen"
                 >
                   {{ t('lighting.editColorBtn') }}
@@ -1087,7 +1188,7 @@ const showsAlt = computed(() => (['lighting.showsLive', 'lighting.showsSim', 'li
               </div>
             </fieldset>
             <Popover v-model:open="palOpen" :anchor="palEditBtn?.$el ?? null" :title="t('lighting.editColorTitle', { n: editingSlot, area: areaName() })">
-              <ColorPicker v-model="editingHex" :disabled="tuneLocked" @commit="onPaletteCommit" />
+              <ColorPicker v-model="editingHex" :disabled="paletteLocked" @commit="onPaletteCommit" />
             </Popover>
           </div>
 
@@ -1100,7 +1201,7 @@ const showsAlt = computed(() => (['lighting.showsLive', 'lighting.showsSim', 'li
                 placement="top"
               />
             </div>
-            <fieldset class="col__body" :disabled="locked">
+            <fieldset class="col__body" :disabled="ledLocked">
               <button
                 ref="colorBtn"
                 type="button"
@@ -1147,16 +1248,29 @@ const showsAlt = computed(() => (['lighting.showsLive', 'lighting.showsSim', 'li
               </div>
             </fieldset>
             <Popover v-model:open="colorOpen" :anchor="colorBtn" :title="t('lighting.pickColor')">
-              <ColorPicker v-model="picked[area]" :disabled="locked" />
+              <ColorPicker v-model="picked[area]" :disabled="ledLocked" />
             </Popover>
           </div>
         </div>
+        <p v-if="areaLedReadOnlyReason" class="lighting-notice" role="note" data-testid="lighting-led-readonly">
+          {{ areaLedReadOnlyReason }}
+        </p>
       </section>
 
       <div v-if="isGeneric && ready && (lighting.extraAreas.length || lighting.areasTruncated)" class="lighting-extra" data-testid="generic-extra-areas">
-        <p v-for="ea in lighting.extraAreas" :key="ea.id" class="lighting-meta-line" :data-testid="`generic-extra-area-${ea.id}`">
-          {{ t('mkb.light.extraArea', { n: ea.id, m: ea.modes }) }}
-        </p>
+        <template v-for="ea in lighting.extraAreas" :key="ea.id">
+          <p class="lighting-meta-line" :data-testid="`generic-extra-area-${ea.id}`">
+            {{ t('mkb.light.extraArea', { n: ea.id, m: ea.modes }) }}
+          </p>
+          <p
+            v-if="extraAreaReadOnlyReason(ea.id)"
+            class="lighting-meta-line lighting-meta-line--muted"
+            role="note"
+            :data-testid="`generic-extra-area-readonly-${ea.id}`"
+          >
+            {{ extraAreaReadOnlyReason(ea.id) }}
+          </p>
+        </template>
         <p v-if="lighting.areasTruncated" class="lighting-meta-line lighting-meta-line--muted" data-testid="generic-areas-truncated">
           … {{ t('mkb.common.unknown') }}
         </p>

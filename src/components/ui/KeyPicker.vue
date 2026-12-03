@@ -9,7 +9,12 @@ import type { KeycodeEntry } from '../../protocol';
 import { t } from '../../i18n/vi';
 
 /** `target`: what the picker edits (the Keymap page: layer and selected keys); a change loads that key's own modifiers. */
-const props = defineProps<{ current?: number | null; target?: string | number | null }>();
+const props = defineProps<{
+  current?: number | null;
+  target?: string | number | null;
+  /** Optional per-code disabled reason (W3 generic keycodes; evaluated on effective combo code when modifiers are active). */
+  codeDisabledReason?: (code: number) => string | null;
+}>();
 const emit = defineEmits<{ pick: [code: number] }>();
 
 const groupOf = (code: number) => KEYCODE_GROUPS.find((g) => g.codes.some((e) => e.code === code))?.id;
@@ -72,12 +77,19 @@ const comboPreview = computed(() => {
 function toggleMod(bit: number) {
   mask.value ^= bit;
 }
+function effectiveCode(e: KeycodeEntry): number {
+  return mask.value ? comboKeycode(mask.value, e.code) : e.code;
+}
+function disabledReason(e: KeycodeEntry): string | null {
+  if (mask.value !== 0 && !isComboTrigger(e.code)) return t('error.comboTriggerStandard');
+  return props.codeDisabledReason?.(effectiveCode(e)) ?? null;
+}
 function disabled(e: KeycodeEntry) {
-  return mask.value !== 0 && !isComboTrigger(e.code);
+  return disabledReason(e) !== null;
 }
 function pick(e: KeycodeEntry) {
   if (disabled(e)) return;
-  const code = mask.value ? comboKeycode(mask.value, e.code) : e.code;
+  const code = effectiveCode(e);
   lastPicked = code;
   mask.value = 0; // modifiers apply to one pick only
   emit('pick', code);
@@ -127,8 +139,8 @@ const isCurrent = (e: KeycodeEntry) => props.current === e.code || comboOf(props
         class="kp__key"
         :class="{ 'kp__key--current': isCurrent(e) }"
         :disabled="disabled(e)"
-        :aria-description="disabled(e) ? t('error.comboTriggerStandard') : undefined"
-        :title="`${e.long ?? e.label} · 0x${e.code.toString(16).padStart(4, '0').toUpperCase()}${disabled(e) ? ` — ${t('error.comboTriggerStandard')}` : ''}`"
+        :aria-description="disabledReason(e) ?? undefined"
+        :title="`${e.long ?? e.label} · 0x${e.code.toString(16).padStart(4, '0').toUpperCase()}${disabledReason(e) ? ` — ${disabledReason(e)}` : ''}`"
         @click="pick(e)"
       >
         <span class="kp__label">{{ e.label }}</span>

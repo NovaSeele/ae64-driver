@@ -14,7 +14,12 @@ import { t } from '../../i18n/vi';
 import type { MessageKey } from '../../i18n/vi';
 
 type Pair = SocdAssignment | RsAssignment;
-const props = defineProps<{ modelValue: Pair; slot: 0 | 1; keyName: (id: number) => string }>();
+const props = defineProps<{
+  modelValue: Pair;
+  slot: 0 | 1;
+  keyName: (id: number) => string;
+  codeDisabledReason?: (code: number) => string | null;
+}>();
 const emit = defineEmits<{ 'update:modelValue': [Pair]; 'update:slot': [0 | 1] }>();
 
 const SOCD_MODES: { value: SocdMode; label: MessageKey; desc: MessageKey }[] = [
@@ -114,6 +119,7 @@ const sides = computed(() => [0, 1].map((i) => ({
         v-if="pickerSide !== null"
         :groups="groups"
         :current="modelValue.keycodes[pickerSide]"
+        :code-disabled-reason="codeDisabledReason"
         :note="t('advanced.pickerOnly', { type: modelValue.type === 'SOCD' ? 'SOCD' : 'Rappy Snappy' })"
         @pick="pick"
       />

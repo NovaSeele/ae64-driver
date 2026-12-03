@@ -6,13 +6,16 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import { IconLock } from '@tabler/icons-vue';
 import PageLayout from '../components/shell/PageLayout.vue';
+import MkbwPageLine from '../components/shell/MkbwPageLine.vue';
 import Card from '../components/ui/Card.vue';
 import ProfileCard from '../components/profiles/ProfileCard.vue';
 import ProfileCompare from '../components/profiles/ProfileCompare.vue';
 import type { CompareProfile } from '../components/profiles/ProfileCompare.vue';
 import { useToast } from '../components/ui/toast';
+import { isMkbwUiShown } from '../lib/mkbwUi';
 import { useCalibrationStore } from '../stores/calibration';
 import { useDeviceStore } from '../stores/device';
+import { useMkbwStore } from '../stores/mkbw';
 import { usePerformanceStore } from '../stores/performance';
 import { isReported } from '../stores/sync';
 import { locale } from '../i18n/locale';
@@ -23,7 +26,21 @@ const perf = usePerformanceStore();
 const calibration = useCalibrationStore();
 const toast = useToast();
 const isGeneric = computed(() => device.support === 'generic');
+const showMkbw = computed(() => isMkbwUiShown(device));
+const mkbw = computed(() => (showMkbw.value ? useMkbwStore() : null));
 const profilesUnknown = computed(() => isGeneric.value && device.unknown.profiles);
+const canSwitch = computed(() => device.canWrite('profileSelect'));
+function canRenameOf(i: number): boolean {
+  if (!isGeneric.value) return device.boardAllowed;
+  const m = mkbw.value;
+  return m ? m.canWriteProfileName(i) : false;
+}
+function renameNoteOf(i: number): string | null {
+  if (!showMkbw.value) return null;
+  const m = mkbw.value;
+  if (!m || !m.writesActive || m.canWriteProfileName(i)) return null;
+  return m.checkJobRow('profileName', [{ target: `profileName:${i}`, before: null }]);
+}
 
 // ----- data (§3.2): the active profile is read once (cached); a switch from anywhere reads the new one
 let offProfile: (() => void) | undefined;
@@ -59,11 +76,11 @@ const profiles = computed<CompareProfile[]>(() => names.value.map((name, i) => (
 const calibrating = computed(() => calibration.phase !== 'idle' || device.calibrationLocked());
 const switching = ref<number | null>(null);
 /** No switch (≈ 70 commands) queued behind a 64-key read, nothing during calibration or another switch. */
-const busy = computed(() => calibrating.value || switching.value !== null || perf.loading || isGeneric.value);
+const busy = computed(() => calibrating.value || switching.value !== null || perf.loading);
 const editing = ref<number | null>(null);
 
 async function use(i: number) {
-  if (isGeneric.value || busy.value || i === device.activeProfile) return;
+  if (!canSwitch.value || busy.value || i === device.activeProfile) return;
   switching.value = i;
   try {
     await device.switchProfile(i);
@@ -88,6 +105,7 @@ async function use(i: number) {
           <h2 id="pf-title" class="pf__title">{{ t('pf.cardsTitle') }}</h2>
           <p class="pf__sub">{{ t('pf.cardsSub') }}</p>
         </div>
+        <MkbwPageLine kind="profileSelect" />
         <p v-if="calibrating" class="pfs__lock" role="status">
           <IconLock :size="15" stroke-width="1.75" aria-hidden="true" />
           <span>{{ t('pf.locked') }}</span>
@@ -108,7 +126,9 @@ async function use(i: number) {
               :busy="busy"
               :switching="switching === p.index"
               :calibrating="calibrating"
-              :can-rename="device.boardAllowed"
+              :can-switch="canSwitch"
+              :can-rename="canRenameOf(p.index)"
+              :rename-note="renameNoteOf(p.index)"
               :editing="editing === p.index"
               @use="use(p.index)"
               @edit="editing = p.index"

@@ -16,6 +16,8 @@ const props = defineProps<{
   disabledCodes?: number[];
   /** Why `disabledCodes` are not pickable; shown as the tooltip / description of those keys. */
   disabledReason?: string;
+  /** Optional per-code disabled reason (W3 generic keycode allowlist). */
+  codeDisabledReason?: (code: number) => string | null;
   note?: string;
   clearLabel?: string;
 }>();
@@ -35,7 +37,13 @@ function onEsc(ev: KeyboardEvent) {
   ev.stopPropagation();
   query.value = '';
 }
-const isDisabled = (code: number) => !!props.disabledCodes?.includes(code) && props.current !== code;
+function disabledReasonOf(code: number): string | null {
+  if (props.disabledCodes?.includes(code) && props.current !== code) {
+    return props.disabledReason ?? '';
+  }
+  return props.codeDisabledReason?.(code) ?? null;
+}
+const isDisabled = (code: number) => disabledReasonOf(code) !== null;
 watch(() => props.groups, (gs) => { if (!gs.some((g) => g.id === group.value)) group.value = gs[0]?.id ?? ''; });
 
 const tabs = computed(() => props.groups.map((g) => ({ id: g.id, label: `${g.label} · ${g.codes.length}` })));
@@ -71,9 +79,9 @@ const hex = (c: number) => `0x${c.toString(16).padStart(4, '0').toUpperCase()}`;
         class="op__key"
         :class="{ 'op__key--current': current === e.code }"
         :disabled="isDisabled(e.code)"
-        :aria-description="isDisabled(e.code) ? disabledReason : undefined"
-        :title="`${e.long ?? e.label} · ${hex(e.code)}${isDisabled(e.code) && disabledReason ? ` — ${disabledReason}` : ''}`"
-        @click="emit('pick', e.code)"
+        :aria-description="disabledReasonOf(e.code) || undefined"
+        :title="`${e.long ?? e.label} · ${hex(e.code)}${disabledReasonOf(e.code) ? ` — ${disabledReasonOf(e.code)}` : ''}`"
+        @click="!isDisabled(e.code) && emit('pick', e.code)"
       >
         <span class="op__label">{{ e.label }}</span>
         <span class="op__long">{{ e.long !== e.label ? e.long : hex(e.code) }}</span>

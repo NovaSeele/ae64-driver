@@ -12,7 +12,14 @@ import type { DksAssignment } from '../../stores/advanced';
 import { t } from '../../i18n/vi';
 import type { MessageKey } from '../../i18n/vi';
 
-const props = defineProps<{ modelValue: DksAssignment; firmware?: string }>();
+const props = defineProps<{
+  modelValue: DksAssignment;
+  firmware?: string;
+  generic?: boolean;
+  seenCodes?: ReadonlySet<number>;
+  max?: number;
+  codeDisabledReason?: (code: number) => string | null;
+}>();
 const emit = defineEmits<{ 'update:modelValue': [DksAssignment] }>();
 
 // Neutral / accent hues only: warn and danger colours would make painted cells look like errors.
@@ -27,7 +34,9 @@ const CELL_TEXT: { label: string; title: MessageKey; span: boolean }[] = [
   { label: 'R1', title: 'advanced.dksCellR1', span: false },
 ];
 
-const groups = computed(() => dksGroups(props.firmware));
+const maxTravel = computed(() => Math.max(0.2, Math.min(DKS_TRAVEL.max, props.max ?? DKS_TRAVEL.max)));
+const minMaxTravel = computed(() => Math.round((maxTravel.value - DKS_TRAVEL.step) * 10) / 10);
+const groups = computed(() => dksGroups(props.firmware, props.generic ? { generic: true, seenCodes: props.seenCodes } : undefined));
 const pickerRow = ref<number | null>(null);
 const pickerOpen = computed({ get: () => pickerRow.value !== null, set: (v) => { if (!v) pickerRow.value = null; } });
 let paint: { row: number; on: boolean } | null = null;
@@ -90,12 +99,13 @@ function clearRow(row = pickerRow.value!) {
 }
 
 function setDb(i: 0 | 1, v: number) {
+  const cap = maxTravel.value;
   const dbs: [number, number] = [...props.modelValue.dbs];
   dbs[i] = v;
   // Keep the other threshold 0.1 mm away instead of refusing the drag.
-  if (i === 0 && dbs[0] >= dbs[1]) dbs[1] = Math.min(DKS_TRAVEL.max, dbs[0] + DKS_TRAVEL.step);
+  if (i === 0 && dbs[0] >= dbs[1]) dbs[1] = Math.min(cap, dbs[0] + DKS_TRAVEL.step);
   if (i === 1 && dbs[1] <= dbs[0]) dbs[0] = Math.max(DKS_TRAVEL.min, dbs[1] - DKS_TRAVEL.step);
-  update({ dbs: normalizeDksDbs(dbs) });
+  update({ dbs: normalizeDksDbs(dbs, cap) });
 }
 
 const cellOn = (row: number, cell: number) => cell >= 0 && cell < DKS_CELLS.length && dksCellActive(props.modelValue.travels[row], cell);
@@ -108,16 +118,16 @@ const fmt = (v: number) => v.toFixed(1);
       <div class="th">
         <div class="th__row">
           <span class="th__label"><b class="th__tag">P1 · R1</b>{{ t('advanced.dksMin') }}</span>
-          <NumberField :model-value="modelValue.dbs[0]" :min="DKS_TRAVEL.min" :max="DKS_TRAVEL.max - DKS_TRAVEL.step" :step="0.1" :decimals="1" :label="t('advanced.dksMin')" @update:model-value="setDb(0, $event)" />
+          <NumberField :model-value="modelValue.dbs[0]" :min="DKS_TRAVEL.min" :max="minMaxTravel" :step="0.1" :decimals="1" :label="t('advanced.dksMin')" @update:model-value="setDb(0, $event)" />
         </div>
-        <Slider :model-value="modelValue.dbs[0]" :min="DKS_TRAVEL.min" :max="DKS_TRAVEL.max" :step="0.1" :fine-step="0.1" :label="t('advanced.dksMin')" @update:model-value="setDb(0, $event)" />
+        <Slider :model-value="modelValue.dbs[0]" :min="DKS_TRAVEL.min" :max="maxTravel" :step="0.1" :fine-step="0.1" :label="t('advanced.dksMin')" @update:model-value="setDb(0, $event)" />
       </div>
       <div class="th">
         <div class="th__row">
           <span class="th__label"><b class="th__tag">P2 · R2</b>{{ t('advanced.dksMax') }}</span>
-          <NumberField :model-value="modelValue.dbs[1]" :min="DKS_TRAVEL.min + DKS_TRAVEL.step" :max="DKS_TRAVEL.max" :step="0.1" :decimals="1" :label="t('advanced.dksMax')" @update:model-value="setDb(1, $event)" />
+          <NumberField :model-value="modelValue.dbs[1]" :min="DKS_TRAVEL.min + DKS_TRAVEL.step" :max="maxTravel" :step="0.1" :decimals="1" :label="t('advanced.dksMax')" @update:model-value="setDb(1, $event)" />
         </div>
-        <Slider :model-value="modelValue.dbs[1]" :min="DKS_TRAVEL.min" :max="DKS_TRAVEL.max" :step="0.1" :fine-step="0.1" :label="t('advanced.dksMax')" @update:model-value="setDb(1, $event)" />
+        <Slider :model-value="modelValue.dbs[1]" :min="DKS_TRAVEL.min" :max="maxTravel" :step="0.1" :fine-step="0.1" :label="t('advanced.dksMax')" @update:model-value="setDb(1, $event)" />
       </div>
     </section>
 
@@ -182,6 +192,7 @@ const fmt = (v: number) => v.toFixed(1);
         v-if="pickerRow !== null"
         :groups="groups"
         :current="modelValue.keycodes[pickerRow]"
+        :code-disabled-reason="codeDisabledReason"
         :note="t('advanced.pickerOnly', { type: 'DKS' })"
         :clear-label="t('advanced.clearOutput')"
         @pick="pick"

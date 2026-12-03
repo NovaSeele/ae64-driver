@@ -7,8 +7,10 @@ import { IconChevronDown, IconPencil } from '@tabler/icons-vue';
 import { useCalibrationStore } from '../../stores/calibration';
 import { useDeviceStore } from '../../stores/device';
 import { useFirmwareStore } from '../../stores/firmware';
+import { useMkbwStore } from '../../stores/mkbw';
 import { isReported, useSyncStore } from '../../stores/sync';
 import { PROFILE_NAME_MAX_BYTES, truncateUtf8 } from '../../stores/settings';
+import { isMkbwUiShown } from '../../lib/mkbwUi';
 import { useToast } from '../ui/toast';
 import { t } from '../../i18n/vi';
 
@@ -29,7 +31,20 @@ const jobBusy = computed(() => device.exclusiveActive && sync.state !== 'writing
 const locked = computed(() => calibrating.value || jobBusy.value);
 const lockedTip = computed(() => (calibrating.value ? t('device.calibrating') : t('device.busy')));
 const isGeneric = computed(() => device.support === 'generic');
+const showMkbw = computed(() => isMkbwUiShown(device));
+const mkbw = computed(() => (showMkbw.value ? useMkbwStore() : null));
 const profilesUnknown = computed(() => isGeneric.value && device.unknown.profiles);
+const canSwitch = computed(() => device.canWrite('profileSelect'));
+function canRenameOf(i: number): boolean {
+  if (!isGeneric.value) return device.boardAllowed;
+  const m = mkbw.value;
+  return m ? m.canWriteProfileName(i) : false;
+}
+const anyNameWritable = computed(() => device.profileNames.some((_, i) => canRenameOf(i)));
+const canOpen = computed(() =>
+  !firmware.active && (!isGeneric.value || (!profilesUnknown.value && (canSwitch.value || anyNameWritable.value))),
+);
+const rowOff = (i: number) => (locked.value || !canSwitch.value) && i !== device.activeProfile;
 const active = computed(() => device.activeProfile);
 const activeName = computed(() => (profilesUnknown.value ? t('mkb.common.unknown') : device.profileNames[device.activeProfile] ?? ''));
 const triggerLabel = computed(() => (profilesUnknown.value
@@ -88,13 +103,13 @@ function close(refocus = false) {
 }
 
 function toggle() {
-  if (isGeneric.value) return;
+  if (!canOpen.value) return;
   if (open.value) close();
   else void openPop(false);
 }
 
 function onTriggerKey(e: KeyboardEvent) {
-  if (isGeneric.value) return;
+  if (!canOpen.value) return;
   if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown' || e.key === 'ArrowUp') {
     e.preventDefault();
     void openPop(true);
@@ -157,6 +172,12 @@ watch(open, (on) => {
     removeListeners();
   }
 });
+watch(canOpen, (ok) => {
+  if (!ok && open.value) {
+    editing.value = null;
+    open.value = false;
+  }
+});
 watch(() => route.fullPath, () => close());
 onBeforeUnmount(() => {
   removeListeners();
@@ -174,6 +195,7 @@ function pick(i: number, now = false) {
     closeTimer = window.setTimeout(() => { if (editing.value === null) close(true); }, 250);
     return;
   }
+  if (!canSwitch.value) return;
   close(true);
   if (!now) swallowClicks();
   void choose(i);
@@ -232,7 +254,7 @@ async function choose(i: number) {
 async function startRename(i: number) {
   // Pencil, double-click and F2 all land here: no rename (a write) while calibrating (DESIGN G §3.9).
   if (calibrating.value) return;
-  if (!device.boardAllowed) return;
+  if (!canRenameOf(i)) return;
   editing.value = i;
   draft.value = device.profileNames[i] ?? '';
   await nextTick();
@@ -292,7 +314,7 @@ async function finishRename(save: boolean) {
       :aria-label="triggerLabel"
       :title="compact ? triggerLabel : undefined"
       :aria-busy="busy !== null || undefined"
-      :disabled="firmware.active || isGeneric"
+      :disabled="!canOpen"
       @click="toggle"
       @keydown="onTriggerKey"
     >
@@ -306,10 +328,10 @@ async function finishRename(save: boolean) {
           v-for="(name, i) in device.profileNames"
           :key="i"
           class="ps__item"
-          :class="{ 'ps__item--on': i === device.activeProfile, 'ps__item--busy': busy === i, 'ps__item--off': locked && i !== device.activeProfile }"
+          :class="{ 'ps__item--on': i === device.activeProfile, 'ps__item--busy': busy === i, 'ps__item--off': rowOff(i) }"
           role="option"
           :aria-selected="i === device.activeProfile"
-          :aria-disabled="locked && i !== device.activeProfile ? true : undefined"
+          :aria-disabled="rowOff(i) ? true : undefined"
           :title="locked && i !== device.activeProfile ? lockedTip : undefined"
           :tabindex="i === focusIdx ? 0 : -1"
           @click="pick(i)"
@@ -333,7 +355,7 @@ async function finishRename(save: boolean) {
           >
           <span v-else class="ps__name">{{ name }}</span>
           <button
-            v-if="editing !== i && device.boardAllowed"
+            v-if="editing !== i && canRenameOf(i)"
             type="button"
             class="ps__edit"
             :aria-label="`${t('device.rename')} ${name}`"

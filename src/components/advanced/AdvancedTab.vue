@@ -13,6 +13,7 @@ import {
 import type { LegendItem } from '../keyboard/SelectionBar.vue';
 import KeyboardView from '../keyboard/KeyboardView.vue';
 import TabKeyboard from '../keyboard/TabKeyboard.vue';
+import MkbwPageLine from '../shell/MkbwPageLine.vue';
 import Card from '../ui/Card.vue';
 import Button from '../ui/Button.vue';
 import IconButton from '../ui/IconButton.vue';
@@ -24,9 +25,12 @@ import { cardCap } from '../../pages/advancedCap';
 import { useDeviceStore } from '../../stores/device';
 import { useSelectionStore } from '../../stores/selection';
 import { useHistoryStore } from '../../stores/history';
+import { useKeymapStore } from '../../stores/keymap';
+import { useMkbwStore } from '../../stores/mkbw';
+import { isMkbwUiShown } from '../../lib/mkbwUi';
 import {
-  AdvancedConflictError, DKS_DEFAULT_DBS, MPT_BASIC_CODES, MPT_EXTENDED_CODES, dksHostEligible, fixUnusedStage3, mptHostEligible, mptLimit,
-  normalizeMptDepths, pickPairKey, sameSlot, useAdvancedStore, validateAssignment,
+  AdvancedConflictError, DKS_DEFAULT_DBS, DKS_TRAVEL, MPT_BASIC_CODES, MPT_EXTENDED_CODES, dksHostEligible, dksLimit, fixUnusedStage3,
+  mptHostEligible, mptLimit, normalizeDksDbs, normalizeMptDepths, pickPairKey, sameSlot, useAdvancedStore, validateAssignment,
 } from '../../stores/advanced';
 import type { Assignment, DksAssignment, MptAssignment, RsAssignment, SocdAssignment, WritableAssignment, WritableType } from '../../stores/advanced';
 import { keycodeLabel } from '../../protocol';
@@ -38,6 +42,7 @@ import type { MessageKey } from '../../i18n/vi';
 const device = useDeviceStore();
 const sel = useSelectionStore();
 const history = useHistoryStore();
+const keymap = useKeymapStore();
 const adv = useAdvancedStore();
 const toast = useToast();
 defineOptions({ name: 'AdvancedTab' });
@@ -57,10 +62,15 @@ const ICONS: Record<string, Component> = {
 const draft = ref<WritableAssignment | null>(null);
 const editing = ref<Assignment | null>(null);
 const isGeneric = computed(() => device.support === 'generic');
-/** A board outside the write allow-list (WHOLE P3): the tab says so and opens no editor, as Keymap and Lighting do. */
-const ro = computed(() => !device.boardAllowed);
+const showMkbw = computed(() => isMkbwUiShown(device));
+const mkbw = computed(() => (showMkbw.value ? useMkbwStore() : null));
+/** Writes gated by Lock 3 (`device.canWrite('advanced')`): equals `boardAllowed` on AE64. */
+const ro = computed(() => !device.canWrite('advanced'));
+/** On generic, keep MKB-V's single-column read-only list while writes are off (mkb-pages.test.ts:443). */
+const showAdvControls = computed(() => !isGeneric.value || !ro.value);
 const pairSlot = ref<0 | 1>(0);
 const mptMax = ref(3.3);
+const dksMax = ref(DKS_TRAVEL.max);
 const saving = ref(false);
 const confirmDel = ref<Assignment | null>(null);
 const confirmOpen = computed({ get: () => confirmDel.value !== null, set: (v) => { if (!v) confirmDel.value = null; } });
@@ -230,8 +240,56 @@ const summary = computed(() => {
 });
 const highlighted = computed(() => new Set(sel.ids.map((id) => adv.byKey.get(id)).filter(Boolean)));
 
+const genericCodeReason = computed<((code: number) => string | null) | undefined>(() =>
+  showMkbw.value ? (c: number) => keymap.keycodeReason(c) : undefined,
+);
+
+function blockedCellText(code: number): string {
+  const lbl = keycodeLabel(code);
+  return t('mkbw.w3.blockedCell', { code: lbl.long ?? lbl.label });
+}
+
+function keyReadOnlyReason(id: number): string | null {
+  if (!showMkbw.value || ro.value) return null;
+  const blocked = adv.blockedCodeForKey(id);
+  if (blocked !== null) return blockedCellText(blocked);
+  const k = device.keys[id];
+  if (!k) return null;
+  const m = mkbw.value;
+  if (m && m.isAdvancedKeyReadOnly(k.row, k.col)) {
+    return m.checkJobRow('advanced', [{ target: `adv:${k.row},${k.col}`, before: null }]) ?? t('mkbw.adv.keyReadOnly');
+  }
+  return null;
+}
+
+function assignmentReadOnlyReason(a: Assignment): string | null {
+  if (!showMkbw.value || ro.value) return null;
+  const blocked = adv.blockedCodeForAssignment(a);
+  if (blocked !== null) return blockedCellText(blocked);
+  const m = mkbw.value;
+  if (m) {
+    const ks = a.keys.map((id) => device.keys[id]).filter((k): k is PhysicalKey => !!k);
+    if (ks.some((k) => m.isAdvancedKeyReadOnly(k.row, k.col))) {
+      return m.checkJobRow('advanced', ks.map((k) => ({ target: `adv:${k.row},${k.col}`, before: null })))
+        ?? t('mkbw.adv.keyReadOnly');
+    }
+  }
+  if (a.type === 'READONLY' && (a.record.type === 'UNKNOWN' || a.record.type === 'SOCD' || a.record.type === 'RS')) {
+    return t('mkbw.adv.keyReadOnly');
+  }
+  return null;
+}
+
+watch(ro, (locked) => {
+  if (!locked || !isGeneric.value) return;
+  confirmDel.value = null;
+  discardAsk.value = null;
+  if (draft.value) drop();
+});
+
 /** One key picked, no editor, and the key has no advanced key yet: offer to add one for it. */
 const addFor = computed(() => (sel.ids.length === 1 && !draft.value && !adv.byKey.get(sel.ids[0]) ? sel.ids[0] : null));
+const addForReadOnlyReason = computed(() => (addFor.value !== null ? keyReadOnlyReason(addFor.value) : null));
 /** Whether the key can host the type: the same check the editor applies (SOCD and RS take any key). */
 function hostOk(type: WritableType, id: number): boolean {
   if (type === 'DKS') return dksHostEligible(device.layer0[id]);
@@ -321,6 +379,7 @@ function start(type: WritableType, opts?: { fromKey?: boolean }) {
   editing.value = null;
   draft.value = blank(type);
   pairSlot.value = 0;
+  dksMax.value = DKS_TRAVEL.max;
   attempted.value = false;
   rebase(); // an empty draft is clean while the selected key(s) are pre-picked
   const taken = (id: number) => adv.byKey.get(id)?.type === type; // adding never jumps into an existing binding
@@ -357,15 +416,35 @@ async function loadMptMax(id: number) {
   }
 }
 
+async function loadDksMax(id: number) {
+  if (!showMkbw.value) {
+    dksMax.value = DKS_TRAVEL.max;
+    return;
+  }
+  try {
+    dksMax.value = dksLimit(await adv.performanceOf(id));
+  } catch {
+    dksMax.value = DKS_TRAVEL.max;
+  }
+  const d = draft.value;
+  if (d?.type === 'DKS' && d.keys[0] === id) {
+    const clean = !dirty.value;
+    draft.value = { ...d, dbs: normalizeDksDbs(d.dbs, dksMax.value) };
+    if (clean) rebase();
+  }
+}
+
 function edit(a: Assignment) {
-  if (a.type === 'READONLY' || ro.value) return;
+  if (a.type === 'READONLY' || ro.value || assignmentReadOnlyReason(a)) return;
   const opened = !!draft.value;
   editing.value = a;
   draft.value = structuredClone({ ...a, keys: [...a.keys] }) as WritableAssignment;
   pairSlot.value = 0;
+  dksMax.value = DKS_TRAVEL.max;
   attempted.value = false;
   rebase();
   if (a.type === 'MPT') void loadMptMax(a.keys[0]);
+  if (a.type === 'DKS') void loadDksMax(a.keys[0]);
   selectKeys([...a.keys]);
   if (!opened) focusSoon('.ed__title');
 }
@@ -389,6 +468,11 @@ function chooseKey(id: number) {
 function applyKey(id: number) {
   const d = draft.value;
   if (!d) return;
+  const roReason = keyReadOnlyReason(id);
+  if (roReason) {
+    toast.show(roReason, 'warn');
+    return;
+  }
   const l0 = device.layer0[id];
   if (d.type === 'DKS' || d.type === 'MPT') {
     if (d.keys[0] === id) return;
@@ -400,11 +484,15 @@ function applyKey(id: number) {
     const existing = adv.byKey.get(id);
     if (existing && existing.type === d.type && !editing.value) return guard(() => edit(existing));
     if (d.type === 'MPT') {
-      const allowed = [...MPT_BASIC_CODES, ...MPT_EXTENDED_CODES].includes(l0);
+      const allowed = [...MPT_BASIC_CODES, ...MPT_EXTENDED_CODES].includes(l0)
+        && (!showMkbw.value || keymap.isKeycodeAllowed(l0));
       const keycodes: MptAssignment['keycodes'] = d.keycodes[0] || !allowed ? [...d.keycodes] : [l0, d.keycodes[1], d.keycodes[2]];
       draft.value = { ...d, keys: [id], keycodes };
       void loadMptMax(id);
-    } else draft.value = { ...d, keys: [id] };
+    } else {
+      draft.value = { ...d, keys: [id] };
+      void loadDksMax(id);
+    }
     return;
   }
   const picked = pickPairKey(d, pairSlot.value, id, l0);
@@ -436,7 +524,12 @@ const problem = computed(() => {
   if (!d || !keysChosen.value) return null;
   // U-03 backstop: checked as save() writes it (an unused stage 3 moved past stage 2)
   const checked = d.type === 'MPT' ? fixUnusedStage3(d, mptMax.value) : d;
-  return validateAssignment(checked, { firmware: device.info?.firmware, layer0: (id) => device.layer0[id], mptMax: mptMax.value });
+  return validateAssignment(checked, {
+    firmware: device.info?.firmware,
+    layer0: (id) => device.layer0[id],
+    mptMax: mptMax.value,
+    ...(isGeneric.value ? { dksMax: dksMax.value, generic: true, seenCodes: keymap.seenCodes } : {}),
+  });
 });
 const shownProblem = computed(() => (attempted.value ? problem.value : null));
 const pickHint = computed(() => {
@@ -457,11 +550,11 @@ const moved = computed(() => {
   if (ids(e.keys) === ids(d.keys)) return null;
   return t('advanced.moveHost', { type: t(`advanced.type${d.type}`), from: keysOf(e), to: keysOf(d) });
 });
-const canSave = computed(() => keysChosen.value && !conflict.value && !saving.value);
+const canSave = computed(() => !ro.value && keysChosen.value && !conflict.value && !saving.value);
 
 async function save() {
   const d = draft.value;
-  if (!d || !canSave.value) return;
+  if (!d || !canSave.value || ro.value) return;
   if (problem.value) { attempted.value = true; return; }
   const from = editing.value;
   const movedKeys = moved.value !== null;
@@ -480,7 +573,7 @@ async function save() {
 
 async function confirmRemove() {
   const a = confirmDel.value;
-  if (!a) return;
+  if (!a || ro.value || assignmentReadOnlyReason(a)) return;
   removing.value = true;
   try {
     await adv.remove(a);
@@ -509,7 +602,7 @@ const pair = computed({ get: () => draft.value as SocdAssignment | RsAssignment,
       <template v-if="summary" #detail>
         <span class="sum">
           <span class="sum__text" :title="summary.text">{{ summary.text }}</span>
-          <Button v-if="!summary.ro && !isGeneric" size="sm" variant="ghost" :disabled="ro" :aria-label="t('advanced.editEntry', { type: shortOf(summary.a), keys: keysOf(summary.a) })" @click="edit(summary.a)">{{ t('advanced.edit') }}</Button>
+          <Button v-if="!summary.ro && showAdvControls" size="sm" variant="ghost" :disabled="ro || !!assignmentReadOnlyReason(summary.a)" :aria-label="t('advanced.editEntry', { type: shortOf(summary.a), keys: keysOf(summary.a) })" @click="edit(summary.a)">{{ t('advanced.edit') }}</Button>
         </span>
       </template>
     </TabKeyboard>
@@ -517,6 +610,7 @@ const pair = computed({ get: () => draft.value as SocdAssignment | RsAssignment,
     <p v-if="ro && !isGeneric" class="ro-note" role="note">
       <IconLock :size="16" stroke-width="1.75" aria-hidden="true" /><span>{{ t('advanced.boardReadOnly') }}</span>
     </p>
+    <MkbwPageLine kind="advanced" />
 
     <Card v-if="adv.loadError" :title="t('advanced.loadFailed')" :subtitle="adv.loadError">
       <div><Button :icon="IconRefresh" @click="adv.load(true)">{{ t('advanced.reload') }}</Button></div>
@@ -557,14 +651,33 @@ const pair = computed({ get: () => draft.value as SocdAssignment | RsAssignment,
       <div v-if="conflict" class="banner" role="alert">
         <IconAlertTriangle :size="18" stroke-width="1.6" aria-hidden="true" />
         <span>{{ t('advanced.conflictBanner', { key: keyName(draft.keys.find((k) => conflict!.keys.includes(k))!), type: titleOf(conflict), keys: keysOf(conflict) }) }}</span>
-        <Button variant="danger" size="sm" :icon="IconTrash" @click="confirmDel = conflict">{{ t('advanced.deleteConflict', { type: titleOf(conflict) }) }}</Button>
+        <Button variant="danger" size="sm" :icon="IconTrash" :disabled="ro || !!assignmentReadOnlyReason(conflict)" @click="confirmDel = conflict">{{ t('advanced.deleteConflict', { type: titleOf(conflict) }) }}</Button>
       </div>
 
       <!-- off until the keys are chosen: dimmed and out of the Tab order and the accessibility tree (inert) -->
       <div class="ed__body" :class="{ 'ed__body--off': bodyOff }" :inert="bodyOff || undefined">
-        <DksEditor v-if="draft.type === 'DKS'" v-model="dks" :firmware="device.info?.firmware" />
-        <MptEditor v-else-if="draft.type === 'MPT'" v-model="mpt" :max="mptMax" />
-        <PairEditor v-else v-model="pair" v-model:slot="pairSlot" :key-name="keyName" />
+        <DksEditor
+          v-if="draft.type === 'DKS'"
+          v-model="dks"
+          :firmware="device.info?.firmware"
+          :generic="showMkbw"
+          :seen-codes="showMkbw ? keymap.seenCodes : undefined"
+          :max="showMkbw ? dksMax : undefined"
+          :code-disabled-reason="genericCodeReason"
+        />
+        <MptEditor
+          v-else-if="draft.type === 'MPT'"
+          v-model="mpt"
+          :max="mptMax"
+          :code-disabled-reason="genericCodeReason"
+        />
+        <PairEditor
+          v-else
+          v-model="pair"
+          v-model:slot="pairSlot"
+          :key-name="keyName"
+          :code-disabled-reason="genericCodeReason"
+        />
       </div>
 
       <footer class="ed__foot">
@@ -572,15 +685,15 @@ const pair = computed({ get: () => draft.value as SocdAssignment | RsAssignment,
           <span v-if="shownProblem" class="ed__problem">{{ shownProblem }}</span>
           <span v-else>{{ t('advanced.hallNote') }}</span>
         </p>
-        <Button v-if="editing" variant="ghost" :icon="IconTrash" @click="confirmDel = editing">{{ t('advanced.delete') }}</Button>
+        <Button v-if="editing" variant="ghost" :icon="IconTrash" :disabled="ro || !!assignmentReadOnlyReason(editing)" @click="confirmDel = editing">{{ t('advanced.delete') }}</Button>
         <Button variant="secondary" @click="guard(close)">{{ t('advanced.cancel') }}</Button>
         <Button variant="primary" :loading="saving" :disabled="!canSave" @click="save">{{ saving ? t('advanced.saving') : t('advanced.save') }}</Button>
       </footer>
     </Card>
 
     <!-- overview -->
-    <div v-else class="cols" :class="{ 'cols--single': isGeneric }">
-      <Card v-if="!isGeneric" :title="t('advanced.types')" :subtitle="t('advanced.typesHint')">
+    <div v-else class="cols" :class="{ 'cols--single': !showAdvControls }">
+      <Card v-if="showAdvControls" :title="t('advanced.types')" :subtitle="t('advanced.typesHint')">
         <div class="types">
           <button v-for="x in TYPES" :key="x.type" type="button" class="type" :data-type="x.type" :style="kindStyle(x.type)" :disabled="ro" @click="start(x.type)">
             <span class="type__icon"><component :is="x.icon" :size="20" stroke-width="1.6" /></span>
@@ -597,35 +710,37 @@ const pair = computed({ get: () => draft.value as SocdAssignment | RsAssignment,
       </Card>
 
       <Card ref="cfgCard" :title="t('advanced.configured')" :subtitle="adv.assignments.length ? t('advanced.configuredCount', { n: adv.assignments.length }) : undefined">
-        <div v-if="addFor !== null && !isGeneric" class="addkey">
+        <div v-if="addFor !== null && showAdvControls" class="addkey">
           <p class="addkey__text">{{ t('advanced.addForKey', { key: keyName(addFor) }) }}</p>
           <div class="addkey__btns">
-            <button v-for="x in TYPES" :key="x.type" type="button" class="chip" :data-add="x.type" :style="kindStyle(x.type)" :disabled="ro || !hostOk(x.type, addFor)" :title="hostOk(x.type, addFor) ? undefined : t('advanced.hostIneligible', { type: t(`advanced.type${x.type}`) })" :aria-describedby="hostOk(x.type, addFor) ? undefined : 'addkey-why'" :aria-label="t('advanced.addTypeForKey', { type: t(`advanced.short${x.type}`), key: keyName(addFor) })" @click="start(x.type, { fromKey: true })">+ {{ t(`advanced.short${x.type}`) }}</button>
+            <button v-for="x in TYPES" :key="x.type" type="button" class="chip" :data-add="x.type" :style="kindStyle(x.type)" :disabled="ro || !!addForReadOnlyReason || !hostOk(x.type, addFor)" :title="addForReadOnlyReason ?? (hostOk(x.type, addFor) ? undefined : t('advanced.hostIneligible', { type: t(`advanced.type${x.type}`) }))" :aria-describedby="addForReadOnlyReason ? 'addkey-ro' : (hostOk(x.type, addFor) ? undefined : 'addkey-why')" :aria-label="t('advanced.addTypeForKey', { type: t(`advanced.short${x.type}`), key: keyName(addFor) })" @click="start(x.type, { fromKey: true })">+ {{ t(`advanced.short${x.type}`) }}</button>
           </div>
-          <p v-if="cannotHostText" id="addkey-why" class="addkey__why">{{ cannotHostText }}</p>
+          <p v-if="addForReadOnlyReason" id="addkey-ro" class="addkey__why" role="note" data-testid="adv-key-readonly">{{ addForReadOnlyReason }}</p>
+          <p v-else-if="cannotHostText" id="addkey-why" class="addkey__why">{{ cannotHostText }}</p>
         </div>
         <div class="cfg">
         <div v-if="!adv.assignments.length" class="empty">
           <IconTimeline :size="28" stroke-width="1.4" aria-hidden="true" />
           <p>{{ t('advanced.none') }}</p>
-          <p v-if="!isGeneric" class="muted">{{ t('advanced.noneHint') }}</p>
+          <p v-if="showAdvControls" class="muted">{{ t('advanced.noneHint') }}</p>
         </div>
         <ul v-else class="list">
           <li v-for="a in adv.assignments" :key="`${a.type}:${a.keys.join(',')}`" class="item" :data-item="`${a.type === 'READONLY' ? a.record.type : a.type}:${[...a.keys].sort((x, y) => x - y).join(',')}`" :class="{ 'item--hl': highlighted.has(a) }" :style="kindStyle(a.type === 'READONLY' ? a.record.type : a.type)">
             <span class="item__icon"><component :is="ICONS[a.type === 'READONLY' ? a.record.type : a.type] ?? IconTimeline" :size="18" stroke-width="1.6" /></span>
-            <button type="button" class="item__main" :disabled="ro || a.type === 'READONLY'" @click="edit(a)">
+            <button type="button" class="item__main" :disabled="ro || a.type === 'READONLY' || !!assignmentReadOnlyReason(a)" @click="edit(a)">
               <span class="item__top">
                 <span class="item__type">{{ shortOf(a) }}</span>
                 <span class="item__keys">{{ keysOf(a) }}</span>
                 <span v-if="a.type === 'READONLY'" class="item__ro"><IconLock :size="11" stroke-width="2" />{{ t('advanced.readOnly') }}</span>
               </span>
               <span class="item__detail">{{ detailOf(a) }}</span>
+              <span v-if="assignmentReadOnlyReason(a)" class="item__note" data-testid="adv-row-readonly">{{ assignmentReadOnlyReason(a) }}</span>
             </button>
-            <IconButton v-if="!isGeneric && a.type !== 'READONLY'" :icon="IconPencil" :label="t('advanced.editRow', { keys: keysOf(a), type: shortOf(a) })" size="sm" :disabled="ro" @click="edit(a)" />
-            <IconButton v-if="!isGeneric" :icon="IconTrash" :label="t('advanced.deleteRow', { keys: keysOf(a), type: shortOf(a) })" size="sm" :disabled="ro" @click="confirmDel = a" />
+            <IconButton v-if="showAdvControls && a.type !== 'READONLY'" :icon="IconPencil" :label="t('advanced.editRow', { keys: keysOf(a), type: shortOf(a) })" :title="assignmentReadOnlyReason(a) ?? undefined" size="sm" :disabled="ro || !!assignmentReadOnlyReason(a)" @click="edit(a)" />
+            <IconButton v-if="showAdvControls" :icon="IconTrash" :label="t('advanced.deleteRow', { keys: keysOf(a), type: shortOf(a) })" :title="assignmentReadOnlyReason(a) ?? undefined" size="sm" :disabled="ro || !!assignmentReadOnlyReason(a)" @click="confirmDel = a" />
           </li>
         </ul>
-        <div v-if="adv.assignments.length && !isGeneric" class="addslot"><IconArrowLeft :size="16" stroke-width="1.6" aria-hidden="true" />{{ t('advanced.noneHint') }}</div>
+        <div v-if="adv.assignments.length && showAdvControls" class="addslot"><IconArrowLeft :size="16" stroke-width="1.6" aria-hidden="true" />{{ t('advanced.noneHint') }}</div>
         </div>
       </Card>
     </div>
@@ -635,7 +750,7 @@ const pair = computed({ get: () => draft.value as SocdAssignment | RsAssignment,
       <p v-if="confirmDel?.type === 'READONLY'" class="warn">{{ t('advanced.confirmDeleteRo') }}</p>
       <template #footer>
         <Button variant="secondary" @click="confirmDel = null">{{ t('advanced.cancel') }}</Button>
-        <Button variant="danger" :icon="IconTrash" :loading="removing" @click="confirmRemove">{{ t('advanced.delete') }}</Button>
+        <Button variant="danger" :icon="IconTrash" :loading="removing" :disabled="ro" @click="confirmRemove">{{ t('advanced.delete') }}</Button>
       </template>
     </Dialog>
 
@@ -780,6 +895,7 @@ const pair = computed({ get: () => draft.value as SocdAssignment | RsAssignment,
 .item--hl .item__type { color: var(--fg-1); }
 .item__keys { font-weight: 600; color: var(--fg-1); }
 .item__detail { font-size: var(--fs-label); color: var(--fg-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.item__note { font-size: var(--fs-caption); color: var(--fg-2); line-height: 16px; white-space: normal; overflow-wrap: anywhere; }
 
 /* editor */
 .editor { animation: rise var(--t-slow) var(--ease); }

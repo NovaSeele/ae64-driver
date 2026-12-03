@@ -16,7 +16,7 @@ import { capDecimals } from '../../data/keycapActuation';
 import { locale } from '../../i18n/locale';
 import { t } from '../../i18n/vi';
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   index: number;
   name: string;
   active: boolean;
@@ -32,9 +32,11 @@ const props = defineProps<{
   /** This card's switch is running. */
   switching: boolean;
   calibrating: boolean;
+  canSwitch?: boolean;
   canRename: boolean;
+  renameNote?: string | null;
   editing: boolean;
-}>();
+}>(), { canSwitch: true, renameNote: null });
 const emit = defineEmits<{ use: []; edit: []; close: [] }>();
 
 const device = useDeviceStore();
@@ -63,7 +65,11 @@ const pencil = ref<ComponentPublicInstance | null>(null);
 const cut = computed(() => truncateUtf8(draft.value, PROFILE_NAME_MAX_BYTES));
 const bytes = computed(() => utf8Bytes(cut.value));
 // The store trims before writing, so a name that differs only by spaces (the Pro's '配置一 ') is unchanged: no write.
-const canSave = computed(() => !props.busy && !saving.value && !!cut.value.trim() && cut.value.trim() !== props.name.trim());
+const canSave = computed(() => props.canRename && !props.busy && !saving.value && !!cut.value.trim() && cut.value.trim() !== props.name.trim());
+
+watch(() => props.canRename, (ok) => {
+  if (!ok && props.editing && !saving.value) emit('close');
+});
 
 watch(() => props.editing, async (on) => {
   if (!on) return;
@@ -193,6 +199,7 @@ function onKey(e: KeyboardEvent) {
           <p class="pfc__none">{{ t('pf.notOpened') }}</p>
           <p class="pfc__noneSub">{{ t('pf.notOpenedSub') }}</p>
         </template>
+        <p v-if="renameNote" class="pfc__note" role="note" data-testid="profile-rename-note">{{ renameNote }}</p>
       </div>
     </template>
     <div class="pfc__foot">
@@ -207,7 +214,7 @@ function onKey(e: KeyboardEvent) {
         size="sm"
         block
         :loading="switching"
-        :disabled="busy"
+        :disabled="busy || !canSwitch"
         :aria-describedby="`pf-name-${index}`"
         @click="emit('use')"
       >
@@ -267,4 +274,5 @@ function onKey(e: KeyboardEvent) {
 .pfc__btns > .btn { flex: 1; }
 /* in the help line's place, full width; a long transport error may add a line: the one case the card grows */
 .pfc__err { margin: 0; font-size: var(--fs-caption); line-height: 16px; font-weight: 500; color: var(--danger); }
+.pfc__note { margin: 2px 0 0; font-size: var(--fs-caption); line-height: 16px; color: var(--fg-3); overflow-wrap: anywhere; }
 </style>

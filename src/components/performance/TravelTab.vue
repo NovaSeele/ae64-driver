@@ -17,6 +17,7 @@ import { useRouter } from 'vue-router';
 import { IconAlertTriangle, IconFlask, IconInfoCircle, IconLink, IconLinkOff, IconLock, IconRefresh, IconX } from '@tabler/icons-vue';
 import KeyboardView from '../keyboard/KeyboardView.vue';
 import TabKeyboard from '../keyboard/TabKeyboard.vue';
+import MkbwPageLine from '../shell/MkbwPageLine.vue';
 import type { LegendItem } from '../keyboard/SelectionBar.vue';
 import TravelEditor from './TravelEditor.vue';
 import StdCycleCard from './StdCycleCard.vue';
@@ -32,6 +33,7 @@ import NumberField, { decimalsFor, formatMm } from '../ui/NumberField.vue';
 import { onRadioGroupKey, radioTabindex } from '../../composables/radioGroup';
 import AnimatedNumber from '../ui/AnimatedNumber.vue';
 import { useDeviceStore } from '../../stores/device';
+import { isMkbwUiShown } from '../../lib/mkbwUi';
 import { useSelectionStore } from '../../stores/selection';
 import { useHistoryStore } from '../../stores/history';
 import { useCalibrationStore } from '../../stores/calibration';
@@ -59,6 +61,7 @@ const userPresets = useUserPresetsStore();
 const router = useRouter();
 const toast = useToast();
 const isGeneric = computed(() => device.support === 'generic');
+const showMkbw = computed(() => isMkbwUiShown(device));
 defineOptions({ name: 'TravelTab' });
 /** The page toolbar's slot for the open tab's view tools (PerformancePage); none = shown in place. */
 const toolsEl = inject(PTAB_TOOLS, ref(null));
@@ -237,8 +240,10 @@ watch(() => perf.keptNotices.length, async (len, prev) => {
 });
 
 const decimals = computed(() => capDecimals(device.rtPrecision));
-const minMm = computed(() => perfMinMm(device.rtPrecision));
-const stepMm = computed(() => (decimals.value === 3 && fineStep.value ? 0.001 : 0.01));
+const minMm = computed(() => perfMinMm(device.rtPrecision, showMkbw.value));
+const stepMm = computed(() => (showMkbw.value
+  ? (device.rtPrecision === 0.001 ? (fineStep.value ? 0.001 : 0.01) : (device.rtPrecision > 0 ? device.rtPrecision : 0.01))
+  : (decimals.value === 3 && fineStep.value ? 0.001 : 0.01)));
 const sliderText = (v: number) => `${formatMm(v, decimals.value)} mm`;
 const KEPT_FIELD_LABEL: Record<KeptField, MessageKey> = {
   act: 'perf.actuation',
@@ -315,8 +320,8 @@ function fill(k: PhysicalKey): number | undefined {
 
 // ----- scope: the selection, or every key of the connected keyboard when nothing is selected
 const scoped = computed(() => sel.count > 0);
-/** A board outside the write allow-list (WHOLE P3): the tab says so and offers no edit, as Keymap and Lighting do. */
-const ro = computed(() => !device.boardAllowed);
+/** Writes gated by Lock 3 (`device.canWrite('perf')`): equals `boardAllowed` on AE64. */
+const ro = computed(() => !device.canWrite('perf'));
 /** Keys in scope that are loaded; keys in a firmware mode we do not know are shown but never edited (store.apply skips them). */
 const loadedIds = computed(() => (scoped.value ? sel.ids : device.keys.map((k) => k.id)).filter((id) => perf.values[id]));
 const hasKeys = computed(() => loadedIds.value.length > 0);
@@ -389,7 +394,11 @@ const growers = computed<Set<CardId>>(() => {
   const mid: CardId[] = slot === 'rt' ? ['mode', 'rt'] : slot === 'std' ? ['std'] : colCount.value === 3 ? ['mode'] : ['presets'];
   return new Set<CardId>(colCount.value === 3 ? ['act', 'presets', ...mid] : ['dead', ...mid]);
 });
-const maxTravel = computed(() => (recs.value.length ? Math.min(...recs.value.map(rangeMm)) : 3.31));
+const rawMaxTravel = computed(() => (recs.value.length ? Math.min(...recs.value.map(rangeMm)) : 3.31));
+const maxReportedRange = computed(() => (recs.value.length ? Math.max(...recs.value.map(rangeMm)) : 0));
+const capped4mm = computed(() => showMkbw.value && recs.value.some((p) => rangeMm(p) > 4.0 + 1e-9));
+const editMaxTravel = computed(() => (showMkbw.value && !ro.value ? Math.min(rawMaxTravel.value, 4.0) : rawMaxTravel.value));
+const rtMax = computed(() => (showMkbw.value ? Math.min(LIMITS.rtMax, editMaxTravel.value) : LIMITS.rtMax));
 const act = computed(() => summary(actuationOf));
 const stdRelease = computed(() => summary((p) => releasePoint(settingsFrom(p))));
 // U-13: over the keys in an RT mode only (a Standard key's hidden RT values are not edited here, and would read "mixed")
@@ -555,6 +564,7 @@ const stopPresetWatch = watch(() => userPresets.presets, () => {
 onBeforeUnmount(stopPresetWatch);
 /** Deleting is immediate; the toast puts the presets back at their indexes. Presets are not in the history store, so this undo is local. */
 function removeUserPreset(p: UserPreset) {
+  if (isGeneric.value && ro.value) return;
   const index = userPresets.presets.findIndex((x) => x.id === p.id);
   if (index < 0) return;
   ownPresetChange = true;
@@ -617,10 +627,13 @@ const saveBlocked = computed<string | null>(() => {
 const saveOpen = ref(false);
 const saveName = ref('');
 function openSave() {
-  if (saveBlocked.value) return;
+  if ((isGeneric.value && ro.value) || saveBlocked.value) return;
   saveName.value = '';
   saveOpen.value = true;
 }
+watch(ro, (locked) => {
+  if (locked && isGeneric.value) saveOpen.value = false;
+});
 function confirmSave() {
   const name = saveName.value.trim();
   if (!name || !saveValues.value) return;
@@ -719,6 +732,7 @@ const modeOptions = computed(() => [
       <p v-if="ro && !isGeneric" class="ro-note" role="note">
         <IconLock :size="16" stroke-width="1.75" aria-hidden="true" /><span>{{ t('perf.readOnly') }}</span>
       </p>
+      <MkbwPageLine kind="perf" />
 
       <div v-if="perf.deepKeys.length && !perf.loadError" class="deep-note" role="status">
         <IconInfoCircle :size="16" stroke-width="1.75" aria-hidden="true" />
@@ -746,7 +760,7 @@ const modeOptions = computed(() => [
         <p v-if="isGeneric && device.unknown.rtPrecision" class="fst__desc" data-testid="travel-precision-unknown">
           {{ t('settings.rtPrecision') }}: {{ t('mkb.common.unknown') }}
         </p>
-        <div v-else-if="decimals === 3" ref="fstEl" class="fst">
+        <div v-else-if="decimals === 3 && (!showMkbw || device.rtPrecision === 0.001)" ref="fstEl" class="fst">
           <Switch v-model="fineStep" :label="t('perf.fineStep')" :describedby="fineStepDescId" />
           <span :id="fineStepDescId" class="fst__desc num">{{ fineStep ? t('perf.fineStepOn') : t('perf.fineStepOff') }}</span>
           <InfoTip :text="t('perf.fineStepTip')" />
@@ -773,7 +787,7 @@ const modeOptions = computed(() => [
               :value="act.value"
               :range="act.range"
               :min="minMm"
-              :max="maxTravel"
+              :max="editMaxTravel"
               :step="stepMm"
               :decimals="decimals"
               :dead-top="deadTop.value"
@@ -795,7 +809,7 @@ const modeOptions = computed(() => [
               <NumberField
                 :model-value="act.value"
                 :min="minMm"
-                :max="maxTravel"
+                :max="editMaxTravel"
                 :step="stepMm"
                 :fine-step="stepMm"
                 :decimals="decimals"
@@ -806,7 +820,9 @@ const modeOptions = computed(() => [
                 @update:model-value="setActuation($event, false)"
                 @step="stepActuation"
               />
-              <span class="hint num">{{ t('perf.range', { max: fmt(maxTravel) }) }}</span>
+              <span class="hint num">{{ t('perf.range', { max: fmt(editMaxTravel) }) }}</span>
+              <p v-if="showMkbw && !device.unknown.rtPrecision" class="hint mkbw-note" data-testid="travel-min-note">{{ t('mkbw.limit.minTravel') }}</p>
+              <p v-if="capped4mm" class="hint mkbw-note" data-testid="travel-cap4mm">{{ t('mkbw.limit.cap4mm', { range: fmt(maxReportedRange) }) }}</p>
             </div>
           </div>
           <div class="low-wrap" role="status">
@@ -851,7 +867,7 @@ const modeOptions = computed(() => [
               <NumberField
                 :model-value="rtPress.value"
                 :min="minMm"
-                :max="LIMITS.rtMax"
+                :max="rtMax"
                 :step="stepMm"
                 :fine-step="stepMm"
                 :decimals="decimals"
@@ -867,7 +883,7 @@ const modeOptions = computed(() => [
               :model-value="rtPress.value ?? rtPress.range[0]"
               :range="rtPress.value === null ? rtPress.range : null"
               :min="minMm"
-              :max="LIMITS.rtMax"
+              :max="rtMax"
               :step="stepMm"
               :fine-step="stepMm"
               :page-step="0.1"
@@ -888,7 +904,7 @@ const modeOptions = computed(() => [
               <NumberField
                 :model-value="rtRelease.value"
                 :min="minMm"
-                :max="LIMITS.rtMax"
+                :max="rtMax"
                 :step="stepMm"
                 :fine-step="stepMm"
                 :decimals="decimals"
@@ -904,7 +920,7 @@ const modeOptions = computed(() => [
               :model-value="rtRelease.value ?? rtRelease.range[0]"
               :range="rtRelease.value === null ? rtRelease.range : null"
               :min="minMm"
-              :max="LIMITS.rtMax"
+              :max="rtMax"
               :step="stepMm"
               :fine-step="stepMm"
               :page-step="0.1"
@@ -919,6 +935,7 @@ const modeOptions = computed(() => [
               @commit="endGesture"
             />
           </div>
+          <p v-if="showMkbw && !device.unknown.rtPrecision" class="hint mkbw-note" data-testid="travel-rt-min-note">{{ t('mkbw.limit.minTravel') }}</p>
           <div class="low-wrap" role="status">
             <p v-if="lowRt" :id="lowRtId" class="low-note">{{ t('perf.lowRt') }}</p>
           </div>
@@ -967,7 +984,7 @@ const modeOptions = computed(() => [
           :class="{ grow: growers.has('std') }"
           :actuation="act.range"
           :release="stdRelease.range"
-          :max-travel="maxTravel"
+          :max-travel="rawMaxTravel"
           :fmt="fmt"
         />
 
@@ -991,13 +1008,13 @@ const modeOptions = computed(() => [
                 <span class="preset__name">{{ u.name }}</span>
                 <span class="preset__desc num">{{ userPresetMeta(u) }}</span>
               </button>
-              <button type="button" class="preset-x" :aria-label="t('perf.presetDelete', { name: u.name })" :title="t('perf.presetDelete', { name: u.name })" :disabled="isGeneric" @click="removeUserPreset(u)">
+              <button type="button" class="preset-x" :aria-label="t('perf.presetDelete', { name: u.name })" :title="t('perf.presetDelete', { name: u.name })" :disabled="isGeneric && ro" @click="removeUserPreset(u)">
                 <IconX :size="14" stroke-width="2" aria-hidden="true" />
               </button>
             </div>
           </div>
           <div ref="saveFoot" class="presets__save">
-            <Button variant="secondary" size="sm" :disabled="isGeneric || !!saveBlocked" :aria-describedby="saveBlocked ? 'perf-save-why' : undefined" @click="openSave">
+            <Button variant="secondary" size="sm" :disabled="(isGeneric && ro) || !!saveBlocked" :aria-describedby="saveBlocked ? 'perf-save-why' : undefined" @click="openSave">
               {{ t('perf.presetSaveCurrent') }}
             </Button>
             <p v-if="saveBlocked" id="perf-save-why" class="hint">{{ saveBlocked }}</p>
@@ -1140,6 +1157,7 @@ const modeOptions = computed(() => [
   font-size: var(--fs-label);
 }
 .hint { color: var(--fg-3); font-size: var(--fs-label); }
+.mkbw-note { margin: 0; }
 .low-wrap:empty { margin-top: calc(-1 * var(--s-4)); }
 .low-note { margin: 0; font-size: var(--fs-label); color: var(--fg-2); }
 /* Pinned to the bottom of the Mode card: the spare height opens above it, between the hint and the switch. */

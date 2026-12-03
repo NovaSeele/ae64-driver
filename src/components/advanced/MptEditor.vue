@@ -13,7 +13,11 @@ import { MPT_STEP, fixUnusedStage3, mptBounds, mptGroups } from '../../stores/ad
 import type { MptAssignment } from '../../stores/advanced';
 import { t } from '../../i18n/vi';
 
-const props = defineProps<{ modelValue: MptAssignment; max: number }>();
+const props = defineProps<{
+  modelValue: MptAssignment;
+  max: number;
+  codeDisabledReason?: (code: number) => string | null;
+}>();
 const emit = defineEmits<{ 'update:modelValue': [MptAssignment] }>();
 
 const STAGE_COLORS = ['var(--acc)', 'var(--info)', 'var(--warn)'];
@@ -106,6 +110,7 @@ const pct = (v: number) => `${(v / props.max) * 100}%`;
         :current="modelValue.keycodes[pickerStage]"
         :disabled-codes="used"
         :disabled-reason="t('advanced.mptUsedOutput')"
+        :code-disabled-reason="codeDisabledReason"
         :note="t('advanced.pickerOnly', { type: 'MPT' })"
         :clear-label="pickerStage === 2 ? t('advanced.mptClear') : undefined"
         @pick="pick"
