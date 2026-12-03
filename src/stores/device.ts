@@ -88,7 +88,7 @@ function readDemoModel(): DemoSeed {
   try {
     const v = localStorage.getItem(DEMO_MODEL_KEY);
     if (!isDemoSeed(v)) return 'max';
-    return FIRMWARE_UI_HIDDEN && v === 'pro-xinput' ? 'pro' : v;
+    return allowedDemoSeed(v);
   } catch {
     return 'max';
   }
