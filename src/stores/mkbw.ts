@@ -904,6 +904,16 @@ export const useMkbwStore = defineStore('mkbw', () => {
   });
   /** Connection-wide W5 non-zero open modes observed on this connection (for `precheckFile`). */
   const connOpenModes = new Map<number, number>();
+  /**
+   * v6.47b (P3A-1): the latest `04 01` of each key on this connection, by "profile:row,col", whoever read it
+   * (the facts read, the Travel store, the advanced store). Cleared on each connection and around every restore.
+   */
+  const perfLedger = new Map<string, Performance>();
+  /**
+   * v6.47b (P3A-1): +1 each time a restore leaves its slot, whatever its result. The generic page stores watch it and
+   * forget every board record they hold (and mark themselves stale), so no record from before the restore serves as a before.
+   */
+  const restoreEpoch = ref(0);
 
   const activeKbKey = ref<string | null>(null);
   const activeNoSerial = ref(false);
@@ -1304,6 +1314,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     factsReadSeq++;
     connNoserialBaselines.clear();
     connOpenModes.clear();
+    perfLedger.clear();
     if (import.meta.env.MODE === 'development') disarmDevVerifyFail();
   }
 
@@ -2166,6 +2177,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
   function applyFacts(nextConn: ConnFacts, nextProfile: ProfileFacts): void {
     connFacts.value = nextConn;
     profileFacts.value = nextProfile;
+    for (const [cell, p] of nextProfile.perfByCell) perfLedger.set(`${nextProfile.profile}:${cell}`, { ...p });
     factsReadError.value = null;
     bump();
   }
@@ -4857,6 +4869,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
           () => (isSessionLive() ? null : PIN_E),
           async () => {
             const step = { label: tr('mkbw.restore.phasePlanA') };
+            // v6.47b (P3A-1): a restore may change any key's 04 01, so no record from before it may serve as a before.
+            perfLedger.clear();
             try {
               return await runRestoreInSlot(req, startTransport, startKbKey, shownSnapshot, isSessionLive, history, step);
             } catch (err) {
@@ -4869,6 +4883,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
                 message: tr('mkbw.restore.stopped', { what: step.label, reason }),
               };
             } finally {
+              perfLedger.clear();
+              restoreEpoch.value++;
               // Step 15 (part 1): dropQueued BEFORE slot release, ONLY if this session is still live (pin (c), MW7-30).
               if (isSessionLive()) sync.dropQueued(tr('mkbw.restore.running'));
             }
@@ -5057,8 +5073,12 @@ export const useMkbwStore = defineStore('mkbw', () => {
     return connOpenModes.get(area) ?? null;
   }
 
-  /** W5 (v6.47): records a non-zero openMode that a page store read from the keyboard on this connection. */
-  function noteOpenMode(area: number, openMode: number): void {
+  /**
+   * W5 (v6.47, v6.47b P3A-2): records a non-zero openMode that a page store read on connection `conn`.
+   * `conn` is `device.connection` as the store saw it before its read; a late read of an older connection is ignored.
+   */
+  function noteOpenMode(conn: number, area: number, openMode: number): void {
+    if (conn !== device.connection || !device.connected) return;
     if (device.support !== 'generic' || !Number.isInteger(area) || area < 0) return;
     if (!Number.isInteger(openMode) || openMode <= 0 || openMode > 0xff) return;
     if (connOpenModes.get(area) === openMode) return;
@@ -5066,11 +5086,19 @@ export const useMkbwStore = defineStore('mkbw', () => {
     bump();
   }
 
-  /** WR11 (v6.47): the `04 01` of key `row,col` read by this connection's facts read, when it read `profile`. */
+  /**
+   * v6.47b (P3A-1): records a `04 01` that a page store read on connection `conn` (as it saw it before the read),
+   * so the latest read of each key wins. Ignored for an older connection, on AE64, and while a restore runs.
+   */
+  function notePerfRead(conn: number, profile: number, row: number, col: number, perf: Performance): void {
+    if (conn !== device.connection || !device.connected || device.support !== 'generic') return;
+    if (restoreRunning.value) return;
+    perfLedger.set(`${profile}:${row},${col}`, { ...perf });
+  }
+
+  /** WR11 (v6.47, v6.47b): the latest `04 01` of key `row,col` on `profile` that this connection recorded, or undefined. */
   function profilePerfOf(profile: number, row: number, col: number): Performance | undefined {
-    const pf = profileFacts.value;
-    if (!pf || pf.profile !== profile) return undefined;
-    const p = pf.perfByCell.get(`${row},${col}`);
+    const p = perfLedger.get(`${profile}:${row},${col}`);
     return p ? { ...p } : undefined;
   }
 
@@ -5081,6 +5109,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     writesEnabled,
     writesActive,
     restoreRunning,
+    restoreEpoch,
     boardStop,
     sessionStop,
     unreadableRecord,
@@ -5149,6 +5178,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     waitForFactsRead,
     knownOpenMode,
     noteOpenMode,
+    notePerfRead,
     profilePerfOf,
     refresh: bump,
   };
