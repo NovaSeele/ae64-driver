@@ -17,6 +17,7 @@ import type { GenericMockName, GenericMockOptions } from '../protocol/mockGeneri
 import { t as tr } from '../i18n/vi';
 import { locale } from '../i18n/locale';
 import { useToast } from '../components/ui/toast';
+import { recoveryToastAction } from '../lib/mkbwRoute';
 import { useCalibrationStore } from './calibration';
 import { useHistoryStore } from './history';
 import { useSettingsStore } from './settings';
@@ -1164,8 +1165,8 @@ export const useDeviceStore = defineStore('device', () => {
     if (message !== undefined) text = k > 0 ? `${message} ${tr('device.keyboardSwitchedAlsoDropped', { m: from + 1, k })}` : message;
     else text = k > 0 ? tr('device.keyboardSwitchedDropped', { n: real + 1, m: from + 1, k }) : tr('device.keyboardSwitched', { n: real + 1 });
     if (support.value === 'generic' && message !== undefined) {
-      // §14.10 / §14.11 (v6.30, MW6-59): F4 mid-batch session stop uses an assertive error toast; no action until step 3b adds the recovery card.
-      useToast().show(text, 'error', 10000);
+      // §14.10 / §14.11 (v6.30, MW6-59, v6.48): F4 mid-batch session stop uses an assertive error toast with "Cách khôi phục".
+      useToast().show(text, 'error', 10000, recoveryToastAction());
     } else {
       useToast().show(text, 'warn', message !== undefined || k > 0 ? 8000 : 4000);
     }

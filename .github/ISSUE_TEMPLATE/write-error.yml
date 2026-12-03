@@ -1,0 +1,49 @@
+name: Lỗi khi ghi vào bàn phím / Error while writing to a keyboard
+description: Share an ae64control-write-report-*.json file when writing to a non-AE64 keyboard fails or stops.
+title: "[Write error] "
+labels: ["write-error"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Public notice:** This GitHub issue and any attached file are **public**.
+        **Do not attach the backup file** (`ae64control-backup-*.json`), because it holds your profile names. Attach only the error report file (`ae64control-write-report-*.json`), which omits your keyboard serial number, profile names, and macros.
+
+        **Lưu ý công khai:** Issue này và mọi tệp đính kèm đều sẽ **công khai**.
+        **Không đính kèm tệp sao lưu** (`ae64control-backup-*.json`) vì nó chứa tên profile của bạn. Chỉ đính kèm tệp báo lỗi (`ae64control-write-report-*.json`), tệp này đã bỏ số serial, tên profile và macro.
+
+  - type: input
+    id: brand-model
+    attributes:
+      label: Brand and model (as sold) / Hãng và tên mẫu bàn phím
+      description: The brand, model name, and layout/variant printed on the box or product page (e.g., Everglide SU75 Pro, AULA AG75, Wuque BABAO60 HE).
+      placeholder: e.g. Everglide SU75 Pro
+    validations:
+      required: true
+
+  - type: textarea
+    id: what-changed
+    attributes:
+      label: What you were changing / Bạn đang chỉnh gì khi gặp lỗi
+      description: Describe what setting or key you were changing when writing failed or stopped.
+      placeholder: e.g. Changed actuation point of key A on profile 1...
+    validations:
+      required: true
+
+  - type: textarea
+    id: report-file
+    attributes:
+      label: Error report file / Tệp báo lỗi
+      description: Drag and drop the `ae64control-write-report-<board>-<YYYYMMDD-HHMM>.json` file saved from Settings. Do NOT attach the backup file (`ae64control-backup-*.json`).
+      placeholder: Drag and drop ae64control-write-report-<board>-<YYYYMMDD-HHMM>.json here...
+    validations:
+      required: true
+
+  - type: textarea
+    id: export-file
+    attributes:
+      label: Exported keyboard info file (optional) / Tệp thông tin bàn phím (không bắt buộc)
+      description: Optional `ae64control-keyboard-*.json` file exported from the Diagnostics page. Remember this issue and any attached file are public.
+      placeholder: Drag and drop ae64control-keyboard-<board>-<date>.json here (optional)...
+    validations:
+      required: false

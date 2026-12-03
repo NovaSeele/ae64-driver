@@ -34,6 +34,7 @@ import type {
   JournalSourceContext, RestoreIdentity, RestoreJob, RestorePlanOptions, RestoreProfileData,
 } from '../lib/mkbwRestore';
 import { useToast } from '../components/ui/toast';
+import { recoveryToastAction } from '../lib/mkbwRoute';
 import { useDeviceStore } from './device';
 import { useHistoryStore } from './history';
 import {
@@ -3164,8 +3165,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
   // ------------------------------------------------------------------ Stops & Timeouts (§14.11, WR7, WR15/C1, F13, S2PB-4)
 
   function showStopToast(text: string): void {
-    // §14.11 (v6.30, MW6-59): no action until step 3b adds the recovery card together with the button.
-    useToast().show(text, 'error', 10000);
+    // §14.11 (v6.30, MW6-59), v6.48: "Cách khôi phục" opens Settings at the write card.
+    useToast().show(text, 'error', 10000, recoveryToastAction());
   }
 
   function consumeLaterSaveFailed(thisSaveOk: boolean): boolean {

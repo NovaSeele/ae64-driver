@@ -56,6 +56,19 @@ function clearToasts(): void {
   for (const item of [...toast.items.value]) toast.dismiss(item.id);
 }
 
+/** v6.48 (MW6-59): a stop toast carries "Cách khôi phục", which opens Settings at the write card. */
+async function expectRecoveryAction(toast: { action?: { label: string; run: () => void } }): Promise<void> {
+  expect(toast.action?.label).toBe(tr('mkbw.stop.howToRecover'));
+  const { router } = await import('../src/router');
+  const push = vi.spyOn(router, 'push').mockResolvedValue(undefined);
+  try {
+    toast.action!.run();
+    await vi.waitFor(() => expect(push).toHaveBeenCalledWith({ path: '/settings', query: { card: 'write' } }));
+  } finally {
+    push.mockRestore();
+  }
+}
+
 function settle<T>(p: Promise<T>): Promise<T> {
   return vi.isFakeTimers() ? advanceUntilSettled(p, { stepMs: 50 }) : p;
 }
@@ -494,8 +507,8 @@ describe('settings WR6 rgbSleep on generic (DESIGN §14.6 WR6, §14.13)', () => 
 
 // ========================================================================= 3. F4 handling in device.ts
 
-describe('F4 handling in device.ts & no dead stop-toast actions (DESIGN §14.10, §14.11, v6.30 MW6-59)', () => {
-  it('generic step-4 F4 emits assertive error toast with §14.10 text and no action, follows profile, clears history, reads 02 03 01 before layer0, and reloads pages', async () => {
+describe('F4 handling in device.ts & the stop toast recovery action (DESIGN §14.10, §14.11, v6.30 MW6-59, v6.48)', () => {
+  it('generic step-4 F4 emits assertive error toast with §14.10 text and the recovery action, follows profile, clears history, reads 02 03 01 before layer0, and reloads pages', async () => {
     const { device, sync, mkbw, history, mock } = await connectAndEnable('g60');
     expect(device.activeProfile).toBe(0);
     history.push({ label: 'old', undo: vi.fn(), redo: vi.fn() });
@@ -529,7 +542,7 @@ describe('F4 handling in device.ts & no dead stop-toast actions (DESIGN §14.10,
       const toast = useToast().items.value.find((it) => it.text === tr('mkbw.stop.f4Toast', { n: 3 }));
       expect(toast).toBeDefined();
       expect(toast!.kind).toBe('error');
-      expect(toast!.action).toBeUndefined();
+      await expectRecoveryAction(toast!);
 
       // Verify no commit frame was sent and profileChangedOnKeyboard read 02 03 01 before layer0 03 01 (WR8b).
       const sent = mock.frameLog.slice(start).map((e) => Array.from(e.req));
@@ -572,13 +585,13 @@ describe('F4 handling in device.ts & no dead stop-toast actions (DESIGN §14.10,
       const toast = useToast().items.value.find((it) => it.text === expected);
       expect(toast).toBeDefined();
       expect(toast!.kind).toBe('error');
-      expect(toast!.action).toBeUndefined();
+      await expectRecoveryAction(toast!);
     } finally {
       off();
     }
   });
 
-  it('RG6 v6.30 (MW6-59): showStopToast emits error toasts with no dead action on board stops and timeout session stops', async () => {
+  it('RG6 v6.30 (MW6-59): showStopToast emits error toasts with the "Cách khôi phục" action on board stops and timeout session stops', async () => {
     // 1. Board stop (mismatch) via mkbw.ts showStopToast
     {
       const { sync, mkbw, settings, mock } = await connectAndEnable('g60');
@@ -596,7 +609,7 @@ describe('F4 handling in device.ts & no dead stop-toast actions (DESIGN §14.10,
       const boardToast = useToast().items.value.find((it) => it.kind === 'error');
       expect(boardToast).toBeDefined();
       expect(boardToast!.kind).toBe('error');
-      expect(boardToast!.action).toBeUndefined();
+      await expectRecoveryAction(boardToast!);
     }
 
     // 2. Timeout session stop via mkbw.ts showStopToast
@@ -617,7 +630,7 @@ describe('F4 handling in device.ts & no dead stop-toast actions (DESIGN §14.10,
       const timeoutToast = useToast().items.value.find((it) => it.kind === 'error');
       expect(timeoutToast).toBeDefined();
       expect(timeoutToast!.kind).toBe('error');
-      expect(timeoutToast!.action).toBeUndefined();
+      await expectRecoveryAction(timeoutToast!);
     }
   });
 
