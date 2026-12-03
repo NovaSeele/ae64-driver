@@ -33,6 +33,7 @@ export const mkbwVi = {
   'mkbw.feat.lightingTruncated': 'Danh sách vùng đèn bị thiếu, hoặc không có vùng đèn nào được hỗ trợ.',
   'mkbw.feat.lightingMissing': 'Không đọc được cài đặt đèn hoặc bảng màu đèn của bàn phím.',
   'mkbw.feat.ledMatrixMissing': 'Không có vùng đèn nào nhận màu từng phím, hoặc không đọc đủ màu từng phím.',
+  'mkbw.adv.boardChanged': '{key} trên bàn phím đang khác giá trị ứng dụng giữ, nên chưa ghi gì. Ứng dụng đã đọc lại; hãy thử lại.',
   'mkbw.adv.keyReadOnly': 'Phím này chỉ xem được: không đọc được dữ liệu phím nâng cao của nó, hoặc phím ghép với nó không có trong sơ đồ phím.',
   'mkbw.light.areaReadOnly': 'Vùng đèn này chỉ xem được: không đọc được cài đặt đèn hoặc bảng màu đèn của vùng này.',
   'mkbw.led.areaReadOnly': 'Màu từng phím của vùng này chỉ xem được: đây là dải đèn chưa rõ vị trí, hoặc không đọc đủ màu từng phím của vùng.',

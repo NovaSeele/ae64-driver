@@ -35,6 +35,7 @@ export const mkbwEn: Record<keyof typeof mkbwVi, string> = {
   'mkbw.feat.lightingTruncated': 'The list of light areas is incomplete, or it has no supported light area.',
   'mkbw.feat.lightingMissing': 'Could not read the lighting settings or the lighting palette from the keyboard.',
   'mkbw.feat.ledMatrixMissing': 'No light area takes per-key colours, or not all per-key colours could be read.',
+  'mkbw.adv.boardChanged': '{key} on the keyboard differs from the value the app held, so nothing was written. The app read it again; try again.',
   'mkbw.adv.keyReadOnly': 'This key is read-only here: its advanced-key data could not be read, or the key it pairs with is not in the layout.',
   'mkbw.light.areaReadOnly': 'This light area is read-only here: its lighting settings or lighting palette could not be read.',
   'mkbw.led.areaReadOnly': 'Per-key colours of this area are read-only here: it is a light strip with unknown positions, or not all its per-key colours could be read.',

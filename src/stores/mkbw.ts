@@ -868,6 +868,8 @@ interface ProfileFacts {
   perfRangeBad: boolean;
   advMissing: boolean;
   readOnlyAdvancedKeys: Set<string>;
+  /** `04 01` of every key as read by this facts read, by "row,col" (v6.47: a source of WR11 `perf:r,c` befores). */
+  perfByCell: Map<string, Performance>;
 }
 
 // ------------------------------------------------------------------ Store
@@ -1955,6 +1957,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
       perfRangeBad: false,
       advMissing: false,
       readOnlyAdvancedKeys: new Set(),
+      perfByCell: new Map(),
     };
 
     try {
@@ -2105,6 +2108,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
           const cell = `${k.row},${k.col}`;
           const pRead = await capture(() => t.getPerformance({ row: k.row, col: k.col }));
           if (!perfValidForFeature(pRead.value)) nextProfileFacts.perfRangeBad = true;
+          nextProfileFacts.perfByCell.set(cell, { ...pRead.value });
           perfOut[cell] = { value: pRead.value, hex: bytesToHex(pRead.raw, 27) };
 
           const aRead = await capture(() => t.getAdvanced({ row: k.row, col: k.col }));
@@ -5047,6 +5051,29 @@ export const useMkbwStore = defineStore('mkbw', () => {
     });
   }
 
+  /** W5 (§14.8, §14.13): the last non-zero openMode this connection reported for `area`, or null (v6.47). */
+  function knownOpenMode(area: number): number | null {
+    void rev.value;
+    return connOpenModes.get(area) ?? null;
+  }
+
+  /** W5 (v6.47): records a non-zero openMode that a page store read from the keyboard on this connection. */
+  function noteOpenMode(area: number, openMode: number): void {
+    if (device.support !== 'generic' || !Number.isInteger(area) || area < 0) return;
+    if (!Number.isInteger(openMode) || openMode <= 0 || openMode > 0xff) return;
+    if (connOpenModes.get(area) === openMode) return;
+    connOpenModes.set(area, openMode);
+    bump();
+  }
+
+  /** WR11 (v6.47): the `04 01` of key `row,col` read by this connection's facts read, when it read `profile`. */
+  function profilePerfOf(profile: number, row: number, col: number): Performance | undefined {
+    const pf = profileFacts.value;
+    if (!pf || pf.profile !== profile) return undefined;
+    const p = pf.perfByCell.get(`${row},${col}`);
+    return p ? { ...p } : undefined;
+  }
+
   return {
     // State
     activeKbKey,
@@ -5120,6 +5147,9 @@ export const useMkbwStore = defineStore('mkbw', () => {
     tryAutoResume,
     retryFactsRead,
     waitForFactsRead,
+    knownOpenMode,
+    noteOpenMode,
+    profilePerfOf,
     refresh: bump,
   };
 });
