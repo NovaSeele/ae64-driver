@@ -84,6 +84,7 @@ export const gamepadVi = {
   'gp.maxBody': 'Chưa có firmware nào cho AE64 Max làm tay cầm. Firmware XInput thử nghiệm chỉ chạy trên AE64 Pro.',
   'gp.stockTitle': 'Cần firmware XInput (thử nghiệm)',
   'gp.stockBody': 'Firmware {version} chính hãng của AE64 Pro không có chế độ tay cầm. Để phím làm tay cầm Xbox, cần nạp firmware XInput thử nghiệm.',
+  'gp.stockBodyNoFw': 'Firmware {version} chính hãng của AE64 Pro không có chế độ tay cầm.',
   'gp.factThirdParty': 'Firmware XInput do bên thứ ba làm, không phải của Everglide.',
   'gp.factUntested': 'Chưa ai chạy nó trên phím thật; mới được thử bằng giả lập.',
   'gp.factKeymap': 'Gán keycode tay cầm trong Keymap không làm phím thành tay cầm.',

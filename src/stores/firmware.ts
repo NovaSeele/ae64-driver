@@ -42,6 +42,7 @@ import { usePerformanceStore } from './performance';
 import { useSettingsStore } from './settings';
 import { useSyncStore } from './sync';
 import { holdWindowClose } from '../data/desktopClose';
+import { FIRMWARE_UI_HIDDEN } from '../config/firmwareUi';
 
 /** localStorage: '1' shows the Firmware page (DESIGN FW §3.8). Not exported or imported; a reset removes it. */
 export const LABS_FIRMWARE_KEY = 'ae64.labs.firmware';
@@ -131,7 +132,7 @@ const demoSeedOf = (board: number, gamepad: boolean): DemoSeed => (fwModel(board
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 export const useFirmwareStore = defineStore('firmware', () => {
-  const enabled = ref(readFlag());
+  const enabled = ref(FIRMWARE_UI_HIDDEN ? false : readFlag());
   /** True from preflight (before `08 01`) until the keyboard is back in its app, and in rescue mode: the whole app is locked. */
   const active = ref(false);
   const rescue = ref(false);
@@ -222,6 +223,7 @@ export const useFirmwareStore = defineStore('firmware', () => {
   let starts = 0;
 
   function setEnabled(on: boolean): void {
+    if (FIRMWARE_UI_HIDDEN) return;
     enabled.value = on;
     try {
       if (on) localStorage.setItem(LABS_FIRMWARE_KEY, '1');

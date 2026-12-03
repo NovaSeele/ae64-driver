@@ -86,6 +86,7 @@ export const gamepadEn: Record<keyof typeof gamepadVi, string> = {
   'gp.maxBody': 'No firmware lets AE64 Max act as a controller yet. The experimental XInput firmware runs only on AE64 Pro.',
   'gp.stockTitle': 'Needs the XInput firmware (experimental)',
   'gp.stockBody': 'AE64 Pro’s factory firmware {version} has no controller mode. To use the keyboard as an Xbox controller, it needs the experimental XInput firmware.',
+  'gp.stockBodyNoFw': 'AE64 Pro’s factory firmware {version} has no controller mode.',
   'gp.factThirdParty': 'The XInput firmware is made by a third party, not by Everglide.',
   'gp.factUntested': 'Nobody has run it on a real keyboard yet; it has only been tested in simulation.',
   'gp.factKeymap': 'Controller keycodes in Keymap do not turn keys into a controller.',
