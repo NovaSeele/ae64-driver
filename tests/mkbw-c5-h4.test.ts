@@ -6,6 +6,7 @@ import type { MkbwRecord } from '../src/stores/mkbw';
 import type { MkbwH4Seam } from '../src/stores/mkbwH4';
 import type { SyncJob } from '../src/stores/sync';
 import { installLocks, removeLocks } from './fake-locks';
+import { advanceUntilSettled } from './helpers/advanceUntil';
 
 vi.mock('../src/protocol/constants', async (importOriginal) => {
   const orig = await importOriginal<typeof import('../src/protocol/constants')>();
@@ -186,6 +187,7 @@ describe('MKB-W phase C5: H4 seam window.__mkbwH4', () => {
     expect(commits).toHaveLength(0);
 
     expect(env.mkbw.journal).toHaveLength(1);
+    expect(env.mkbw.journal[0].profile).toBe(env.device.activeProfile);
     expect(env.mkbw.journal[0].targets).toEqual([{ target: `perf:${k0.row},${k0.col}`, before: origPerf }]);
 
     // H4b step 2: unplug & replug -> uncommitted write dropped from RAM, replug check reads old value & empties journal.
@@ -273,10 +275,10 @@ describe('MKB-W phase C5: H4 seam window.__mkbwH4', () => {
     const { mock } = await env.connectAndEnable('g60');
     const k0 = env.device.keys[0];
 
-    // 1. Unknown cell
+    // 1. Unknown cell (out of transport range)
     const idxUnknown = mock.frameLog.length;
     const resUnknown = await seam.writeNoCommit(99, 99, 1.5);
-    expect(resUnknown.ok).toBe(false);
+    expect(resUnknown).toEqual({ ok: false, reason: 'no key at 99,99' });
     expect(mock.frameLog.slice(idxUnknown)).toHaveLength(0);
 
     // 2. Non-finite mm
@@ -601,5 +603,327 @@ describe('MKB-W phase C5: H4 seam window.__mkbwH4', () => {
     ]);
     expect(okAfterSwitch).toBe(true);
     expect(envDev.mkbw.boardStop).toBeNull();
+  });
+
+  it('C24: writeNoCommit refuses an in-bounds layout hole on g60 with exact reason and 0 frames', async () => {
+    const env = await loadEnv('development');
+    const seam = await waitForH4();
+    const { mock } = await env.connectAndEnable('g60');
+
+    // Row 5 col 3 is inside transport matrix bounds (rows 0–5, cols 0–20) but absent from g60's layout.
+    expect(env.device.keys.some((k) => k.row === 5 && k.col === 3)).toBe(false);
+
+    const idx = mock.frameLog.length;
+    const res = await seam.writeNoCommit(5, 3, 1.5);
+    expect(res).toEqual({ ok: false, reason: 'no key at 5,3' });
+    expect(mock.frameLog.slice(idx)).toHaveLength(0);
+  });
+
+  it('C7 + C31: mismatchNext + writeNoCommit returns batch outcome, sets board stop, runs real read-back after write, and sends 0 commits', async () => {
+    const env = await loadEnv('development');
+    const seam = await waitForH4();
+    const { mock } = await env.connectAndEnable('g60');
+
+    const k0 = env.device.keys[0];
+    const orig = await mock.getPerformance(k0);
+    const targetMm = orig.normalPress === 1.5 ? 1.65 : 1.5;
+
+    seam.mismatchNext();
+    const startIdx = mock.frameLog.length;
+    const res = await seam.writeNoCommit(k0.row, k0.col, targetMm);
+
+    const expectedReason = env.tr('mkbw.stop.boardToast', {
+      name: env.device.displayName,
+      what: `H4 travel ${k0.row},${k0.col}`,
+    });
+    expect(res).toEqual({ ok: false, reason: expectedReason });
+    if (res.ok) throw new Error('expected refusal');
+    expect(res.reason).not.toBe(env.tr('sync.error'));
+
+    expect(env.mkbw.boardStop).not.toBeNull();
+    expect(env.mkbw.boardStop?.kind).toBe('board');
+
+    const frames = mock.frameLog.slice(startIdx).map((e) => e.req);
+    const perfReadIdxs = frames
+      .map((f, i) => (f[0] === 0x04 && f[1] === 0x01 && f[2] === k0.row && f[3] === k0.col ? i : -1))
+      .filter((i) => i >= 0);
+    const writeIdx = frames.findIndex((f) => f[0] === 0x04 && f[1] === 0x02 && f[2] === k0.row && f[3] === k0.col);
+    expect(perfReadIdxs).toHaveLength(2);
+    expect(writeIdx).toBeGreaterThan(perfReadIdxs[0]);
+    expect(perfReadIdxs[1]).toBeGreaterThan(writeIdx);
+    expect(frames.filter((f) => f[0] === 0x02 && f[1] === 0x02)).toHaveLength(0);
+  });
+
+  it('C11: clearStop clears a real timeout session stop, while enableWrites on the same connection still fails', async () => {
+    const env = await loadEnv('development');
+    const seam = await waitForH4();
+    const { mock } = await env.connectAndEnable('g60', { quirks: { timeoutOn: '04 01' } });
+
+    const k0 = env.device.keys[0];
+    const orig = await mock.getPerformance(k0);
+    const next = orig.normalPress === 1.5 ? 1.6 : 1.5;
+
+    vi.useFakeTimers();
+    let ok = true;
+    try {
+      ok = await advanceUntilSettled(
+        env.sync.runGenericBatch([env.makePerfEditJob(k0, orig, next, env.device.activeProfile)]),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(ok).toBe(false);
+    expect(env.mkbw.boardStop).toBeNull();
+    expect(env.mkbw.sessionStop?.kind).toBe('timeout');
+    expect(env.mkbw.refusalReason()).toBe(env.tr('mkbw.refusal.sessionStopped'));
+    expect(mock.genericStopped).not.toBeNull();
+
+    expect(seam.clearStop()).toBe(true);
+    expect(env.mkbw.sessionStop).toBeNull();
+    expect(env.mkbw.refusalReason()).not.toBe(env.tr('mkbw.refusal.sessionStopped'));
+
+    const reEnable = env.mkbw.enableWrites();
+    expect(reEnable.ok).toBe(false);
+    expect(env.mkbw.writesEnabled).toBe(false);
+    expect(mock.genericStopped).not.toBeNull();
+  });
+
+  it('C15: clearStop returns false and preserves boardStop, stored stop, and sessionStop when storage save throws', async () => {
+    // 1. After a board stop: setItem throws -> returns false, boardStop (same `at`), stored stop, and sessionStop unchanged.
+    const env1 = await loadEnv('development');
+    const seam1 = await waitForH4();
+    const { mock: mock1 } = await env1.connectAndEnable('g60');
+    const k0 = env1.device.keys[0];
+    const orig1 = await mock1.getPerformance(k0);
+    const next1 = orig1.normalPress === 1.5 ? 1.6 : 1.5;
+
+    seam1.mismatchNext();
+    expect(await env1.sync.runGenericBatch([env1.makePerfEditJob(k0, orig1, next1, 0)])).toBe(false);
+    const stopBefore = env1.mkbw.boardStop;
+    expect(stopBefore).not.toBeNull();
+    const kbKey1 = env1.mkbw.activeKbKey!;
+    const storageKey1 = `${env1.MKBW_RECORD_PREFIX}${kbKey1}`;
+    const storedBefore1 = JSON.parse(localStorage.getItem(storageKey1)!) as MkbwRecord;
+
+    const setSpy1 = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('quota');
+    });
+    expect(seam1.clearStop()).toBe(false);
+    setSpy1.mockRestore();
+
+    expect(env1.mkbw.boardStop?.at).toBe(stopBefore!.at);
+    expect(env1.mkbw.sessionStop).toBeNull();
+    const storedAfter1 = JSON.parse(localStorage.getItem(storageKey1)!) as MkbwRecord;
+    expect(storedAfter1.stop).toEqual(storedBefore1.stop);
+
+    // 2. After a real timeout session stop: setItem throws -> returns false and sessionStop stays intact.
+    const env2 = await loadEnv('development');
+    const seam2 = await waitForH4();
+    const { mock: mock2 } = await env2.connectAndEnable('g60', { quirks: { timeoutOn: '04 01' } });
+    const k2 = env2.device.keys[0];
+    const orig2 = await mock2.getPerformance(k2);
+    const next2 = orig2.normalPress === 1.5 ? 1.6 : 1.5;
+
+    vi.useFakeTimers();
+    try {
+      expect(
+        await advanceUntilSettled(env2.sync.runGenericBatch([env2.makePerfEditJob(k2, orig2, next2, 0)])),
+      ).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+    const sessionBefore = env2.mkbw.sessionStop;
+    expect(sessionBefore?.kind).toBe('timeout');
+
+    const setSpy2 = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('quota');
+    });
+    expect(seam2.clearStop()).toBe(false);
+    setSpy2.mockRestore();
+
+    expect(env2.mkbw.sessionStop).toEqual(sessionBefore);
+  });
+
+  it('C17: clearStop detaches the pending retry navigator.hid disconnect listener', async () => {
+    const env = await loadEnv('development');
+    const seam = await waitForH4();
+
+    const origHid = Object.getOwnPropertyDescriptor(navigator, 'hid');
+    const addListener = vi.fn();
+    const removeListener = vi.fn();
+    Object.defineProperty(navigator, 'hid', {
+      value: {
+        addEventListener: addListener,
+        removeEventListener: removeListener,
+        getDevices: vi.fn(async () => []),
+        requestDevice: vi.fn(async () => []),
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      const kbKey = '00f00001:102030405060708090a0b0c0';
+      localStorage.setItem(`${env.MKBW_RECORD_PREFIX}${kbKey}`, JSON.stringify({
+        v: 1,
+        rulesVersion: env.protocol.MKBW_RULES_VERSION,
+        optIn: null,
+        stop: {
+          at: '2026-11-27T00:00:00.000Z',
+          build: '0.0.1-old',
+          kind: 'board',
+          reason: 'old mismatch',
+          job: { kind: 'perf', targets: [] },
+          frames: { t: 1, kind: 'perf', target: 'perf:1,0', written: [], readBack: [], result: 'mismatch' },
+        },
+        journal: [],
+        baselines: {},
+        timeouts: {},
+        noserialUnchecked: {},
+        noserialOpen: {},
+      }));
+
+      await env.device.connectGenericMock('g60', { latencyMs: 0 });
+      expect(env.mkbw.boardStop).not.toBeNull();
+      expect(env.mkbw.canRetryAfterUpdate).toBe(true);
+
+      expect(env.mkbw.requestRetryAfterUpdate()).toBe(true);
+      const disconnectAdd = addListener.mock.calls.find(([type]) => type === 'disconnect');
+      expect(disconnectAdd).toBeDefined();
+      const handler = disconnectAdd![1];
+
+      expect(seam.clearStop()).toBe(true);
+      expect(removeListener).toHaveBeenCalledWith('disconnect', handler);
+      expect(env.mkbw.pendingRetryAfterUpdate).toBe(false);
+      expect(env.mkbw.boardStop).toBeNull();
+    } finally {
+      if (origHid) Object.defineProperty(navigator, 'hid', origHid);
+      else Reflect.deleteProperty(navigator, 'hid');
+    }
+  });
+
+  it('C25: writeNoCommit refuses before taking the slot while a restore is held in Plan A read', async () => {
+    const env = await loadEnv('development');
+    const seam = await waitForH4();
+    const { mock } = await env.connectAndEnable('g60');
+
+    const k0 = env.device.keys[0];
+    const orig = await mock.getPerformance(k0);
+    const edited = orig.normalPress === 1.5 ? 1.6 : 1.5;
+    const h4Val = 2.5;
+    const h4Um = Math.round(h4Val * 1000);
+
+    expect(await env.sync.runGenericBatch([env.makePerfEditJob(k0, orig, edited, 0)])).toBe(true);
+
+    let releaseRestore!: () => void;
+    let enteredRestore!: () => void;
+    const holdRestore = new Promise<void>((resolve) => { releaseRestore = resolve; });
+    const restoreEntered = new Promise<void>((resolve) => { enteredRestore = resolve; });
+    const origAreas = mock.getLightingAreas.bind(mock);
+    vi.spyOn(mock, 'getLightingAreas').mockImplementationOnce(async () => {
+      enteredRestore();
+      await holdRestore;
+      return origAreas();
+    });
+
+    const restoreP = env.mkbw.restoreFromBaseline(0);
+    await restoreEntered;
+    expect(env.mkbw.restoreRunning).toBe(true);
+
+    const framesBeforeH4 = mock.frameLog.length;
+    let settled = false;
+    const h4Res = await seam.writeNoCommit(k0.row, k0.col, h4Val).then((r) => {
+      settled = true;
+      return r;
+    });
+
+    // Must have settled BEFORE the restore is released, with 0 frames.
+    expect(settled).toBe(true);
+    expect(h4Res).toEqual({ ok: false, reason: env.tr('mkbw.restore.running') });
+    expect(mock.frameLog.slice(framesBeforeH4)).toHaveLength(0);
+
+    releaseRestore();
+    const restoreRes = await restoreP;
+    expect(restoreRes.ok, restoreRes.message).toBe(true);
+
+    const h4Writes = mock.frameLog
+      .slice(framesBeforeH4)
+      .map((e) => e.req)
+      .filter((f) => f[0] === 0x04 && f[1] === 0x02 && ((f[5] ?? 0) | ((f[6] ?? 0) << 8)) === h4Um);
+    expect(h4Writes).toHaveLength(0);
+    expect((await mock.getPerformance(k0)).normalPress).toBe(orig.normalPress);
+  }, 15_000);
+
+  it('C25b: writeNoCommit queued behind a held slot refuses in the gate once restoreFromBaseline sets restoreRunning', async () => {
+    const env = await loadEnv('development');
+    const seam = await waitForH4();
+    const { mock } = await env.connectAndEnable('g60');
+
+    const k0 = env.device.keys[0];
+    const orig = await mock.getPerformance(k0);
+    const h4Val = 2.5;
+    const h4Um = Math.round(h4Val * 1000);
+
+    let releaseSlot!: () => void;
+    const slotHeld = new Promise<void>((resolve) => { releaseSlot = resolve; });
+    const holderDone = env.sync.runGenericExclusive(() => null, () => slotHeld);
+
+    const framesStart = mock.frameLog.length;
+    // The runner would also refuse an edit batch during a restore; the gate must refuse before the `before` read and
+    // before any batch is handed to the runner.
+    const batchSpy = vi.spyOn(env.sync, 'runGenericBatch');
+    const perfReadSpy = vi.spyOn(mock, 'getPerformance');
+    const h4P = seam.writeNoCommit(k0.row, k0.col, h4Val);
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+
+    const restoreP = env.mkbw.restoreFromBaseline(0);
+    await vi.waitFor(() => {
+      expect(env.mkbw.restoreRunning).toBe(true);
+    });
+
+    releaseSlot();
+    await holderDone;
+
+    const h4Res = await h4P;
+    expect(h4Res).toEqual({ ok: false, reason: env.tr('mkbw.restore.running') });
+    expect(perfReadSpy).not.toHaveBeenCalled();
+    const restoreRes = await restoreP;
+    expect(batchSpy.mock.calls.some(([jobs]) => jobs.some((j) => String(j.key).startsWith('h4:')))).toBe(false);
+    expect(restoreRes.ok, restoreRes.message).toBe(true);
+
+    const h4Writes = mock.frameLog
+      .slice(framesStart)
+      .map((e) => e.req)
+      .filter((f) => f[0] === 0x04 && f[1] === 0x02 && ((f[5] ?? 0) | ((f[6] ?? 0) << 8)) === h4Um);
+    expect(h4Writes).toHaveLength(0);
+    expect((await mock.getPerformance(k0)).normalPress).toBe(orig.normalPress);
+  }, 15_000);
+
+  it('C30: writeNoCommit tags the job with profile so a silent hardware profile change aborts at step 1 with 0 write frames', async () => {
+    const env = await loadEnv('development');
+    const seam = await waitForH4();
+    const { mock } = await env.connectAndEnable('g60');
+
+    expect(env.device.activeProfile).toBe(0);
+    const k0 = env.device.keys[0];
+
+    // Silently switch the keyboard to profile 1 without notifying the app (profile poll is paused).
+    mock.setHardwareProfile(1);
+    const otherProfileOrig = await mock.getPerformance(k0);
+    const targetMm = otherProfileOrig.normalPress === 1.5 ? 1.65 : 1.5;
+
+    const startIdx = mock.frameLog.length;
+    const res = await seam.writeNoCommit(k0.row, k0.col, targetMm);
+
+    const expectedReason = env.tr('sync.failed', {
+      labels: `H4 travel ${k0.row},${k0.col}: ${env.tr('sync.keyboardChangedProfile')}`,
+    });
+    expect(res).toEqual({ ok: false, reason: expectedReason });
+
+    const frames = mock.frameLog.slice(startIdx).map((e) => e.req);
+    expect(frames.some((f) => f[0] === 0x02 && f[1] === 0x03 && f[2] === 0x01)).toBe(true);
+    expect(frames.filter((f) => f[0] === 0x04 && f[1] === 0x02)).toHaveLength(0);
+    expect((await mock.getPerformance(k0)).normalPress).toBe(otherProfileOrig.normalPress);
   });
 });
