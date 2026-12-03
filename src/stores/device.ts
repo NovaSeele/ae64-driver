@@ -26,6 +26,7 @@ import { BaseTransport } from '../protocol/client';
 import { TabLockedError } from '../protocol/tabLock';
 import { clearCalibrationFlag, readCalibrationFlag } from '../data/calibrationFlag';
 import { leaveTakenOver } from '../composables/leaveGate';
+import { FIRMWARE_UI_HIDDEN } from '../config/firmwareUi';
 
 export type DeviceStatus = 'idle' | 'connecting' | 'connected' | 'error';
 
@@ -78,11 +79,14 @@ export function pollKind(bytes: Uint8Array | number[]): 'travel' | 'profile' | n
 
 const DEMO_MODEL_KEY = 'ae64.demoModel';
 
+const allowedDemoSeed = (m: DemoSeed): DemoSeed => (FIRMWARE_UI_HIDDEN && m === 'pro-xinput' ? 'pro' : m);
+
 /** The keyboard of the last demo session (a UI pref); anything unreadable is 'max'. */
 function readDemoModel(): DemoSeed {
   try {
     const v = localStorage.getItem(DEMO_MODEL_KEY);
-    return isDemoSeed(v) ? v : 'max';
+    if (!isDemoSeed(v)) return 'max';
+    return FIRMWARE_UI_HIDDEN && v === 'pro-xinput' ? 'pro' : v;
   } catch {
     return 'max';
   }
@@ -850,7 +854,7 @@ export const useDeviceStore = defineStore('device', () => {
 
   /** Without a seed: the keyboard of the last demo session. */
   async function connectDemo(seed?: DemoSeed): Promise<void> {
-    const model = seed ?? readDemoModel();
+    const model = seed !== undefined ? allowedDemoSeed(seed) : readDemoModel();
     await init(createMockTransport({ seed: model }), true);
     demoSeed.value = model;
     writeDemoModel(model);
@@ -956,10 +960,11 @@ export const useDeviceStore = defineStore('device', () => {
 
   /** The demo keyboard becomes the other model: the same gates as changeKeyboard, then a fresh init resets every per-connection store. */
   async function switchDemoModel(m: DemoSeed, opts: { asked?: boolean } = {}): Promise<void> {
-    if (!demo.value || !transport.value || m === (demoSeed.value ?? model.value)) return;
-    if (!opts.asked && leaveTakenOver(() => void switchDemoModel(m, { asked: true }))) return;
+    const next = allowedDemoSeed(m);
+    if (!demo.value || !transport.value || next === (demoSeed.value ?? model.value)) return;
+    if (!opts.asked && leaveTakenOver(() => void switchDemoModel(next, { asked: true }))) return;
     if (!(await readyToLeave())) return;
-    await init(createMockTransport({ seed: m }), true).then(() => { demoSeed.value = m; writeDemoModel(m); }, () => undefined);
+    await init(createMockTransport({ seed: next }), true).then(() => { demoSeed.value = next; writeDemoModel(next); }, () => undefined);
   }
 
   /** Refuse a profile switch while another exclusive job (backup, restore, gamepad write, …) talks to the keyboard. */
