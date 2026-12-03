@@ -3273,15 +3273,19 @@ describe('v6.45d/v6.45e (C4D-R1, C4D-R2, C4D-R3, MW7-43): journal before validat
 
     const device = useDeviceStore();
     const mkbw = useMkbwStore();
-    await device.connectGenericMock('g60', { latencyMs: 0 });
+    await device.connectGenericMock('g60', {
+      latencyMs: 0,
+      overrideReply: (req) => (req[0] === FAMILY.GLOBAL && req[1] === 0x08 && req[2] === 0x00 ? null : undefined),
+    });
     await mkbw.waitForFactsRead();
     const mock = device.transport as GenericMockTransport;
 
-    // Preconditions: no facts read, no lighting page read 02 08 00, ledCount(0) is unknown (0).
+    // Preconditions: no facts read, 02 08 00 unanswered during connect replug check, ledCount(0) is unknown (0).
     expect(mkbw.factsReadDone).toBe(false);
     expect(mock.ledCount(0)).toBe(0);
     expect(mkbw.hasBlockingJournal).toBe(true);
 
+    mock.setReplyOverride(undefined);
     const start = mock.frameLog.length;
     const res = await mkbw.restoreJournal();
     expect(res).toEqual({ ok: true, message: tr('mkbw.restore.done', { n: 1 }) });
@@ -3321,13 +3325,17 @@ describe('v6.45d/v6.45e (C4D-R1, C4D-R2, C4D-R3, MW7-43): journal before validat
 
     const device = useDeviceStore();
     const mkbw = useMkbwStore();
-    await device.connectGenericMock('g60', { latencyMs: 0 });
+    await device.connectGenericMock('g60', {
+      latencyMs: 0,
+      overrideReply: (req) => (req[0] === FAMILY.GLOBAL && req[1] === 0x08 && req[2] === 0x00 ? null : undefined),
+    });
     await mkbw.waitForFactsRead();
     const mock = device.transport as GenericMockTransport;
 
     expect(mkbw.factsReadDone).toBe(false);
     expect(mock.ledCount(0)).toBe(0);
 
+    mock.setReplyOverride(undefined);
     const start = mock.frameLog.length;
     const res = await mkbw.restoreJournal();
     expect(res).toEqual({ ok: true, message: doneWithUnusable(0, 1) });
@@ -3994,13 +4002,18 @@ describe('C4d part 4 gaps (reviewer, 4012e00)', () => {
 
     const device = useDeviceStore();
     const mkbw = useMkbwStore();
-    await device.connectGenericMock('g60', { latencyMs: 0, quirks: { areas: 16 } });
+    await device.connectGenericMock('g60', {
+      latencyMs: 0,
+      quirks: { areas: 16 },
+      overrideReply: (req) => (req[0] === FAMILY.GLOBAL && req[1] === 0x08 && req[2] === 0x00 ? null : undefined),
+    });
     await mkbw.waitForFactsRead();
     const mock = device.transport as GenericMockTransport;
 
     expect(mkbw.factsReadDone).toBe(false);
     expect(mock.ledCount(0)).toBe(0);
 
+    mock.setReplyOverride(undefined);
     const start = mock.frameLog.length;
     const res = await mkbw.restoreJournal();
     await mkbw.waitForFactsRead();

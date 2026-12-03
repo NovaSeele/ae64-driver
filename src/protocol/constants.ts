@@ -63,6 +63,8 @@ export const AXIS_DATA_TYPE = Object.freeze({ adc: 0, route: 1, calibration: 2, 
 export const SOCD_PAIR_MODES: readonly (readonly [number, number])[] = [[0, 0], [1, 2], [2, 1], [3, 3]];
 
 export const LAYER_COUNT = 4;
+/** The keymap layers' names, by index (Main, Fn1–Fn3). */
+export const LAYER_NAMES = ['Main', 'Fn1', 'Fn2', 'Fn3'] as const;
 export const FIRMWARE_ROWS = [1, 2, 3, 4, 5] as const;
 export const GENERIC_ROWS = [0, 1, 2, 3, 4, 5] as const;
 

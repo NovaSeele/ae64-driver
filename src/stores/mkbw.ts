@@ -4,7 +4,7 @@
 // reasons (§14.13 S2PB-3), write-log data (§14.16), and sync runner hooks.
 // DESIGN MKB v6.23 §14.1–§14.16.
 import { defineStore } from 'pinia';
-import { computed, ref, shallowRef, watch } from 'vue';
+import { computed, reactive, ref, shallowRef, watch } from 'vue';
 import {
   BaseTransport, GENERIC_ROWS, HidTransport, LAYER_COUNT, LED_MATRIX_COLS, LED_MATRIX_ROWS,
   LED_RECORDS_PER_PACKET, MKBW_RULES_VERSION, PALETTE_SIZE, SAVE_GROUP, TransportTimeoutError,
@@ -870,6 +870,14 @@ interface ProfileFacts {
   readOnlyAdvancedKeys: Set<string>;
   /** `04 01` of every key as read by this facts read, by "row,col" (v6.47: a source of WR11 `perf:r,c` befores). */
   perfByCell: Map<string, Performance>;
+  /** v6.47c (P3A-5): the ledger's sequence counter when this facts read started; `applyFacts` overwrites only older entries. */
+  ledgerSeqAtStart: number;
+}
+
+/** v6.47c (P3A-4): taken by a page store before it sends a read; a note carrying an older connection or epoch is ignored. */
+export interface ReadMark {
+  readonly conn: number;
+  readonly epoch: number;
 }
 
 // ------------------------------------------------------------------ Store
@@ -908,12 +916,29 @@ export const useMkbwStore = defineStore('mkbw', () => {
    * v6.47b (P3A-1): the latest `04 01` of each key on this connection, by "profile:row,col", whoever read it
    * (the facts read, the Travel store, the advanced store). Cleared on each connection and around every restore.
    */
-  const perfLedger = new Map<string, Performance>();
+  const perfLedger = new Map<string, { seq: number; perf: Performance }>();
+  /** v6.47c (P3A-5): one counter for every ledger note, so a later read wins over an older facts read. */
+  let ledgerSeq = 0;
   /**
    * v6.47b (P3A-1): +1 each time a restore leaves its slot, whatever its result. The generic page stores watch it and
    * forget every board record they hold (and mark themselves stale), so no record from before the restore serves as a before.
    */
   const restoreEpoch = ref(0);
+  /**
+   * v6.47d: whether the running restore has moved `restoreEpoch` already. It moves once per restore: right after the
+   * restore's last write and before its final page reload (`followRestoredProfile`), or in the slot's `finally` when the
+   * restore ends before that. Moving it after the reload would make each store drop the reload it has just started.
+   */
+  let restoreEpochMoved = false;
+  /** v6.48: the running restore's phase (its `step`), so the card's progress line names it. */
+  const restoreStep = shallowRef<{ label: string } | null>(null);
+  /** v6.48 (§14.12): the label of the restore phase that runs, the same text a stop names; null when no restore runs. */
+  const restorePhase = computed<string | null>(() => restoreStep.value?.label ?? null);
+  function moveRestoreEpoch(): void {
+    restoreEpochMoved = true;
+    perfLedger.clear();
+    restoreEpoch.value++;
+  }
 
   const activeKbKey = ref<string | null>(null);
   const activeNoSerial = ref(false);
@@ -1969,6 +1994,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
       advMissing: false,
       readOnlyAdvancedKeys: new Set(),
       perfByCell: new Map(),
+      ledgerSeqAtStart: ledgerSeq,
     };
 
     try {
@@ -2177,7 +2203,13 @@ export const useMkbwStore = defineStore('mkbw', () => {
   function applyFacts(nextConn: ConnFacts, nextProfile: ProfileFacts): void {
     connFacts.value = nextConn;
     profileFacts.value = nextProfile;
-    for (const [cell, p] of nextProfile.perfByCell) perfLedger.set(`${nextProfile.profile}:${cell}`, { ...p });
+    // v6.47c (P3A-5): a batch may have noted a key after this facts read started; its later read wins.
+    for (const [cell, p] of nextProfile.perfByCell) {
+      const key = `${nextProfile.profile}:${cell}`;
+      const had = perfLedger.get(key);
+      if (had && had.seq > nextProfile.ledgerSeqAtStart) continue;
+      perfLedger.set(key, { seq: ++ledgerSeq, perf: { ...p } });
+    }
     factsReadError.value = null;
     bump();
   }
@@ -3270,7 +3302,12 @@ export const useMkbwStore = defineStore('mkbw', () => {
 
   // ------------------------------------------------------------------ Replug check core (§14.11, MW9-20)
 
-  async function readAndCompareTarget(t: Ae64Transport, target: string, before: unknown): Promise<{ matched: boolean; actual: unknown }> {
+  async function readAndCompareTarget(
+    t: Ae64Transport,
+    target: string,
+    before: unknown,
+    runState: { areasRead: boolean },
+  ): Promise<{ matched: boolean; actual: unknown }> {
     if (target.startsWith('perf:')) {
       const [r, c] = target.slice(5).split(',').map(Number);
       const actual = await t.getPerformance({ row: r, col: c });
@@ -3301,6 +3338,15 @@ export const useMkbwStore = defineStore('mkbw', () => {
     }
     if (target.startsWith('ledPage:')) {
       const [area, page] = target.slice(8).split(',').map(Number);
+      if (t.ledCount(area) === 0 && !runState.areasRead) {
+        runState.areasRead = true;
+        await t.getLightingAreas();
+      }
+      const count = t.ledCount(area);
+      // DESIGN v6.47c: an unreadable/out-of-range LED page must take the read-failure path, never report "still differs".
+      if (count === 0 || !(page >= 0 && page * LED_RECORDS_PER_PACKET < count)) {
+        throw new NoEchoError([0x02, 0x08, 0x00], []);
+      }
       const full = await t.readLedMatrix(area, [page]);
       const actual = full.slice(page * LED_RECORDS_PER_PACKET, (page + 1) * LED_RECORDS_PER_PACKET);
       return { matched: Array.isArray(before) && ledPageEqual(actual, before as LedRecord[]), actual };
@@ -3376,10 +3422,11 @@ export const useMkbwStore = defineStore('mkbw', () => {
             return;
           }
         }
+        const runState = { areasRead: false };
         for (const entry of checkable) {
           let entryAllMatched = entry.targets.length > 0;
           for (const tg of entry.targets) {
-            const { matched, actual } = await readAndCompareTarget(t, tg.target, tg.before);
+            const { matched, actual } = await readAndCompareTarget(t, tg.target, tg.before, runState);
             comparisons.push({ id: entry.id, target: tg.target, matched, before: tg.before, actual });
             if (!matched) entryAllMatched = false;
           }
@@ -4411,6 +4458,68 @@ export const useMkbwStore = defineStore('mkbw', () => {
     bump();
   }
 
+  /** The journal source's counts on transport `t` (§14.12 step 6). */
+  function restoreJournalCtx(t: BaseTransport): JournalSourceContext {
+    return {
+      profileCount: reportedProfileCount.value ?? device.profileCount,
+      ledPageCount: (area) => {
+        const count = t.ledCount(area);
+        return count > 0 ? Math.ceil(count / LED_RECORDS_PER_PACKET) : null;
+      },
+    };
+  }
+
+  /** §14.12 step 6 (part 1): the request's source, resolved and validated. Shared by the restore and `restoreStartRefusal`. */
+  function resolveRestoreSource(
+    req: RestoreRequest,
+    kbKey: string,
+    journalCtx: JournalSourceContext,
+  ):
+    | { ok: false; message: string }
+    | { ok: true; mode: 'restoreLocal' | 'restoreFile'; fullProfile: boolean; sourceBackup: MkbwBackup | null; source: RestoreProfileData } {
+    if (req.kind === 'baseline') {
+      const sourceBackup = loadValidatedBaseline(kbKey, req.profile);
+      if (sourceBackup === null) {
+        return { ok: false, message: tr('mkbw.restore.noBackup', { n: req.profile + 1 }) };
+      }
+      return { ok: true, mode: 'restoreLocal', fullProfile: true, sourceBackup, source: normalizeBackupSource(sourceBackup) };
+    }
+    if (req.kind === 'file') {
+      const checked = validateBackupFile(req.json);
+      if (!checked.ok) {
+        return { ok: false, message: tr('mkbw.restore.invalidFile', { field: checked.field }) };
+      }
+      return { ok: true, mode: 'restoreFile', fullProfile: true, sourceBackup: checked.backup, source: normalizeBackupSource(checked.backup) };
+    }
+    const curProf = device.activeProfile;
+    // Never mix entries of two profiles: active profile + global (`profile === null`) only.
+    const source = normalizeJournalSource(
+      journal.value.filter((e) => e.profile === null || e.profile === curProf),
+      journalCtx,
+    );
+    return { ok: true, mode: 'restoreLocal', fullProfile: false, sourceBackup: null, source };
+  }
+
+  /**
+   * v6.48 (§14.12 S2F-R1, v6.24): why a restore of `req` would be refused before its first frame, as the sentence the
+   * restore itself would give, or null. The UI disables its restore buttons with it and never copies the checks.
+   * It sends nothing: it runs the restore's own pre-slot checks (running, stored record, KS1, source, start check).
+   */
+  function restoreStartRefusal(req: RestoreRequest): string | null {
+    const t = device.transport;
+    const kbKey = activeKbKey.value;
+    if (!device.connected || device.support !== 'generic' || !(t instanceof BaseTransport) || !kbKey) {
+      return tr('error.notConnected');
+    }
+    if (restoreRunning.value) return tr('mkbw.restore.running');
+    const un = unreadableRecord.value;
+    if (un !== null) return un.kind === 'newerVersion' ? tr('mkbw.e7.newerVersion') : tr('mkbw.e7.unreadable');
+    if (denyEntry.value !== null) return deniedText(denyEntry.value);
+    const resolved = resolveRestoreSource(req, kbKey, restoreJournalCtx(t));
+    if (!resolved.ok) return resolved.message;
+    return checkRestoreStart(resolved.source, device.activeProfile, t.addressFailures);
+  }
+
   /** Steps 5–14 executed inside `sync.runGenericExclusive`'s slot (§14.12). */
   async function runRestoreInSlot(
     req: RestoreRequest,
@@ -4438,47 +4547,13 @@ export const useMkbwStore = defineStore('mkbw', () => {
       return { ok: false, message: deniedText(denyEntry.value) };
     }
 
-    const journalCtx: JournalSourceContext = {
-      profileCount: reportedProfileCount.value ?? device.profileCount,
-      ledPageCount: (area) => {
-        const count = t.ledCount(area);
-        return count > 0 ? Math.ceil(count / LED_RECORDS_PER_PACKET) : null;
-      },
-    };
+    const journalCtx = restoreJournalCtx(t);
 
     // Step 6 (part 1): resolve & validate source.
-    let mode: 'restoreLocal' | 'restoreFile';
-    let fullProfile: boolean;
-    let sourceBackup: MkbwBackup | null = null;
-    let source: RestoreProfileData;
-
-    if (req.kind === 'baseline') {
-      mode = 'restoreLocal';
-      fullProfile = true;
-      sourceBackup = loadValidatedBaseline(kbKey, req.profile);
-      if (sourceBackup === null) {
-        return { ok: false, message: tr('mkbw.restore.noBackup', { n: req.profile + 1 }) };
-      }
-      source = normalizeBackupSource(sourceBackup);
-    } else if (req.kind === 'file') {
-      mode = 'restoreFile';
-      fullProfile = true;
-      const checked = validateBackupFile(req.json);
-      if (!checked.ok) {
-        return { ok: false, message: tr('mkbw.restore.invalidFile', { field: checked.field }) };
-      }
-      sourceBackup = checked.backup;
-      source = normalizeBackupSource(sourceBackup);
-    } else {
-      mode = 'restoreLocal';
-      fullProfile = false;
-      const curProf = device.activeProfile;
-      // Never mix entries of two profiles: active profile + global (`profile === null`) only.
-      source = normalizeJournalSource(
-        journal.value.filter((e) => e.profile === null || e.profile === curProf),
-        journalCtx,
-      );
-    }
+    const resolved = resolveRestoreSource(req, kbKey, journalCtx);
+    if (!resolved.ok) return { ok: false, message: resolved.message };
+    const { mode, fullProfile, sourceBackup } = resolved;
+    let source = resolved.source;
 
     // Step 5: start check (addressFailures, then shared profileGateReason() for any profile-tagged kind).
     const startRefusal = checkRestoreStart(source, device.activeProfile, t.addressFailures);
@@ -4750,6 +4825,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
       if (!resSel.ok) return resSel;
       writtenJobsCount += 1;
       ranTrailingSelect = true;
+      // v6.47d: the last write is done; the page stores forget their records before the reload below, not after it.
+      moveRestoreEpoch();
       // Pin (b): device.activeProfile follows inside the slot.
       await device.followRestoredProfile(trailingSelectJob.profile);
       if (!isSessionLive()) return lostResult(tr('mkbw.restore.phaseProfile'));
@@ -4789,6 +4866,10 @@ export const useMkbwStore = defineStore('mkbw', () => {
 
     dismissNoserialNotice(shownSnapshot);
     history.clear();
+
+    // v6.47d: every write of this restore is done. Move the epoch before the pages reload below, so a store's watch
+    // drops what it held and its records are then filled from this reload, not cleared after it.
+    if (!restoreEpochMoved) moveRestoreEpoch();
 
     if (isSessionLive()) {
       if (afterData.profileNames.size > 0 && device.profileNames.length > 0) {
@@ -4868,9 +4949,11 @@ export const useMkbwStore = defineStore('mkbw', () => {
         result = await sync.runGenericExclusive(
           () => (isSessionLive() ? null : PIN_E),
           async () => {
-            const step = { label: tr('mkbw.restore.phasePlanA') };
+            const step = reactive({ label: tr('mkbw.restore.phasePlanA') });
+            restoreStep.value = step;
             // v6.47b (P3A-1): a restore may change any key's 04 01, so no record from before it may serve as a before.
             perfLedger.clear();
+            restoreEpochMoved = false;
             try {
               return await runRestoreInSlot(req, startTransport, startKbKey, shownSnapshot, isSessionLive, history, step);
             } catch (err) {
@@ -4883,8 +4966,9 @@ export const useMkbwStore = defineStore('mkbw', () => {
                 message: tr('mkbw.restore.stopped', { what: step.label, reason }),
               };
             } finally {
-              perfLedger.clear();
-              restoreEpoch.value++;
+              // v6.47d: once per restore. A restore that reached its final page reload moved it there already.
+              if (!restoreEpochMoved) moveRestoreEpoch();
+              restoreStep.value = null;
               // Step 15 (part 1): dropQueued BEFORE slot release, ONLY if this session is still live (pin (c), MW7-30).
               if (isSessionLive()) sync.dropQueued(tr('mkbw.restore.running'));
             }
@@ -5073,12 +5157,21 @@ export const useMkbwStore = defineStore('mkbw', () => {
     return connOpenModes.get(area) ?? null;
   }
 
+  /** v6.47c (P3A-4): the mark a page store takes before it sends a read whose result it will note. */
+  function readMark(): ReadMark {
+    return { conn: device.connection, epoch: restoreEpoch.value };
+  }
+  /** v6.47c: a mark is current while neither the connection nor the restore epoch moved since it was taken. */
+  function markCurrent(mark: ReadMark): boolean {
+    return mark.conn === device.connection && mark.epoch === restoreEpoch.value && device.connected;
+  }
+
   /**
-   * W5 (v6.47, v6.47b P3A-2): records a non-zero openMode that a page store read on connection `conn`.
-   * `conn` is `device.connection` as the store saw it before its read; a late read of an older connection is ignored.
+   * W5 (v6.47, v6.47b P3A-2, v6.47c P3A-4): records a non-zero openMode that a page store read under `mark`
+   * (`readMark()` taken before the read). A late read of an older connection or from before a restore is ignored.
    */
-  function noteOpenMode(conn: number, area: number, openMode: number): void {
-    if (conn !== device.connection || !device.connected) return;
+  function noteOpenMode(mark: ReadMark, area: number, openMode: number): void {
+    if (!markCurrent(mark)) return;
     if (device.support !== 'generic' || !Number.isInteger(area) || area < 0) return;
     if (!Number.isInteger(openMode) || openMode <= 0 || openMode > 0xff) return;
     if (connOpenModes.get(area) === openMode) return;
@@ -5087,19 +5180,20 @@ export const useMkbwStore = defineStore('mkbw', () => {
   }
 
   /**
-   * v6.47b (P3A-1): records a `04 01` that a page store read on connection `conn` (as it saw it before the read),
-   * so the latest read of each key wins. Ignored for an older connection, on AE64, and while a restore runs.
+   * v6.47b (P3A-1), v6.47c (P3A-4): records a `04 01` that a page store read under `mark` (`readMark()` taken before
+   * the read), so the latest read of each key wins. Ignored for an older connection or epoch, on AE64, and while a
+   * restore runs, except for the restore's final page reload, which starts after the epoch moved (v6.47d).
    */
-  function notePerfRead(conn: number, profile: number, row: number, col: number, perf: Performance): void {
-    if (conn !== device.connection || !device.connected || device.support !== 'generic') return;
-    if (restoreRunning.value) return;
-    perfLedger.set(`${profile}:${row},${col}`, { ...perf });
+  function notePerfRead(mark: ReadMark, profile: number, row: number, col: number, perf: Performance): void {
+    if (!markCurrent(mark) || device.support !== 'generic') return;
+    if (restoreRunning.value && !restoreEpochMoved) return;
+    perfLedger.set(`${profile}:${row},${col}`, { seq: ++ledgerSeq, perf: { ...perf } });
   }
 
   /** WR11 (v6.47, v6.47b): the latest `04 01` of key `row,col` on `profile` that this connection recorded, or undefined. */
   function profilePerfOf(profile: number, row: number, col: number): Performance | undefined {
     const p = perfLedger.get(`${profile}:${row},${col}`);
-    return p ? { ...p } : undefined;
+    return p ? { ...p.perf } : undefined;
   }
 
   return {
@@ -5110,6 +5204,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     writesActive,
     restoreRunning,
     restoreEpoch,
+    restorePhase,
     boardStop,
     sessionStop,
     unreadableRecord,
@@ -5177,6 +5272,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
     retryFactsRead,
     waitForFactsRead,
     knownOpenMode,
+    readMark,
+    restoreStartRefusal,
     noteOpenMode,
     notePerfRead,
     profilePerfOf,

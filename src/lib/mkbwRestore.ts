@@ -6,7 +6,7 @@ import type {
   AdvancedRecord, KeyPos, LedRecord, LightingBase, PaletteEntry, Performance, PerfMode, PhysicalKey, ProtocolVersion,
 } from '../protocol/types';
 import {
-  FAMILY, GENERIC_ROWS, LAYER_COUNT, LED_RECORDS_PER_PACKET, PALETTE_SIZE, REPORT_LENGTH, SOCD_PAIR_MODES,
+  FAMILY, GENERIC_ROWS, LAYER_COUNT, LAYER_NAMES, LED_RECORDS_PER_PACKET, PALETTE_SIZE, REPORT_LENGTH, SOCD_PAIR_MODES,
 } from '../protocol/constants';
 import {
   encodeClearAdvanced, encodeColors, encodeDks, encodeLightingBase, encodeMpt, encodePalette, encodePerformance,
@@ -17,7 +17,6 @@ import { hex4 } from '../protocol/genericName';
 import { checkGenericWrite } from '../protocol/genericWrite';
 import type { GenericFacts, RestoreSource, WriteKind } from '../protocol/genericWrite';
 import { t as tr } from '../i18n/vi';
-import { LAYER_NAMES } from '../stores/keymap';
 import type {
   MkbwBackup, MkbwBackupIdentity, MkbwBackupLightingArea, MkbwHexRecord, MkbwJournalEntry,
 } from '../stores/mkbw';
