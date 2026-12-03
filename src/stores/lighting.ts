@@ -11,7 +11,9 @@ import type {
 import { t as tr } from '../i18n/vi';
 import { useDeviceStore } from './device';
 import { useHistoryStore } from './history';
+import { ledPageEqual, lightBaseEqual, paletteEqual, useMkbwStore } from './mkbw';
 import { useSyncStore } from './sync';
+import type { GenericJobTarget, SyncJob } from './sync';
 
 export const LED_MATRIX_TOTAL = LED_MATRIX_ROWS * LED_MATRIX_COLS; // 126
 
@@ -143,6 +145,7 @@ export const useLightingStore = defineStore('lighting', () => {
   watch(() => device.connection, () => { liveHasFrame.value = false; });
 
   let loadPromise: Promise<void> | null = null;
+  let epochGen = 0;
 
   // Key custom color statuses
   const keyCustomColors = computed<Record<number, { custom: boolean; colorHex: string }>>(() => {
@@ -201,6 +204,9 @@ export const useLightingStore = defineStore('lighting', () => {
     }
 
     const gen = device.connection;
+    const eg = epochGen;
+    // v6.47c (P3A-4): taken before any read of this load; never instantiates the MKB-W store on AE64.
+    const mark = device.support === 'generic' ? useMkbwStore().readMark() : null;
     let mine: Promise<void> | null = null;
     mine = (async () => {
       loading.value = true;
@@ -210,8 +216,11 @@ export const useLightingStore = defineStore('lighting', () => {
         await device.withTransport(async (t) => {
           if (device.support === 'generic') {
             const areas = await t.getLightingAreas();
-            if (gen !== device.connection || device.activeProfile !== profile) return;
+            if (gen !== device.connection || eg !== epochGen || device.activeProfile !== profile) return;
             areasInfo.value = areas;
+            freshBase.clear();
+            freshPalette.clear();
+            freshMatrix.clear();
             area0Available.value = false;
             area0Unsupported.value = false;
             area1Available.value = false;
@@ -223,7 +232,7 @@ export const useLightingStore = defineStore('lighting', () => {
 
             const readArea = async (id: 0 | 1) => {
               const idx = areas.shapes.findIndex((s) => s.id === id);
-              if (idx < 0 || !device.connected || gen !== device.connection || device.activeProfile !== profile) return;
+              if (idx < 0 || !device.connected || gen !== device.connection || eg !== epochGen || device.activeProfile !== profile) return;
               const shape = areas.shapes[idx];
               const modes = areas.areas[idx]?.modes ?? 0;
               if (id === 0) area0ModeCount.value = modes;
@@ -240,11 +249,11 @@ export const useLightingStore = defineStore('lighting', () => {
               } catch {
                 return; // unanswered area (e.g. gmiss area 1) is hidden without failing the page
               }
-              if (gen !== device.connection || device.activeProfile !== profile || !device.connected) return;
+              if (gen !== device.connection || eg !== epochGen || device.activeProfile !== profile || !device.connected) return;
               const palRec = await t.getPalette(id).catch(() => [] as PaletteEntry[]);
-              if (gen !== device.connection || device.activeProfile !== profile || !device.connected) return;
+              if (gen !== device.connection || eg !== epochGen || device.activeProfile !== profile || !device.connected) return;
               const matRec = await t.readLedMatrix(id).catch(() => [] as LedRecord[]);
-              if (gen !== device.connection || device.activeProfile !== profile) return;
+              if (gen !== device.connection || eg !== epochGen || device.activeProfile !== profile || !device.connected) return;
 
               if (id === 0) {
                 area0Base.value = { ...baseRec };
@@ -258,8 +267,12 @@ export const useLightingStore = defineStore('lighting', () => {
                 area1Available.value = true;
               }
               freshBase.set(id, { ...baseRec });
-              freshPalette.set(id, palRec.map((e) => ({ ...e })));
-              freshMatrix.set(id, matRec.map((e) => ({ ...e })));
+              if (mark && baseRec.openMode !== 0) useMkbwStore().noteOpenMode(mark, id, baseRec.openMode);
+              if (palRec.length === PALETTE_SIZE) freshPalette.set(id, palRec.map((e) => ({ ...e })));
+              const expectedLeds = t.ledCount(id);
+              if (expectedLeds > 0 && matRec.length === expectedLeds) {
+                freshMatrix.set(id, matRec.map((e) => ({ ...e })));
+              }
             };
 
             await readArea(0);
@@ -269,7 +282,7 @@ export const useLightingStore = defineStore('lighting', () => {
 
           try {
             const areas = await t.getLightingAreas();
-            if (gen !== device.connection) return;
+            if (gen !== device.connection || eg !== epochGen) return;
             if (device.activeProfile !== profile) return;
             areasInfo.value = areas;
             if (areas.areas[0]?.modes) area0ModeCount.value = areas.areas[0].modes;
@@ -286,7 +299,7 @@ export const useLightingStore = defineStore('lighting', () => {
             t.getPalette(1),
             t.readLedMatrix(1),
           ]);
-          if (gen !== device.connection) return;
+          if (gen !== device.connection || eg !== epochGen) return;
           // A read carries no profile number: it reads the keyboard's active profile. Switched mid-read: drop it all.
           if (device.activeProfile !== profile) return;
 
@@ -308,12 +321,12 @@ export const useLightingStore = defineStore('lighting', () => {
           freshPalette.set(1, p1.map((e) => ({ ...e })));
           freshMatrix.set(1, m1.map((e) => ({ ...e })));
         });
-        if (gen !== device.connection) return;
+        if (gen !== device.connection || eg !== epochGen) return;
         // Not an error: nothing of the other profile was kept, and the new profile's load() reads it fresh.
         if (device.activeProfile !== profile) return;
         loadedProfile.value = profile;
       } catch (err) {
-        if (gen !== device.connection) return;
+        if (gen !== device.connection || eg !== epochGen) return;
         loadError.value = err instanceof Error ? err.message : String(err);
       } finally {
         if (loadPromise === mine) {
@@ -326,80 +339,267 @@ export const useLightingStore = defineStore('lighting', () => {
     return mine;
   }
 
+  // ------------------------------------------------------------------ Generic W5 & area guards
+  /** Last non-zero openMode reported on this connection for `area` (AE64 defaults on AE64; W5 on generic). */
+  function knownOpenMode(area: number): number | null {
+    if (device.support !== 'generic') return area === 0 ? 3 : 1;
+    return useMkbwStore().knownOpenMode(area);
+  }
+
+  /** True when the area's on-switch can turn lighting on (W5: generic needs a reported non-zero openMode). */
+  function canTurnOn(area: number): boolean {
+    return device.support !== 'generic' || knownOpenMode(area) !== null;
+  }
+
+  /** W5 refusal reason when a generic area has never reported a non-zero openMode on this connection, else null. */
+  function openModeReason(area: number): string | null {
+    return device.support === 'generic' && knownOpenMode(area) === null
+      ? tr('mkbw.w5.unknownOpenMode')
+      : null;
+  }
+
+  function canEditLightArea(area: number): area is 0 | 1 {
+    if (area !== 0 && area !== 1) return false;
+    if (areasTruncated.value) return false;
+    return area === 0
+      ? area0Available.value && !area0Unsupported.value
+      : area1Available.value && !area1Unsupported.value;
+  }
+
+  function isArea0WritableMatrix(): boolean {
+    if (!canEditLightArea(0)) return false;
+    const shape = area0Shape.value;
+    if (!shape || shape.rows < 2 || shape.rows > LED_MATRIX_ROWS || shape.cols < 1 || shape.cols > LED_MATRIX_COLS) {
+      return false;
+    }
+    const n = device.transport?.ledCount(0) ?? 0;
+    return n > 0 && freshMatrix.get(0)?.length === n;
+  }
+
   // ------------------------------------------------------------------ Sync jobs
   // Not saved: the shown value is no longer what the keyboard has, so the next visit reloads it.
   /** Bumped when a dropped job left the shown values stale: an open Lighting page reloads them. */
   const staleSeq = ref(0);
   const markStale = () => { loadedProfile.value = null; staleSeq.value++; };
 
-  function baseJob(area: number, profile: number, base: LightingBase) {
-    const written = { ...base };
+  // DESIGN v6.47b–c (P3A-1, P3A-4; kills MW3A-22, MW3A-25): after any generic restore leaves its slot, advance
+  // load generation, drop any in-flight load, forget cached board snapshots, and mark stale (never instantiates mkbw on AE64).
+  watch(
+    () => (device.support === 'generic' ? useMkbwStore().restoreEpoch : 0),
+    (n, o) => {
+      if (n === o || device.support !== 'generic') return;
+      epochGen++;
+      freshBase.clear();
+      freshPalette.clear();
+      freshMatrix.clear();
+      loadPromise = null;
+      loading.value = false;
+      markStale();
+    },
+    { flush: 'sync' },
+  );
+
+  function baseJob(area: number, profile: number, base: LightingBase): SyncJob {
+    if (device.support !== 'generic') {
+      const written = { ...base };
+      return {
+        key: `light:base:${profile}:${area}`,
+        group: SAVE_GROUP.LIGHTING,
+        profile,
+        label: tr('lighting.syncBase', { area: area === 0 ? tr('lighting.tabKeys') : tr('lighting.tabStrip') }),
+        onDrop: markStale,
+        write: async (t: Ae64Transport) => {
+          await t.setLightingBase(written);
+        },
+        verify: async (t: Ae64Transport) => {
+          const read = await t.getLightingBase(area);
+          freshBase.set(area, { ...read });
+          const expOpenMode = written.open ? (written.openMode || 1) : 0;
+          return read.openMode === expOpenMode &&
+            read.mode === written.mode &&
+            read.brightness === written.brightness &&
+            read.speed === written.speed &&
+            read.direction === written.direction &&
+            read.paletteIndex === written.paletteIndex;
+        },
+      };
+    }
+    const written: LightingBase = { ...base, area, open: base.openMode !== 0 };
     return {
       key: `light:base:${profile}:${area}`,
       group: SAVE_GROUP.LIGHTING,
       profile,
+      kind: 'lightBase',
+      atOnce: false,
       label: tr('lighting.syncBase', { area: area === 0 ? tr('lighting.tabKeys') : tr('lighting.tabStrip') }),
-      onDrop: markStale,
+      targets: () => {
+        const prev = freshBase.get(area);
+        return prev ? [{ target: `lightBase:${area}`, before: { ...prev } }] : [];
+      },
+      onDrop: () => {
+        if (loadedProfile.value !== profile) return;
+        const real = freshBase.get(area);
+        if (real) {
+          if (area === 0) area0Base.value = { ...real };
+          else area1Base.value = { ...real };
+        } else {
+          markStale();
+        }
+      },
       write: async (t: Ae64Transport) => {
         await t.setLightingBase(written);
       },
       verify: async (t: Ae64Transport) => {
+        const conn = device.connection;
+        const eg = epochGen;
+        const mark = useMkbwStore().readMark();
         const read = await t.getLightingBase(area);
-        freshBase.set(area, { ...read });
-        const expOpenMode = written.open ? (written.openMode || 1) : 0;
-        return read.openMode === expOpenMode &&
-          read.mode === written.mode &&
-          read.brightness === written.brightness &&
-          read.speed === written.speed &&
-          read.direction === written.direction &&
-          read.paletteIndex === written.paletteIndex;
+        if (conn === device.connection && eg === epochGen) freshBase.set(area, { ...read });
+        if (read.openMode !== 0) useMkbwStore().noteOpenMode(mark, area, read.openMode);
+        return lightBaseEqual(read, written);
       },
     };
   }
 
-  function paletteJob(area: number, profile: number, palette: PaletteEntry[]) {
+  function paletteJob(area: number, profile: number, palette: PaletteEntry[]): SyncJob {
     const written = palette.map((e) => ({ ...e }));
+    if (device.support !== 'generic') {
+      return {
+        key: `light:palette:${profile}:${area}`,
+        group: SAVE_GROUP.LIGHTING,
+        profile,
+        label: tr('lighting.syncPalette', { area: area === 0 ? tr('lighting.tabKeys') : tr('lighting.tabStrip') }),
+        onDrop: markStale,
+        write: async (t: Ae64Transport) => {
+          await t.setPalette(area, written);
+        },
+        verify: async (t: Ae64Transport) => {
+          const read = await t.getPalette(area);
+          freshPalette.set(area, read.map((e) => ({ ...e })));
+          return written.every((w, i) =>
+            read[i] && read[i].r === w.r && read[i].g === w.g && read[i].b === w.b,
+          );
+        },
+      };
+    }
     return {
       key: `light:palette:${profile}:${area}`,
       group: SAVE_GROUP.LIGHTING,
       profile,
+      kind: 'palette',
+      atOnce: false,
       label: tr('lighting.syncPalette', { area: area === 0 ? tr('lighting.tabKeys') : tr('lighting.tabStrip') }),
-      onDrop: markStale,
+      targets: () => {
+        const prev = freshPalette.get(area);
+        return prev && prev.length === PALETTE_SIZE
+          ? [{ target: `palette:${area}`, before: prev.map((e) => ({ ...e })) }]
+          : [];
+      },
+      onDrop: () => {
+        if (loadedProfile.value !== profile) return;
+        const real = freshPalette.get(area);
+        if (real && real.length === PALETTE_SIZE) {
+          if (area === 0) area0Palette.value = real.map((e) => ({ ...e }));
+          else area1Palette.value = real.map((e) => ({ ...e }));
+        } else {
+          markStale();
+        }
+      },
       write: async (t: Ae64Transport) => {
-        await t.setPalette(area, written);
+        const latest = freshPalette.get(area);
+        const payload = written.map((w, i) => ({
+          r: w.r,
+          g: w.g,
+          b: w.b,
+          hue: latest?.[i]?.hue ?? w.hue,
+        }));
+        await t.setPalette(area, payload);
       },
       verify: async (t: Ae64Transport) => {
         const read = await t.getPalette(area);
-        freshPalette.set(area, read.map((e) => ({ ...e })));
-        return written.every((w, i) =>
-          read[i] && read[i].r === w.r && read[i].g === w.g && read[i].b === w.b,
-        );
+        if (read.length === PALETTE_SIZE) {
+          freshPalette.set(area, read.map((e) => ({ ...e })));
+          if (loadedProfile.value === profile) {
+            const targetRef = area === 0 ? area0Palette : area1Palette;
+            if (targetRef.value.length === PALETTE_SIZE) {
+              targetRef.value = targetRef.value.map((e, i) => ({ ...e, hue: read[i].hue }));
+            }
+          }
+        }
+        return read.length === PALETTE_SIZE && paletteEqual(read, written);
       },
     };
   }
 
-  function matrixJob(area: number, profile: number, matrix: LedRecord[]) {
+  function matrixJob(area: number, profile: number, matrix: LedRecord[]): SyncJob {
     const written = matrix.map((e) => ({ ...e }));
+    if (device.support !== 'generic') {
+      return {
+        key: `light:matrix:${profile}:${area}`,
+        group: SAVE_GROUP.LIGHTING,
+        profile,
+        label: tr('lighting.syncMatrix', { area: area === 0 ? tr('lighting.tabKeys') : tr('lighting.tabStrip') }),
+        onDrop: markStale,
+        write: async (t: Ae64Transport) => {
+          await t.writeLedMatrix(area, written);
+        },
+        verify: async (t: Ae64Transport) => {
+          const read = await t.readLedMatrix(area);
+          freshMatrix.set(area, read.map((e) => ({ ...e })));
+          return written.every((w, i) => {
+            const r = read[i];
+            if (!r) return false;
+            if (w.custom) {
+              return r.custom && r.r === w.r && r.g === w.g && r.b === w.b;
+            }
+            return !r.custom;
+          });
+        },
+      };
+    }
     return {
       key: `light:matrix:${profile}:${area}`,
       group: SAVE_GROUP.LIGHTING,
       profile,
+      kind: 'ledPage',
+      atOnce: false,
       label: tr('lighting.syncMatrix', { area: area === 0 ? tr('lighting.tabKeys') : tr('lighting.tabStrip') }),
-      onDrop: markStale,
+      targets: () => {
+        const prev = freshMatrix.get(area);
+        const n = device.transport?.ledCount(area) ?? 0;
+        if (!prev || n <= 0 || prev.length !== n) return [];
+        const out: GenericJobTarget[] = [];
+        for (let p = 0; p * LED_RECORDS_PER_PACKET < n; p++) {
+          const start = p * LED_RECORDS_PER_PACKET;
+          const end = Math.min(n, start + LED_RECORDS_PER_PACKET);
+          out.push({
+            target: `ledPage:${area},${p}`,
+            before: prev.slice(start, end).map((e) => ({ ...e })),
+          });
+        }
+        return out;
+      },
+      onDrop: () => {
+        if (loadedProfile.value !== profile) return;
+        const real = freshMatrix.get(area);
+        if (real && real.length > 0) {
+          if (area === 0) area0Matrix.value = real.map((e) => ({ ...e }));
+          else area1Matrix.value = real.map((e) => ({ ...e }));
+        } else {
+          markStale();
+        }
+      },
       write: async (t: Ae64Transport) => {
-        await t.writeLedMatrix(area, written);
+        const n = t.ledCount(area);
+        await t.writeLedMatrix(area, written.slice(0, n));
       },
       verify: async (t: Ae64Transport) => {
         const read = await t.readLedMatrix(area);
-        freshMatrix.set(area, read.map((e) => ({ ...e })));
-        return written.every((w, i) => {
-          const r = read[i];
-          if (!r) return false;
-          if (w.custom) {
-            return r.custom && r.r === w.r && r.g === w.g && r.b === w.b;
-          }
-          return !r.custom;
-        });
+        const n = t.ledCount(area);
+        if (read.length > 0 && read.length === n) {
+          freshMatrix.set(area, read.map((e) => ({ ...e })));
+        }
+        return n > 0 && read.length === n && written.length === n && ledPageEqual(read, written);
       },
     };
   }
@@ -408,26 +608,70 @@ export const useLightingStore = defineStore('lighting', () => {
   function applyBase(area: number, patch: Partial<LightingBase>, label: string, coalesce?: string): void {
     const profile = device.activeProfile;
     if (loadedProfile.value !== profile) return;
+    const isGeneric = device.support === 'generic';
+    if (isGeneric && (!canEditLightArea(area) || !freshBase.has(area))) return;
     const target = area === 0 ? area0Base : area1Base;
     const before = { ...target.value };
-    const maxMode = (area === 0 ? area0ModeCount.value : area1ModeCount.value) - 1;
+    const modeCount = area === 0 ? area0ModeCount.value : area1ModeCount.value;
+    const maxMode = modeCount - 1;
 
     const next: LightingBase = { ...before, ...patch };
     if (next.brightness !== undefined) next.brightness = Math.max(0, Math.min(100, Math.round(next.brightness)));
     if (next.speed !== undefined) next.speed = Math.max(0, Math.min(100, Math.round(next.speed)));
     if (next.direction !== undefined) next.direction = next.direction ? 1 : 0;
     if (next.paletteIndex !== undefined) next.paletteIndex = Math.max(0, Math.min(PALETTE_SIZE - 1, Math.round(next.paletteIndex)));
-    if (next.mode !== undefined) next.mode = Math.max(0, Math.min(Math.max(maxMode, 0), Math.round(next.mode)));
 
-    if (patch.openMode !== undefined) {
-      next.openMode = patch.openMode;
-      next.open = patch.openMode !== 0;
-    } else if (patch.open !== undefined) {
-      next.open = patch.open;
-      if (!patch.open) {
-        next.openMode = 0;
-      } else if (next.openMode === 0) {
-        next.openMode = area === 0 ? 3 : 1;
+    if (isGeneric) {
+      next.area = area;
+      if (patch.mode !== undefined) {
+        const roundedMode = Math.round(patch.mode);
+        if (modeCount <= 0) {
+          if (roundedMode !== before.mode) return;
+          next.mode = before.mode;
+        } else {
+          next.mode = Math.max(0, Math.min(maxMode, roundedMode));
+        }
+      } else {
+        next.mode = before.mode;
+      }
+
+      const known = knownOpenMode(area);
+      const freshOpen = freshBase.get(area)?.openMode ?? 0;
+      const isAllowedOpenMode = (v: number): boolean =>
+        v === 0 || (known !== null && v === known) || (freshOpen !== 0 && v === freshOpen);
+
+      if (patch.openMode !== undefined) {
+        if (!Number.isInteger(patch.openMode) || !isAllowedOpenMode(patch.openMode)) return;
+        next.openMode = patch.openMode;
+        next.open = patch.openMode !== 0;
+      } else if (patch.open !== undefined) {
+        if (!patch.open) {
+          next.open = false;
+          next.openMode = 0;
+        } else if (next.openMode === 0) {
+          const turnOnMode = known ?? (freshOpen !== 0 ? freshOpen : null);
+          if (turnOnMode === null) return;
+          next.openMode = turnOnMode;
+          next.open = true;
+        } else if (!isAllowedOpenMode(next.openMode)) {
+          return;
+        }
+      } else if (!isAllowedOpenMode(next.openMode)) {
+        return;
+      }
+    } else {
+      if (next.mode !== undefined) next.mode = Math.max(0, Math.min(Math.max(maxMode, 0), Math.round(next.mode)));
+
+      if (patch.openMode !== undefined) {
+        next.openMode = patch.openMode;
+        next.open = patch.openMode !== 0;
+      } else if (patch.open !== undefined) {
+        next.open = patch.open;
+        if (!patch.open) {
+          next.openMode = 0;
+        } else if (next.openMode === 0) {
+          next.openMode = area === 0 ? 3 : 1;
+        }
       }
     }
 
@@ -442,6 +686,14 @@ export const useLightingStore = defineStore('lighting', () => {
 
     const commit = (val: LightingBase) => {
       if (device.activeProfile !== profile) return;
+      if (isGeneric) {
+        const curKnown = knownOpenMode(area);
+        const curFreshOpen = freshBase.get(area)?.openMode ?? 0;
+        const openOk = val.openMode === 0
+          || (curKnown !== null && val.openMode === curKnown)
+          || (curFreshOpen !== 0 && val.openMode === curFreshOpen);
+        if (!canEditLightArea(area) || !freshBase.has(area) || !openOk) return;
+      }
       target.value = { ...val };
       sync.enqueue(baseJob(area, profile, val));
     };
@@ -464,9 +716,12 @@ export const useLightingStore = defineStore('lighting', () => {
   ): void {
     const profile = device.activeProfile;
     if (loadedProfile.value !== profile || index < 1 || index >= PALETTE_SIZE) return;
+    const isGeneric = device.support === 'generic';
+    if (isGeneric && (!canEditLightArea(area) || freshPalette.get(area)?.length !== PALETTE_SIZE)) return;
     const target = area === 0 ? area0Palette : area1Palette;
     const current = target.value;
     if (!current[index]) return;
+    if (isGeneric && current.length !== PALETTE_SIZE) return;
 
     const before = current.map((e) => ({ ...e }));
     const after = current.map((e, i) =>
@@ -482,6 +737,7 @@ export const useLightingStore = defineStore('lighting', () => {
 
     const commit = (val: PaletteEntry[]) => {
       if (device.activeProfile !== profile) return;
+      if (isGeneric && (!canEditLightArea(area) || freshPalette.get(area)?.length !== PALETTE_SIZE)) return;
       target.value = val.map((e) => ({ ...e }));
       sync.enqueue(paletteJob(area, profile, val));
     };
@@ -498,10 +754,11 @@ export const useLightingStore = defineStore('lighting', () => {
   function applyKeyColors(keyIds: number[], color: { r: number; g: number; b: number }, label: string): void {
     const profile = device.activeProfile;
     if (loadedProfile.value !== profile || !keyIds.length) return;
+    const isGeneric = device.support === 'generic';
+    if (isGeneric && (!isArea0WritableMatrix() || area0Matrix.value.length !== (device.transport?.ledCount(0) ?? 0))) return;
     const before = area0Matrix.value.map((e) => ({ ...e }));
     const after = area0Matrix.value.map((e) => ({ ...e }));
 
-    const isGeneric = device.support === 'generic';
     const targetIndices = new Set<number>();
     for (const id of keyIds) {
       const k = keyById(id);
@@ -526,6 +783,7 @@ export const useLightingStore = defineStore('lighting', () => {
 
     const commit = (val: LedRecord[]) => {
       if (device.activeProfile !== profile) return;
+      if (isGeneric && (!isArea0WritableMatrix() || val.length !== (device.transport?.ledCount(0) ?? 0))) return;
       area0Matrix.value = val.map((e) => ({ ...e }));
       sync.enqueue(matrixJob(0, profile, val));
     };
@@ -541,10 +799,11 @@ export const useLightingStore = defineStore('lighting', () => {
   function clearKeyColors(keyIds: number[], label: string): void {
     const profile = device.activeProfile;
     if (loadedProfile.value !== profile || !keyIds.length) return;
+    const isGeneric = device.support === 'generic';
+    if (isGeneric && (!isArea0WritableMatrix() || area0Matrix.value.length !== (device.transport?.ledCount(0) ?? 0))) return;
     const before = area0Matrix.value.map((e) => ({ ...e }));
     const after = area0Matrix.value.map((e) => ({ ...e }));
 
-    const isGeneric = device.support === 'generic';
     const targetIndices = new Set<number>();
     for (const id of keyIds) {
       const k = keyById(id);
@@ -564,6 +823,7 @@ export const useLightingStore = defineStore('lighting', () => {
 
     const commit = (val: LedRecord[]) => {
       if (device.activeProfile !== profile) return;
+      if (isGeneric && (!isArea0WritableMatrix() || val.length !== (device.transport?.ledCount(0) ?? 0))) return;
       area0Matrix.value = val.map((e) => ({ ...e }));
       sync.enqueue(matrixJob(0, profile, val));
     };
@@ -581,6 +841,7 @@ export const useLightingStore = defineStore('lighting', () => {
   }
 
   function applyStripColors(ledIndices: number[], color: { r: number; g: number; b: number }, label: string): void {
+    if (device.support === 'generic') return;
     const profile = device.activeProfile;
     if (loadedProfile.value !== profile || !ledIndices.length) return;
     const before = area1Matrix.value.map((e) => ({ ...e }));
@@ -616,6 +877,7 @@ export const useLightingStore = defineStore('lighting', () => {
   }
 
   function clearStripColors(ledIndices: number[], label: string): void {
+    if (device.support === 'generic') return;
     const profile = device.activeProfile;
     if (loadedProfile.value !== profile || !ledIndices.length) return;
     const before = area1Matrix.value.map((e) => ({ ...e }));
@@ -646,6 +908,7 @@ export const useLightingStore = defineStore('lighting', () => {
   }
 
   function clearAllStripColors(label: string): void {
+    if (device.support === 'generic') return;
     const all = Array.from({ length: LED_STRIP_COUNT }, (_, i) => i);
     clearStripColors(all, label);
   }
@@ -840,6 +1103,9 @@ export const useLightingStore = defineStore('lighting', () => {
     liveError,
 
     load,
+    knownOpenMode,
+    canTurnOn,
+    openModeReason,
     applyBase,
     applyPaletteColor,
     applyKeyColors,

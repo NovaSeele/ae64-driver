@@ -2,16 +2,26 @@
 // Follows the per-key page pattern: load all 4 layers → edit through history + sync (SAVE_GROUP.LAYOUT) → verify by read-back.
 import { defineStore } from 'pinia';
 import { computed, ref, shallowRef, watch } from 'vue';
-import { LAYER_COUNT, SAVE_GROUP, keycodeLabel } from '../protocol';
+import { BaseTransport, KEYCODE_GROUPS, LAYER_COUNT, SAVE_GROUP, keycodeLabel } from '../protocol';
+import { LAYER_NAMES } from '../protocol/constants';
 import { BLOCKED_KEYCODES, isWritableKeycode } from '../protocol/safety';
 import { isFnSwitch } from '../protocol/keycodes';
 import type { Ae64Transport, PhysicalKey } from '../protocol';
 import { t as tr } from '../i18n/vi';
 import { useDeviceStore } from './device';
 import { useHistoryStore } from './history';
+import { useMkbwStore } from './mkbw';
+import { useSettingsStore } from './settings';
 import { useSyncStore } from './sync';
+import type { SyncJob } from './sync';
 
-export const LAYER_NAMES = ['Main', 'Fn1', 'Fn2', 'Fn3'] as const;
+/** Standard HID keyboard usages 0x04–0xE7 present in KEYCODE_GROUPS (DESIGN §14.8 W3). */
+const STANDARD_HID_KEYCODES: ReadonlySet<number> = new Set(
+  KEYCODE_GROUPS.flatMap((g) => g.codes.map((c) => c.code)).filter((code) => code >= 0x04 && code <= 0xe7),
+);
+
+// Defined in protocol/constants so lib/mkbwRestore never imports a store (an import cycle through device and performance).
+export { LAYER_NAMES } from '../protocol/constants';
 export type LayerIndex = 0 | 1 | 2 | 3;
 
 /** An assignment touching more keys than this needs a confirmation. */
@@ -44,6 +54,8 @@ export interface KeycodePlan {
   factoryLost: FactoryKey[];
   /** U-08: keys left out because a lower layer holds an Fn switch there (`layer` / `code`: that switch). */
   fnBlocked: { id: number; layer: number; code: number }[];
+  /** W3 (generic only): cells left out because they hold a blocked code (read-only). */
+  blockedCells: FactoryKey[];
 }
 
 /** Moved to protocol/keycodes (the selection's key groups use it too); kept here for the existing imports. */
@@ -91,6 +103,8 @@ export const useKeymapStore = defineStore('keymap', () => {
 
   /** Last keycode read from the board per layer:keyId. */
   const fresh = new Map<string, number>();
+  const seenCodesTick = ref(0);
+  let d9Done = false;
   // Another keyboard (or the demo) was connected: nothing cached belongs to it.
   watch(() => device.connection, () => {
     values.value = { 0: {}, 1: {}, 2: {}, 3: {} };
@@ -98,14 +112,77 @@ export const useKeymapStore = defineStore('keymap', () => {
     loadedProfile.value = null;
     loadPromise = null; // a load of the old keyboard may still be running: a new load() must start fresh
     loading.value = false;
+    d9Done = false;
+    seenCodesTick.value++;
   }, { flush: 'sync' });
+  // DESIGN v6.47b–c (P3A-1, P3A-4; kills MW3A-22, MW3A-25): after any generic restore leaves its slot, advance
+  // load generation, drop any in-flight load, forget cached board keycodes, and mark stale (keep values as shown
+  // and keep d9Done since seen codes are connection-wide; never instantiates mkbw on AE64).
+  watch(
+    () => (device.support === 'generic' ? useMkbwStore().restoreEpoch : 0),
+    (n, o) => {
+      if (n === o || device.support !== 'generic') return;
+      epochGen++;
+      fresh.clear();
+      loadedProfile.value = null;
+      loadPromise = null;
+      loading.value = false;
+    },
+    { flush: 'sync' },
+  );
   let loadPromise: Promise<void> | null = null;
+  let epochGen = 0;
+
+  /** W3 (DESIGN §14.8): keycodes observed from echoed `03 01`, `03 03`, and `03 06` reads on this generic connection. */
+  const seenCodes = computed<ReadonlySet<number>>(() => {
+    void seenCodesTick.value;
+    void device.connection;
+    void loadedProfile.value;
+    void device.layer0;
+    const t = device.transport;
+    return device.support === 'generic' && t instanceof BaseTransport ? t.seenCodesSnapshot() : new Set<number>();
+  });
+
+  function isKeycodeAllowed(code: number): boolean {
+    if (device.support !== 'generic') return isWritableKeycode(code);
+    // Hard bound (DESIGN §14.8 W3, kills MW3-14): BLOCKED_KEYCODES is always refused even when seen.
+    if (BLOCKED_KEYCODES.has(code) || !isWritableKeycode(code)) return false;
+    if (code === 0x0000 || STANDARD_HID_KEYCODES.has(code)) return true;
+    void seenCodes.value;
+    const t = device.transport;
+    return t instanceof BaseTransport && t.seenCodesSnapshot().has(code);
+  }
+
+  function keycodeReason(code: number): string | null {
+    if (device.support !== 'generic' || isKeycodeAllowed(code)) return null;
+    if (BLOCKED_KEYCODES.has(code)) return tr('mkbw.refusal.blocked');
+    return tr('mkbw.w3.unseenCode');
+  }
+
+  function isCellReadOnly(layer: number, id: number): boolean {
+    if (device.support !== 'generic') return false;
+    const v = values.value[layer]?.[id];
+    const f = fresh.get(token(layer, id));
+    return (v !== undefined && BLOCKED_KEYCODES.has(v)) || (f !== undefined && BLOCKED_KEYCODES.has(f));
+  }
+
+  function cellReadOnlyReason(layer: number, id: number): string | null {
+    if (device.support !== 'generic') return null;
+    const v = values.value[layer]?.[id];
+    const f = fresh.get(token(layer, id));
+    const code = (v !== undefined && BLOCKED_KEYCODES.has(v))
+      ? v
+      : (f !== undefined && BLOCKED_KEYCODES.has(f) ? f : undefined);
+    if (code === undefined) return null;
+    const lbl = keycodeLabel(code);
+    return tr('mkbw.w3.blockedCell', { code: lbl.long ?? lbl.label });
+  }
 
   function token(layer: number, id: number): string {
     return `${layer}:${id}`;
   }
 
-  function keyById(id: number): PhysicalKey {
+  function keyById(id: number): PhysicalKey | undefined {
     return device.keys[id];
   }
 
@@ -116,6 +193,7 @@ export const useKeymapStore = defineStore('keymap', () => {
       return Promise.resolve();
     }
     const gen = device.connection;
+    const eg = epochGen;
     let mine: Promise<void> | null = null;
     mine = (async () => {
       loading.value = true;
@@ -130,7 +208,7 @@ export const useKeymapStore = defineStore('keymap', () => {
           for (let layer = 0; layer < LAYER_COUNT; layer++) {
             for (const row of device.rows) {
               const rowCodes = await t.getKeymapRow(layer, row);
-              if (gen !== device.connection) return;
+              if (gen !== device.connection || eg !== epochGen) return;
               // A read carries no profile number: it reads the keyboard's active profile. Switched mid-read: drop it all.
               if (device.activeProfile !== profile) return;
               for (const key of device.keys) {
@@ -144,13 +222,48 @@ export const useKeymapStore = defineStore('keymap', () => {
             }
           }
         });
-        if (gen !== device.connection) return;
+        if (gen !== device.connection || eg !== epochGen) return;
         // Not an error: the read stops, `values` stays empty, and the new profile's load() reads it fresh.
         if (device.activeProfile !== profile) return;
+
+        // DESIGN §14.6 D9, §14.8 W3: once per generic connection, read optional factory keymap (`03 06`) so
+        // `BaseTransport` records echoed factory codes into its W3 seen set. Each optional read uses its own
+        // `withTransport` so TO1 liveness settles cleanly; `loadedCount` is never touched.
+        if (device.support === 'generic') {
+          seenCodesTick.value++;
+          if (!d9Done) {
+            const settings = useSettingsStore();
+            let sys = 0;
+            if (settings.loaded) {
+              sys = settings.answered.systemMode ? settings.systemMode : 0;
+            } else {
+              try {
+                sys = await device.withTransport((t) => t.getSystemMode());
+              } catch {
+                sys = 0;
+              }
+            }
+            if (!device.connected || gen !== device.connection || eg !== epochGen || device.activeProfile !== profile) return;
+            for (let layer = 0; layer < LAYER_COUNT; layer++) {
+              for (const row of device.rows) {
+                if (!device.connected || gen !== device.connection || eg !== epochGen || device.activeProfile !== profile) return;
+                try {
+                  await device.withTransport((t) => t.getDefaultKeymapRow(sys, layer, row));
+                } catch {
+                  // unanswered row adds nothing
+                }
+              }
+            }
+            if (!device.connected || gen !== device.connection || eg !== epochGen || device.activeProfile !== profile) return;
+            d9Done = true;
+            seenCodesTick.value++;
+          }
+        }
+
         values.value = next;
         loadedProfile.value = profile;
       } catch (err) {
-        if (gen !== device.connection) return;
+        if (gen !== device.connection || eg !== epochGen) return;
         loadError.value = err instanceof Error ? err.message : String(err);
       } finally {
         if (loadPromise === mine) {
@@ -193,20 +306,58 @@ export const useKeymapStore = defineStore('keymap', () => {
     return undefined;
   }
 
-  function jobFor(layer: number, id: number, profile: number, keycode: number) {
-    const key = keyById(id);
+  function jobFor(layer: number, id: number, profile: number, keycode: number): SyncJob {
+    const key = keyById(id)!;
+    if (device.support !== 'generic') {
+      return {
+        key: `keymap:${profile}:${layer}:${id}`,
+        group: SAVE_GROUP.LAYOUT,
+        keys: [id],
+        profile,
+        label: tr('keymap.keyLabel', { layer: LAYER_NAMES[layer], key: device.legend(key) }),
+        write: async (t: Ae64Transport) => {
+          await t.setKeycode(key, keycode, layer);
+        },
+        verify: async (t: Ae64Transport) => {
+          const read = await t.getKeycode(key, layer);
+          fresh.set(token(layer, id), read);
+          if (layer === 0 && loadedProfile.value === profile) {
+            const nextLayer0 = [...device.layer0];
+            nextLayer0[id] = read;
+            device.layer0 = nextLayer0;
+          }
+          return read === keycode;
+        },
+        // Not saved: show the keycode the key really has.
+        onDrop: () => {
+          const real = fresh.get(token(layer, id));
+          if (real === undefined || loadedProfile.value !== profile || !values.value[layer]) return;
+          values.value = { ...values.value, [layer]: { ...values.value[layer], [id]: real } };
+          if (layer === 0) device.layer0 = device.keys.map((k) => values.value[0]?.[k.id] ?? 0);
+        },
+      };
+    }
     return {
       key: `keymap:${profile}:${layer}:${id}`,
       group: SAVE_GROUP.LAYOUT,
       keys: [id],
       profile,
+      kind: 'keymap',
+      atOnce: false,
       label: tr('keymap.keyLabel', { layer: LAYER_NAMES[layer], key: device.legend(key) }),
+      targets: () => {
+        const prev = fresh.get(token(layer, id));
+        return prev !== undefined && key
+          ? [{ target: `keymap:${layer}:${key.row},${key.col}`, before: prev }]
+          : [];
+      },
       write: async (t: Ae64Transport) => {
         await t.setKeycode(key, keycode, layer);
       },
       verify: async (t: Ae64Transport) => {
         const read = await t.getKeycode(key, layer);
         fresh.set(token(layer, id), read);
+        seenCodesTick.value++;
         if (layer === 0 && loadedProfile.value === profile) {
           const nextLayer0 = [...device.layer0];
           nextLayer0[id] = read;
@@ -227,6 +378,7 @@ export const useKeymapStore = defineStore('keymap', () => {
   function commit(map: Record<string, number>): void {
     const profile = device.activeProfile;
     if (profile !== loadedProfile.value) return;
+    const isGeneric = device.support === 'generic';
     const next: Record<number, Record<number, number>> = {
       0: { ...values.value[0] },
       1: { ...values.value[1] },
@@ -234,16 +386,22 @@ export const useKeymapStore = defineStore('keymap', () => {
       3: { ...values.value[3] },
     };
     let layer0Changed = false;
-    const jobs: ReturnType<typeof jobFor>[] = [];
+    const jobs: SyncJob[] = [];
     for (const [tok, code] of Object.entries(map)) {
-      if (!isWritableKeycode(code)) continue;
+      if (isGeneric ? !isKeycodeAllowed(code) : !isWritableKeycode(code)) continue;
       const [lStr, idStr] = tok.split(':');
       const layer = Number(lStr);
       const id = Number(idStr);
+      if (isGeneric) {
+        if (!Number.isInteger(layer) || layer < 0 || layer >= LAYER_COUNT) continue;
+        if (!Number.isInteger(id) || !keyById(id)) continue;
+        if (!fresh.has(token(layer, id)) || isCellReadOnly(layer, id)) continue;
+      }
       if (next[layer]) next[layer][id] = code;
       if (layer === 0) layer0Changed = true;
       jobs.push(jobFor(layer, id, profile, code));
     }
+    if (isGeneric && jobs.length === 0) return;
     // DESIGN v6.45b (MW7-38): set page values BEFORE sync.enqueue so a synchronous queue-gate onDrop put-back is not overwritten.
     values.value = next;
     if (layer0Changed) {
@@ -269,16 +427,63 @@ export const useKeymapStore = defineStore('keymap', () => {
    * automatically receive Transparent (0x0001) per reference rule.
    */
   function planKeycode(ids: number[], keycode: number): KeycodePlan {
-    const plan: KeycodePlan = { before: {}, after: {}, fnGuarded: false, factoryLost: [], fnBlocked: [] };
-    if (!isWritableKeycode(keycode)) return plan;
+    const plan: KeycodePlan = { before: {}, after: {}, fnGuarded: false, factoryLost: [], fnBlocked: [], blockedCells: [] };
+    const isGeneric = device.support === 'generic';
+    if (isGeneric ? !isKeycodeAllowed(keycode) : !isWritableKeycode(keycode)) return plan;
     if (loadedProfile.value !== device.activeProfile || !ids.length) return plan;
     const currentL = activeLayer.value;
     const note = (layer: number, id: number, prev: number, next: number) => {
       plan.before[token(layer, id)] = prev;
       plan.after[token(layer, id)] = next;
-      if (BLOCKED_KEYCODES.has(prev)) plan.factoryLost.push({ layer, id, code: prev });
+      if (!isGeneric && BLOCKED_KEYCODES.has(prev)) plan.factoryLost.push({ layer, id, code: prev });
     };
     for (const id of ids) {
+      if (isGeneric) {
+        if (!keyById(id)) continue;
+        const prev = values.value[currentL]?.[id];
+        if (prev === undefined || !fresh.has(token(currentL, id))) continue;
+        if (isCellReadOnly(currentL, id)) {
+          plan.blockedCells.push({ layer: currentL, id, code: prev });
+          continue;
+        }
+        // U-08: a lower layer holds an Fn switch here: only Transparent may go on this layer (the key is left out).
+        const holder = keycode === TRANSPARENT ? null : fnHolderBelow(values.value, currentL, id);
+        if (holder) {
+          plan.fnBlocked.push({ id, ...holder });
+          continue;
+        }
+        // Fn release rule on generic (DESIGN v6.47): skip key if any higher layer needing 0x0001 is blocked or 0x0001 is unseen.
+        if (isFnSwitch(keycode)) {
+          let skipKey = false;
+          let needsTransparent = false;
+          for (let higher = currentL + 1; higher < LAYER_COUNT; higher++) {
+            const higherPrev = values.value[higher]?.[id];
+            if (higherPrev === undefined || !fresh.has(token(higher, id))) {
+              skipKey = true;
+            } else if (higherPrev !== TRANSPARENT) {
+              if (isCellReadOnly(higher, id)) {
+                plan.blockedCells.push({ layer: higher, id, code: higherPrev });
+                skipKey = true;
+              } else {
+                needsTransparent = true;
+              }
+            }
+          }
+          if (skipKey || (needsTransparent && !isKeycodeAllowed(TRANSPARENT))) continue;
+        }
+        if (prev !== keycode) note(currentL, id, prev, keycode);
+        if (isFnSwitch(keycode)) {
+          for (let higher = currentL + 1; higher < LAYER_COUNT; higher++) {
+            const higherPrev = values.value[higher]?.[id] ?? 0;
+            if (higherPrev !== TRANSPARENT) {
+              note(higher, id, higherPrev, TRANSPARENT);
+              plan.fnGuarded = true;
+            }
+          }
+        }
+        continue;
+      }
+
       // U-08: a lower layer holds an Fn switch here: only Transparent may go on this layer (the key is left out).
       const holder = keycode === TRANSPARENT ? null : fnHolderBelow(values.value, currentL, id);
       if (holder) {
@@ -327,6 +532,59 @@ export const useKeymapStore = defineStore('keymap', () => {
     let skipped = 0;
     const factoryLost: number[] = [];
     const fnBlocked: number[] = [];
+    if (device.support === 'generic') {
+      const gen = device.connection;
+      const eg = epochGen;
+      const profile = device.activeProfile;
+      const settings = useSettingsStore();
+      let sys = 0;
+      if (settings.loaded) {
+        sys = settings.answered.systemMode ? settings.systemMode : 0;
+      } else {
+        try {
+          sys = await device.withTransport((t) => t.getSystemMode());
+        } catch {
+          sys = 0;
+        }
+      }
+      for (const row of device.rows) {
+        if (!device.connected || gen !== device.connection || eg !== epochGen || device.activeProfile !== profile) break;
+        let rowCodes: number[];
+        try {
+          rowCodes = await device.withTransport((t) => t.getDefaultKeymapRow(sys, layer, row));
+        } catch {
+          continue;
+        }
+        if (!device.connected || gen !== device.connection || eg !== epochGen || device.activeProfile !== profile) break;
+        for (const key of device.keys) {
+          if (key.row === row) {
+            const defCode = rowCodes[key.col] ?? 0;
+            // W3: blocked codes and unseen codes (including any from non-echoed 03 06) are never written.
+            if (!isKeycodeAllowed(defCode)) {
+              skipped++;
+              continue;
+            }
+            // W3: cells holding a blocked code are read-only on generic (never proposed for overwrite).
+            if (isCellReadOnly(layer, key.id)) {
+              skipped++;
+              continue;
+            }
+            const cur = values.value[layer]?.[key.id];
+            // U-08: a default that would break the Fn release rule is left out, and said in the dialog.
+            if (cur !== defCode && breaksFnRule(values.value, layer, key.id, defCode)) {
+              fnBlocked.push(key.id);
+              continue;
+            }
+            defaultCodes[key.id] = defCode;
+            if (cur !== defCode) diffCount++;
+          }
+        }
+      }
+      if (gen === device.connection && eg === epochGen && device.activeProfile === profile) {
+        seenCodesTick.value++;
+      }
+      return { diffCount, defaultCodes, skipped, factoryLost, fnBlocked };
+    }
     await device.withTransport(async (t) => {
       const sys = await t.getSystemMode();
       for (const row of device.rows) {
@@ -360,10 +618,27 @@ export const useKeymapStore = defineStore('keymap', () => {
   /** Apply default keymap to the layer. Returns how many keys were really queued for writing. */
   function applyDefault(layer: number, defaultCodes: Record<number, number>): number {
     if (loadedProfile.value !== device.activeProfile) return 0;
+    const isGeneric = device.support === 'generic';
     const before: Record<string, number> = {};
     const after: Record<string, number> = {};
     for (const [idStr, defCode] of Object.entries(defaultCodes)) {
       const id = Number(idStr);
+      if (isGeneric) {
+        if (!Number.isInteger(layer) || layer < 0 || layer >= LAYER_COUNT) continue;
+        if (!Number.isInteger(id) || !keyById(id)) continue;
+        const cur = values.value[layer]?.[id];
+        if (cur === undefined || !fresh.has(token(layer, id))) continue;
+        if (
+          cur !== defCode
+          && isKeycodeAllowed(defCode)
+          && !isCellReadOnly(layer, id)
+          && !breaksFnRule(values.value, layer, id, defCode)
+        ) {
+          before[token(layer, id)] = cur;
+          after[token(layer, id)] = defCode;
+        }
+        continue;
+      }
       const cur = values.value[layer]?.[id] ?? 0;
       // the rule again: the other layers may have changed since the dialog opened (U-08)
       if (cur !== defCode && isWritableKeycode(defCode) && !breaksFnRule(values.value, layer, id, defCode)) {
@@ -384,6 +659,7 @@ export const useKeymapStore = defineStore('keymap', () => {
 
   return {
     activeLayer, values, loading, loadedCount, loadError, loadedProfile,
-    factoryKeys, load, legendFor, sublabelFor, inheritedKeycode, planKeycode, applyKeycode, computeDefaultDiff, applyDefault,
+    factoryKeys, seenCodes, isKeycodeAllowed, keycodeReason, isCellReadOnly, cellReadOnlyReason,
+    load, legendFor, sublabelFor, inheritedKeycode, planKeycode, applyKeycode, computeDefaultDiff, applyDefault,
   };
 });
