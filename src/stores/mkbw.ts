@@ -253,6 +253,8 @@ export interface ReplugTargetComparison {
   matched: boolean;
   before: unknown;
   actual: unknown;
+  /** v6.47e (P3A-7): the target cannot exist on this board (an LED page at or past a count this connection knows). */
+  gone?: boolean;
 }
 
 export interface ReplugCheckResult {
@@ -263,6 +265,8 @@ export interface ReplugCheckResult {
   profile: number | null;
   failed: boolean;
   error?: string;
+  /** v6.47e (P3A-7): how many checked targets cannot exist on this board (`gone`); absent means 0. */
+  goneCount?: number;
 }
 
 export interface EnableWritesResult {
@@ -914,14 +918,15 @@ export const useMkbwStore = defineStore('mkbw', () => {
   const connOpenModes = new Map<number, number>();
   /**
    * v6.47b (P3A-1): the latest `04 01` of each key on this connection, by "profile:row,col", whoever read it
-   * (the facts read, the Travel store, the advanced store). Cleared on each connection and around every restore.
+   * (the facts read, the Travel store, the advanced store). Cleared on each connection and when a restore moves the epoch.
    */
   const perfLedger = new Map<string, { seq: number; perf: Performance }>();
   /** v6.47c (P3A-5): one counter for every ledger note, so a later read wins over an older facts read. */
   let ledgerSeq = 0;
   /**
-   * v6.47b (P3A-1): +1 each time a restore leaves its slot, whatever its result. The generic page stores watch it and
-   * forget every board record they hold (and mark themselves stale), so no record from before the restore serves as a before.
+   * v6.47b (P3A-1), v6.47e (P3A-6): +1 once per restore that sent at least one write frame (see `restoreEpochMoved`).
+   * The generic page stores watch it and forget every board record they hold (and mark themselves stale), so no record
+   * from before the restore serves as a before.
    */
   const restoreEpoch = ref(0);
   /**
@@ -930,6 +935,16 @@ export const useMkbwStore = defineStore('mkbw', () => {
    * restore ends before that. Moving it after the reload would make each store drop the reload it has just started.
    */
   let restoreEpochMoved = false;
+  /**
+   * v6.47e (P3A-6): write frames the running restore has sent (counted as they leave the transport). The epoch moves
+   * only for a restore that sent at least one; a restore that wrote nothing changed no record.
+   */
+  let restoreWriteFrames = 0;
+  /**
+   * v6.47e (P3A-7): journal entries of this connection whose last replug check found a target that cannot exist on
+   * this board, and no target that differs. Keep drops them like `'differs'` entries. Connection-scoped, never stored.
+   */
+  const goneJournalIds = shallowRef<ReadonlySet<string>>(new Set());
   /** v6.48: the running restore's phase (its `step`), so the card's progress line names it. */
   const restoreStep = shallowRef<{ label: string } | null>(null);
   /** v6.48 (§14.12): the label of the restore phase that runs, the same text a stop names; null when no restore runs. */
@@ -1340,6 +1355,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     connNoserialBaselines.clear();
     connOpenModes.clear();
     perfLedger.clear();
+    goneJournalIds.value = new Set();
     if (import.meta.env.MODE === 'development') disarmDevVerifyFail();
   }
 
@@ -2799,7 +2815,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
       return { ok: false, reason: tr('mkbw.optIn.needsBackup') };
     }
     if (hasBlockingJournal.value) {
-      return { ok: false, reason: tr('mkbw.replug.stillDiff', { k: blockingTargetCount.value }) };
+      // v6.47e (P3A-8): nobody may have checked these values yet, so "may differ", never "still differ".
+      return { ok: false, reason: tr('mkbw.refusal.journalBlocking', { k: blockingTargetCount.value }) };
     }
     if (!factsReadDone.value) {
       return { ok: false, reason: tr('mkbw.feat.notRead') };
@@ -3307,7 +3324,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     target: string,
     before: unknown,
     runState: { areasRead: boolean },
-  ): Promise<{ matched: boolean; actual: unknown }> {
+  ): Promise<{ matched: boolean; actual: unknown; gone?: true }> {
     if (target.startsWith('perf:')) {
       const [r, c] = target.slice(5).split(',').map(Number);
       const actual = await t.getPerformance({ row: r, col: c });
@@ -3343,10 +3360,12 @@ export const useMkbwStore = defineStore('mkbw', () => {
         await t.getLightingAreas();
       }
       const count = t.ledCount(area);
-      // DESIGN v6.47c: an unreadable/out-of-range LED page must take the read-failure path, never report "still differs".
-      if (count === 0 || !(page >= 0 && page * LED_RECORDS_PER_PACKET < count)) {
+      // DESIGN v6.47c/v6.47e: an unknown count (silent, short or 0) or a malformed page takes the read-failure path and
+      // never reports "still differs". A page at or past a count this connection knows cannot exist: `gone` (P3A-7).
+      if (count === 0 || !Number.isInteger(page) || page < 0) {
         throw new NoEchoError([0x02, 0x08, 0x00], []);
       }
+      if (page * LED_RECORDS_PER_PACKET >= count) return { matched: false, actual: undefined, gone: true };
       const full = await t.readLedMatrix(area, [page]);
       const actual = full.slice(page * LED_RECORDS_PER_PACKET, (page + 1) * LED_RECORDS_PER_PACKET);
       return { matched: Array.isArray(before) && ledPageEqual(actual, before as LedRecord[]), actual };
@@ -3404,6 +3423,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     const comparisons: ReplugTargetComparison[] = [];
     const matchedIds = new Set<string>();
     const differingIds = new Set<string>();
+    const goneIds = new Set<string>();
     let observedRealProfile: number | null = null;
 
     const checkToken = ++replugCheckSeq;
@@ -3425,12 +3445,22 @@ export const useMkbwStore = defineStore('mkbw', () => {
         const runState = { areasRead: false };
         for (const entry of checkable) {
           let entryAllMatched = entry.targets.length > 0;
+          let entryDiffers = false;
+          let entryGone = false;
           for (const tg of entry.targets) {
-            const { matched, actual } = await readAndCompareTarget(t, tg.target, tg.before, runState);
-            comparisons.push({ id: entry.id, target: tg.target, matched, before: tg.before, actual });
-            if (!matched) entryAllMatched = false;
+            const { matched, actual, gone } = await readAndCompareTarget(t, tg.target, tg.before, runState);
+            comparisons.push({
+              id: entry.id, target: tg.target, matched, before: tg.before, actual, ...(gone ? { gone: true } : {}),
+            });
+            if (!matched) {
+              entryAllMatched = false;
+              if (gone) entryGone = true;
+              else entryDiffers = true;
+            }
           }
           if (entryAllMatched) matchedIds.add(entry.id);
+          // v6.47e (P3A-7): an entry whose only mismatches are targets that cannot exist gets its own state.
+          else if (entryGone && !entryDiffers) goneIds.add(entry.id);
           else differingIds.add(entry.id);
         }
         if (hasProfileEntry) {
@@ -3507,13 +3537,16 @@ export const useMkbwStore = defineStore('mkbw', () => {
       });
       if (!saved) handleLaterSaveFailure(device.transport, false);
     }
+    goneJournalIds.value = goneIds;
     bump();
 
     const checkedCount = comparisons.length;
-    const stillDifferentCount = comparisons.filter((c) => !c.matched).length;
-    const message = stillDifferentCount === 0
-      ? tr('mkbw.replug.allMatched', { n: checkedCount })
-      : tr('mkbw.replug.stillDiff', { k: stillDifferentCount });
+    const stillDifferentCount = comparisons.filter((c) => !c.matched && !c.gone).length;
+    const goneCount = comparisons.filter((c) => c.gone).length;
+    const parts: string[] = [];
+    if (stillDifferentCount > 0) parts.push(tr('mkbw.replug.stillDiff', { k: stillDifferentCount }));
+    if (goneCount > 0) parts.push(tr('mkbw.replug.gone', { k: goneCount }));
+    const message = parts.length === 0 ? tr('mkbw.replug.allMatched', { n: checkedCount }) : parts.join(' ');
     const res: ReplugCheckResult = {
       checkedCount,
       stillDifferentCount,
@@ -3521,6 +3554,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
       message,
       profile: checkProfile,
       failed: false,
+      ...(goneCount > 0 ? { goneCount } : {}),
     };
     lastReplugCheck.value = res;
 
@@ -3605,9 +3639,9 @@ export const useMkbwStore = defineStore('mkbw', () => {
     }
     const pressConn = device.connection;
     const pressProf = device.activeProfile;
-    const confirmedIds = new Set(
-      blockingJournalEntries.value.filter((e) => e.state === 'differs').map((e) => e.id),
-    );
+    // v6.47e (P3A-7): Keep acts on 'differs' entries and on entries whose target cannot exist on this board.
+    const keepable = (e: MkbwJournalEntry): boolean => e.state === 'differs' || goneJournalIds.value.has(e.id);
+    const confirmedIds = new Set(blockingJournalEntries.value.filter(keepable).map((e) => e.id));
 
     return enqueueFactsTask(async () => {
       const t = device.transport;
@@ -3629,7 +3663,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
 
       syncUnionFromStorage(kbKey, noSerial);
       const differing = blockingJournalEntries.value.filter(
-        (e) => e.state === 'differs' && confirmedIds.has(e.id),
+        (e) => keepable(e) && confirmedIds.has(e.id),
       );
       if (differing.length === 0) {
         if (!hasBlockingJournal.value) return { ok: true };
@@ -3684,6 +3718,9 @@ export const useMkbwStore = defineStore('mkbw', () => {
           rec.journal = rec.journal.filter((e) => !differingIds.has(e.id));
         });
         if (!saved) handleLaterSaveFailure(device.transport, false);
+      }
+      if ([...goneJournalIds.value].some((id) => differingIds.has(id))) {
+        goneJournalIds.value = new Set([...goneJournalIds.value].filter((id) => !differingIds.has(id)));
       }
       bump();
 
@@ -4869,7 +4906,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
 
     // v6.47d: every write of this restore is done. Move the epoch before the pages reload below, so a store's watch
     // drops what it held and its records are then filled from this reload, not cleared after it.
-    if (!restoreEpochMoved) moveRestoreEpoch();
+    if (!restoreEpochMoved && restoreWriteFrames > 0) moveRestoreEpoch();
 
     if (isSessionLive()) {
       if (afterData.profileNames.size > 0 && device.profileNames.length > 0) {
@@ -4933,6 +4970,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     );
 
     const PIN_E = '__mkbw_restore_session_ended__';
+    let reloadAfterSlot = false;
     try {
       // Step 2: wait for any in-flight facts-chain task, then verify session (R-b, pin (e)).
       await waitForFactsRead();
@@ -4951,9 +4989,13 @@ export const useMkbwStore = defineStore('mkbw', () => {
           async () => {
             const step = reactive({ label: tr('mkbw.restore.phasePlanA') });
             restoreStep.value = step;
-            // v6.47b (P3A-1): a restore may change any key's 04 01, so no record from before it may serve as a before.
-            perfLedger.clear();
+            // v6.47e (P3A-6): the ledger is cleared only where the epoch moves (`moveRestoreEpoch`), and the epoch moves
+            // only for a restore that sent a write frame. A restore that wrote nothing changed no record.
             restoreEpochMoved = false;
+            restoreWriteFrames = 0;
+            const offFrames = startTransport.onPacketRaw((dir, bytes) => {
+              if (dir === 'out' && kindOf(Array.from(bytes.subarray(0, 4))) !== null) restoreWriteFrames += 1;
+            });
             try {
               return await runRestoreInSlot(req, startTransport, startKbKey, shownSnapshot, isSessionLive, history, step);
             } catch (err) {
@@ -4966,8 +5008,14 @@ export const useMkbwStore = defineStore('mkbw', () => {
                 message: tr('mkbw.restore.stopped', { what: step.label, reason }),
               };
             } finally {
-              // v6.47d: once per restore. A restore that reached its final page reload moved it there already.
-              if (!restoreEpochMoved) moveRestoreEpoch();
+              offFrames();
+              // v6.47d/v6.47e: once per restore, and only after a write frame. A restore that reached its final page
+              // reload moved it there already, and then nothing is cleared here. Moved here, the open pages reload
+              // after the slot is released (P3A-6).
+              if (!restoreEpochMoved && restoreWriteFrames > 0) {
+                moveRestoreEpoch();
+                reloadAfterSlot = true;
+              }
               restoreStep.value = null;
               // Step 15 (part 1): dropQueued BEFORE slot release, ONLY if this session is still live (pin (c), MW7-30).
               if (isSessionLive()) sync.dropQueued(tr('mkbw.restore.running'));
@@ -4979,6 +5027,12 @@ export const useMkbwStore = defineStore('mkbw', () => {
           throw new ReportedError(tr('mkbw.restore.whyLost'));
         }
         throw err;
+      }
+
+      // v6.47e (P3A-6): the restore wrote and ended before its final reload, so the open pages forgot their records.
+      // Reload them from the board while the session lives (a stopped session still reads).
+      if (reloadAfterSlot && isSessionLive()) {
+        await device.followRestoredProfile(device.activeProfile).catch(() => undefined);
       }
 
       // Never show a stale session's toast on a newer connection (V44-4).
@@ -5180,13 +5234,13 @@ export const useMkbwStore = defineStore('mkbw', () => {
   }
 
   /**
-   * v6.47b (P3A-1), v6.47c (P3A-4): records a `04 01` that a page store read under `mark` (`readMark()` taken before
-   * the read), so the latest read of each key wins. Ignored for an older connection or epoch, on AE64, and while a
-   * restore runs, except for the restore's final page reload, which starts after the epoch moved (v6.47d).
+   * v6.47b (P3A-1), v6.47c (P3A-4), v6.47e: records a `04 01` that a page store read under `mark` (`readMark()` taken
+   * before the read), so the latest read of each key wins. Ignored for an older connection or epoch and on AE64. The
+   * epoch check is the whole restore rule: a note taken before a restore's move is wiped by the move's clear or refused
+   * by its old epoch, and a note taken after it (the final reload's) counts.
    */
   function notePerfRead(mark: ReadMark, profile: number, row: number, col: number, perf: Performance): void {
     if (!markCurrent(mark) || device.support !== 'generic') return;
-    if (restoreRunning.value && !restoreEpochMoved) return;
     perfLedger.set(`${profile}:${row},${col}`, { seq: ++ledgerSeq, perf: { ...perf } });
   }
 
@@ -5205,6 +5259,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     restoreRunning,
     restoreEpoch,
     restorePhase,
+    goneJournalIds,
     boardStop,
     sessionStop,
     unreadableRecord,

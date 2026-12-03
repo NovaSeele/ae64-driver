@@ -78,6 +78,7 @@ export const mkbwVi = {
   'mkbw.replug.allMatched': 'Đã đọc lại {n} giá trị: tất cả đã trở về giá trị đã lưu.',
   'mkbw.replug.stillDiff': '{k} giá trị vẫn khác giá trị đã lưu.',
   'mkbw.replug.stillDiffTag': 'vẫn khác',
+  'mkbw.replug.gone': '{k} trang đèn không còn trên bàn phím này: bàn phím báo ít đèn hơn lúc ghi. Nếu đèn đang đúng, chọn "Giữ giá trị hiện tại" để bỏ các mục này.',
   'mkbw.replug.restoreK': 'Khôi phục {k} giá trị',
   'mkbw.replug.keep': 'Giữ giá trị hiện tại',
   'mkbw.replug.keepConfirm': 'Giữ các giá trị bàn phím đang có? Ứng dụng sẽ coi chúng là đúng và bỏ các mục này.',

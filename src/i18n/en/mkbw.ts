@@ -80,6 +80,7 @@ export const mkbwEn: Record<keyof typeof mkbwVi, string> = {
   'mkbw.replug.allMatched': 'Read {n} values again: all are back to their saved values.',
   'mkbw.replug.stillDiff': '{k} values still differ from the saved values.',
   'mkbw.replug.stillDiffTag': 'still different',
+  'mkbw.replug.gone': '{k} LED pages no longer exist on this keyboard: it reports fewer LEDs than when they were written. If the lights look right, choose "Keep the keyboard\'s values" to drop these entries.',
   'mkbw.replug.restoreK': 'Restore {k} values',
   'mkbw.replug.keep': 'Keep the keyboard\'s values',
   'mkbw.replug.keepConfirm': 'Keep the values the keyboard has now? The app will treat them as correct and drop these entries.',

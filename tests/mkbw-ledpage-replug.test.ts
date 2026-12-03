@@ -265,7 +265,7 @@ describe('MKB-W replug check for ledPage targets on a fresh connection', () => {
     }
   }, 15000);
 
-  it('reports readFailed (never stillDiff) and leaves entry unchanged when 02 08 00 reports 0 LEDs or page is out of range', async () => {
+  it('reports readFailed (never stillDiff) when 02 08 00 reports 0 LEDs; a page past a known count is gone (v6.47e), never stillDiff', async () => {
     const expectedMsg = tr('mkbw.replug.readFailed', { error: tr('mkbw.readWhy.mismatch') });
 
     // Subcase A: 02 08 00 answers with 0 areas across two targets -> fails on first target, 02 08 00 read once, 0 05 03.
@@ -308,7 +308,7 @@ describe('MKB-W replug check for ledPage targets on a fresh connection', () => {
     clearToasts();
     localStorage.clear();
 
-    // Subcase B: out-of-range page (page 9 * 15 = 135 >= 126 on g60) -> readFailed, never stillDiff, 0 05 03.
+    // Subcase B (v6.47e P3A-7): out-of-range page (page 9 * 15 = 135 >= 126 on g60) -> gone, never stillDiff, 0 05 03.
     seedStoredRecord(kbKey, {
       journal: [{
         id: 'led:6',
@@ -334,8 +334,11 @@ describe('MKB-W replug check for ledPage targets on a fresh connection', () => {
     expect(mkbw2.journal[0].state).toBe('stray');
     const storedB = JSON.parse(localStorage.getItem(`${MKBW_RECORD_PREFIX}${kbKey}`)!) as MkbwRecord;
     expect(storedB.journal.map((e) => ({ id: e.id, state: e.state }))).toEqual([{ id: 'led:6', state: 'stray' }]);
-    expect(mkbw2.lastReplugCheck?.failed).toBe(true);
-    expect(mkbw2.lastReplugCheck?.message).toBe(expectedMsg);
+    expect(mkbw2.lastReplugCheck?.failed).toBe(false);
+    expect(mkbw2.lastReplugCheck?.goneCount).toBe(1);
+    expect(mkbw2.lastReplugCheck?.stillDifferentCount).toBe(0);
+    expect(mkbw2.lastReplugCheck?.message).toBe(tr('mkbw.replug.gone', { k: 1 }));
+    expect(mkbw2.goneJournalIds.has('led:6')).toBe(true);
     expect(mkbw2.lastReplugCheck?.message).not.toBe(tr('mkbw.replug.stillDiff', { k: 1 }));
     expect(mkbw2.lastReplugCheck?.message).not.toContain(tr('mkbw.replug.stillDiffTag'));
   });
