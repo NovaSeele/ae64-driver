@@ -1058,3 +1058,109 @@ describe('C4C-R1 second layer — chain bodies re-check connection and profile A
     expect(storedBackupKeys()).toEqual([]);
   });
 });
+
+describe('C4d part 4 gaps (reviewer, 4012e00)', () => {
+  it('K6: connect watcher runs unchained runReplugCheckBody when the facts chain is busy on connect (no deadlock)', async () => {
+    onTestFinished(pauseProfilePoll());
+    vi.useFakeTimers();
+    const { watch } = await import('vue');
+
+    const device = useDeviceStore();
+    const mkbw = useMkbwStore();
+    await settle(device.connectGenericMock('g60', { latencyMs: 0 }));
+    const mock1 = device.transport as GenericMockTransport;
+    const kbKey = mkbw.activeKbKey!;
+    const storageKey = `${MKBW_RECORD_PREFIX}${kbKey}`;
+
+    const p0 = await settle(mock1.getPerformance({ row: 1, col: 0 }));
+    const p0Diff: Performance = {
+      ...p0,
+      normalPress: p0.normalPress === 1.5 ? 1.8 : 1.5,
+      normalRelease: p0.normalPress === 1.5 ? 1.8 : 1.5,
+    };
+
+    // Seed a blocking journal entry for connection 2.
+    const storedRec: MkbwRecord = {
+      v: 1,
+      rulesVersion: 0,
+      optIn: null,
+      stop: null,
+      journal: [{
+        id: 'k6:1',
+        profile: 0,
+        kind: 'perf',
+        applied: 'onCommit',
+        targets: [{ target: 'perf:1,0', before: p0Diff }],
+        state: 'stray',
+      }],
+      baselines: {},
+      timeouts: {},
+      noserialUnchecked: {},
+      noserialOpen: {},
+    };
+    localStorage.setItem(storageKey, JSON.stringify(storedRec));
+
+    await device.disconnect({ flush: false });
+    const conn2 = mock1.reconnect({ quirks: {} });
+
+    // Because resetConnectionLocalState() clears pendingFactsRead on disconnect and on connection.value++,
+    // enqueue a facts-chain task right before initGeneric flips status to 'connected' (at unknown.value = unk,
+    // zero awaits before status.value = 'connected') so the facts chain is busy when handleConnectionSync runs.
+    let queuedMidConnect = false;
+    let replugCheckingAtConnect: boolean | null = null;
+    const stopUnknownWatch = watch(
+      () => device.unknown,
+      () => {
+        if (device.status === 'connecting' && device.support === 'generic' && device.info !== null) {
+          stopUnknownWatch();
+          queuedMidConnect = true;
+          void mkbw.probeFeatures();
+        }
+      },
+      { flush: 'sync' },
+    );
+    const stopStatusWatch = watch(
+      () => device.status,
+      (st) => {
+        if (st === 'connected' && queuedMidConnect) {
+          stopStatusWatch();
+          replugCheckingAtConnect = mkbw.replugChecking;
+        }
+      },
+      { flush: 'sync' },
+    );
+
+    try {
+      await settle(device.adoptFromFirmware(conn2, true));
+    } finally {
+      stopUnknownWatch();
+      stopStatusWatch();
+    }
+
+    // Confirm the connect watcher queued behind the busy chain rather than starting runReplugCheckBody synchronously.
+    expect(queuedMidConnect).toBe(true);
+    expect(replugCheckingAtConnect).toBe(false);
+
+    // Bound waitForFactsRead with a short timer so a circular deadlock (K6 calling chained runReplugCheck) fails fast.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const outcome = await settle(
+      Promise.race([
+        mkbw.waitForFactsRead().then(() => 'done' as const),
+        new Promise<'timeout'>((resolve) => {
+          timer = setTimeout(() => resolve('timeout'), 1000);
+        }),
+      ]).finally(() => {
+        if (timer !== undefined) clearTimeout(timer);
+      }),
+    );
+
+    expect(outcome).toBe('done');
+    expect(mkbw.lastReplugCheck).not.toBeNull();
+    expect(mkbw.lastReplugCheck?.failed).toBe(false);
+    expect(mkbw.lastReplugCheck?.profile).toBe(0);
+    expect(mkbw.lastReplugCheck?.checkedCount).toBe(1);
+    expect(mkbw.lastReplugCheck?.stillDifferentCount).toBe(1);
+    expect(mkbw.lastReplugCheck?.comparisons[0]?.target).toBe('perf:1,0');
+    expect(mkbw.journal.find((e) => e.id === 'k6:1')?.state).toBe('differs');
+  });
+});

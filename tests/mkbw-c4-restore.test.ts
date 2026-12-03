@@ -3823,3 +3823,196 @@ describe('C4d part-2 mutant kills (N60, N61, N62, N13, N12, N56, N16, N19, N67a,
     }
   }, 30000);
 });
+
+// =========================================================================
+// 13. C4d part 4 gaps (reviewer, 4012e00)
+// =========================================================================
+describe('C4d part 4 gaps (reviewer, 4012e00)', () => {
+  it('N39: followRestoredProfile adopts verify read layer 0 directly with 0 layer-0 keymap read frames after verify', async () => {
+    const { device, mkbw, mock, backup } = await connectAndEnable('g60');
+    const k0 = device.keys[0];
+    const cell = `${k0.row},${k0.col}`;
+    const origCode = device.layer0[k0.id];
+    const nextCode = origCode === 0x04 ? 0x05 : 0x04;
+
+    const fileBackup = structuredClone(backup);
+    setBackupKeymap(fileBackup, 0, cell, nextCode);
+    const expectedLayer0 = [...device.layer0];
+    expectedLayer0[k0.id] = nextCode;
+
+    // Mark the exact frame index right after the verify read, right as followRestoredProfile runs.
+    let afterVerifyIdx = -1;
+    const origFollow = device.followRestoredProfile.bind(device);
+    const followSpy = vi.spyOn(device, 'followRestoredProfile').mockImplementation(async (nextProfile, opts) => {
+      afterVerifyIdx = mock.frameLog.length;
+      return origFollow(nextProfile, opts);
+    });
+
+    const startIdx = mock.frameLog.length;
+    const res = await mkbw.restoreFromFile(fileBackup);
+
+    // Immediately after restore resolves (before any flush), device.layer0 equals the verify read's layer 0.
+    expect(res.ok, res.message).toBe(true);
+    expect(device.layer0).toEqual(expectedLayer0);
+    expect(device.layer0[k0.id]).toBe(nextCode);
+    expect(followSpy).toHaveBeenCalledTimes(1);
+    expect(afterVerifyIdx).toBeGreaterThan(startIdx);
+
+    // 0 layer-0 keymap read frames (03 01 00 row read / 03 03 00 single read) after the verify read.
+    const isLayer0Read = (f: number[]): boolean => (
+      f[0] === FAMILY.LAYOUT && (f[1] === 0x01 || f[1] === 0x03) && f[2] === 0
+    );
+    expect(rawFramesSince(mock, afterVerifyIdx).filter(isLayer0Read)).toHaveLength(0);
+    // Across the whole restore, only Plan A read + verify read sent 03 01 00 row reads (no 3rd readLayer0 pass).
+    const allLayer0RowReads = rawFramesSince(mock, startIdx).filter(
+      (f) => f[0] === FAMILY.LAYOUT && f[1] === 0x01 && f[2] === 0,
+    );
+    expect(allLayer0RowReads).toHaveLength(device.rows.length * 2);
+  }, 30000);
+
+  it('N5: baseline with global.rgbSleep === null does not settle a usable global rgbSleep journal entry', async () => {
+    const { mkbw, mock, backup } = await connectAndEnable('g60');
+    const kbKey = mkbw.activeKbKey!;
+    const storageKey = `${MKBW_RECORD_PREFIX}${kbKey}`;
+
+    const rec = JSON.parse(localStorage.getItem(storageKey)!) as MkbwRecord;
+    const baselineId = rec.baselines[0];
+    expect(baselineId).toBeTruthy();
+    const baselineNoSleep = structuredClone(backup);
+    baselineNoSleep.global.rgbSleep = null;
+    localStorage.setItem(`${MKBW_BACKUP_PREFIX}${baselineId}`, JSON.stringify(baselineNoSleep));
+
+    const curSleep = await mock.getRgbSleep();
+    const otherSleep = curSleep === 10 ? 15 : 10;
+    seedStoredRecord(kbKey, {
+      journal: [{
+        id: 'n5:1',
+        profile: null,
+        kind: 'rgbSleep',
+        applied: 'atOnce',
+        targets: [{ target: 'rgbSleep', before: otherSleep }],
+        state: 'differs',
+      }],
+    });
+    mkbw.refresh();
+
+    const res = await mkbw.restoreFromBaseline(0);
+    expect(res.ok, res.message).toBe(true);
+    await mkbw.waitForFactsRead();
+
+    expect(mkbw.journal.map((e) => e.id)).toEqual(['n5:1']);
+    const stored = JSON.parse(localStorage.getItem(storageKey)!) as MkbwRecord;
+    expect(stored.journal.map((e) => e.id)).toEqual(['n5:1']);
+  }, 30000);
+
+  it('N8: journal entry with targets [] is never settled by a successful restore', async () => {
+    const { mkbw } = await connectAndEnable('g60');
+    const kbKey = mkbw.activeKbKey!;
+    const storageKey = `${MKBW_RECORD_PREFIX}${kbKey}`;
+
+    seedStoredRecord(kbKey, {
+      journal: [{
+        id: 'n8:1',
+        profile: 0,
+        kind: 'perf',
+        applied: 'onCommit',
+        targets: [],
+        state: 'differs',
+      }],
+    });
+    mkbw.refresh();
+
+    const res = await mkbw.restoreFromBaseline(0);
+    expect(res.ok, res.message).toBe(true);
+    await mkbw.waitForFactsRead();
+
+    expect(mkbw.journal.map((e) => e.id)).toEqual(['n8:1']);
+    const stored = JSON.parse(localStorage.getItem(storageKey)!) as MkbwRecord;
+    expect(stored.journal.map((e) => e.id)).toEqual(['n8:1']);
+  }, 30000);
+
+  it('P15: settle requires EVERY target — advanced entry with usable adv:<cell> and unusable perf:<cell> stays', async () => {
+    const { device, mkbw, mock } = await connectAndEnable('g60');
+    const k0 = device.keys[0];
+    const cell = `${k0.row},${k0.col}`;
+    const beforeAdv = await mock.getAdvanced(k0);
+    const kbKey = mkbw.activeKbKey!;
+    const storageKey = `${MKBW_RECORD_PREFIX}${kbKey}`;
+
+    seedStoredRecord(kbKey, {
+      journal: [{
+        id: 'p15:1',
+        profile: 0,
+        kind: 'advanced',
+        applied: 'onCommit',
+        targets: [
+          { target: `adv:${cell}`, before: beforeAdv },
+          { target: `perf:${cell}`, before: { mode: 1 } },
+        ],
+        state: 'differs',
+      }],
+    });
+    mkbw.refresh();
+
+    const res = await mkbw.restoreFromBaseline(0);
+    expect(res.ok, res.message).toBe(true);
+    await mkbw.waitForFactsRead();
+
+    expect(mkbw.journal.map((e) => e.id)).toEqual(['p15:1']);
+    const stored = JSON.parse(localStorage.getItem(storageKey)!) as MkbwRecord;
+    expect(stored.journal.map((e) => e.id)).toEqual(['p15:1']);
+  }, 30000);
+
+  it('P13 + P17: truncated 02 08 00 reply prunes listed-area LED page (0 writes, ok, journalUnusable {m: 1}, entry kept)', async () => {
+    // Obtain kbKey for g60, then start a clean Pinia app with a fresh transport whose 02 08 00 reply is truncated
+    // (declares 16 areas, lists 15 including area 0).
+    const probeDevice = useDeviceStore();
+    const probeMkbw = useMkbwStore();
+    await probeDevice.connectGenericMock('g60', { latencyMs: 0, quirks: { areas: 16 } });
+    const kbKey = probeMkbw.activeKbKey!;
+    await probeDevice.disconnect({ flush: false });
+
+    setActivePinia(createPinia());
+    clearToasts();
+    localStorage.clear();
+
+    const storageKey = `${MKBW_RECORD_PREFIX}${kbKey}`;
+    const desiredPage0: LedRecord[] = Array.from(
+      { length: LED_RECORDS_PER_PACKET },
+      (_, i) => ({ r: (10 + i * 7) & 0xff, g: 40, b: 90, custom: true }),
+    );
+    seedStoredRecord(kbKey, {
+      journal: [{
+        id: 'p13p17:1',
+        profile: 0,
+        kind: 'ledPage',
+        applied: 'onCommit',
+        state: 'differs',
+        targets: [{ target: 'ledPage:0,0', before: desiredPage0 }],
+      }],
+    });
+
+    const device = useDeviceStore();
+    const mkbw = useMkbwStore();
+    await device.connectGenericMock('g60', { latencyMs: 0, quirks: { areas: 16 } });
+    await mkbw.waitForFactsRead();
+    const mock = device.transport as GenericMockTransport;
+
+    expect(mkbw.factsReadDone).toBe(false);
+    expect(mock.ledCount(0)).toBe(0);
+
+    const start = mock.frameLog.length;
+    const res = await mkbw.restoreJournal();
+    await mkbw.waitForFactsRead();
+
+    const ledWrites = writeFramesSince(mock, start).filter(
+      (f) => f[0] === FAMILY.LIGHTING && f[1] === 0x04,
+    );
+    expect(ledWrites).toHaveLength(0);
+    expect(res.ok, res.message).toBe(true);
+    expect(res.message).toContain(tr('mkbw.restore.journalUnusable', { m: 1 }));
+    expect(mkbw.journal.map((e) => e.id)).toEqual(['p13p17:1']);
+    const stored = JSON.parse(localStorage.getItem(storageKey)!) as MkbwRecord;
+    expect(stored.journal.map((e) => e.id)).toEqual(['p13p17:1']);
+  }, 30000);
+});
