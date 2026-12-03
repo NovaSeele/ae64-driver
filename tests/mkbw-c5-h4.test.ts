@@ -833,17 +833,25 @@ describe('MKB-W phase C5: H4 seam window.__mkbwH4', () => {
 
     const framesBeforeH4 = mock.frameLog.length;
     let settled = false;
-    const h4Res = await seam.writeNoCommit(k0.row, k0.col, h4Val).then((r) => {
+    let framesAtSettle = -1;
+    const h4P = seam.writeNoCommit(k0.row, k0.col, h4Val).then((r) => {
       settled = true;
+      framesAtSettle = mock.frameLog.length;
       return r;
     });
 
-    // Must have settled BEFORE the restore is released, with 0 frames.
-    expect(settled).toBe(true);
+    // Must settle BEFORE the restore is released, with 0 frames. Bounded wait, so a missing early refusal fails fast
+    // instead of waiting behind the held restore until the test timeout.
+    try {
+      await vi.waitFor(() => expect(settled).toBe(true), { timeout: 500 });
+    } finally {
+      releaseRestore();
+    }
+    const h4Res = await h4P;
     expect(h4Res).toEqual({ ok: false, reason: env.tr('mkbw.restore.running') });
-    expect(mock.frameLog.slice(framesBeforeH4)).toHaveLength(0);
+    // 0 frames from writeNoCommit: nothing was sent between its call and its settle (the restore was still held).
+    expect(framesAtSettle).toBe(framesBeforeH4);
 
-    releaseRestore();
     const restoreRes = await restoreP;
     expect(restoreRes.ok, restoreRes.message).toBe(true);
 
