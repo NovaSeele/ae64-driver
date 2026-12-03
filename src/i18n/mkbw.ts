@@ -144,7 +144,7 @@ export const mkbwVi = {
   'mkbw.restore.outOfLimit': 'Không khôi phục được: {what} trong tệp vượt giới hạn ({limit}).',
   'mkbw.restore.axisDiffers': 'Giá trị trục khác bản sao lưu; bàn phím tự đặt giá trị này.',
   'mkbw.restore.sensorDiffers': 'Thông số cảm biến hoặc hiệu chuẩn khác bản sao lưu; ứng dụng giữ nguyên giá trị hiện tại trên bàn phím.',
-  'mkbw.restore.journalUnusable': '{m} giá trị trong nhật ký không đọc được nên chưa khôi phục; nếu phím đang đúng, chọn "Giữ giá trị hiện tại".',
+  'mkbw.restore.journalUnusable': '{m} giá trị trong nhật ký không đọc được nên ứng dụng không dùng và vẫn giữ trong nhật ký; nếu phím đang đúng, chọn "Giữ giá trị hiện tại".',
   'mkbw.restore.done': 'Đã khôi phục {n} giá trị.',
   'mkbw.restore.stopped': 'Khôi phục dừng ở {what}: {reason}',
   'mkbw.restore.whyLost': 'Mất kết nối với bàn phím.',
