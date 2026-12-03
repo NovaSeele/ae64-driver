@@ -1,5 +1,5 @@
-// Firmware UI hidden behind FIRMWARE_UI_HIDDEN (beta park): no user entry point to /firmware or its labs switch,
-// while automatic bootloader rescue keeps working unchanged.
+// Firmware & experimental XInput gamepad UI hidden behind FIRMWARE_UI_HIDDEN (beta park): no user entry point to
+// /firmware, its labs switch, /gamepad or the Pro + XInput demo, while automatic bootloader rescue keeps working unchanged.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount } from '@vue/test-utils';
 import type { VueWrapper } from '@vue/test-utils';
@@ -11,14 +11,15 @@ import type { Component } from 'vue';
 vi.mock('../src/config/firmwareUi', () => ({ FIRMWARE_UI_HIDDEN: true }));
 
 import App from '../src/App.vue';
+import DeviceCard from '../src/components/shell/DeviceCard.vue';
 import Sidebar from '../src/components/shell/Sidebar.vue';
 import DataLocation from '../src/components/settings/DataLocation.vue';
-import GamepadNotReady from '../src/components/gamepad/GamepadNotReady.vue';
-import { installFirmwareGuard, routes } from '../src/router';
+import { installFirmwareGuard, installPerfTabGuard, routes } from '../src/router';
 import { APP_ID, pageReload, parseImport, useAppSettings } from '../src/data/appSettings';
 import { MockBootloader } from '../src/protocol/mockFirmware';
 import { useDeviceStore } from '../src/stores/device';
 import { LABS_FIRMWARE_KEY, useFirmwareStore } from '../src/stores/firmware';
+import { useGamepadStore } from '../src/stores/gamepad';
 import { setLocale } from '../src/i18n/locale';
 import { t as tr } from '../src/i18n/vi';
 import type { MessageKey } from '../src/i18n/vi';
@@ -144,40 +145,85 @@ describe('FIRMWARE_UI_HIDDEN = true', () => {
     expect(direct.currentRoute.value.path).toBe('/firmware');
   });
 
-  it('gamepad stock card hides firmware/settings button and uses stockBodyNoFw (vi & en), keeping other buttons', async () => {
+  it('hides /gamepad in Sidebar and redirects /gamepad to /overview on AE64 Max and Pro', async () => {
+    for (const seed of ['max', 'pro'] as const) {
+      setActivePinia(createPinia());
+      const device = useDeviceStore();
+      await device.connectDemo(seed);
+
+      const router = makeRouter({ root: true });
+      await router.push('/overview');
+      const side = keep(mount(Sidebar, { global: { plugins: [router] }, attachTo: document.body }));
+      expect(side.find('a[href="/gamepad"]').exists()).toBe(false);
+      side.unmount();
+
+      const real = createRouter({ history: createMemoryHistory(), routes });
+      installPerfTabGuard(real);
+      await real.push('/gamepad');
+      expect(real.currentRoute.value.path).toBe('/overview');
+    }
+  });
+
+  it('DeviceCard demo picker lists only Max and Pro', async () => {
     setActivePinia(createPinia());
     const device = useDeviceStore();
     await device.connectDemo('pro');
+    const card = keep(mount(DeviceCard, { attachTo: document.body }));
+    const opts = card.findAll('[role="radiogroup"] [role="radio"]');
+    expect(opts).toHaveLength(2);
+    expect(opts.map((o) => o.attributes('data-v'))).toEqual(['max', 'pro']);
+    expect(opts.map((o) => o.text())).toEqual([tr('device.demoMax'), tr('device.demoPro')]);
+    expect(card.text()).not.toContain(tr('device.demoXinput'));
+  });
+
+  it('stored or requested pro-xinput demo falls back to plain Pro with no XInput firmware', async () => {
+    localStorage.setItem('ae64.demoModel', 'pro-xinput');
+    setActivePinia(createPinia());
+    const device = useDeviceStore();
+    await device.connectDemo();
+    expect(device.model).toBe('pro');
+    expect(device.demoSeed).toBe('pro');
+    expect(localStorage.getItem('ae64.demoModel')).toBe('pro');
+    expect(await device.transport!.gamepadInfo()).toBeNull();
+
+    const gp = useGamepadStore();
+    await gp.load(true);
+    expect(gp.support).toBe('stock');
+
+    // Explicit connectDemo('pro-xinput') also yields a plain Pro.
+    await device.connectDemo('pro-xinput');
+    expect(device.model).toBe('pro');
+    expect(device.demoSeed).toBe('pro');
+    expect(await device.transport!.gamepadInfo()).toBeNull();
+
+    // switchDemoModel('pro-xinput') from Pro leaves the plain Pro session unchanged.
+    const conn = device.connection;
+    await device.switchDemoModel('pro-xinput');
+    expect(device.connection).toBe(conn);
+    expect(device.model).toBe('pro');
+    expect(device.demoSeed).toBe('pro');
+    expect(await device.transport!.gamepadInfo()).toBeNull();
+
+    // switchDemoModel('pro-xinput') from Max switches to plain Pro, never XInput.
+    await device.connectDemo('max');
+    await device.switchDemoModel('pro-xinput');
+    expect(device.model).toBe('pro');
+    expect(device.demoSeed).toBe('pro');
+    expect(await device.transport!.gamepadInfo()).toBeNull();
+  });
+
+  it('DataLocation keyboard list omits the Gamepad row', async () => {
+    setActivePinia(createPinia());
+    await useDeviceStore().connectDemo('pro');
     const router = makeRouter({ root: true });
-    await router.push('/gamepad');
-
-    for (const [lang, expectedBody, forbidden] of [
-      ['vi', 'Firmware 0.1.0.0 chính hãng của AE64 Pro không có chế độ tay cầm.', 'trang Firmware'],
-      ['en', 'AE64 Pro’s factory firmware 0.1.0.0 has no controller mode.', 'Firmware page'],
-    ] as const) {
-      setLocale(lang);
-      const card = keep(mount(GamepadNotReady, { props: { kind: 'stock' }, global: { plugins: [router] }, attachTo: document.body }));
-      expect(card.find('.gpn__body').text()).toBe(expectedBody);
-      expect(card.text()).not.toContain(tr('gp.openFirmware'));
-      expect(card.text()).not.toContain(tr('gp.enableExperimental'));
-      expect(card.text()).not.toContain(forbidden);
-      // In demo mode the "Try demo" button still renders.
-      const btnTexts = card.findAll('button').map((b) => b.text());
-      expect(btnTexts).toEqual([tr('gp.tryDemo')]);
-      card.unmount();
-    }
-
-    // Non-demo stock Pro: no firmware button and no empty .gpn__actions wrapper.
-    device.demo = false;
-    const realCard = keep(mount(GamepadNotReady, { props: { kind: 'stock' }, global: { plugins: [router] }, attachTo: document.body }));
-    expect(realCard.findAll('button')).toHaveLength(0);
-    expect(realCard.find('.gpn__actions').exists()).toBe(false);
-
-    // Other card kinds keep their buttons.
-    const errCard = keep(mount(GamepadNotReady, { props: { kind: 'error' }, global: { plugins: [router] }, attachTo: document.body }));
-    expect(errCard.findAll('button').map((b) => b.text())).toEqual([tr('gp.retry')]);
-    const newerCard = keep(mount(GamepadNotReady, { props: { kind: 'newer' }, global: { plugins: [router] }, attachTo: document.body }));
-    expect(newerCard.findAll('button').map((b) => b.text())).toEqual([tr('gp.reload')]);
+    await router.push('/settings');
+    const dl = keep(mount(DataLocation, { global: { plugins: [router] }, attachTo: document.body }));
+    await flushPromises();
+    const [kbCol] = dl.findAll('.dl__col');
+    const items = kbCol.findAll('.dl__list li').map((li) => li.text());
+    expect(items).not.toContain(tr('data.k.gamepad'));
+    expect(items).toHaveLength(10);
+    expect(dl.text()).not.toContain(tr('data.k.gamepad'));
   });
 
   it('automatic bootloader rescue still opens /firmware?rescue=1 and shows the Firmware sidebar item while active', async () => {

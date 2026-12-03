@@ -23,10 +23,10 @@ import { themeChoice } from '../../theme';
 import { locale } from '../../i18n/locale';
 import { t } from '../../i18n/vi';
 
-const ON_KEYBOARD = [
+const ON_KEYBOARD = ([
   'data.k.travel', 'data.k.switch', 'data.k.calibration', 'data.k.advanced', 'data.k.keymap', 'data.k.macro',
   'data.k.lighting', 'data.k.profiles', 'data.k.system', 'data.k.sleep', 'data.k.gamepad',
-] as const;
+] as const).filter((k) => !FIRMWARE_UI_HIDDEN || k !== 'data.k.gamepad');
 const groupLabel = (g: AppSettingGroup) => t(`data.c.${g}` as const);
 
 const { busyReason, applyAndReload } = useAppSettings();

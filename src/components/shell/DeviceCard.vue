@@ -7,6 +7,7 @@ import Segmented from '../ui/Segmented.vue';
 import { useCalibrationStore } from '../../stores/calibration';
 import { useDeviceStore } from '../../stores/device';
 import { useFirmwareStore } from '../../stores/firmware';
+import { FIRMWARE_UI_HIDDEN } from '../../config/firmwareUi';
 import { t } from '../../i18n/vi';
 import type { DemoSeed } from '../../protocol/mock';
 
@@ -23,7 +24,7 @@ const calibratingTitle = computed(() => (firmware.active ? t('fw.pill') : calibr
 const demoModels = computed(() => [
   { value: 'max' as const, label: t('device.demoMax'), title: 'AE64 Max' },
   { value: 'pro' as const, label: t('device.demoPro'), title: 'AE64 Pro' },
-  { value: 'pro-xinput' as const, label: t('device.demoXinput'), title: t('device.demoXinputTitle') },
+  ...(FIRMWARE_UI_HIDDEN ? [] : [{ value: 'pro-xinput' as const, label: t('device.demoXinput'), title: t('device.demoXinputTitle') }]),
 ]);
 const demoModel = computed<DemoSeed | null>({
   get: () => device.demoSeed ?? device.model,

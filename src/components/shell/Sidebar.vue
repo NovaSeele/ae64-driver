@@ -8,16 +8,17 @@ import { NAV } from '../../router';
 import type { NavItem } from '../../router';
 import { useDeviceStore } from '../../stores/device';
 import { useFirmwareStore } from '../../stores/firmware';
+import { FIRMWARE_UI_HIDDEN } from '../../config/firmwareUi';
 import { t } from '../../i18n/vi';
 
 const compact = defineModel<boolean>('compact', { default: false });
 const device = useDeviceStore();
 const firmware = useFirmwareStore();
 const isGeneric = computed(() => device.support === 'generic');
-/** A labs page (Firmware) only while its switch is on, or while it runs (rescue mode with the switch off). Gamepad is hidden on generic (DESIGN MKB §9.2). */
+/** A labs page (Firmware) only while its switch is on, or while it runs (rescue mode with the switch off). Gamepad is hidden on generic (DESIGN MKB §9.2) and while the firmware UI is hidden. */
 const groups = computed(() => NAV.map((g) => ({
   ...g,
-  items: g.items.filter((it) => (!it.labs || firmware.enabled || firmware.active) && !(isGeneric.value && it.path === '/gamepad')),
+  items: g.items.filter((it) => (!it.labs || firmware.enabled || firmware.active) && !((FIRMWARE_UI_HIDDEN || isGeneric.value) && it.path === '/gamepad')),
 })));
 /** Locked to the firmware page while it runs (DESIGN FW §3.4); otherwise every page needs a keyboard. */
 const off = (it: NavItem): boolean => (firmware.active ? it.path !== '/firmware' : !device.connected);
