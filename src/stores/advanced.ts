@@ -13,13 +13,17 @@
 // one withTransport({ exclusive: true }) call, which keeps pollers out while the job runs.
 import { defineStore } from 'pinia';
 import { computed, ref, shallowRef, watch } from 'vue';
-import { KEYCODE_GROUPS, SAVE_GROUP, SOCD_PAIR_MODES } from '../protocol';
+import { BaseTransport, KEYCODE_GROUPS, SAVE_GROUP, SOCD_PAIR_MODES, keycodeLabel } from '../protocol';
 import type { AdvancedRecord, Ae64Transport, KeyPos, Performance, PhysicalKey } from '../protocol';
+import { BLOCKED_KEYCODES } from '../protocol/safety';
 import { t as tr } from '../i18n/vi';
+import { advancedRecordEqual, perfRecordEqual, perfTuningEqual } from '../lib/mkbwRestore';
 import { useDeviceStore } from './device';
 import { useHistoryStore } from './history';
-import { MAX_ATTEMPTS, PermanentSyncError, useSyncStore } from './sync';
+import { GenericSideEffectError, MAX_ATTEMPTS, PermanentSyncError, useSyncStore } from './sync';
+import type { GenericJobTarget, SyncJob } from './sync';
 import { DEFAULT_RANGE_MM, pickEdit, usePerformanceStore } from './performance';
+import { useMkbwStore } from './mkbw';
 import { deleteTuningSnapshot, getTuningSnapshot, setTuningSnapshot, tuningSnapshotsFor } from './tuning';
 
 type N4 = [number, number, number, number];
@@ -64,8 +68,9 @@ export const KEYBOARD_CODES: ReadonlySet<number> = new Set(
 
 export interface OutputGroup { id: string; label: string; codes: readonly number[] }
 
-/** Firmware ≥ 1.1.3.0 adds modifiers to the DKS Extended palette and a Mouse group (unknown/unparsable → yes). */
-export function firmwareAtLeast(firmware: string | undefined, target: string): boolean {
+/** Firmware ≥ 1.1.3.0 adds modifiers to the DKS Extended palette and a Mouse group (unknown/unparsable → yes; generic → always no, W4). */
+export function firmwareAtLeast(firmware: string | undefined, target: string, generic = false): boolean {
+  if (generic) return false;
   const cur = String(firmware ?? '').trim().split('.').map(Number);
   if (!firmware || cur.some((p) => !Number.isFinite(p))) return true;
   const req = target.split('.').map(Number);
@@ -83,13 +88,26 @@ export function mptGroups(): OutputGroup[] {
   ];
 }
 
-export function dksGroups(firmware: string | undefined): OutputGroup[] {
-  const expanded = firmwareAtLeast(firmware, '1.1.3.0');
+export function dksGroups(
+  firmware: string | undefined,
+  opts?: { generic?: boolean; seenCodes?: ReadonlySet<number> },
+): OutputGroup[] {
+  const generic = opts?.generic ?? false;
+  const seen = opts?.seenCodes;
+  const expanded = firmwareAtLeast(firmware, '1.1.3.0', generic);
+  const extendedCodes = expanded
+    ? MPT_EXTENDED_CODES
+    : MPT_EXTENDED_CODES.filter((c) => c < 224 || (generic && Boolean(seen?.has(c)) && !BLOCKED_KEYCODES.has(c)));
   const groups: OutputGroup[] = [
     { id: 'basic', label: tr('advanced.groupBasic'), codes: MPT_BASIC_CODES },
-    { id: 'extended', label: tr('advanced.groupExtended'), codes: expanded ? MPT_EXTENDED_CODES : MPT_EXTENDED_CODES.filter((c) => c < 224) },
+    { id: 'extended', label: tr('advanced.groupExtended'), codes: extendedCodes },
   ];
-  if (expanded) groups.push({ id: 'mouse', label: tr('advanced.groupMouse'), codes: DKS_MOUSE_CODES });
+  if (expanded) {
+    groups.push({ id: 'mouse', label: tr('advanced.groupMouse'), codes: DKS_MOUSE_CODES });
+  } else if (generic && seen) {
+    const seenMouse = DKS_MOUSE_CODES.filter((c) => seen.has(c) && !BLOCKED_KEYCODES.has(c));
+    if (seenMouse.length) groups.push({ id: 'mouse', label: tr('advanced.groupMouse'), codes: seenMouse });
+  }
   return groups;
 }
 
@@ -122,10 +140,49 @@ export function setDksCell(mask: number, cell: number, on: boolean): number {
 
 const r1 = (v: number) => Math.round(v * 10) / 10;
 
-export function normalizeDksDbs(dbs: readonly number[]): N2 {
-  const s = r1(Math.min(DKS_TRAVEL.max - DKS_TRAVEL.step, Math.max(DKS_TRAVEL.min, Number(dbs[0]) || DKS_DEFAULT_DBS[0])));
-  const d = r1(Math.min(DKS_TRAVEL.max, Math.max(s + DKS_TRAVEL.step, Number(dbs[1]) || DKS_DEFAULT_DBS[1])));
+function isTenthMm(v: number): boolean {
+  return Number.isFinite(v) && Math.abs(v * 10 - Math.round(v * 10)) < 1e-6;
+}
+
+/** Generic DKS maximum deadzone: min(3.3, key's axisRangeMax rounded down to 0.1 mm), at least 0.2 mm (§14.8). */
+export function dksLimit(p: Performance | undefined): number {
+  if (!p || p.axisRangeMax <= 0) return DKS_TRAVEL.max;
+  return Math.max(0.2, Math.min(DKS_TRAVEL.max, Math.floor((p.axisRangeMax + 1e-4) / 100) / 10));
+}
+
+export function normalizeDksDbs(dbs: readonly number[], max = DKS_TRAVEL.max): N2 {
+  const cap = Math.max(0.2, Math.floor((Math.min(DKS_TRAVEL.max, max) + 1e-7) * 10) / 10);
+  const s = r1(Math.min(cap - DKS_TRAVEL.step, Math.max(DKS_TRAVEL.min, Number(dbs[0]) || DKS_DEFAULT_DBS[0])));
+  const d = r1(Math.min(cap, Math.max(s + DKS_TRAVEL.step, Number(dbs[1]) || DKS_DEFAULT_DBS[1])));
   return [s, d];
+}
+
+function blockedCellMessage(code: number): string {
+  const lbl = keycodeLabel(code);
+  return tr('mkbw.w3.blockedCell', { code: lbl.long ?? lbl.label });
+}
+
+/** First blocked keycode (BLOCKED_KEYCODES) held by an advanced record's output codes, or null (W3). */
+export function blockedCodeInRecord(r: AdvancedRecord | undefined): number | null {
+  if (!r) return null;
+  let codes: readonly number[];
+  switch (r.type) {
+    case 'DKS':
+    case 'MPT':
+    case 'MT':
+    case 'END':
+    case 'SOCD':
+    case 'RS':
+      codes = r.keycodes;
+      break;
+    case 'TGL':
+      codes = [r.keycode];
+      break;
+    default:
+      return null;
+  }
+  for (const c of codes) if (BLOCKED_KEYCODES.has(c)) return c;
+  return null;
 }
 
 /** MPT maximum depth: the key's axisRangeMax rounded down to 0.1 mm (at least 0.3 mm). */
@@ -184,15 +241,32 @@ export function pickPairKey<T extends SocdAssignment | RsAssignment>(d: T, slot:
 
 // ----------------------------------------------------------------- validation (reference stage* rules)
 
-export function validateAssignment(a: WritableAssignment, ctx: { firmware?: string; layer0: (id: number) => number | undefined; mptMax?: number }): string | null {
+export function validateAssignment(
+  a: WritableAssignment,
+  ctx: { firmware?: string; layer0: (id: number) => number | undefined; mptMax?: number; dksMax?: number; generic?: boolean; seenCodes?: ReadonlySet<number> },
+): string | null {
   switch (a.type) {
     case 'DKS': {
       if (!dksHostEligible(ctx.layer0(a.keys[0]))) return tr('advanced.errDksHost');
       const used = a.keycodes.filter((c) => c);
       if (!used.length) return tr('advanced.errDksEmpty');
-      const allowed = new Set(dksGroups(ctx.firmware).flatMap((g) => g.codes));
+      if (ctx.generic && used.some((c) => BLOCKED_KEYCODES.has(c))) return tr('advanced.errOutput');
+      const allowed = new Set(
+        (ctx.generic ? dksGroups(ctx.firmware, { generic: true, seenCodes: ctx.seenCodes }) : dksGroups(ctx.firmware))
+          .flatMap((g) => g.codes),
+      );
       if (used.some((c) => !allowed.has(c))) return tr('advanced.errOutput');
-      if (!(a.dbs[0] >= DKS_TRAVEL.min && a.dbs[0] < a.dbs[1] && a.dbs[1] <= DKS_TRAVEL.max + 1e-9)) return tr('advanced.errDksDbs');
+      if (ctx.generic) {
+        const dksMax = ctx.dksMax ?? DKS_TRAVEL.max;
+        if (
+          !isTenthMm(a.dbs[0]) || !isTenthMm(a.dbs[1])
+          || !(a.dbs[0] >= DKS_TRAVEL.min - 1e-9 && a.dbs[0] < a.dbs[1] - 1e-9 && a.dbs[1] <= dksMax + 1e-9)
+        ) {
+          return tr('advanced.errDksDbs');
+        }
+      } else if (!(a.dbs[0] >= DKS_TRAVEL.min && a.dbs[0] < a.dbs[1] && a.dbs[1] <= DKS_TRAVEL.max + 1e-9)) {
+        return tr('advanced.errDksDbs');
+      }
       return null;
     }
     case 'MPT': {
@@ -201,9 +275,11 @@ export function validateAssignment(a: WritableAssignment, ctx: { firmware?: stri
       if (!k1 || !k2) return tr('advanced.errMptStages');
       const used = a.keycodes.filter((c) => c);
       if (new Set(used).size !== used.length) return tr('advanced.errMptDistinct');
+      if (ctx.generic && used.some((c) => BLOCKED_KEYCODES.has(c))) return tr('advanced.errOutput');
       const allowed = new Set(mptGroups().flatMap((g) => g.codes));
       if (used.some((c) => !allowed.has(c))) return tr('advanced.errOutput');
       const [d1, d2, d3] = a.depths;
+      if (ctx.generic && (!isTenthMm(d1) || !isTenthMm(d2) || !isTenthMm(d3))) return tr('advanced.errMptDepths');
       // Always strictly increasing, also with an unused stage 3 (save() moves it past stage 2 first: fixUnusedStage3).
       if (!(d1 >= 0.1 && d1 < d2 && d2 < d3 && d3 <= (ctx.mptMax ?? Infinity) + 1e-9)) return tr('advanced.errMptDepths');
       return null;
@@ -212,8 +288,12 @@ export function validateAssignment(a: WritableAssignment, ctx: { firmware?: stri
     case 'RS':
       if (a.keys[0] === a.keys[1]) return tr('advanced.errPairSame');
       if (!a.keycodes[0] || !a.keycodes[1]) return tr('advanced.errPairOutput');
+      if (ctx.generic && (BLOCKED_KEYCODES.has(a.keycodes[0]) || BLOCKED_KEYCODES.has(a.keycodes[1]))) return tr('advanced.errOutput');
       if (!KEYBOARD_CODES.has(a.keycodes[0]) || !KEYBOARD_CODES.has(a.keycodes[1])) return tr('advanced.errOutput');
       if (!Number.isInteger(a.delay) || a.delay < PAIR_DELAY.min || a.delay > PAIR_DELAY.max) return tr('advanced.errDelay');
+      if (ctx.generic && a.type === 'SOCD' && (!Number.isInteger(a.mode) || a.mode < 0 || a.mode >= SOCD_PAIR_MODES.length)) {
+        return tr('error.socdMode');
+      }
       return null;
   }
 }
@@ -317,6 +397,24 @@ function sameTuning(a: Performance, b: Performance): boolean {
   return (Object.keys(ea) as (keyof typeof ea)[]).every((f) => Math.abs(ea[f] - eb[f]) < 0.0005);
 }
 
+function sameGenericAssignment(a: WritableAssignment, b: WritableAssignment, keys: readonly PhysicalKey[]): boolean {
+  const ra = recordsOf(a, keys);
+  const rb = recordsOf(b, keys);
+  if (ra.size !== rb.size) return false;
+  for (const [id, recA] of ra) {
+    const recB = rb.get(id);
+    if (!recB || !advancedRecordEqual(recA, recB)) return false;
+  }
+  return true;
+}
+
+function sameGenericAny(a: Assignment, b: Assignment, keys: readonly PhysicalKey[]): boolean {
+  if (a.type !== b.type) return false;
+  if (a.type === 'READONLY' && b.type === 'READONLY') return advancedRecordEqual(a.record, b.record);
+  if (a.type !== 'READONLY' && b.type !== 'READONLY') return sameGenericAssignment(a, b, keys);
+  return false;
+}
+
 // ----------------------------------------------------------------- store
 
 interface Change { before: Assignment | null; after: WritableAssignment | null }
@@ -329,6 +427,9 @@ interface Pending {
   /** The sync queue gave the job up. */
   dropped: boolean;
   rollback: () => void;
+  dropReason?: string;
+  conflictOnDevice?: boolean;
+  readBackAdvanced?: boolean;
 }
 
 export const useAdvancedStore = defineStore('advanced', () => {
@@ -338,26 +439,45 @@ export const useAdvancedStore = defineStore('advanced', () => {
 
   /** Current (optimistic) record per PhysicalKey.id. */
   const records = shallowRef<Record<number, AdvancedRecord>>({});
+  /** Last board-confirmed `06 01` record per PhysicalKey.id (WR11 journal `before`, generic rollback). */
+  const boardRecords = new Map<number, AdvancedRecord>();
   const loading = ref(false);
   const loadedCount = ref(0);
   const loadError = ref<string | null>(null);
   const loadedProfile = ref<number | null>(null);
   let loadPromise: Promise<void> | null = null;
+  let epochGen = 0;
   /** Performance per key read for MPT limits (cleared with the profile). */
   const perfCache = new Map<string, Performance>(); // `${profile}:${keyId}`
   // Another keyboard (or the demo) was connected: nothing cached belongs to it.
   watch(() => device.connection, () => {
     records.value = {};
+    boardRecords.clear();
     perfCache.clear();
     loadedProfile.value = null;
     loadPromise = null; // a load of the old keyboard may still be running: a new load() must start fresh
     loading.value = false;
   }, { flush: 'sync' });
+  // DESIGN v6.47b–c (P3A-1, P3A-4): a restore may change any record; advance load generation, drop any in-flight
+  // load, forget board records/perf cache and mark stale. Never instantiates the MKB-W store on AE64.
+  watch(
+    () => (device.support === 'generic' ? useMkbwStore().restoreEpoch : 0),
+    (n, o) => {
+      if (n === o || device.support !== 'generic') return;
+      epochGen++;
+      boardRecords.clear();
+      perfCache.clear();
+      loadedProfile.value = null;
+      loadPromise = null;
+      loading.value = false;
+    },
+    { flush: 'sync' },
+  );
   // Tuning snapshots follow the physical keyboard (serial from `01 02`), not the connection: see stores/tuning.ts.
   // device.info is read before the connection becomes usable, so no job can run before this has decided.
-  watch(() => device.info, (info) => {
+  watch(() => [device.info, device.support] as const, ([info, support]) => {
     if (!info) return;
-    const known = !device.demo && !/^0*$/.test(info.serial) && info.serial !== '255'.repeat(12); // all 0x00 / all 0xFF: never programmed
+    const known = support !== 'generic' && !device.demo && !/^0*$/.test(info.serial) && info.serial !== '255'.repeat(12); // all 0x00 / all 0xFF: never programmed
     tuningSnapshotsFor(known ? `${info.boardIdHex}:${info.serial}` : null);
   }, { flush: 'sync', immediate: true });
 
@@ -368,16 +488,44 @@ export const useAdvancedStore = defineStore('advanced', () => {
     return m;
   });
 
+  function blockedCodeForKey(id: number): number | null {
+    return blockedCodeInRecord(boardRecords.get(id) ?? records.value[id]);
+  }
+
+  function blockedCodeForAssignment(a: Assignment): number | null {
+    for (const id of a.keys) {
+      const code = blockedCodeForKey(id);
+      if (code !== null) return code;
+    }
+    return null;
+  }
+
+  /** Latest board-confirmed `04 01` of key `id` on `profile` (0 HID frames): Travel store → perfCache → MKB-W facts read. */
+  function lookupBoardPerf(profile: number, id: number): Performance | undefined {
+    const perf = usePerformanceStore();
+    const fromPerf = perf.loadedProfile === profile ? perf.boardValueOf(id) : undefined;
+    if (fromPerf) return fromPerf;
+    const fromCache = perfCache.get(`${profile}:${id}`);
+    if (fromCache) return { ...fromCache };
+    if (device.support === 'generic') {
+      const k = device.keys[id];
+      if (k) return useMkbwStore().profilePerfOf(profile, k.row, k.col);
+    }
+    return undefined;
+  }
+
   function load(force = false): Promise<void> {
     if (loadPromise) return force ? loadPromise.then(() => load(true)) : loadPromise;
     if (!force && loadedProfile.value === device.activeProfile && Object.keys(records.value).length) return Promise.resolve();
     const gen = device.connection;
+    const eg = epochGen;
     let mine: Promise<void> | null = null;
     mine = (async () => {
       loading.value = true;
       loadError.value = null;
       loadedCount.value = 0;
       records.value = {};
+      boardRecords.clear();
       perfCache.clear();
       const profile = device.activeProfile;
       try {
@@ -385,20 +533,22 @@ export const useAdvancedStore = defineStore('advanced', () => {
         await device.withTransport(async (t) => {
           for (const key of device.keys) {
             const rec = await t.getAdvanced(key);
-            if (gen !== device.connection) return;
+            if (gen !== device.connection || eg !== epochGen) return;
             // A read carries no profile number: it reads the keyboard's active profile. Switched mid-read: drop it all.
             if (device.activeProfile !== profile) return;
             next[key.id] = rec;
             loadedCount.value++;
           }
         });
-        if (gen !== device.connection) return;
+        if (gen !== device.connection || eg !== epochGen) return;
         // Not an error: the read stops, `records` stays empty, and the new profile's load() reads it fresh.
         if (device.activeProfile !== profile) return;
+        boardRecords.clear();
+        for (const key of device.keys) if (next[key.id]) boardRecords.set(key.id, structuredClone(next[key.id]));
         records.value = next;
         loadedProfile.value = profile;
       } catch (err) {
-        if (gen !== device.connection) return;
+        if (gen !== device.connection || eg !== epochGen) return;
         loadError.value = err instanceof Error ? err.message : String(err);
       } finally {
         if (loadPromise === mine) {
@@ -411,10 +561,24 @@ export const useAdvancedStore = defineStore('advanced', () => {
     return mine;
   }
 
-  /** Performance of a key (performance page cache, else one read) — for the MPT depth limit. */
+  /** Performance of a key (performance page cache, else one read) — for the MPT / DKS travel limit. */
   async function performanceOf(id: number): Promise<Performance> {
-    const perf = usePerformanceStore();
     const profile = device.activeProfile;
+    if (device.support === 'generic') {
+      const cached = lookupBoardPerf(profile, id);
+      if (cached) return cached;
+      const conn = device.connection;
+      const eg = epochGen;
+      const mark = useMkbwStore().readMark();
+      const key = device.keys[id];
+      const p = await device.withTransport((t) => t.getPerformance(key));
+      if (device.connection === conn && eg === epochGen && device.activeProfile === profile) {
+        perfCache.set(`${profile}:${id}`, { ...p });
+        useMkbwStore().notePerfRead(mark, profile, key.row, key.col, p);
+      }
+      return p;
+    }
+    const perf = usePerformanceStore();
     // The performance store may still hold the profile the Travel tab loaded before a switch: only the active one counts.
     const cached = (perf.loadedProfile === profile ? perf.values[id] : undefined) ?? perfCache.get(`${profile}:${id}`);
     if (cached) return cached;
@@ -422,6 +586,18 @@ export const useAdvancedStore = defineStore('advanced', () => {
     // A read carries no profile number: keep it only if the profile did not change meanwhile.
     if (device.activeProfile === profile) perfCache.set(`${profile}:${id}`, p);
     return p;
+  }
+
+  /** Rule 3 (DESIGN v6.47b): after a restore the ledger/caches are empty; fill any missing `04 01` before queueing. */
+  async function ensureBoardPerf(change: Change): Promise<void> {
+    if (device.support !== 'generic' || !device.canWrite('advanced')) return;
+    const profile = device.activeProfile;
+    const involved = [...new Set([...(change.before?.keys ?? []), ...(change.after?.keys ?? [])])].sort((x, y) => x - y);
+    for (const id of involved) {
+      if (!device.keys[id]) continue;
+      if (lookupBoardPerf(profile, id) === undefined) await performanceOf(id);
+    }
+    if (loadedProfile.value !== device.activeProfile) throw new Error(tr('advanced.notLoaded'));
   }
 
   /** Another assignment occupying one of `a`'s keys (ignoring `editing`, the assignment being edited). */
@@ -436,7 +612,207 @@ export const useAdvancedStore = defineStore('advanced', () => {
     return null;
   }
 
-  function jobFor(change: Change, profile: number, pending: Pending) {
+  function genericJobFor(change: Change, profile: number, pending: Pending): SyncJob {
+    const keys = device.keys;
+    const involved = [...new Set([...(change.before?.keys ?? []), ...(change.after?.keys ?? [])])].sort((x, y) => x - y);
+    const expected = change.after ? recordsOf(change.after, keys) : new Map<number, AdvancedRecord>();
+    const allowedOnGeneric = (id: number, r: AdvancedRecord): boolean => {
+      if (r.type === 'NONE') return true;
+      return [change.before, change.after].some((a) => {
+        if (!a || !a.keys.includes(id)) return false;
+        if (a.type === 'READONLY') return advancedRecordEqual(r, a.record);
+        if (r.type !== a.type) return false;
+        const p = partnerOf(r);
+        if (!p) return true;
+        const otherId = a.keys.find((k) => k !== id);
+        const other = otherId === undefined ? undefined : keys[otherId];
+        return other !== undefined && p.row === other.row && p.col === other.col;
+      });
+    };
+    let lastAdvBefore = new Map<number, AdvancedRecord>();
+    let lastPerfBefore = new Map<number, Performance>();
+    let p0: Map<number, Performance> | null = null;
+    const names = involved.map((id) => device.legend(keys[id])).join(' + ');
+
+    return {
+      key: `adv:${profile}:${involved.join(',')}`,
+      group: SAVE_GROUP.ADVANCED,
+      profile,
+      kind: 'advanced',
+      atOnce: false,
+      label: tr('advanced.jobLabel', { keys: names }),
+      // WR11 (§14.11): two targets per involved key — adv:r,c (06 01) AND perf:r,c (04 01) — evaluated at batch start.
+      targets: (): readonly GenericJobTarget[] => {
+        const out: GenericJobTarget[] = [];
+        const advMap = new Map<number, AdvancedRecord>();
+        const perfMap = new Map<number, Performance>();
+        for (const id of involved) {
+          const k = keys[id];
+          const advBefore = boardRecords.get(id);
+          const perfBefore = lookupBoardPerf(profile, id);
+          if (!k || !advBefore || !perfBefore) return [];
+          const advCopy = structuredClone(advBefore);
+          const perfCopy = { ...perfBefore };
+          advMap.set(id, advCopy);
+          perfMap.set(id, perfCopy);
+          out.push({ target: `adv:${k.row},${k.col}`, before: advCopy });
+          out.push({ target: `perf:${k.row},${k.col}`, before: perfCopy });
+        }
+        lastAdvBefore = advMap;
+        lastPerfBefore = perfMap;
+        return out;
+      },
+      onDrop: (reason: string) => {
+        pending.dropped = true;
+        pending.dropReason = reason;
+        if (!pending.touched) {
+          pending.rollback();
+          return;
+        }
+        // Generic F2: send no extra read frames from onDrop after a write failure/stop.
+        if (!pending.readBackAdvanced) pending.rollback();
+        usePerformanceStore().loadedProfile = null;
+      },
+      write: async (t: Ae64Transport) => {
+        if (pending.cancelled) return 'skip';
+        // §14.9 step 1 & DESIGN v6.47: read 06 01 (cur) and P0 (04 01) of EVERY involved key before deciding or writing.
+        const curAdv = new Map<number, AdvancedRecord>();
+        for (const id of involved) curAdv.set(id, await t.getAdvanced(keys[id]));
+        const mkbw = useMkbwStore();
+        const snap = new Map<number, Performance>();
+        for (const id of involved) {
+          const mark = mkbw.readMark();
+          const p = await t.getPerformance(keys[id]);
+          mkbw.notePerfRead(mark, profile, keys[id].row, keys[id].col, p);
+          snap.set(id, p);
+        }
+
+        const storeStep1Reads = (): void => {
+          const perfStore = usePerformanceStore();
+          const readBack: Record<number, AdvancedRecord> = {};
+          for (const id of involved) {
+            const c = curAdv.get(id)!;
+            const p = snap.get(id)!;
+            boardRecords.set(id, structuredClone(c));
+            perfCache.set(`${profile}:${id}`, { ...p });
+            perfStore.noteRead(profile, id, p);
+            readBack[id] = c;
+          }
+          if (profile === device.activeProfile && loadedProfile.value === profile) {
+            records.value = { ...records.value, ...readBack };
+          }
+        };
+
+        // 1. Blocked-code check first (W3).
+        for (const id of involved) {
+          const blocked = blockedCodeInRecord(curAdv.get(id));
+          if (blocked !== null) {
+            storeStep1Reads();
+            throw new PermanentSyncError(blockedCellMessage(blocked));
+          }
+        }
+        // 2. Before check (DESIGN v6.47): every journal before must equal the board before the first write frame.
+        for (const id of involved) {
+          const cur = curAdv.get(id)!;
+          const p = snap.get(id)!;
+          const advBefore = lastAdvBefore.get(id);
+          const perfBefore = lastPerfBefore.get(id);
+          if (!advBefore || !perfBefore || !advancedRecordEqual(cur, advBefore) || !perfRecordEqual(p, perfBefore)) {
+            storeStep1Reads();
+            throw new PermanentSyncError(tr('mkbw.adv.boardChanged', { key: device.legend(keys[id]) }));
+          }
+        }
+        // 3. Conflict check (allowedOnGeneric).
+        for (const id of involved) {
+          if (!allowedOnGeneric(id, curAdv.get(id)!)) {
+            pending.conflictOnDevice = true;
+            throw new PermanentSyncError(tr('advanced.conflictDevice', { key: device.legend(keys[id]) }));
+          }
+        }
+        p0 = snap;
+
+        // §14.9 step 2: clear keys leaving the assignment, then write new record(s).
+        pending.touched = true;
+        for (const id of involved) if (!expected.has(id)) await t.clearAdvanced(keys[id]);
+        const a = change.after;
+        if (!a) return;
+        const pos = (i: number) => keys[a.keys[i]];
+        if (a.type === 'DKS') await t.setDks({ pos: pos(0), keycodes: [...a.keycodes], travels: a.travels.map(normalizeDksMask), dbs: [...a.dbs] });
+        else if (a.type === 'MPT') await t.setMpt({ pos: pos(0), keycodes: [...a.keycodes], depths: [...a.depths] });
+        else if (a.type === 'SOCD') await t.setSocdPair({ first: pos(0), second: pos(1), keycodes: [...a.keycodes], delay: a.delay, mode: a.mode });
+        else await t.setRappySnappyPair({ first: pos(0), second: pos(1), keycodes: [...a.keycodes], delay: a.delay });
+      },
+      verify: async (t: Ae64Transport) => {
+        if (pending.cancelled) return true;
+        // §14.9 step 3 & §14.7 F3: read back 06 01 of every involved key and compare exactly via advancedRecordEqual.
+        let ok = true;
+        const readBack: Record<number, AdvancedRecord> = {};
+        for (const id of involved) {
+          const r = await t.getAdvanced(keys[id]);
+          readBack[id] = r;
+          boardRecords.set(id, structuredClone(r));
+          if (!advancedRecordEqual(r, expected.get(id) ?? noneRecord(keys[id]))) ok = false;
+        }
+        pending.readBackAdvanced = true;
+        if (profile === device.activeProfile && loadedProfile.value === profile) {
+          records.value = { ...records.value, ...readBack };
+        }
+        if (!ok) return false;
+
+        // §14.9 step 4 (F5): read P1 (04 01) for every involved key and compare against P0.
+        const perfStore = usePerformanceStore();
+        const mkbw = useMkbwStore();
+        for (const id of involved) {
+          const before = p0!.get(id)!;
+          const markP1 = mkbw.readMark();
+          const p1 = await t.getPerformance(keys[id]);
+          mkbw.notePerfRead(markP1, profile, keys[id].row, keys[id].col, p1);
+          if (
+            p1.calibrate !== before.calibrate
+            || p1.axisV2Id !== before.axisV2Id
+            || p1.axisRangeMax !== before.axisRangeMax
+            || p1.axisCoefficient !== before.axisCoefficient
+          ) {
+            throw new GenericSideEffectError(
+              `advanced write changed sensor/calibration on ${keys[id].row},${keys[id].col}`,
+            );
+          }
+          // `axis` change alone is accepted. Check mode + 7 distances exactly.
+          if (perfTuningEqual(p1, before)) {
+            perfStore.noteRead(profile, id, p1);
+            perfCache.set(`${profile}:${id}`, { ...p1 });
+            continue;
+          }
+          // AE64-like tuning reset observed: write back { ...P1, P0 tuning } and verify P2 exactly.
+          const desired: Performance = {
+            ...p1,
+            mode: before.mode,
+            normalPress: before.normalPress,
+            normalRelease: before.normalRelease,
+            rtFirstTouch: before.rtFirstTouch,
+            rtPress: before.rtPress,
+            rtRelease: before.rtRelease,
+            pressDeadStroke: before.pressDeadStroke,
+            releaseDeadStroke: before.releaseDeadStroke,
+          };
+          await t.setPerformance(keys[id], desired);
+          const markP2 = mkbw.readMark();
+          const p2 = await t.getPerformance(keys[id]);
+          mkbw.notePerfRead(markP2, profile, keys[id].row, keys[id].col, p2);
+          perfStore.noteRead(profile, id, p2);
+          perfCache.set(`${profile}:${id}`, { ...p2 });
+          if (!perfRecordEqual(p2, desired)) return false;
+        }
+
+        // S2F-R4: never call t.commit(SAVE_GROUP.PERFORMANCE) here; runner step 5 commits group 5, then group 2 if 04 02 ran.
+        pending.verified = true;
+        return true;
+      },
+    };
+  }
+
+  function jobFor(change: Change, profile: number, pending: Pending): SyncJob {
+    if (device.support === 'generic') return genericJobFor(change, profile, pending);
     const keys = device.keys;
     const involved = [...new Set([...(change.before?.keys ?? []), ...(change.after?.keys ?? [])])].sort((x, y) => x - y);
     const expected = change.after ? recordsOf(change.after, keys) : new Map<number, AdvancedRecord>();
@@ -540,6 +916,7 @@ export const useAdvancedStore = defineStore('advanced', () => {
       pending.cancelled = true;
       return pending;
     }
+    const isGeneric = device.support === 'generic';
     const set = new Map<number, AdvancedRecord>();
     for (const id of change.before?.keys ?? []) set.set(id, noneRecord(device.keys[id]));
     if (change.after) for (const [id, r] of recordsOf(change.after, device.keys)) set.set(id, r);
@@ -552,8 +929,8 @@ export const useAdvancedStore = defineStore('advanced', () => {
       // Only keys still showing this change's own record: a newer edit or a read-back is the better truth.
       for (const [id, r] of set) {
         if (now[id] !== r) continue;
-        const before = prev.get(id);
-        if (before) now[id] = before; else delete now[id];
+        const before = isGeneric ? boardRecords.get(id) : prev.get(id);
+        if (before) now[id] = isGeneric ? structuredClone(before) : before; else delete now[id];
         changed = true;
       }
       if (changed) records.value = now;
@@ -570,6 +947,24 @@ export const useAdvancedStore = defineStore('advanced', () => {
    */
   async function settle(pending: Pending, change: Change): Promise<void> {
     const ids = [...new Set([...(change.before?.keys ?? []), ...(change.after?.keys ?? [])])];
+    if (device.support === 'generic') {
+      if (pending.dropped) {
+        pending.rollback();
+        throw new Error(pending.dropReason || tr('sync.error'));
+      }
+      let failure: unknown = null;
+      try {
+        await sync.flush();
+      } catch (err) {
+        failure = err;
+      }
+      if (!pending.dropped && pending.verified) return;
+      if (!pending.touched) {
+        pending.rollback();
+        if (pending.conflictOnDevice) await refreshKeys(ids);
+      }
+      throw failure ?? new Error(pending.dropReason || tr('sync.error'));
+    }
     let failure: unknown = null;
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
       try {
@@ -592,6 +987,7 @@ export const useAdvancedStore = defineStore('advanced', () => {
 
   /** Re-read `ids` from the keyboard; false when the read failed (the previous records stay). */
   async function refreshKeys(ids: number[]): Promise<boolean> {
+    const eg = epochGen;
     const shown = ids.map((id) => records.value[id]);
     try {
       const fresh = await device.withTransport(async (t) => {
@@ -599,9 +995,12 @@ export const useAdvancedStore = defineStore('advanced', () => {
         for (const id of ids) out.push(await t.getAdvanced(device.keys[id]));
         return out;
       });
-      if (loadedProfile.value !== device.activeProfile) return true;
+      if (eg !== epochGen || loadedProfile.value !== device.activeProfile) return true;
       const next = { ...records.value };
-      ids.forEach((id, i) => { if (next[id] === shown[i]) next[id] = fresh[i]; });
+      ids.forEach((id, i) => {
+        boardRecords.set(id, structuredClone(fresh[i]));
+        if (next[id] === shown[i]) next[id] = fresh[i];
+      });
       records.value = next;
       return true;
     } catch {
@@ -619,10 +1018,44 @@ export const useAdvancedStore = defineStore('advanced', () => {
    */
   async function save(next: WritableAssignment, editing: Assignment | null = null): Promise<void> {
     if (loadedProfile.value !== device.activeProfile) throw new Error(tr('advanced.notLoaded'));
-    const mptMax = next.type === 'MPT' ? mptLimit(await performanceOf(next.keys[0])) : undefined;
-    if (next.type === 'MPT') next = fixUnusedStage3(next, mptMax!);
-    const invalid = validateAssignment(next, { firmware: device.info?.firmware, layer0: (id) => device.layer0[id], mptMax });
-    if (invalid) throw new Error(invalid);
+    const isGeneric = device.support === 'generic';
+    if (isGeneric) {
+      const checkKeys = new Set<number>([...next.keys, ...(editing?.keys ?? [])]);
+      for (const id of checkKeys) {
+        if (!device.keys[id]) throw new Error(tr('mkbw.contract.refused'));
+      }
+      const currentSlot = next.keys.map((id) => byKey.value.get(id)).find((a) => a && sameSlot(a, next)) ?? null;
+      for (const id of currentSlot?.keys ?? []) checkKeys.add(id);
+      for (const id of checkKeys) {
+        const blocked = blockedCodeForKey(id);
+        if (blocked !== null) {
+          throw new Error(blockedCellMessage(blocked));
+        }
+      }
+      let perfRec: Performance | undefined;
+      if (next.type === 'DKS' || next.type === 'MPT') {
+        perfRec = lookupBoardPerf(device.activeProfile, next.keys[0]);
+        if (!perfRec && device.canWrite('advanced')) perfRec = await performanceOf(next.keys[0]);
+      }
+      const dksMax = next.type === 'DKS' ? dksLimit(perfRec) : undefined;
+      const mptMax = next.type === 'MPT' ? mptLimit(perfRec) : undefined;
+      if (next.type === 'MPT') next = fixUnusedStage3(next, mptMax!);
+      const seenCodes = device.transport instanceof BaseTransport ? device.transport.seenCodesSnapshot() : undefined;
+      const invalid = validateAssignment(next, {
+        firmware: device.info?.firmware,
+        layer0: (id) => device.layer0[id],
+        mptMax,
+        dksMax,
+        generic: true,
+        seenCodes,
+      });
+      if (invalid) throw new Error(invalid);
+    } else {
+      const mptMax = next.type === 'MPT' ? mptLimit(await performanceOf(next.keys[0])) : undefined;
+      if (next.type === 'MPT') next = fixUnusedStage3(next, mptMax!);
+      const invalid = validateAssignment(next, { firmware: device.info?.firmware, layer0: (id) => device.layer0[id], mptMax });
+      if (invalid) throw new Error(invalid);
+    }
     const conflict = conflictFor(next, editing);
     if (conflict) {
       const id = next.keys.find((k) => conflict.keys.includes(k))!;
@@ -631,16 +1064,17 @@ export const useAdvancedStore = defineStore('advanced', () => {
     // What the keyboard holds in that slot now (U-11): the editor's `editing` may be stale (an undo, a read-back changed it).
     const current = next.keys.map((id) => byKey.value.get(id)).find((a) => a && sameSlot(a, next)) ?? null;
     const before = editing ?? current;
-    if (current && current.type !== 'READONLY' && sameRecord(current, next)) {
+    if (current && current.type !== 'READONLY' && (isGeneric ? sameGenericAssignment(current, next, device.keys) : sameRecord(current, next))) {
       // Already shown, but maybe only optimistically (a queued or failed write): report success only once it is written.
       if (sync.state !== 'saved') await sync.flush();
       return;
     }
     const change: Change = { before, after: next };
+    if (isGeneric) await ensureBoardPerf(change);
     const pending = commit(change);
     let failure: unknown = null;
     await settle(pending, change).catch((err) => { failure = err; });
-    if (pending.verified) {
+    if (pending.verified && (!isGeneric || (!pending.dropped && !failure))) {
       const saved = next;
       const keysLabel = saved.keys.map((id) => device.legend(device.keys[id])).join(' + ');
       history.push({
@@ -655,14 +1089,22 @@ export const useAdvancedStore = defineStore('advanced', () => {
   /** Clear an assignment (both keys of a pair). Read-only kinds cannot be re-created, so they get no undo. */
   async function remove(a: Assignment): Promise<void> {
     if (loadedProfile.value !== device.activeProfile) throw new Error(tr('advanced.notLoaded'));
+    const isGeneric = device.support === 'generic';
+    if (isGeneric) {
+      const blocked = blockedCodeForAssignment(a);
+      if (blocked !== null) throw new Error(blockedCellMessage(blocked));
+    }
     // `a` came from a list or dialog shown earlier: delete it only while the active profile still has exactly it.
     const cur = byKey.value.get(a.keys[0]);
-    if (!cur || !sameSlot(cur, a) || !sameRecord(cur, a)) throw new Error(tr('advanced.changedMeanwhile'));
+    if (!cur || !sameSlot(cur, a) || !(isGeneric ? sameGenericAny(cur, a, device.keys) : sameRecord(cur, a))) {
+      throw new Error(tr('advanced.changedMeanwhile'));
+    }
     const change: Change = { before: a, after: null };
+    if (isGeneric) await ensureBoardPerf(change);
     const pending = commit(change);
     let failure: unknown = null;
     await settle(pending, change).catch((err) => { failure = err; });
-    if (pending.verified && a.type !== 'READONLY') {
+    if (pending.verified && (!isGeneric || (!pending.dropped && !failure)) && a.type !== 'READONLY') {
       const keysLabel = a.keys.map((id) => device.legend(device.keys[id])).join(' + ');
       history.push({
         label: tr('advanced.histRemove', { type: typeName(a), keys: keysLabel }),
@@ -673,5 +1115,9 @@ export const useAdvancedStore = defineStore('advanced', () => {
     if (failure) throw failure;
   }
 
-  return { records, loading, loadedCount, loadError, loadedProfile, assignments, byKey, load, performanceOf, conflictFor, save, remove, typeName };
+  return {
+    records, loading, loadedCount, loadError, loadedProfile, assignments, byKey,
+    blockedCodeForKey, blockedCodeForAssignment,
+    load, performanceOf, conflictFor, save, remove, typeName,
+  };
 });

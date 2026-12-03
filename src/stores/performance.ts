@@ -18,10 +18,13 @@ import type { CustomLike, CustomSwitch, GenericDecl } from '../data/customSwitch
 import { READY_BOUNDS, READY_SWITCHES } from '../data/readySwitches';
 import { switchName } from '../data/switchDisplay';
 import { t as tr } from '../i18n/vi';
+import { perfRecordEqual } from '../lib/mkbwRestore';
 import { useDeviceStore } from './device';
 import { useHistoryStore } from './history';
 import type { HistoryEntry } from './history';
 import { useSyncStore } from './sync';
+import type { GenericJobTarget, SyncJob } from './sync';
+import { useMkbwStore } from './mkbw';
 import { deleteTuningSnapshot } from './tuning';
 
 /** Fields this app edits. axis and calibrate are always preserved; the switch triple changes only through applySwitch. */
@@ -34,8 +37,18 @@ export const LIMITS = {
   deadMax: 1.0,
 };
 
-/** Smallest actuation / RT distance (mm) the connected board takes: its own step (Max 0.001, Pro 0.01). */
-export function perfMinMm(rtPrecision: number): number {
+/** Minimum actuation / RT distance (mm) on generic keyboards (DESIGN MKB §14.8). */
+export const GENERIC_MIN_TRAVEL_MM = 0.1;
+
+/** Smallest actuation / RT distance (mm) the connected board takes: its own step (Max 0.001, Pro 0.01), or >= 0.1 mm on grid on generic. */
+export function perfMinMm(rtPrecision: number, generic = false): number {
+  if (generic) {
+    const floorUm = Math.round(GENERIC_MIN_TRAVEL_MM * 1000);
+    if (!Number.isFinite(rtPrecision) || rtPrecision <= 0) return floorUm / 1000;
+    const stepUm = Math.round(rtPrecision * 1000);
+    if (stepUm <= 0) return floorUm / 1000;
+    return (Math.ceil(Math.max(stepUm, floorUm) / stepUm) * stepUm) / 1000;
+  }
   if (!Number.isFinite(rtPrecision) || rtPrecision <= 0) return LIMITS.minMm;
   return Math.max(LIMITS.minMm, Math.round(rtPrecision * 1000) / 1000);
 }
@@ -327,6 +340,12 @@ export const usePerformanceStore = defineStore('performance', () => {
     const cur = values.value[id];
     if (cur) values.value = { ...values.value, [id]: { ...cur, calibrate: read.calibrate, axis: read.axis } };
   }
+  /** Last board-confirmed `04 01` record of key `id` for the active profile, or undefined when not loaded. */
+  function boardValueOf(id: number): Performance | undefined {
+    if (loadedProfile.value !== device.activeProfile) return undefined;
+    const p = fresh.get(id);
+    return p ? { ...p } : undefined;
+  }
   /** Catalog for the connected board, or null (generic or unlisted board; DESIGN MKB §3.4, §11). */
   const catalog = computed(() => (device.support === 'generic' ? null : switchCatalogFor(device.info?.boardIdHex)));
 
@@ -491,6 +510,21 @@ export const usePerformanceStore = defineStore('performance', () => {
     loading.value = false;
   }, { flush: 'sync' });
   let loadPromise: Promise<void> | null = null;
+  let epochGen = 0;
+  // DESIGN v6.47b–c (P3A-1, P3A-4): a restore may change any key's 04 01; advance load generation, drop any in-flight
+  // load, forget board records and mark stale. Never instantiates the MKB-W store on AE64.
+  watch(
+    () => (device.support === 'generic' ? useMkbwStore().restoreEpoch : 0),
+    (n, o) => {
+      if (n === o || device.support !== 'generic') return;
+      epochGen++;
+      fresh.clear();
+      loadedProfile.value = null;
+      loadPromise = null;
+      loading.value = false;
+    },
+    { flush: 'sync' },
+  );
 
   function keyById(id: number): PhysicalKey {
     return device.keys[id];
@@ -502,6 +536,9 @@ export const usePerformanceStore = defineStore('performance', () => {
     if (loadPromise) return force ? loadPromise.then(() => load(true)) : loadPromise;
     if (!force && loadedProfile.value === device.activeProfile && (Object.keys(values.value).length || !device.keys.length)) return Promise.resolve();
     const gen = device.connection;
+    const eg = epochGen;
+    // v6.47c (P3A-4): taken before any read of this load; never instantiates the MKB-W store on AE64.
+    const mark = device.support === 'generic' ? useMkbwStore().readMark() : null;
     const readSerial = serialReadable(device.info?.serialHex) ? device.info!.serialHex : null;
     let mine: Promise<void> | null = null;
     mine = (async () => {
@@ -526,15 +563,16 @@ export const usePerformanceStore = defineStore('performance', () => {
         await device.withTransport(async (t) => {
           for (const key of device.keys) {
             const p = await t.getPerformance(key);
-            if (gen !== device.connection) return;
+            if (gen !== device.connection || eg !== epochGen) return;
             // A read carries no profile number: it reads the keyboard's active profile. Switched mid-read: drop it all.
             if (device.activeProfile !== profile) return;
             next[key.id] = p;
             noteFresh(key.id, p);
+            if (mark) useMkbwStore().notePerfRead(mark, profile, key.row, key.col, p);
             loadedCount.value++;
           }
         });
-        if (gen !== device.connection) return;
+        if (gen !== device.connection || eg !== epochGen) return;
         // Not an error: the read stops, `values` stays empty, and the new profile's load() reads it fresh.
         if (device.activeProfile !== profile) return;
         values.value = next;
@@ -542,7 +580,7 @@ export const usePerformanceStore = defineStore('performance', () => {
         loadedSerial.value = readSerial;
         readSeq.value++;
       } catch (err) {
-        if (gen !== device.connection) return;
+        if (gen !== device.connection || eg !== epochGen) return;
         loadError.value = err instanceof Error ? err.message : String(err);
       } finally {
         if (loadPromise === mine) {
@@ -558,6 +596,68 @@ export const usePerformanceStore = defineStore('performance', () => {
   function round(mm: number): number {
     const step = device.rtPrecision || 0.001;
     return Math.round(Math.round(mm / step) * step * 1000) / 1000;
+  }
+
+  /** Step size (µm) read from `02 0C 00` on this generic connection (1–100 µm), or null when unknown (DESIGN §14.7 F3). */
+  function genericStepUm(): number | null {
+    if (device.unknown.rtPrecision) return null;
+    const stepUm = Math.round(device.rtPrecision * 1000);
+    return Number.isInteger(stepUm) && stepUm >= 1 && stepUm <= 100 ? stepUm : null;
+  }
+
+  /**
+   * Generic (§14.7 F3, §14.8, W2) clamping & grid snapping in integer µm multiples of `stepUm`.
+   * Keeps FST-R0 (unedited fields untouched), ties `normalRelease` to `normalPress` (MW2-1),
+   * and drops mode 2 on protocol 1.2 unless the key already reports mode 2.
+   */
+  function clampSetGeneric(cur: Performance, p: Partial<PerfEdit>, stepUm: number): Partial<PerfEdit> {
+    const floorUm = Math.round(GENERIC_MIN_TRAVEL_MM * 1000);
+    const loUm = Math.ceil(Math.max(stepUm, floorUm) / stepUm) * stepUm;
+    const actHiUm = Math.floor(Math.min(cur.axisRangeMax, MAX_TRAVEL_MM * 1000) / stepUm) * stepUm;
+    const rtHiUm = Math.floor(Math.min(LIMITS.rtMax * 1000, cur.axisRangeMax) / stepUm) * stepUm;
+    const deadHiUm = Math.floor(Math.min(LIMITS.deadMax * 1000, cur.axisRangeMax) / stepUm) * stepUm;
+    const snap = (mm: number, minUm: number, maxUm: number): number => {
+      const gridUm = Math.round((mm * 1000) / stepUm) * stepUm;
+      return Math.min(maxUm, Math.max(minUm, gridUm)) / 1000;
+    };
+    const out: Partial<PerfEdit> = {};
+    if (p.mode !== undefined && isKnownMode(p.mode) && (p.mode !== 2 || supportsIntervalRt(device.version) || cur.mode === 2)) {
+      out.mode = p.mode;
+    }
+    if (p.normalPress !== undefined) {
+      out.normalPress = snap(p.normalPress, loUm, actHiUm);
+      out.normalRelease = out.normalPress;
+    } else if (p.normalRelease !== undefined) {
+      out.normalRelease = cur.normalPress;
+    }
+    if (p.rtFirstTouch !== undefined) out.rtFirstTouch = snap(p.rtFirstTouch, loUm, actHiUm);
+    if (p.rtPress !== undefined) out.rtPress = snap(p.rtPress, loUm, rtHiUm);
+    if (p.rtRelease !== undefined) out.rtRelease = snap(p.rtRelease, loUm, rtHiUm);
+    if (p.pressDeadStroke !== undefined) out.pressDeadStroke = snap(p.pressDeadStroke, 0, deadHiUm);
+    if (p.releaseDeadStroke !== undefined) out.releaseDeadStroke = snap(p.releaseDeadStroke, 0, deadHiUm);
+
+    if (out.mode !== undefined) {
+      const min = loUm / 1000;
+      if (isRtMode(out.mode)) {
+        const entering = !isRtMode(cur.mode);
+        if (out.rtFirstTouch === undefined && (entering ? cur.rtFirstTouch < min : cur.rtFirstTouch <= 0)) {
+          out.rtFirstTouch = min;
+        }
+        if (out.rtPress === undefined && (entering ? cur.rtPress < min : cur.rtPress <= 0)) {
+          out.rtPress = min;
+        }
+        if (out.rtRelease === undefined && (entering ? cur.rtRelease < min : cur.rtRelease <= 0)) {
+          out.rtRelease = min;
+        }
+      } else if (out.mode === 0) {
+        const entering = cur.mode !== 0;
+        if (out.normalPress === undefined && (entering ? cur.normalPress < min : cur.normalPress <= 0)) {
+          out.normalPress = min;
+          out.normalRelease = out.normalPress;
+        }
+      }
+    }
+    return out;
   }
 
   /**
@@ -630,7 +730,50 @@ export const usePerformanceStore = defineStore('performance', () => {
     keptNotices.value = next;
   }
 
-  function jobFor(id: number, profile: number) {
+  function genericJobFor(id: number, profile: number): SyncJob {
+    const key = keyById(id);
+    let writtenRecord: Performance | null = null;
+    return {
+      key: `perf:${profile}:${id}`,
+      group: SAVE_GROUP.PERFORMANCE,
+      keys: [id],
+      profile,
+      kind: 'perf',
+      atOnce: false,
+      label: tr('perf.keyLabel', { key: device.legend(key) }),
+      targets: (): readonly GenericJobTarget[] => {
+        const b = key ? fresh.get(id) : undefined;
+        return b ? [{ target: `perf:${key.row},${key.col}`, before: { ...b } }] : [];
+      },
+      write: async (t: Ae64Transport) => {
+        const current = values.value[id];
+        const base = fresh.get(id);
+        if (!current || !base) return 'skip';
+        const edit = pickEdit(current);
+        edit.normalRelease = edit.normalPress;
+        // W1: preserve all five sensor fields verbatim from the latest board read.
+        writtenRecord = { ...base, ...edit };
+        await t.setPerformance(key, writtenRecord);
+      },
+      verify: async (t: Ae64Transport) => {
+        const mark = useMkbwStore().readMark();
+        const read = await t.getPerformance(key);
+        noteFresh(id, read);
+        useMkbwStore().notePerfRead(mark, profile, key.row, key.col, read);
+        if (!writtenRecord) return false;
+        // §14.7 F3: exact integer-µm compare across all 13 fields (no tolerance, no M8 floor raise).
+        return perfRecordEqual(read, writtenRecord);
+      },
+      onDrop: () => {
+        const real = fresh.get(id);
+        if (!real || loadedProfile.value !== profile || !values.value[id]) return;
+        values.value = { ...values.value, [id]: { ...real } };
+      },
+    };
+  }
+
+  function jobFor(id: number, profile: number): SyncJob {
+    if (device.support === 'generic') return genericJobFor(id, profile);
     const key = keyById(id);
     const createdSeq = switchKeys.get(id)?.seq;
     let written: PerfEdit | null = null;
@@ -761,25 +904,28 @@ export const usePerformanceStore = defineStore('performance', () => {
   ): void {
     const profile = device.activeProfile;
     if (profile !== loadedProfile.value) return; // stale history entry from another profile
+    const isGeneric = device.support === 'generic';
     const next = { ...values.value };
     const changed: number[] = [];
     for (const [idStr, edit] of Object.entries(map)) {
       const id = Number(idStr);
       if (!next[id]) continue; // not loaded (a reload is running): nothing to write it from
-      next[id] = { ...next[id], ...edit, ...triples?.[id] };
+      next[id] = { ...next[id], ...edit, ...(isGeneric ? undefined : triples?.[id]) };
       next[id].normalRelease = next[id].normalPress; // the firmware sets release = press on every write
-      const hasTriple = Boolean(triples?.[id]);
-      const meta = switchMeta?.[id];
-      if (hasTriple || meta) {
-        switchKeys.set(id, {
-          seq: ++switchSeq,
-          writeTriple: hasTriple,
-          assign: meta?.assign,
-          recal: meta?.recal ?? false,
-          verifyOp: meta?.verifyOp,
-          onRestore: meta?.onRestore,
-          onRefuse: meta?.onRefuse,
-        });
+      if (!isGeneric) {
+        const hasTriple = Boolean(triples?.[id]);
+        const meta = switchMeta?.[id];
+        if (hasTriple || meta) {
+          switchKeys.set(id, {
+            seq: ++switchSeq,
+            writeTriple: hasTriple,
+            assign: meta?.assign,
+            recal: meta?.recal ?? false,
+            verifyOp: meta?.verifyOp,
+            onRestore: meta?.onRestore,
+            onRefuse: meta?.onRefuse,
+          });
+        }
       }
       changed.push(id);
     }
@@ -794,14 +940,23 @@ export const usePerformanceStore = defineStore('performance', () => {
    */
   function apply(ids: number[], patch: (p: Performance) => Partial<PerfEdit>, what: string, coalesce?: string): number {
     if (loadedProfile.value !== device.activeProfile) return 0;
+    const isGeneric = device.support === 'generic';
+    const stepUm = isGeneric ? genericStepUm() : null;
+    if (isGeneric && stepUm === null) return 0;
+    const floorUm = Math.round(GENERIC_MIN_TRAVEL_MM * 1000);
+    const loUm = stepUm !== null ? Math.ceil(Math.max(stepUm, floorUm) / stepUm) * stepUm : 0;
     const before: Record<number, PerfEdit> = {};
     const after: Record<number, PerfEdit> = {};
     for (const id of ids) {
       const cur = values.value[id];
       if (!cur || !isKnownMode(cur.mode)) continue;
+      if (isGeneric) {
+        const actHiUm = Math.floor(Math.min(cur.axisRangeMax, MAX_TRAVEL_MM * 1000) / stepUm!) * stepUm!;
+        if (actHiUm < loUm) continue;
+      }
       const b = pickEdit(cur);
       const p = patch(cur);
-      const a = { ...b, ...clampSet(cur, p) };
+      const a = { ...b, ...(isGeneric ? clampSetGeneric(cur, p, stepUm!) : clampSet(cur, p)) };
       if (sameEdit(a, b)) continue;
       before[id] = b;
       after[id] = a;
@@ -929,6 +1084,11 @@ export const usePerformanceStore = defineStore('performance', () => {
   /** Travel tab "Lower to fit the switch" fix (§8): writes only the deep values via fitTravel (triple unchanged, one history entry). */
   function fixDeepTravel(): number {
     if (loadedProfile.value !== device.activeProfile) return 0;
+    const isGeneric = device.support === 'generic';
+    const stepUm = isGeneric ? genericStepUm() : null;
+    if (isGeneric && stepUm === null) return 0;
+    const floorUm = Math.round(GENERIC_MIN_TRAVEL_MM * 1000);
+    const loUm = stepUm !== null ? Math.ceil(Math.max(stepUm, floorUm) / stepUm) * stepUm : 0;
     const before: Record<number, PerfEdit> = {};
     const after: Record<number, PerfEdit> = {};
     for (const id of deepKeys.value) {
@@ -937,7 +1097,17 @@ export const usePerformanceStore = defineStore('performance', () => {
       const b = pickEdit(cur);
       const fitted = fitTravel(b, cur.axisRangeMax);
       if (!fitted.clamped.length) continue;
-      const a: PerfEdit = { ...fitted.edit, normalRelease: fitted.edit.normalPress };
+      let a: PerfEdit;
+      if (isGeneric) {
+        const actHiUm = Math.floor(Math.min(cur.axisRangeMax, MAX_TRAVEL_MM * 1000) / stepUm!) * stepUm!;
+        if (actHiUm < loUm) continue;
+        const patch: Partial<PerfEdit> = {};
+        for (const c of fitted.clamped) patch[c.field] = c.to;
+        a = { ...b, ...clampSetGeneric(cur, patch, stepUm!) };
+        a.normalRelease = a.normalPress;
+      } else {
+        a = { ...fitted.edit, normalRelease: fitted.edit.normalPress };
+      }
       if (sameEdit(a, b)) continue;
       before[id] = b;
       after[id] = a;
@@ -1199,8 +1369,11 @@ export const usePerformanceStore = defineStore('performance', () => {
     if (!device.connected || loadedProfile.value !== device.activeProfile) {
       return { restored: [], failed: ids, refused: [] };
     }
+    if (device.support === 'generic') {
+      return { restored: [], failed: [], refused: ids.map((id) => ({ id, reason: tr('mkbw.refusal.blocked') })) };
+    }
 
-    const boardIdHex = device.support === 'generic' ? undefined : device.info?.boardIdHex?.toLowerCase();
+    const boardIdHex = device.info?.boardIdHex?.toLowerCase();
     const intervalRt = supportsIntervalRt(device.version);
     const edits: Record<number, PerfEdit> = {};
     const triples: Record<number, SwitchTriple> = {};
@@ -1252,7 +1425,7 @@ export const usePerformanceStore = defineStore('performance', () => {
 
   return {
     values, loading, loadedCount, loadError, loadedProfile, loadedSerial, readSeq, uncalibrated, recalKeys, needsCal, profileSnapshots,
-    load, apply, catalog, switchOf, switchIdentity, keySwitch, planSwitch, applySwitch, switchNotices, keptNotices, clearKeptNotices, noteRead, seenFor, restoreAxis,
+    load, apply, catalog, switchOf, switchIdentity, keySwitch, planSwitch, applySwitch, switchNotices, keptNotices, clearKeptNotices, noteRead, boardValueOf, seenFor, restoreAxis,
     customSwitches, genericDecl, genericEntry, assignments, verify, staleKeys, lostKeys, deepKeys,
     saveCustomSwitch, addCustomSwitches, deleteCustomSwitch, setGenericRange, forgetKeys,
     clearRecal, clearVerify, markVerifyPassed, fixDeepTravel, reloadCustomSwitches,
