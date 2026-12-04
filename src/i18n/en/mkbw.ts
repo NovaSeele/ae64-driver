@@ -177,6 +177,7 @@ export const mkbwEn: Record<keyof typeof mkbwVi, string> = {
   'mkbw.restore.phaseVerify': 'the read after the restore',
   'mkbw.restore.verifyMismatch': 'The keyboard still differs from the backup in {n} values.',
   'mkbw.restore.noBackup': 'Cannot restore: the backup of profile {n} on this computer cannot be read.',
+  'mkbw.restore.noBackupYet': 'There is no backup of profile {n} on this computer yet.',
   'mkbw.restore.cannotWrite': 'Cannot restore: the app does not write {what}.',
   'mkbw.restore.limit.keymap': 'only key codes seen on this keyboard',
   'mkbw.restore.limit.perf': 'the travel range the keyboard allows',
@@ -188,7 +189,7 @@ export const mkbwEn: Record<keyof typeof mkbwVi, string> = {
 
   // §14.14 banner states, locked pages (F10), undo/redo (F15)
   'mkbw.banner.viewTitle': 'View mode',
-  'mkbw.banner.offPassBody': '{name} has not been verified with AE64 Control. Nothing is written yet.',
+  'mkbw.banner.offPassBody': '{name} has not been verified with AE64 Control. Writes are off.',
   'mkbw.banner.offFailBody': '{name} has not been verified with AE64 Control. Writes are not available: {reason}',
   'mkbw.banner.why': 'Why?',
   'mkbw.banner.onTitle': 'Writes on',

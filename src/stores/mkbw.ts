@@ -51,6 +51,7 @@ export const MKBW_RECORD_PREFIX = 'ae64:mkbw:';
 export const MKBW_BACKUP_PREFIX = 'ae64:mkbw-backup:';
 export const MKBW_STORAGE_TEST_KEY = 'ae64:mkbw-storage-test';
 export const MKBW_BACKUP_SCHEMA = 'mkb-backup/1' as const;
+export const MKBW_BACKUP_FILE_MAX_BYTES = 1_048_576; // 1 MiB (verified >= 4x largest generic mock backup)
 export const MKBW_REPORT_SCHEMA = 'mkb-writelog/1' as const;
 export const MKBW_WRITE_LOG_MAX = 200;
 
@@ -3895,29 +3896,37 @@ export const useMkbwStore = defineStore('mkbw', () => {
 
   /**
    * Loads and strictly validates a stored baseline for `profile` via `validateBackupFile` (v6.44b V44-5).
-   * Missing, unreadable, non-JSON, schema-failing, or mismatched-profile baselines return `null` (`noBackup`).
+   * Distinguishes absent (`missing`: `noBackupYet`) from unreadable/corrupt/mismatched (`damaged`: `noBackup`).
    */
-  function loadValidatedBaseline(kbKey: string, profile: number): MkbwBackup | null {
+  function loadValidatedBaseline(
+    kbKey: string,
+    profile: number,
+  ): { backup: MkbwBackup } | { missing: true } | { damaged: true } {
     let rawObj: unknown;
     if (activeNoSerial.value) {
       rawObj = connNoserialBaselines.get(profile);
-      if (!rawObj) return null;
+      if (rawObj === undefined) return { missing: true };
     } else {
       const eff = readEffectiveRecord(kbKey, false);
-      if (eff.unreadable) return null;
+      if (eff.unreadable) return { damaged: true };
       const id = eff.record.baselines[profile];
-      if (!id) return null;
+      if (!id) return { missing: true };
+      let raw: string | null;
       try {
-        const raw = localStorage.getItem(`${MKBW_BACKUP_PREFIX}${id}`);
-        if (!raw) return null;
+        raw = localStorage.getItem(`${MKBW_BACKUP_PREFIX}${id}`);
+      } catch {
+        return { damaged: true };
+      }
+      if (raw === null) return { missing: true };
+      try {
         rawObj = JSON.parse(raw);
       } catch {
-        return null;
+        return { damaged: true };
       }
     }
     const checked = validateBackupFile(rawObj);
-    if (!checked.ok || checked.backup.global.activeProfile !== profile) return null;
-    return checked.backup;
+    if (!checked.ok || checked.backup.global.activeProfile !== profile) return { damaged: true };
+    return { backup: checked.backup };
   }
 
   /**
@@ -4516,11 +4525,18 @@ export const useMkbwStore = defineStore('mkbw', () => {
     | { ok: false; message: string }
     | { ok: true; mode: 'restoreLocal' | 'restoreFile'; fullProfile: boolean; sourceBackup: MkbwBackup | null; source: RestoreProfileData } {
     if (req.kind === 'baseline') {
-      const sourceBackup = loadValidatedBaseline(kbKey, req.profile);
-      if (sourceBackup === null) {
-        return { ok: false, message: tr('mkbw.restore.noBackup', { n: req.profile + 1 }) };
+      const loaded = loadValidatedBaseline(kbKey, req.profile);
+      if (!('backup' in loaded)) {
+        const key = 'missing' in loaded ? 'mkbw.restore.noBackupYet' : 'mkbw.restore.noBackup';
+        return { ok: false, message: tr(key, { n: req.profile + 1 }) };
       }
-      return { ok: true, mode: 'restoreLocal', fullProfile: true, sourceBackup, source: normalizeBackupSource(sourceBackup) };
+      return {
+        ok: true,
+        mode: 'restoreLocal',
+        fullProfile: true,
+        sourceBackup: loaded.backup,
+        source: normalizeBackupSource(loaded.backup),
+      };
     }
     if (req.kind === 'file') {
       const checked = validateBackupFile(req.json);

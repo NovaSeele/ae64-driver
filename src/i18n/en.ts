@@ -292,6 +292,7 @@ const baseEn: Record<keyof typeof base, string> = {
   'mkb.refuse.copy': 'Copy device info',
   'mkb.name.fallback': 'Keyboard {vid}:{pid}',
   'mkb.name.cardSub': 'View mode · board {board} · firmware {fw}',
+  'mkb.name.cardSubOn': 'Writes on · board {board} · firmware {fw}',
   'mkb.layout.unknownSize': 'Size unknown (code {code})',
   'mkb.layout.overlap': 'The layout overlaps in places and may be wrong',
   'mkb.layout.empty': 'Could not read this keyboard\'s layout.',

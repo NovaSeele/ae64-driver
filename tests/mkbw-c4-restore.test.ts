@@ -1553,7 +1553,7 @@ describe('RG7 start check, profile gate, cannotWrite, noBackup (V44-5), invalidF
     // 1. Missing baseline for profile 2
     const start1 = mock.frameLog.length;
     const rMissing = await mkbw.restoreFromBaseline(2);
-    expect(rMissing).toEqual({ ok: false, message: tr('mkbw.restore.noBackup', { n: 3 }) });
+    expect(rMissing).toEqual({ ok: false, message: tr('mkbw.restore.noBackupYet', { n: 3 }) });
     expect(writeFramesSince(mock, start1)).toHaveLength(0);
 
     // 2. Non-JSON stored baseline for profile 0 (V44-5)

@@ -7,7 +7,9 @@ import Segmented from '../ui/Segmented.vue';
 import { useCalibrationStore } from '../../stores/calibration';
 import { useDeviceStore } from '../../stores/device';
 import { useFirmwareStore } from '../../stores/firmware';
+import { useMkbwStore } from '../../stores/mkbw';
 import { FIRMWARE_UI_HIDDEN } from '../../config/firmwareUi';
+import { isMkbwUiShown } from '../../lib/mkbwUi';
 import { t } from '../../i18n/vi';
 import type { DemoSeed } from '../../protocol/mock';
 
@@ -31,9 +33,13 @@ const demoModel = computed<DemoSeed | null>({
   set: (m) => { if (m) void device.switchDemoModel(m); },
 });
 const isGeneric = computed(() => device.support === 'generic');
+const mkbw = computed(() => (isMkbwUiShown(device) ? useMkbwStore() : null));
 const name = computed(() => device.displayName);
 const genericSub = computed(() => (isGeneric.value && device.info
-  ? t('mkb.name.cardSub', { board: device.info.boardIdHex.toUpperCase(), fw: device.info.firmware })
+  ? t(mkbw.value?.writesActive ? 'mkb.name.cardSubOn' : 'mkb.name.cardSub', {
+      board: device.info.boardIdHex.toUpperCase(),
+      fw: device.info.firmware,
+    })
   : null));
 const statusText = computed(() => {
   if (device.status === 'connected') return device.demo ? t('device.demo') : t('device.connected');

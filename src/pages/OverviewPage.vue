@@ -20,9 +20,11 @@ import StatTile from '../components/overview/StatTile.vue';
 import Button from '../components/ui/Button.vue';
 import Card from '../components/ui/Card.vue';
 import { useDeviceStore } from '../stores/device';
+import { useMkbwStore } from '../stores/mkbw';
 import { usePerformanceStore } from '../stores/performance';
 import { useSettingsStore } from '../stores/settings';
 import { useSelectionStore } from '../stores/selection';
+import { isMkbwUiShown } from '../lib/mkbwUi';
 import { POLLING_RATE_HZ } from '../protocol';
 import type { PhysicalKey } from '../protocol';
 import { actuationStats, actuationText, rtCount } from '../data/overviewStats';
@@ -38,6 +40,7 @@ const settings = useSettingsStore();
 const sel = useSelectionStore();
 const router = useRouter();
 const isGeneric = computed(() => device.support === 'generic');
+const mkbw = computed(() => (isMkbwUiShown(device) ? useMkbwStore() : null));
 const profilesUnknown = computed(() => isGeneric.value && device.unknown.profiles);
 
 /** Part G (the Profiles page) is in the app: the header button, the Profile tile link and the 8th shortcut. */
@@ -111,7 +114,10 @@ const keyboardSub = computed(() => {
   return { before, after };
 });
 const genericSub = computed(() => (isGeneric.value && device.info
-  ? t('mkb.name.cardSub', { board: device.info.boardIdHex.toUpperCase(), fw: device.info.firmware })
+  ? t(mkbw.value?.writesActive ? 'mkb.name.cardSubOn' : 'mkb.name.cardSub', {
+      board: device.info.boardIdHex.toUpperCase(),
+      fw: device.info.firmware,
+    })
   : null));
 
 /** Opens the key in the Travel tab, alone in the selection (DESIGN F §3.5). Back returns here. */

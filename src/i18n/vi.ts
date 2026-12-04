@@ -295,6 +295,7 @@ export const base = {
   'mkb.refuse.copy': 'Sao chép thông tin thiết bị',
   'mkb.name.fallback': 'Bàn phím {vid}:{pid}',
   'mkb.name.cardSub': 'Chế độ xem · bảng mạch {board} · firmware {fw}',
+  'mkb.name.cardSubOn': 'Đang ghi · bảng mạch {board} · firmware {fw}',
   'mkb.layout.unknownSize': 'Kích thước chưa rõ (mã {code})',
   'mkb.layout.overlap': 'Sơ đồ phím có chỗ chồng nhau, có thể chưa đúng',
   'mkb.layout.empty': 'Không đọc được sơ đồ phím của bàn phím này.',

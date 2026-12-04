@@ -175,6 +175,7 @@ export const mkbwVi = {
   'mkbw.restore.phaseVerify': 'lần đọc lại sau khôi phục',
   'mkbw.restore.verifyMismatch': 'Bàn phím vẫn khác bản sao lưu ở {n} giá trị.',
   'mkbw.restore.noBackup': 'Không khôi phục được: không đọc được bản sao lưu của profile {n} trên máy này.',
+  'mkbw.restore.noBackupYet': 'Chưa có bản sao lưu của profile {n} trên máy này.',
   'mkbw.restore.cannotWrite': 'Không khôi phục được: ứng dụng không ghi {what}.',
   'mkbw.restore.limit.keymap': 'chỉ các mã phím đã thấy trên bàn phím này',
   'mkbw.restore.limit.perf': 'khoảng hành trình bàn phím cho phép',
@@ -186,7 +187,7 @@ export const mkbwVi = {
 
   // §14.14 banner states, locked pages (F10), undo/redo (F15)
   'mkbw.banner.viewTitle': 'Chế độ xem',
-  'mkbw.banner.offPassBody': '{name} chưa được kiểm chứng với AE64 Control. Hiện chưa ghi gì vào bàn phím.',
+  'mkbw.banner.offPassBody': '{name} chưa được kiểm chứng với AE64 Control. Ghi đang tắt.',
   'mkbw.banner.offFailBody': '{name} chưa được kiểm chứng với AE64 Control. Chưa ghi được: {reason}',
   'mkbw.banner.why': 'Vì sao?',
   'mkbw.banner.onTitle': 'Đã bật ghi',

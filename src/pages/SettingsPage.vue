@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Settings page: system mode, polling rate, RGB sleep, shake optimization, profile names (a link to the Profiles page), hardware info.
-import { computed, nextTick, onMounted, ref, watch } from 'vue';
-import { useRoute } from 'vue-router';
+import { computed, onMounted, ref, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 import { IconArrowRight, IconRefresh } from '@tabler/icons-vue';
 import PageLayout from '../components/shell/PageLayout.vue';
 import MkbwPageLine from '../components/shell/MkbwPageLine.vue';
@@ -26,6 +26,7 @@ import { t } from '../i18n/vi';
 
 // Settings can be mounted without a router (older page tests); no router means no ?card=write request.
 const route = useRoute() as ReturnType<typeof useRoute> | undefined;
+const router = useRouter() as ReturnType<typeof useRouter> | undefined;
 const cardQuery = computed(() => route?.query?.card);
 const device = useDeviceStore();
 const settings = useSettingsStore();
@@ -37,17 +38,23 @@ const profilesUnknown = computed(() => isGeneric.value && device.unknown.profile
 const writeCardWrap = ref<HTMLElement | null>(null);
 const writeCardRef = ref<{ focusHeading: () => void } | null>(null);
 
-async function focusWriteCardIfRequested() {
+function focusWriteCardIfRequested() {
   if (cardQuery.value !== 'write' || !showWriteCard.value) return;
-  await nextTick();
-  writeCardWrap.value?.scrollIntoView?.({ block: 'start' });
+  const wrap = writeCardWrap.value;
+  if (!wrap) return;
+  wrap.scrollIntoView?.({ block: 'start' });
   writeCardRef.value?.focusHeading();
+  if (router && route) {
+    const query = { ...route.query };
+    delete query.card;
+    void router.replace({ path: route.path, query });
+  }
 }
 
 watch(
   () => [cardQuery.value, showWriteCard.value] as const,
-  () => { void focusWriteCardIfRequested(); },
-  { immediate: true },
+  () => { focusWriteCardIfRequested(); },
+  { flush: 'post' },
 );
 
 // Controls stay disabled until the values were read from the keyboard (not the built-in defaults),
@@ -59,6 +66,7 @@ const sleepLocked = computed(() => !ready.value || !device.canWrite('rgbSleep') 
 
 onMounted(() => {
   if (!settings.loaded) void settings.load();
+  focusWriteCardIfRequested();
 });
 
 const systemModeOptions = computed(() => [

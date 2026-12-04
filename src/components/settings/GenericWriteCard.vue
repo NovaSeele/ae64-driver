@@ -10,6 +10,7 @@ import Dialog from '../ui/Dialog.vue';
 import { useDeviceStore } from '../../stores/device';
 import {
   ALL_WRITE_KINDS,
+  MKBW_BACKUP_FILE_MAX_BYTES,
   appBuildVersion,
   backupFileName,
   useMkbwStore,
@@ -302,7 +303,7 @@ function onDismissNoserial() {
 
 async function onTakeBackup() {
   const s = mkbw.value;
-  if (!s || backupBusy.value) return;
+  if (!s || backupBusy.value || !canStartOptIn.value || !step1Checked.value || s.restoreRunning) return;
   backupBusy.value = true;
   backupError.value = null;
   enableInlineError.value = null;
@@ -458,6 +459,11 @@ async function onBackupFilePicked(ev: Event) {
   if (input) input.value = '';
   const s = mkbw.value;
   if (!file || !s) return;
+
+  if (file.size > MKBW_BACKUP_FILE_MAX_BYTES) {
+    restoreResult.value = { ok: false, message: t('mkbw.restore.invalidFile', { field: 'size' }) };
+    return;
+  }
 
   let text: string;
   try {
