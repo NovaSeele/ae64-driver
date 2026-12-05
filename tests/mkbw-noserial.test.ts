@@ -1,7 +1,6 @@
 // MKB-W step 2 Phase B — "No serial (WR5)" (DESIGN v6.12 §14.4.2, §16.3).
 // Kills MWR5 (noserial journal stored/read across connections) and MWN-2 (noserial opt-in reused without fresh backup).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createPinia, setActivePinia } from 'pinia';
 
 vi.mock('../src/protocol/constants', async (importOriginal) => {
   const orig = await importOriginal<typeof import('../src/protocol/constants')>();
@@ -19,6 +18,9 @@ import {
 import { useSyncStore } from '../src/stores/sync';
 import { installLocks, removeLocks } from './fake-locks';
 import { advanceUntilSettled } from './helpers/advanceUntil';
+import { createPiniaTracker } from './helpers/stopProfilePoll';
+
+const pinias = createPiniaTracker();
 
 function clearToasts(): void {
   const toast = useToast();
@@ -28,19 +30,14 @@ function clearToasts(): void {
 beforeEach(() => {
   installLocks();
   clearToasts();
-  setActivePinia(createPinia());
+  pinias.freshPinia();
   setLocale('vi');
   localStorage.clear();
 });
 
 afterEach(async () => {
+  await pinias.disconnectAll();
   vi.useRealTimers();
-  try {
-    const device = useDeviceStore();
-    if (device.transport) await device.disconnect({ flush: false });
-  } catch {
-    // ignore
-  }
   removeLocks();
   clearToasts();
   vi.restoreAllMocks();
@@ -142,7 +139,7 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
 
     // Keyboard B connects in a NEW Pinia page!
     await device.disconnect({ flush: false });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const dNew = useDeviceStore();
     const syncNew = useSyncStore();
     const mNew = useMkbwStore();
@@ -180,7 +177,7 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
     expect(mNew.boardStop).not.toBeNull();
 
     // Another noserial keyboard C connects in a new page -> board stop from B HOLDS on C!
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const dC = useDeviceStore();
     const mC = useMkbwStore();
     await dC.connectGenericMock('g60', { latencyMs: 0, quirks: { serial: serialHex } });
@@ -200,7 +197,7 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
 
     // New Pinia page -> baseline persists AND writes auto-resume after facts read!
     await d1.disconnect({ flush: false });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d2 = useDeviceStore();
     const m2 = useMkbwStore();
     await d2.connectGenericMock('g60', { latencyMs: 0 });
@@ -292,7 +289,7 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
     expect(Object.values(storedAfter.noserialUnchecked)).toEqual([1]);
 
     // Fresh Pinia ("new page") sees no opt-in and no journal
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const dFresh = useDeviceStore();
     const mFresh = useMkbwStore();
     await dFresh.connectGenericMock('g60', { latencyMs: 0, quirks: { serial: serialHex } });
@@ -341,7 +338,7 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
 
     // Simulate page reload WITHOUT disconnect (reviewer probe P3: RAM still holds 1.5 mm!)
     const again = mockA.reconnect({ quirks: { serial: serialHex } });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d2 = useDeviceStore();
     const m2 = useMkbwStore();
     await d2.adoptFromFirmware(again, true);
@@ -742,7 +739,7 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
       expect(m.noserialUncheckedNotice).toBe(tr('mkbw.noserial.unchecked', { k: 3 }));
 
       // (b) Replayed failed-save dismiss
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       localStorage.clear();
       localStorage.setItem(storageKey, baseRecord({ noserialUnchecked: { c: 2 } }));
       const d2 = useDeviceStore();
@@ -809,7 +806,7 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
 
     it('Stored record with a number in noserialUnchecked fails E7 and stays byte-equal', async () => {
       for (const numVal of [0, 2]) {
-        setActivePinia(createPinia());
+        pinias.freshPinia();
         localStorage.clear();
         const raw = baseRecord({ noserialUnchecked: numVal });
         localStorage.setItem(storageKey, raw);

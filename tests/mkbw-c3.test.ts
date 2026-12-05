@@ -2,7 +2,6 @@
 // `replugChecking`, `keepCurrentValues` (WR9), and noserial page-memory replug check.
 // Covers DESIGN §14.10, §14.11, and §16.3 RG6 case 2 / case 11 / Keep (WR9) / MW6-10 / MW6-11.
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { createPinia, setActivePinia } from 'pinia';
 import { watch } from 'vue';
 import { flushPromises } from '@vue/test-utils';
 
@@ -30,6 +29,9 @@ import { useSyncStore } from '../src/stores/sync';
 import type { SyncJob } from '../src/stores/sync';
 import { installLocks, removeLocks } from './fake-locks';
 import { advanceUntilSettled } from './helpers/advanceUntil';
+import { createPiniaTracker } from './helpers/stopProfilePoll';
+
+const pinias = createPiniaTracker();
 
 function deferred<T = void>() {
   let resolve!: (v: T) => void;
@@ -132,19 +134,14 @@ beforeEach(() => {
   installLocks();
   clearToasts();
   document.body.innerHTML = '';
-  setActivePinia(createPinia());
+  pinias.freshPinia();
   setLocale('vi');
   localStorage.clear();
 });
 
 afterEach(async () => {
+  await pinias.disconnectAll();
   vi.useRealTimers();
-  try {
-    const device = useDeviceStore();
-    if (device.transport) await device.disconnect({ flush: false });
-  } catch {
-    // ignore
-  }
   removeLocks();
   clearToasts();
   vi.restoreAllMocks();
@@ -160,7 +157,7 @@ describe('T1 (RG6 case 2 path, kills M1, M10): automatic replug check at connect
     const { mock, storageKey } = await triggerTwoEntryTimeoutStop();
 
     const replugged = mock.replug({ quirks: {} });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d2 = useDeviceStore();
     const m2 = useMkbwStore();
 
@@ -200,7 +197,7 @@ describe('T2 (RG6 case 11 path, kills M1): reconnect without mock.replug() marks
     const { mock, p0, storageKey } = await triggerTwoEntryTimeoutStop();
 
     const reconnected = mock.reconnect({ quirks: {} });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d2 = useDeviceStore();
     const s2 = useSyncStore();
     const m2 = useMkbwStore();
@@ -259,7 +256,7 @@ describe('T3 (kills M1): writing entry left by a disconnect mid-batch is checked
 
     // (a) Reconnect WITHOUT replug (RAM still holds nextPress): automatic check marks 'differs' and blocks writes.
     const dropConn = mock.reconnect({ quirks: {} });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d2 = useDeviceStore();
     const m2 = useMkbwStore();
     await settle(d2.adoptFromFirmware(dropConn, true));
@@ -275,7 +272,7 @@ describe('T3 (kills M1): writing entry left by a disconnect mid-batch is checked
 
     // (b) Now mock.replug() (RAM back from flash) and reconnect: automatic check clears it and resumes writes.
     const replugged = dropConn.replug({ quirks: {} });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d3 = useDeviceStore();
     const m3 = useMkbwStore();
     await settle(d3.adoptFromFirmware(replugged, true));
@@ -318,7 +315,7 @@ describe('T4 (MW6-11, kills M2, M3): profile-1 entry ignored on profile 0, check
     await device.disconnect({ flush: false });
 
     const freshMock = mock.reconnect({ quirks: {} });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d2 = useDeviceStore();
     const s2 = useSyncStore();
     const m2 = useMkbwStore();
@@ -440,7 +437,7 @@ describe('T5 Keep (WR9, kills M5, M6, M7, M9): keepCurrentValues()', () => {
     }
 
     const reconnected = mock.reconnect({ quirks: {} });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d2 = useDeviceStore();
     const m2 = useMkbwStore();
     await settle(d2.adoptFromFirmware(reconnected, true));
@@ -574,7 +571,7 @@ describe('T6 (kills M4): session and profile safety during runReplugCheck', () =
 
     // Connection 1 has matching RAM, so Check #1 computes matchedIds = {'c-stale:1'}, then pauses before returning.
     const conn1 = mock.replug({ quirks: {} });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d = useDeviceStore();
     const m = useMkbwStore();
 
@@ -668,7 +665,7 @@ describe('T6 (kills M4): session and profile safety during runReplugCheck', () =
     await device.disconnect({ flush: false });
 
     const conn = mock.replug({ quirks: {} });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d = useDeviceStore();
     const m = useMkbwStore();
 
@@ -728,7 +725,7 @@ describe('T7 (kills M8): replugChecking reflects exclusive read lifetime on succ
 
     // (1) Success path
     const replugged = mock.replug({ quirks: {} });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d2 = useDeviceStore();
     const m2 = useMkbwStore();
 
@@ -760,12 +757,12 @@ describe('T7 (kills M8): replugChecking reflects exclusive read lifetime on succ
     // (2) Failure path (kills M8): true during the read, false after the read throws.
     await d2.disconnect({ flush: false });
     const { mock: mockFail } = await (async () => {
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       localStorage.clear();
       return triggerTwoEntryTimeoutStop();
     })();
     const failConn = mockFail.replug({ quirks: {} });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d3 = useDeviceStore();
     const m3 = useMkbwStore();
 
@@ -813,7 +810,7 @@ describe('T8: read timeout in replug check leaves entries unchanged, sets no sto
     const storedBefore = localStorage.getItem(storageKey);
 
     const replugged = mock.replug({ quirks: { missing: '04 01' } });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d2 = useDeviceStore();
     const m2 = useMkbwStore();
 
@@ -947,7 +944,7 @@ describe('A. F13 path when record saves throw during automatic replug check and 
     {
       const { mock, storageKey } = await triggerTwoEntryTimeoutStop();
       const replugged = mock.replug({ quirks: {} });
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       const d2 = useDeviceStore();
       const m2 = useMkbwStore();
       clearToasts();
@@ -989,7 +986,7 @@ describe('A. F13 path when record saves throw during automatic replug check and 
 
     // (1b) Same-page entry held in mem.journal while another tab cleared stored.journal: matched entry leaves in-memory journal ([]), still hits F13 stop & dirty.
     {
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       localStorage.clear();
       const { device, mkbw, mock, storageKey } = await triggerTwoEntryTimeoutStop();
       const stored = JSON.parse(localStorage.getItem(storageKey)!);
@@ -1040,7 +1037,7 @@ describe('A. F13 path when record saves throw during automatic replug check and 
     const { mock, storageKey } = await triggerTwoEntryTimeoutStop();
 
     const reconnected = mock.reconnect({ quirks: {} });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d2 = useDeviceStore();
     const m2 = useMkbwStore();
     clearToasts();
@@ -1096,7 +1093,7 @@ describe('A. F13 path when record saves throw during automatic replug check and 
     {
       const { mock, storageKey } = await triggerTwoEntryTimeoutStop();
       const reconnected = mock.reconnect({ quirks: {} });
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       const d2 = useDeviceStore();
       const m2 = useMkbwStore();
       await settle(d2.adoptFromFirmware(reconnected, true));
@@ -1138,11 +1135,11 @@ describe('A. F13 path when record saves throw during automatic replug check and 
 
     // (3b) In-memory 'differs' entries while stored.journal was cleared by another tab: Keep removes them in memory ([]), sets storage stop & one F13 toast, 0 writes.
     {
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       localStorage.clear();
       const { mock, storageKey } = await triggerTwoEntryTimeoutStop();
       const reconnected = mock.reconnect({ quirks: {} });
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       const d2 = useDeviceStore();
       const m2 = useMkbwStore();
       await settle(d2.adoptFromFirmware(reconnected, true));
@@ -1204,7 +1201,7 @@ describe('B. Keep and replugChecking lead-mutant gaps (L3, L4, L5, L9, L11)', ()
     localStorage.setItem(storageKey, JSON.stringify(stored));
 
     const reconnected = mock.reconnect({ quirks: {} });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d2 = useDeviceStore();
     const m2 = useMkbwStore();
     await settle(d2.adoptFromFirmware(reconnected, true));
@@ -1250,7 +1247,7 @@ describe('B. Keep and replugChecking lead-mutant gaps (L3, L4, L5, L9, L11)', ()
     await device.disconnect({ flush: false });
 
     const conn = mock.reconnect({ quirks: {} });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d2 = useDeviceStore();
     const m2 = useMkbwStore();
     await settle(d2.adoptFromFirmware(conn, true));
@@ -1531,7 +1528,7 @@ describe('C. C3-R1 (case-3 facts read after check/Keep), L1 (facts-task chain), 
     await device.disconnect({ flush: false });
 
     const conn = mock.reconnect({ quirks: {} });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d2 = useDeviceStore();
     const m2 = useMkbwStore();
     await settle(d2.adoptFromFirmware(conn, true));
@@ -1705,7 +1702,7 @@ describe('C. C3-R1 (case-3 facts read after check/Keep), L1 (facts-task chain), 
     await device.disconnect({ flush: false });
 
     const conn = mock.replug({ quirks: {} });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d2 = useDeviceStore();
     const m2 = useMkbwStore();
 
@@ -1837,7 +1834,7 @@ describe('C. C3-R1 (case-3 facts read after check/Keep), L1 (facts-task chain), 
     await device.disconnect({ flush: false });
 
     const conn = mock.reconnect({ quirks: {} });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d2 = useDeviceStore();
     const m2 = useMkbwStore();
     await settle(d2.adoptFromFirmware(conn, true));
@@ -1910,7 +1907,7 @@ describe('C. C3-R1 (case-3 facts read after check/Keep), L1 (facts-task chain), 
     await device.disconnect({ flush: false });
 
     const conn = mock.reconnect({ quirks: {} });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d2 = useDeviceStore();
     const m2 = useMkbwStore();
     await settle(d2.adoptFromFirmware(conn, true));
@@ -2011,7 +2008,7 @@ describe('D. keepCurrentValues() inside the facts-task chain', () => {
     const { mock, storageKey } = await triggerTwoEntryTimeoutStop();
     // First reconnect without replug marks both entries 'differs' in storage.
     const c1 = mock.reconnect({ quirks: {} });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d1 = useDeviceStore();
     const m1 = useMkbwStore();
     await settle(d1.adoptFromFirmware(c1, true));
@@ -2061,7 +2058,7 @@ describe('D. keepCurrentValues() inside the facts-task chain', () => {
     const { mock } = await seedPersistedDiffersNoBaseline();
 
     const conn = mock.reconnect({ quirks: {} });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d2 = useDeviceStore();
     const m2 = useMkbwStore();
 
@@ -2112,7 +2109,7 @@ describe('D. keepCurrentValues() inside the facts-task chain', () => {
 
     // Replug reloads RAM from flash -> check clears both entries!
     const conn = mock.replug({ quirks: {} });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d2 = useDeviceStore();
     const m2 = useMkbwStore();
 
@@ -2169,7 +2166,7 @@ describe('D. keepCurrentValues() inside the facts-task chain', () => {
     const { mock } = await seedPersistedDiffersNoBaseline({ addProfile1KeymapEntry: true });
 
     const conn = mock.reconnect({ quirks: {} });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d2 = useDeviceStore();
     const m2 = useMkbwStore();
     await settle(d2.adoptFromFirmware(conn, true));
@@ -2256,7 +2253,7 @@ describe('D. keepCurrentValues() inside the facts-task chain', () => {
     const { mock } = await seedPersistedDiffersNoBaseline({ addProfile1MatchingPerfEntry: true });
 
     const conn = mock.reconnect({ quirks: {} });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d2 = useDeviceStore();
     const m2 = useMkbwStore();
     await settle(d2.adoptFromFirmware(conn, true));
@@ -2320,7 +2317,7 @@ describe('D. keepCurrentValues() inside the facts-task chain', () => {
     localStorage.setItem(storageKey, JSON.stringify(stored));
 
     const conn = cProbe.reconnect({ quirks: {} });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d2 = useDeviceStore();
     const m2 = useMkbwStore();
 
@@ -2379,7 +2376,7 @@ describe('D. keepCurrentValues() inside the facts-task chain', () => {
     const { mock, storageKey } = await seedPersistedDiffersNoBaseline();
 
     const conn1 = mock.reconnect({ quirks: {} });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d2 = useDeviceStore();
     const m2 = useMkbwStore();
 
@@ -2446,7 +2443,7 @@ describe('D. keepCurrentValues() inside the facts-task chain', () => {
     localStorage.setItem(storageKey, JSON.stringify(stored));
 
     const conn = mock.reconnect({ quirks: {} });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d2 = useDeviceStore();
     const m2 = useMkbwStore();
 
@@ -2525,7 +2522,7 @@ describe('E. v6.43 (C3-R3 … C3-R6)', () => {
     await device.disconnect({ flush: false });
 
     const conn = mock.reconnect({ quirks: {} });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d2 = useDeviceStore();
     const m2 = useMkbwStore();
     await settle(d2.adoptFromFirmware(conn, true));
@@ -2588,7 +2585,7 @@ describe('E. v6.43 (C3-R3 … C3-R6)', () => {
     await device.disconnect({ flush: false });
 
     const conn = mock.reconnect({ quirks: {} });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d2 = useDeviceStore();
     const m2 = useMkbwStore();
     await settle(d2.adoptFromFirmware(conn, true));
@@ -2651,7 +2648,7 @@ describe('E. v6.43 (C3-R3 … C3-R6)', () => {
     await device.disconnect({ flush: false });
 
     const conn = mock.reconnect({ quirks: {} });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d2 = useDeviceStore();
     const m2 = useMkbwStore();
     await settle(d2.adoptFromFirmware(conn, true));
@@ -2713,13 +2710,13 @@ describe('E. v6.43 (C3-R3 … C3-R6)', () => {
     ];
 
     for (const c of cases) {
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       localStorage.clear();
       const { mock, storageKey } = await triggerTwoEntryTimeoutStop();
       const storedBefore = localStorage.getItem(storageKey);
 
       const conn = mock.replug({ quirks: {} });
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       const d2 = useDeviceStore();
       const m2 = useMkbwStore();
 
@@ -2810,7 +2807,7 @@ describe('E. v6.43 (C3-R3 … C3-R6)', () => {
     await device.disconnect({ flush: false });
 
     const conn = mock.reconnect({ quirks: {} });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d2 = useDeviceStore();
     const m2 = useMkbwStore();
 
@@ -2860,7 +2857,7 @@ describe('E. v6.43 (C3-R3 … C3-R6)', () => {
 
     // Reconnect without replug: profile 0's two entries still differ, so writes stay off.
     const conn = mock.reconnect({ quirks: {} });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d2 = useDeviceStore();
     const m2 = useMkbwStore();
     await settle(d2.adoptFromFirmware(conn, true));
@@ -2909,7 +2906,7 @@ describe('E. v6.43 (C3-R3 … C3-R6)', () => {
 
     // (2) Under a session stop
     {
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       localStorage.clear();
       const { device, sync, mock } = await connectAndEnable('g60');
       const p0 = await settle(mock.getPerformance({ row: 1, col: 0 }));
@@ -2917,7 +2914,7 @@ describe('E. v6.43 (C3-R3 … C3-R6)', () => {
       // Trigger a timeout session stop on profile 0; writes are off for this connection.
       const connStop = mock.reconnect({ quirks: { timeoutOn: '04 01 01 00' } });
       await device.disconnect({ flush: false });
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       const d2 = useDeviceStore();
       const s2 = useSyncStore();
       const m2 = useMkbwStore();
@@ -2944,7 +2941,7 @@ describe('E. v6.43 (C3-R3 … C3-R6)', () => {
 
     // (3) On noserial (no stored opt-in)
     {
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       localStorage.clear();
       const { device, mock } = await connectAndEnable('g60', {
         latencyMs: 0,
@@ -2953,7 +2950,7 @@ describe('E. v6.43 (C3-R3 … C3-R6)', () => {
       await device.disconnect({ flush: false });
 
       const conn2 = mock.reconnect({ quirks: { serial: '000000000000000000000000' } });
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       const d2 = useDeviceStore();
       const m2 = useMkbwStore();
       await settle(d2.adoptFromFirmware(conn2, true));
@@ -2995,7 +2992,7 @@ describe('E. v6.43 (C3-R3 … C3-R6)', () => {
     await device.disconnect({ flush: false });
 
     const conn = mock.reconnect({ quirks: {} });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d2 = useDeviceStore();
     const m2 = useMkbwStore();
     await settle(d2.adoptFromFirmware(conn, true));
@@ -3048,7 +3045,7 @@ describe('E. v6.43 (C3-R3 … C3-R6)', () => {
       await device.disconnect({ flush: false });
 
       const conn = mock.reconnect({ quirks: {} });
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       const d2 = useDeviceStore();
       const m2 = useMkbwStore();
 
@@ -3092,7 +3089,7 @@ describe('E. v6.43 (C3-R3 … C3-R6)', () => {
     // (2) Profile changed between press and run -> mkbw.keep.profileChanged, 0 frames (checked in vi and en).
     for (const loc of ['vi', 'en'] as const) {
       setLocale(loc);
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       localStorage.clear();
       const { mock, storageKey } = await triggerTwoEntryTimeoutStop();
       const stored = JSON.parse(localStorage.getItem(storageKey)!);
@@ -3102,7 +3099,7 @@ describe('E. v6.43 (C3-R3 … C3-R6)', () => {
       localStorage.setItem(storageKey, JSON.stringify(stored));
 
       const conn = mock.reconnect({ quirks: {} });
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       const d2 = useDeviceStore();
       const m2 = useMkbwStore();
 
@@ -3148,7 +3145,7 @@ describe('E. v6.43 (C3-R3 … C3-R6)', () => {
 
     // (3) Baseline store failure -> exact tr('mkbw.storage.backupSaveFailed'), never a raw message, entries untouched.
     {
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       localStorage.clear();
       const { mock, storageKey } = await triggerTwoEntryTimeoutStop();
       const stored = JSON.parse(localStorage.getItem(storageKey)!);
@@ -3157,7 +3154,7 @@ describe('E. v6.43 (C3-R3 … C3-R6)', () => {
       localStorage.setItem(storageKey, JSON.stringify(stored));
 
       const conn = mock.reconnect({ quirks: {} });
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       const d2 = useDeviceStore();
       const m2 = useMkbwStore();
       await settle(d2.adoptFromFirmware(conn, true));
@@ -3185,7 +3182,7 @@ describe('E. v6.43 (C3-R3 … C3-R6)', () => {
     onTestFinished(pauseProfilePoll());
 
     async function seedP0AndP1() {
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       localStorage.clear();
       const { device, mkbw, mock } = await connectAndEnable('g60');
       const kbKey = mkbw.activeKbKey!;
@@ -3225,7 +3222,7 @@ describe('E. v6.43 (C3-R3 … C3-R6)', () => {
     {
       const { mock, storageKey } = await seedP0AndP1();
       const conn = mock.reconnect({ quirks: {} });
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       const d2 = useDeviceStore();
       const m2 = useMkbwStore();
       await settle(d2.adoptFromFirmware(conn, true));
@@ -3289,7 +3286,7 @@ describe('E. v6.43 (C3-R3 … C3-R6)', () => {
     {
       const { mock, storageKey } = await seedP0AndP1();
       const conn = mock.reconnect({ quirks: {} });
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       const d2 = useDeviceStore();
       const m2 = useMkbwStore();
       await settle(d2.adoptFromFirmware(conn, true));
@@ -3342,7 +3339,7 @@ describe('E. v6.43 (C3-R3 … C3-R6)', () => {
     {
       const { mock, storageKey } = await seedP0AndP1();
       const conn = mock.reconnect({ quirks: {} });
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       const d2 = useDeviceStore();
       const m2 = useMkbwStore();
 
@@ -3454,7 +3451,7 @@ describe('F. reviewer gaps G-C3-1 … G-C3-5', () => {
 
     // (b) Under a session stop
     {
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       localStorage.clear();
       const { device, mock } = await connectAndEnable('g60');
       const p0 = await settle(mock.getPerformance({ row: 1, col: 0 }));
@@ -3462,7 +3459,7 @@ describe('F. reviewer gaps G-C3-1 … G-C3-5', () => {
       const connStop = mock.reconnect({ quirks: { timeoutOn: '04 01 01 00' } });
       await device.disconnect({ flush: false });
 
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       const d2 = useDeviceStore();
       const s2 = useSyncStore();
       const m2 = useMkbwStore();
@@ -3482,7 +3479,7 @@ describe('F. reviewer gaps G-C3-1 … G-C3-5', () => {
 
     // (c) With dirty state (page entry dirty=true after a failed later save on profile 2, reconnected on profile 0 in the same page so sessionStop is null and allGlobalChecksPass is true)
     {
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       localStorage.clear();
       const { device, mkbw, mock } = await connectAndEnable('g60');
       const storageKey = `${MKBW_RECORD_PREFIX}${mkbw.activeKbKey!}`;
@@ -3509,7 +3506,7 @@ describe('F. reviewer gaps G-C3-1 … G-C3-5', () => {
       });
 
       const conn1 = mock.reconnect({ quirks: {} });
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       const d2 = useDeviceStore();
       const m2 = useMkbwStore();
       await settle(d2.adoptFromFirmware(conn1, true));
@@ -3540,7 +3537,7 @@ describe('F. reviewer gaps G-C3-1 … G-C3-5', () => {
 
     // (d) noserial (no stored opt-in)
     {
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       localStorage.clear();
       const { device, mock } = await connectAndEnable('g60', {
         latencyMs: 0,
@@ -3549,7 +3546,7 @@ describe('F. reviewer gaps G-C3-1 … G-C3-5', () => {
       await device.disconnect({ flush: false });
 
       const conn2 = mock.reconnect({ quirks: { serial: '000000000000000000000000' } });
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       const d2 = useDeviceStore();
       const m2 = useMkbwStore();
       await settle(d2.adoptFromFirmware(conn2, true));
@@ -3592,7 +3589,7 @@ describe('F. reviewer gaps G-C3-1 … G-C3-5', () => {
 
     // (b) While connected to an AE64 demo
     {
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       localStorage.clear();
       const device = useDeviceStore();
       const mkbw = useMkbwStore();
@@ -3629,7 +3626,7 @@ describe('F. reviewer gaps G-C3-1 … G-C3-5', () => {
     localStorage.setItem(storageKey, JSON.stringify(stored));
 
     const conn = mock.reconnect({ quirks: {} });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d2 = useDeviceStore();
     const m2 = useMkbwStore();
     await settle(d2.adoptFromFirmware(conn, true));
@@ -3689,7 +3686,7 @@ describe('F. reviewer gaps G-C3-1 … G-C3-5', () => {
       await device.disconnect({ flush: false });
 
       const conn = mock.reconnect({ quirks: {} });
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       const d2 = useDeviceStore();
       const m2 = useMkbwStore();
 
@@ -3740,7 +3737,7 @@ describe('F. reviewer gaps G-C3-1 … G-C3-5', () => {
 
     // Case 2: same press (X 'differs', Y 'stray'), but the check clears BOTH -> { ok: true }, 0 frames from Keep.
     {
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       localStorage.clear();
       const { device, mkbw, mock } = await connectAndEnable('g60');
       const kbKey = mkbw.activeKbKey!;
@@ -3759,7 +3756,7 @@ describe('F. reviewer gaps G-C3-1 … G-C3-5', () => {
       await device.disconnect({ flush: false });
 
       const conn = mock.reconnect({ quirks: {} });
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       const d2 = useDeviceStore();
       const m2 = useMkbwStore();
 
@@ -3813,11 +3810,11 @@ describe('F. reviewer gaps G-C3-1 … G-C3-5', () => {
     onTestFinished(pauseProfilePoll());
 
     async function setupHeldReconnectPair() {
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       localStorage.clear();
       const { mock } = await triggerTwoEntryTimeoutStop();
       const conn1 = mock.replug({ quirks: {} });
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       const d2 = useDeviceStore();
       const m2 = useMkbwStore();
 
@@ -4005,11 +4002,11 @@ describe('G. v6.43b read error text (N-C3FU-1)', () => {
     for (const loc of ['vi', 'en'] as const) {
       setLocale(loc);
       for (const sc of scenarios) {
-        setActivePinia(createPinia());
+        pinias.freshPinia();
         localStorage.clear();
         const { mock } = await triggerTwoEntryTimeoutStop();
         const conn = mock.replug({ quirks: {} });
-        setActivePinia(createPinia());
+        pinias.freshPinia();
         const d2 = useDeviceStore();
         const m2 = useMkbwStore();
 
@@ -4105,7 +4102,7 @@ describe('G. v6.43b read error text (N-C3FU-1)', () => {
     for (const loc of ['vi', 'en'] as const) {
       setLocale(loc);
       for (const sc of scenarios) {
-        setActivePinia(createPinia());
+        pinias.freshPinia();
         localStorage.clear();
         const { device, mkbw, mock } = await connectAndEnable('g60');
         expect(mkbw.writesEnabled).toBe(true);
@@ -4152,7 +4149,7 @@ describe('G. v6.43b read error text (N-C3FU-1)', () => {
     localStorage.setItem(storageKey, JSON.stringify(stored));
 
     const conn = mock.reconnect({ quirks: {} });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d2 = useDeviceStore();
     const m2 = useMkbwStore();
     await settle(d2.adoptFromFirmware(conn, true));
@@ -4228,7 +4225,7 @@ describe('G. v6.43b read error text (N-C3FU-1)', () => {
 
     // (b) unreadableRecord !== null when storeBaselineForProfile runs (~2104 path)
     {
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       localStorage.clear();
       const { device, mkbw, mock } = await connectAndEnable('g60');
       const storageKey = `${MKBW_RECORD_PREFIX}${mkbw.activeKbKey!}`;
@@ -4299,7 +4296,7 @@ describe('G. v6.43b read error text (N-C3FU-1)', () => {
 
     // (b) Keep baseline read
     {
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       localStorage.clear();
       const { mock, storageKey } = await triggerTwoEntryTimeoutStop();
       const stored = JSON.parse(localStorage.getItem(storageKey)!);
@@ -4308,7 +4305,7 @@ describe('G. v6.43b read error text (N-C3FU-1)', () => {
       localStorage.setItem(storageKey, JSON.stringify(stored));
 
       const conn = mock.reconnect({ quirks: {} });
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       const d2 = useDeviceStore();
       const m2 = useMkbwStore();
       await settle(d2.adoptFromFirmware(conn, true));
@@ -4366,7 +4363,7 @@ describe('G. v6.43b read error text (N-C3FU-1)', () => {
     {
       const { mock } = await triggerTwoEntryTimeoutStop();
       const conn1 = mock.replug({ quirks: {} });
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       const d2 = useDeviceStore();
       const m2 = useMkbwStore();
 
@@ -4400,11 +4397,11 @@ describe('G. v6.43b read error text (N-C3FU-1)', () => {
 
     // (a2) Disconnect AND reconnect on a new connection before the old held read rejects -> new connection's clean result is untouched.
     {
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       localStorage.clear();
       const { mock } = await triggerTwoEntryTimeoutStop();
       const conn1 = mock.replug({ quirks: {} });
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       const d2 = useDeviceStore();
       const m2 = useMkbwStore();
 
@@ -4447,7 +4444,7 @@ describe('G. v6.43b read error text (N-C3FU-1)', () => {
 
     // (b) App's active profile changes while check read is held, then held read rejects with TransportTimeoutError -> prior result preserved.
     {
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       localStorage.clear();
       const { device, mkbw, mock } = await connectAndEnable('g60');
       const kbKey = mkbw.activeKbKey!;
@@ -4481,7 +4478,7 @@ describe('G. v6.43b read error text (N-C3FU-1)', () => {
       await device.disconnect({ flush: false });
 
       const conn = mock.reconnect({ quirks: {} });
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       const d2 = useDeviceStore();
       const m2 = useMkbwStore();
       await settle(d2.adoptFromFirmware(conn, true));
@@ -4532,11 +4529,11 @@ describe('G. v6.43b read error text (N-C3FU-1)', () => {
 
     // (c) Different keyboard (g12) connects while g60's check read is held, then g60's held read rejects -> g12's lastReplugCheck stays null.
     {
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       localStorage.clear();
       const { mock } = await triggerTwoEntryTimeoutStop();
       const conn1 = mock.replug({ quirks: {} });
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       const d2 = useDeviceStore();
       const m2 = useMkbwStore();
 
@@ -4580,7 +4577,7 @@ describe('G. v6.43b read error text (N-C3FU-1)', () => {
     onTestFinished(pauseProfilePoll());
     const { mock } = await triggerTwoEntryTimeoutStop();
     const conn1 = mock.reconnect({ quirks: {} });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d2 = useDeviceStore();
     const m2 = useMkbwStore();
 
@@ -4644,7 +4641,7 @@ describe('G. v6.43b read error text (N-C3FU-1)', () => {
 
     // Reconnect without replug: profile 0's two entries still differ, so writes stay off.
     const conn = mock.reconnect({ quirks: {} });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d2 = useDeviceStore();
     const m2 = useMkbwStore();
     await settle(d2.adoptFromFirmware(conn, true));
@@ -4725,7 +4722,7 @@ describe('C4c: page reads on the facts chain', () => {
   async function setupHeldConnectCheck() {
     const { mock } = await triggerTwoEntryTimeoutStop();
     const conn = mock.reconnect({ quirks: {} });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d2 = useDeviceStore();
     const m2 = useMkbwStore();
 
@@ -4993,7 +4990,7 @@ describe('C4c: page reads on the facts chain', () => {
     onTestFinished(pauseProfilePoll());
     const { mock } = await triggerTwoEntryTimeoutStop();
     const conn = mock.reconnect({ quirks: {} });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d2 = useDeviceStore();
     const m2 = useMkbwStore();
     await settle(d2.adoptFromFirmware(conn, true));
@@ -5027,7 +5024,7 @@ describe('C4c: page reads on the facts chain', () => {
     onTestFinished(pauseProfilePoll());
     const { mock } = await triggerTwoEntryTimeoutStop();
     const conn = mock.reconnect({ quirks: {} });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d2 = useDeviceStore();
     const m2 = useMkbwStore();
     await settle(d2.adoptFromFirmware(conn, true));
@@ -5062,7 +5059,7 @@ describe('C4c: page reads on the facts chain', () => {
     onTestFinished(pauseProfilePoll());
     const { mock } = await triggerTwoEntryTimeoutStop();
     const conn = mock.reconnect({ quirks: {} });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d2 = useDeviceStore();
     const m2 = useMkbwStore();
 
@@ -5092,7 +5089,7 @@ describe('C4c: page reads on the facts chain', () => {
     onTestFinished(pauseProfilePoll());
     const { mock } = await triggerTwoEntryTimeoutStop();
     const replugged = mock.replug({ quirks: {} });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d2 = useDeviceStore();
     const m2 = useMkbwStore();
 

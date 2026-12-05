@@ -2,7 +2,6 @@
 // WR10, rulesVersion, F13) and MW9-12 end-to-end.
 // Covers DESIGN v6.12 §14.1, §14.3, §14.4.2, §14.4.3, §14.7, §14.15, §16.3 RG9.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createPinia, setActivePinia } from 'pinia';
 import type { WriteDenyEntry } from '../src/protocol/constants';
 
 const mockState = vi.hoisted(() => ({
@@ -33,6 +32,9 @@ import { MKBW_RECORD_PREFIX, appBuildVersion, perfRecordEqual, useMkbwStore } fr
 import { useSyncStore } from '../src/stores/sync';
 import { installLocks, removeLocks } from './fake-locks';
 import { advanceUntilSettled } from './helpers/advanceUntil';
+import { createPiniaTracker, fakeProfilePollInterval } from './helpers/stopProfilePoll';
+
+const pinias = createPiniaTracker();
 
 function clearToasts(): void {
   const toast = useToast();
@@ -88,20 +90,15 @@ beforeEach(() => {
   mockState.denylist = [];
   installLocks();
   clearToasts();
-  setActivePinia(createPinia());
+  pinias.freshPinia();
   setLocale('vi');
   localStorage.clear();
 });
 
 afterEach(async () => {
+  await pinias.disconnectAll();
   vi.useRealTimers();
   mockState.denylist = [];
-  try {
-    const device = useDeviceStore();
-    if (device.transport) await device.disconnect({ flush: false });
-  } catch {
-    // ignore
-  }
   removeLocks();
   delete (navigator as unknown as { hid?: unknown }).hid;
   clearToasts();
@@ -135,7 +132,7 @@ describe('RG9 global eligibility checks E1–E7 (DESIGN v6.12 §14.3, §14.15)',
 
   it('E2: protocol 1.1.0.0 and 1.4.0.0 fail E2 with version; g12 (1.2.1.0), gtwin (1.2.0.0) and g60 (1.3.0.0) pass (kills MW9-1)', async () => {
     for (const badProto of ['1.1.0.0', '1.4.0.0']) {
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       const device = useDeviceStore();
       const mkbw = useMkbwStore();
       await device.connectGenericMock('g60', { latencyMs: 0, quirks: { protocol: badProto } });
@@ -146,7 +143,7 @@ describe('RG9 global eligibility checks E1–E7 (DESIGN v6.12 §14.3, §14.15)',
     }
 
     for (const name of ['g12', 'gtwin', 'g60'] as const) {
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       const device = useDeviceStore();
       const mkbw = useMkbwStore();
       await device.connectGenericMock(name, { latencyMs: 0 });
@@ -192,7 +189,7 @@ describe('RG9 global eligibility checks E1–E7 (DESIGN v6.12 §14.3, §14.15)',
       }));
 
       mockState.denylist = [c.entry];
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       const device = useDeviceStore();
       const mkbw = useMkbwStore();
       const mock = createGenericMock(c.mock, { latencyMs: 0 });
@@ -233,7 +230,7 @@ describe('RG9 global eligibility checks E1–E7 (DESIGN v6.12 §14.3, §14.15)',
 
     for (const mode of ['production', 'desktop', 'test'] as const) {
       vi.stubEnv('MODE', mode);
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       const device = useDeviceStore();
       const mkbw = useMkbwStore();
       const mock = createGenericMock('g60', { latencyMs: 0 });
@@ -250,7 +247,7 @@ describe('RG9 global eligibility checks E1–E7 (DESIGN v6.12 §14.3, §14.15)',
     }
 
     vi.stubEnv('MODE', 'development');
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const device = useDeviceStore();
     const mkbw = useMkbwStore();
     await device.connectGenericMock('g60', { latencyMs: 0 });
@@ -270,7 +267,7 @@ describe('RG9 global eligibility checks E1–E7 (DESIGN v6.12 §14.3, §14.15)',
     enMap[whyKey] = 'A write problem was found on this board.';
     try {
       mockState.denylist = [entry];
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       const device = useDeviceStore();
       const mkbw = useMkbwStore();
       const mock = createGenericMock('g60', { latencyMs: 0 });
@@ -310,7 +307,7 @@ describe('RG9 global eligibility checks E1–E7 (DESIGN v6.12 §14.3, §14.15)',
     // 2. Without mkbw.e3.why.testKill -> E3 shows mkbw.e3.deniedNoReason in both languages, still no grant, never raw "testKill".
     {
       mockState.denylist = [entry];
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       const device = useDeviceStore();
       const mkbw = useMkbwStore();
       const mock = createGenericMock('g60', { latencyMs: 0 });
@@ -547,7 +544,7 @@ describe('RG9 per-feature checks, S1-3b / WR1b, WR10, rulesVersion & F13', () =>
     expect(m1.featureChecks.rgbSleep.ok).toBe(true);
 
     // g75: area 0 is 6x16 matrix, area 1 is 1x20 strip
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d2 = useDeviceStore();
     const m2 = useMkbwStore();
     await d2.connectGenericMock('g75', { latencyMs: 0 });
@@ -725,7 +722,7 @@ describe('RG9 per-feature checks, S1-3b / WR1b, WR10, rulesVersion & F13', () =>
     const getSpy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
       throw new DOMException('blocked', 'SecurityError');
     });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const dNew = useDeviceStore();
     const mNew = useMkbwStore();
     await dNew.connectGenericMock('g60', { latencyMs: 0 });
@@ -788,7 +785,7 @@ describe('DESIGN v6.14 S2PB-1, D1, S2PB-3 & S2PB-5 (MW9-24..28, MW9-30..32)', ()
 
     // Replug + new Pinia page with stored opt-in (reviewer probe P1):
     const m2t = mock.replug({});
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d2 = useDeviceStore();
     const k2 = useMkbwStore();
     const s2 = useSyncStore();
@@ -1177,6 +1174,7 @@ describe('DESIGN v6.14 S2PB-1, D1, S2PB-3 & S2PB-5 (MW9-24..28, MW9-30..32)', ()
     });
 
     it('item 8: Store and Lock 1 disagree (Lock 1 narrowed -> item 8 text, NEVER error.boardNotAllowed, vi & en)', async () => {
+      fakeProfilePollInterval();
       const d = useDeviceStore();
       const s = useSyncStore();
       const m = useMkbwStore();
@@ -1258,7 +1256,7 @@ describe('DESIGN v6.14 S2PB-1, D1, S2PB-3 & S2PB-5 (MW9-24..28, MW9-30..32)', ()
     expect(localStorage.getItem(p5Key), `${tc.label} edit`).toBe(tc.raw);
 
     const mRe = mock.replug({});
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d2 = useDeviceStore();
     const m2 = useMkbwStore();
     await d2.adoptFromFirmware(mRe, true);
@@ -1443,7 +1441,7 @@ describe('DESIGN v6.15 V14-2 … V14-5 (MW9-37, MW9-38)', () => {
     expect(m.writesActive).toBe(false);
 
     // Also direct profile change right after "Tắt ghi" with empty journal -> MUST NOT grant
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     localStorage.clear();
     const d2 = useDeviceStore();
     const m2 = useMkbwStore();
@@ -1508,7 +1506,7 @@ describe('DESIGN v6.15 V14-2 … V14-5 (MW9-37, MW9-38)', () => {
     setLocale('vi');
 
     // 2. Timeout session stop -> E1–E7 also all pass
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     localStorage.clear();
     const d2 = useDeviceStore();
     const s2 = useSyncStore();
@@ -1613,7 +1611,7 @@ describe('DESIGN v6.16 S2F-1: WR10 no-echo at init, poll, and t.addressFailures 
     // 2. First-read-only no-echo on 02 03 01 followed immediately by 2 timeouts (02 03 03 0 and 02 03 03 1):
     //    miss run MUST stay 0 after 02 03 01 so 2 timeouts right after do NOT close (kills MW6-26);
     //    no poll frame fires across 3 poll periods; AND a later echoing facts read keeps WR10 notice (kills MW6-25)!
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     localStorage.clear();
     const d = useDeviceStore();
     const m = useMkbwStore();
@@ -1706,7 +1704,7 @@ describe('DESIGN v6.16 S2F-1: WR10 no-echo at init, poll, and t.addressFailures 
 
     // 2. Active-profile-only reason: profile 1 has no-echo (02 03 03 01) while profile 0 merely timed out (missing) ->
     //    profile 0's row MUST show profileNameMissing, NEVER profile 1's no-echo!
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     localStorage.clear();
     const d2 = useDeviceStore();
     const m2 = useMkbwStore();
@@ -1895,7 +1893,7 @@ describe('Reviewer T2 & T3 (mutants B17 & B18)', () => {
 
     // Part B: stray entry -> replug -> another page writes v:2 -> runReplugCheck journal removal leaves stored text byte-equal (kills B18)
     {
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       localStorage.clear();
       const d = useDeviceStore();
       const s = useSyncStore();

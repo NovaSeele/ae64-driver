@@ -1,7 +1,6 @@
 // MKB-W step 2 Phase A — GenericIdentityChangedError handler in device.ts (KS3b–KS3g, S2B-3, MW9-21, MW9-22, MW9-23).
 // Covers DESIGN v6.12 §14.15 and §16.3 RG9 E3: export, Diagnostics, liveness, poll, connect, tryAutoReconnect, replug, S2B-3 race, AE64 invariance.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createPinia, setActivePinia } from 'pinia';
 import { watch } from 'vue';
 
 vi.mock('../src/protocol/constants', async (importOriginal) => {
@@ -29,6 +28,7 @@ import {
 import type { Bytes } from '../src/protocol';
 import { GenericIdentityChangedError } from '../src/protocol/client';
 import { advanceUntilSettled } from './helpers/advanceUntil';
+import { createPiniaTracker, fakeProfilePollInterval } from './helpers/stopProfilePoll';
 import type { DemoSeed } from '../src/protocol/mock';
 import { setLocale } from '../src/i18n/locale';
 import { t as tr } from '../src/i18n/vi';
@@ -39,6 +39,8 @@ import { useFirmwareStore } from '../src/stores/firmware';
 import { useSyncStore } from '../src/stores/sync';
 import { exportKeyboardInfo } from '../src/data/keyboardExport';
 
+const pinias = createPiniaTracker();
+
 function clearToasts(): void {
   const toast = useToast();
   for (const item of [...toast.items.value]) toast.dismiss(item.id);
@@ -47,8 +49,9 @@ function clearToasts(): void {
 beforeEach(() => {
   nextConnectHid = null;
   nextReconnectHid = null;
+  fakeProfilePollInterval();
   clearToasts();
-  setActivePinia(createPinia());
+  pinias.freshPinia();
   setLocale('vi');
   localStorage.clear();
 });
@@ -56,13 +59,8 @@ beforeEach(() => {
 afterEach(async () => {
   nextConnectHid = null;
   nextReconnectHid = null;
+  await pinias.disconnectAll();
   vi.useRealTimers();
-  try {
-    const device = useDeviceStore();
-    if (device.transport) await device.disconnect({ flush: false });
-  } catch {
-    // ignore
-  }
   clearToasts();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -273,7 +271,7 @@ describe('GenericIdentityChangedError handler in device.ts (KS3b–KS3g, S2B-3)'
     expect(mock.connected).toBe(false);
 
     // 2. Idle profile poll (checkKeyboardProfile) on pre-marked transport
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d2 = useDeviceStore();
     await d2.connectGenericMock('g60', { latencyMs: 0, quirks: { secondBoard: '00f00099' } });
     const m2 = d2.transport as GenericMockTransport;
@@ -329,7 +327,7 @@ describe('GenericIdentityChangedError handler in device.ts (KS3b–KS3g, S2B-3)'
         requestDevice: async () => [],
       },
     });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const mAuto = makeDriftingInitMock();
     const closeAuto = vi.spyOn(mAuto, 'close');
     nextReconnectHid = async () => mAuto;
@@ -342,7 +340,7 @@ describe('GenericIdentityChangedError handler in device.ts (KS3b–KS3g, S2B-3)'
     expect(mAuto.connected).toBe(false);
 
     // 3. Replug re-init path (disconnect arms replug listener -> HID 'connect' fires tryAutoReconnect -> init)
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const mInitial = createGenericMock('g60', { latencyMs: 0 });
     nextConnectHid = async () => mInitial;
     const d3 = useDeviceStore();
@@ -425,7 +423,7 @@ describe('GenericIdentityChangedError handler in device.ts (KS3b–KS3g, S2B-3)'
         requestDevice: async () => [],
       },
     });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const mAuto = makeSwallowedLastInitDriftMock();
     const closeAuto = vi.spyOn(mAuto, 'close');
     nextReconnectHid = async () => mAuto;
@@ -477,6 +475,7 @@ describe('GenericIdentityChangedError handler in device.ts (KS3b–KS3g, S2B-3)'
       return undefined;
     });
 
+    vi.clearAllTimers();
     vi.useFakeTimers();
     try {
       for (let i = 0; i < 3; i++) {
@@ -484,7 +483,7 @@ describe('GenericIdentityChangedError handler in device.ts (KS3b–KS3g, S2B-3)'
       }
       await vi.advanceTimersByTimeAsync(50);
     } finally {
-      vi.useRealTimers();
+      fakeProfilePollInterval();
     }
 
     expect(closeSpy).toHaveBeenCalledTimes(1);
@@ -501,7 +500,7 @@ describe('GenericIdentityChangedError handler in device.ts (KS3b–KS3g, S2B-3)'
 
   it('MW9-21: closing on GenericIdentityChangedError never calls disconnect()/flush — two queued edits leave 0 journal entries and 0 write frames', async () => {
     for (const via of ['export', 'withTransport'] as const) {
-      setActivePinia(createPinia());
+      const pinia = pinias.freshPinia();
       const device = useDeviceStore();
       const sync = useSyncStore();
       await device.connectGenericMock('g60', { latencyMs: 0, quirks: { secondBoard: '00f00099' } });
@@ -551,12 +550,14 @@ describe('GenericIdentityChangedError handler in device.ts (KS3b–KS3g, S2B-3)'
       expect(device.error, via).toBe(tr('error.protocolUnknown', { name: 'Mock 60' }));
       expect(sync.pendingCount(), via).toBe(0);
       expect(mock.connected, via).toBe(false);
+      // exportKeyboardInfo() touches useLiveStore -> useMkbwStore; withTransport never creates mkbw.
+      if (via === 'withTransport') expect('mkbw' in pinia.state.value, via).toBe(false);
     }
   });
 
   it('AE64 invariance: an AE64/demo withTransport callback throwing an ordinary error does NOT trigger identityChanged close', async () => {
     for (const seed of ['max', 'pro', 'pro-xinput'] as DemoSeed[]) {
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       const device = useDeviceStore();
       await device.connectDemo(seed);
       const mock = device.transport as MockTransport;

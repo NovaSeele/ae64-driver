@@ -143,6 +143,7 @@ export const mkbwVi = {
   'mkbw.restore.action': 'Khôi phục',
   'mkbw.restore.running': 'Đang khôi phục bàn phím. Sửa tiếp khi khôi phục xong.',
   'mkbw.restore.invalidFile': 'Tệp sao lưu không hợp lệ: {field}.',
+  'mkbw.restore.fileTooLarge': 'Tệp này quá lớn để là bản sao lưu (trên 1 MB).',
   'mkbw.restore.outOfLimit': 'Không khôi phục được: {what} trong tệp vượt giới hạn ({limit}).',
   'mkbw.restore.axisDiffers': 'Giá trị trục khác bản sao lưu; bàn phím tự đặt giá trị này.',
   'mkbw.restore.sensorDiffers': 'Thông số cảm biến hoặc hiệu chuẩn khác bản sao lưu; ứng dụng giữ nguyên giá trị hiện tại trên bàn phím.',

@@ -315,15 +315,15 @@ describe('R5: absent baseline (noBackupYet) vs damaged baseline (noBackup)', () 
     const backupId = rec.baselines[0];
     expect(backupId).toBeTruthy();
 
-    // 1b. Absent backup payload (id exists in record, but localStorage item for MKBW_BACKUP_PREFIX + id is null)
+    // 1b. Lost backup payload (id exists in record, but localStorage item for MKBW_BACKUP_PREFIX + id is null) -> damaged (noBackup)
     localStorage.removeItem(`${MKBW_BACKUP_PREFIX}${backupId}`);
     mkbw.refresh();
     await nextTick();
-    expect(w.get('[data-testid="mkbw-restore-baseline-reason"]').text()).toBe(absentText);
-    expect(mkbw.restoreStartRefusal({ kind: 'baseline', profile: 0 })).toBe(absentText);
+    expect(w.get('[data-testid="mkbw-restore-baseline-reason"]').text()).toBe(damagedText);
+    expect(mkbw.restoreStartRefusal({ kind: 'baseline', profile: 0 })).toBe(damagedText);
     const start1b = mock.frameLog.length;
     const res1b = await mkbw.restoreFromBaseline(0);
-    expect(res1b).toEqual({ ok: false, message: absentText });
+    expect(res1b).toEqual({ ok: false, message: damagedText });
     expect(writeFramesSince(mock, start1b)).toHaveLength(0);
 
     // 2. Damaged backup key: non-JSON string
@@ -386,7 +386,7 @@ describe('R6: backup file size cap & mock backup size measurement', () => {
     const input = w.get('[data-testid="mkbw-file-input"]').element as HTMLInputElement;
     const restoreSpy = vi.spyOn(mkbw, 'restoreFromFile');
 
-    // File over cap: text() / arrayBuffer() never called, restoreFromFile never called, invalidFile(size) shown
+    // File over cap: text() / arrayBuffer() never called, restoreFromFile never called, fileTooLarge shown (vi and en)
     const overFile = new File(['x'], 'b.json', { type: 'application/json' });
     Object.defineProperty(overFile, 'size', { value: MKBW_BACKUP_FILE_MAX_BYTES + 1 });
     const overTextSpy = vi.spyOn(overFile, 'text');
@@ -399,9 +399,14 @@ describe('R6: backup file size cap & mock backup size measurement', () => {
     expect(overTextSpy).not.toHaveBeenCalled();
     if (overBufSpy) expect(overBufSpy).not.toHaveBeenCalled();
     expect(restoreSpy).not.toHaveBeenCalled();
-    expect(w.get('[data-testid="mkbw-restore-result"]').text()).toBe(
-      t('mkbw.restore.invalidFile', { field: 'size' }),
-    );
+    expect(w.get('[data-testid="mkbw-restore-result"]').text()).toBe(t('mkbw.restore.fileTooLarge'));
+
+    setLocale('en');
+    Object.defineProperty(input, 'files', { configurable: true, value: [overFile] });
+    await w.get('[data-testid="mkbw-file-input"]').trigger('change');
+    await flushPromises();
+    expect(w.get('[data-testid="mkbw-restore-result"]').text()).toBe(t('mkbw.restore.fileTooLarge'));
+    setLocale('vi');
 
     // File exactly at cap: read normally and passed to restoreFromFile
     const atCapFile = new File([exp.json], exp.fileName, { type: 'application/json' });
@@ -489,4 +494,114 @@ describe('R6: backup file size cap & mock backup size measurement', () => {
       }
     });
   }, 60_000);
+});
+
+describe('GenericWriteCard onTakeBackup guard gaps (G-3B-9..G-3B-11)', () => {
+  type SetupStateWithTakeBackup = { $: { setupState: { onTakeBackup: () => Promise<void> } } };
+
+  // Mutant F14: `onTakeBackup` guard drops `!canStartOptIn.value`.
+  it('G-3B-9 (mutant F14): direct onTakeBackup after step 1 checked does not call takeOptInBackup when blocking journal or sessionStop appears', async () => {
+    const device = useDeviceStore();
+    await device.connectGenericMock('g60', { latencyMs: 0 });
+    const mkbw = useMkbwStore();
+    const kbKey = mkbw.activeKbKey!;
+    const { w } = await mountWithRouter(GenericWriteCard, '/settings');
+
+    await w.get('[data-testid="mkbw-step1"]').setValue(true);
+    await nextTick();
+
+    // Sub-case 1: sessionStop set after step 1 was ticked
+    mkbw.sessionStop = { at: '2026-12-05T00:00:00.000Z', kind: 'timeout', reason: 'stop' };
+    await nextTick();
+    expect(mkbw.hasBlockingJournal).toBe(false);
+
+    const backupSpy = vi.spyOn(mkbw, 'takeOptInBackup');
+    expect((w.get('[data-testid="mkbw-step1"]').element as HTMLInputElement).checked).toBe(true);
+    await (w.vm as unknown as SetupStateWithTakeBackup).$.setupState.onTakeBackup();
+    await flushPromises();
+    expect(backupSpy).not.toHaveBeenCalled();
+
+    // Sub-case 2: clear sessionStop, add blocking journal instead
+    mkbw.sessionStop = null;
+    writeStoredRecord(kbKey, blankRecord({
+      journal: [{
+        id: 'g3b9:1',
+        profile: 0,
+        kind: 'perf',
+        applied: 'onCommit',
+        state: 'stray',
+        targets: [{ target: 'perf:1,0', before: null }],
+      }],
+    }));
+    mkbw.refresh();
+    await nextTick();
+    expect(mkbw.hasBlockingJournal).toBe(true);
+
+    expect((w.get('[data-testid="mkbw-step1"]').element as HTMLInputElement).checked).toBe(true);
+    await (w.vm as unknown as SetupStateWithTakeBackup).$.setupState.onTakeBackup();
+    await flushPromises();
+    expect(backupSpy).not.toHaveBeenCalled();
+  });
+
+  // Mutant F15: `onTakeBackup` guard drops `!step1Checked.value`.
+  it('G-3B-10 (mutant F15): direct onTakeBackup with step 1 unticked does not call takeOptInBackup', async () => {
+    const device = useDeviceStore();
+    await device.connectGenericMock('g60', { latencyMs: 0 });
+    const mkbw = useMkbwStore();
+    const { w } = await mountWithRouter(GenericWriteCard, '/settings');
+
+    const step1 = w.get('[data-testid="mkbw-step1"]').element as HTMLInputElement;
+    expect(step1.checked).toBe(false);
+
+    const backupSpy = vi.spyOn(mkbw, 'takeOptInBackup');
+    await (w.vm as unknown as SetupStateWithTakeBackup).$.setupState.onTakeBackup();
+    await flushPromises();
+    expect(backupSpy).not.toHaveBeenCalled();
+  });
+
+  // Mutant F16: `onTakeBackup` guard drops `s.restoreRunning`.
+  it('G-3B-11 (mutant F16): direct onTakeBackup during restoreRunning does not call takeOptInBackup and shows no toast', async () => {
+    const device = useDeviceStore();
+    await device.connectGenericMock('g60', { latencyMs: 0 });
+    const mkbw = useMkbwStore();
+    await mkbw.takeOptInBackup();
+
+    const { w } = await mountWithRouter(GenericWriteCard, '/settings');
+    await w.get('[data-testid="mkbw-step1"]').setValue(true);
+    await nextTick();
+
+    const mock = device.transport as GenericMockTransport;
+    const mockEx = mock as unknown as {
+      exchange: (frame: Uint8Array, timeoutMs?: number) => Promise<Uint8Array>;
+    };
+    const origExchange = mockEx.exchange.bind(mockEx);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    let gated = false;
+    vi.spyOn(mockEx, 'exchange').mockImplementation(async (frame, timeoutMs) => {
+      if (!gated) {
+        gated = true;
+        await gate;
+      }
+      return origExchange(frame, timeoutMs);
+    });
+
+    const restoreP = mkbw.restoreFromBaseline(0);
+    try {
+      await vi.waitFor(() => expect(mkbw.restoreRunning).toBe(true), { timeout: 10000 });
+      await nextTick();
+
+      clearToasts();
+      const backupSpy = vi.spyOn(mkbw, 'takeOptInBackup');
+      expect((w.get('[data-testid="mkbw-step1"]').element as HTMLInputElement).checked).toBe(true);
+      await (w.vm as unknown as SetupStateWithTakeBackup).$.setupState.onTakeBackup();
+      await flushPromises();
+
+      expect(backupSpy).not.toHaveBeenCalled();
+      expect(useToast().items.value).toHaveLength(0);
+    } finally {
+      release();
+      await restoreP;
+    }
+  });
 });

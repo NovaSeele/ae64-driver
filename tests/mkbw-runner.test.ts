@@ -1,7 +1,7 @@
 // MKB-W step 2 Phase A — runGenericBatch, generic job contract, runner choice by device.support, RG1 item 3, D1–D8, F2, F4, WR6, WR15, KS1 rule 5, KS3f b.
 // Covers DESIGN v6.11 §14.6, §14.7, §14.9, §14.10, §14.11, §14.13, §14.15, §14.16, §16.3.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createPinia, setActivePinia } from 'pinia';
+import { getActivePinia, type Pinia } from 'pinia';
 
 vi.mock('../src/protocol/constants', async (importOriginal) => {
   const orig = await importOriginal<typeof import('../src/protocol/constants')>();
@@ -23,6 +23,10 @@ import { GenericSideEffectError, PermanentSyncError, useSyncStore } from '../src
 import type { GenericJournalStart, GenericWriteLogRecord, SyncJob } from '../src/stores/sync';
 import { useToast } from '../src/components/ui/toast';
 import { advanceUntilSettled } from './helpers/advanceUntil';
+import { createPiniaTracker, fakeProfilePollInterval } from './helpers/stopProfilePoll';
+
+const pinias = createPiniaTracker();
+const allowMkbwPinias = new Set<Pinia>();
 
 const ALL_KINDS: readonly WriteKind[] = [
   'lightBase', 'palette', 'ledPage', 'keymap', 'perf', 'advanced', 'profileSelect', 'profileName', 'rgbSleep',
@@ -125,22 +129,26 @@ async function setupGeneric(name: 'g60' | 'gmax' | 'g12' = 'g60', opts?: Generic
 }
 
 beforeEach(() => {
-  setActivePinia(createPinia());
+  fakeProfilePollInterval();
+  allowMkbwPinias.clear();
+  pinias.freshPinia();
   setLocale('vi');
   localStorage.clear();
 });
 
 afterEach(async () => {
-  vi.useRealTimers();
-  vi.unstubAllEnvs();
   try {
-    const device = useDeviceStore();
-    if (device.transport) await device.disconnect({ flush: false });
-  } catch {
-    // ignore
+    for (const pinia of pinias.pinias) {
+      if (!allowMkbwPinias.has(pinia)) expect('mkbw' in pinia.state.value).toBe(false);
+    }
+  } finally {
+    allowMkbwPinias.clear();
+    await pinias.disconnectAll();
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    localStorage.clear();
   }
-  vi.restoreAllMocks();
-  localStorage.clear();
 });
 
 // ------------------------------------------------------------------ RG1: AE64 unchanged & runner choice
@@ -148,7 +156,7 @@ afterEach(async () => {
 describe('RG1 item 3: runner choice by device.support (MW1-1)', () => {
   it('max, pro, and pro-xinput batches run through runBatch; spy on runGenericBatch sees 0 calls', async () => {
     for (const seed of ['max', 'pro', 'pro-xinput'] as DemoSeed[]) {
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       const device = useDeviceStore();
       const sync = useSyncStore();
       await device.connectDemo(seed);
@@ -440,7 +448,7 @@ describe('runGenericBatch steps 1–7 and D1–D8', () => {
     expect(commits1).toEqual(['02 02 05']);
 
     // Case B: tuningReset on gmax -> verify writes 04 02 back and reads P2 -> commits group 5 then group 2
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const { mock: m2, perf0: p2 } = await setupGeneric('gmax');
     const sync2 = useSyncStore();
     const start2 = m2.frameLog.length;
@@ -472,7 +480,7 @@ describe('runGenericBatch steps 1–7 and D1–D8', () => {
     expect(commits2).toEqual(['02 02 05', '02 02 02']);
 
     // Case C: calibrate/triple changed -> GenericSideEffectError -> board stop, 0 commits
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const { mock: m3, perf0: p3 } = await setupGeneric('g60', { quirks: { sideEffect: 'calibrate' } });
     const sync3 = useSyncStore();
     const tracker3 = makeJournalTracker();
@@ -554,7 +562,7 @@ describe('runGenericBatch steps 1–7 and D1–D8', () => {
     expect(nameLog.readBack[0]).toBe(`02 03 03 00 <name:${secretName.length}B>`);
 
     // Mismatch on atOnce rgbSleep -> journal stays 'differs', board stop
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const { mock: mMis } = await setupGeneric('g60', { quirks: { mismatchOn: '02 0d 00' } });
     const syncMis = useSyncStore();
     const trMis = makeJournalTracker();
@@ -582,12 +590,13 @@ describe('runGenericBatch steps 1–7 and D1–D8', () => {
 describe('runGenericBatch failure modes, F4, KS1 rule 5 (MW9-12), and KS3f b (MW9-20)', () => {
   it('timeout on write or read-back routes to onTimeoutStop (not onBoardStop), sends no commit, marks stray', async () => {
     for (const q of [{ timeoutWriteOn: '04 02' }, { timeoutOn: '04 01' }] as const) {
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       const { mock, perf0 } = await setupGeneric('g60', { quirks: q });
       const sync = useSyncStore();
       const tracker = makeJournalTracker();
       sync.setGenericHooks(tracker.hooks);
 
+      vi.clearAllTimers();
       vi.useFakeTimers();
       try {
         const startIdx = mock.frameLog.length;
@@ -611,7 +620,7 @@ describe('runGenericBatch failure modes, F4, KS1 rule 5 (MW9-12), and KS3f b (MW
         expect(tracker.activeEntries()[0].state).toBe('stray');
         expect(mock.frameLog.slice(startIdx).filter((e) => e.req[0] === 0x02 && e.req[1] === 0x02)).toEqual([]);
       } finally {
-        vi.useRealTimers();
+        fakeProfilePollInterval();
       }
     }
   });
@@ -694,6 +703,10 @@ describe('runGenericBatch failure modes, F4, KS1 rule 5 (MW9-12), and KS3f b (MW
     expect(tracker.entries[1].removed).toBe(true);
     expect(toast.items.value).toHaveLength(1);
     expect(toast.items.value[0].kind).toBe('error');
+    const pinia1 = getActivePinia()!;
+    expect('mkbw' in pinia1.state.value).toBe(false);
+    // replug() fires handleDisconnect -> useFirmwareStore -> usePerformanceStore -> useMkbwStore
+    allowMkbwPinias.add(pinia1);
 
     const replugged = mock.replug({ quirks: {} });
     await replugged.getDeviceInfo();
@@ -703,7 +716,7 @@ describe('runGenericBatch failure modes, F4, KS1 rule 5 (MW9-12), and KS3f b (MW
     expect((await replugged.getPerformance({ row: 1, col: 2 })).normalPress).toBe(1.6);
 
     // 2. Store refusal (PermanentSyncError) before sending anything: drops only that job, commits A, no stop
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const { mock: m2, perf0: p2 } = await setupGeneric('g60');
     const sync2 = useSyncStore();
     const tr2 = makeJournalTracker();
@@ -768,7 +781,7 @@ describe('runGenericBatch failure modes, F4, KS1 rule 5 (MW9-12), and KS3f b (MW
     expect(m1.genericStopped).not.toBeNull();
 
     // 2. PermanentSyncError thrown after frame 1 went out -> rule (b) session stop
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const { mock: m1b, perf0: p1b } = await setupGeneric('g60');
     const s1b = useSyncStore();
     const t1b = makeJournalTracker();
@@ -792,7 +805,7 @@ describe('runGenericBatch failure modes, F4, KS1 rule 5 (MW9-12), and KS3f b (MW
     expect(m1b.genericStopped).not.toBeNull();
 
     // 3. Refused commit at step 5 -> rule (b) session stop, entry stays stray
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const { mock: m2, perf0: p2 } = await setupGeneric('g60');
     const s2 = useSyncStore();
     const t2 = makeJournalTracker();
@@ -816,7 +829,7 @@ describe('runGenericBatch failure modes, F4, KS1 rule 5 (MW9-12), and KS3f b (MW
     expect(m2.genericStopped).not.toBeNull();
 
     // 4. Lock 1 (WriteNotAllowedError) AFTER job 1 wrote -> rule (b) session stop even though job 2 sent 0 frames
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const { mock: m3, perf0: p3 } = await setupGeneric('g60');
     m3.grantGenericWrites(['perf']); // keymap NOT granted!
     const keyBefore = await m3.getKeycode({ row: 1, col: 0 }, 0);
@@ -853,7 +866,7 @@ describe('runGenericBatch failure modes, F4, KS1 rule 5 (MW9-12), and KS3f b (MW
     expect(m3.genericStopped).not.toBeNull();
 
     // 5. Lock 1 (WriteNotAllowedError) BEFORE anything in the batch was written -> ends batch with NO stop
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const { mock: m4, perf0: p4 } = await setupGeneric('g60');
     m4.endGenericWrites();
     const s4 = useSyncStore();
@@ -880,7 +893,7 @@ describe('runGenericBatch failure modes, F4, KS1 rule 5 (MW9-12), and KS3f b (MW
       new WritesDeniedError({ board: '00f00001', reason: 'killed', since: '0.3.2' }),
       new Error('unexpected write crash'),
     ]) {
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       const { mock: m5, perf0: p5 } = await setupGeneric('g60');
       const s5 = useSyncStore();
       const t5 = makeJournalTracker();
@@ -946,7 +959,7 @@ describe('runGenericBatch failure modes, F4, KS1 rule 5 (MW9-12), and KS3f b (MW
     };
 
     for (const tc of invalidCases) {
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       const { mock, perf0, perf1 } = await setupGeneric('g60');
       const sync = useSyncStore();
       const tracker = makeJournalTracker();
@@ -997,7 +1010,7 @@ describe('runGenericBatch failure modes, F4, KS1 rule 5 (MW9-12), and KS3f b (MW
     // S2F-2 (1, kills MW6-27): perf job whose FIRST frame is 02 0D 00 (with EVERY feature allowed in Lock 1 + Lock 2!) ->
     // 0 frames of 02 0D 00 in mock frame log, rule (a) drop with S2F-3 plain toast, detail in write log, sibling job commits!
     {
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       const { mock, perf0, perf1 } = await setupGeneric('g60');
       const sleepBefore = await mock.getRgbSleep(); // populate Lock 2 rgbSleep fact so Lock 1 + Lock 2 allow 02 0D 00!
       const sync = useSyncStore();
@@ -1047,7 +1060,7 @@ describe('runGenericBatch failure modes, F4, KS1 rule 5 (MW9-12), and KS3f b (MW
     // S2F-2 (2, kills MW6-27): perf job whose SECOND frame is 02 0D 00 ->
     // ONLY the first frame (04 02) in mock frame log, 02 0D 00 NOT sent, rule (b) session stop with (b) toast, entry stays stray!
     {
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       const { mock, perf0 } = await setupGeneric('g60');
       const sleepBefore = await mock.getRgbSleep();
       const sync = useSyncStore();
@@ -1087,7 +1100,7 @@ describe('runGenericBatch failure modes, F4, KS1 rule 5 (MW9-12), and KS3f b (MW
     // S2F-2 (3, kills MW6-27 & MW6-28): rgbSleep job sending 02 03 04 (another at-once kind!) AND rgbSleep sending 04 02 ->
     // refused BEFORE sending (0 frames in mock frame log), rule (a) on 1st frame, rule (b) on 2nd frame!
     {
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       const { mock, perf0 } = await setupGeneric('g60');
       const sleepBefore = await mock.getRgbSleep();
       const nameBefore = await mock.getProfileName(0); // populate Lock 2 profileName fact so Lock 1 + Lock 2 allow 02 03 04!
@@ -1169,6 +1182,7 @@ describe('runGenericBatch failure modes, F4, KS1 rule 5 (MW9-12), and KS3f b (MW
     const timeoutsBefore = mock.stats.timeouts;
     const startIdx = mock.frameLog.length;
 
+    vi.clearAllTimers();
     vi.useFakeTimers();
     try {
       sync.enqueue({
@@ -1183,7 +1197,7 @@ describe('runGenericBatch failure modes, F4, KS1 rule 5 (MW9-12), and KS3f b (MW
       });
       expect(await advanceUntilSettled(sync.flush().catch((e: unknown) => e))).toBeInstanceOf(Error);
     } finally {
-      vi.useRealTimers();
+      fakeProfilePollInterval();
     }
 
     expect(mock.frameLog.slice(startIdx).map((e) => tagOf(e.req))).toEqual(['02 03 01']);
@@ -1196,7 +1210,7 @@ describe('runGenericBatch failure modes, F4, KS1 rule 5 (MW9-12), and KS3f b (MW
     expect(toast.items.value).toHaveLength(1);
 
     // 2. Step-1 NoEchoError
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const { mock: m2, perf0: p2 } = await setupGeneric('g60');
     const s2 = useSyncStore();
     const tr2 = makeJournalTracker();
@@ -1282,7 +1296,7 @@ describe('runGenericBatch failure modes, F4, KS1 rule 5 (MW9-12), and KS3f b (MW
     expect(d1.activeProfile).toBe(1);
 
     // (b) Step 4: switched after job read-back, before commit
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const { device: d2, mock: m2, perf0: p2 } = await setupGeneric('g60');
     const s2 = useSyncStore();
     const t2 = makeJournalTracker();
@@ -1306,7 +1320,7 @@ describe('runGenericBatch failure modes, F4, KS1 rule 5 (MW9-12), and KS3f b (MW
     expect(d2.activeProfile).toBe(2);
 
     // (c) Step 6: switched after commit, before step 6 02 03 01
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const { device: d3, mock: m3, perf0: p3 } = await setupGeneric('g60');
     const s3 = useSyncStore();
     const t3 = makeJournalTracker();
@@ -1472,7 +1486,7 @@ describe('runGenericBatch failure modes, F4, KS1 rule 5 (MW9-12), and KS3f b (MW
     // 2. Under test and production: skipCommit: true is ignored -> commits 02 02 02 and clears journal
     for (const mode of ['test', 'production'] as const) {
       vi.stubEnv('MODE', mode);
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       const { mock: mMode, perf0: pMode } = await setupGeneric('g60');
       const sMode = useSyncStore();
       const trMode = makeJournalTracker();

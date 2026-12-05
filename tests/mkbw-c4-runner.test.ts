@@ -1,7 +1,7 @@
 // MKB-W Phase C4a — runner primitives for restore: onJobDrop + DropSource (v6.25, v6.26 V25-1/V25-2, v6.27, v6.39),
 // BatchOutcome.source, step-5 commit groupEntry-first drop, board stop sentence (v6.44), and enqueueRefusal queue gate (v6.27 V26-1).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createPinia, setActivePinia } from 'pinia';
+import { getActivePinia, type Pinia } from 'pinia';
 
 vi.mock('../src/protocol/constants', async (importOriginal) => {
   const orig = await importOriginal<typeof import('../src/protocol/constants')>();
@@ -24,6 +24,10 @@ import { perfRecordEqual, useMkbwStore } from '../src/stores/mkbw';
 import { JournalSaveError, PermanentSyncError, useSyncStore } from '../src/stores/sync';
 import type { BatchOutcome, DropSource, GenericBatchHooks, SyncJob } from '../src/stores/sync';
 import { installLocks, removeLocks } from './fake-locks';
+import { createPiniaTracker, fakeProfilePollInterval } from './helpers/stopProfilePoll';
+
+const pinias = createPiniaTracker();
+const handGrantPinias: Pinia[] = [];
 
 const ALL_KINDS: readonly WriteKind[] = [
   'lightBase', 'palette', 'ledPage', 'keymap', 'perf', 'advanced', 'profileSelect', 'profileName', 'rgbSleep',
@@ -44,12 +48,9 @@ function clearToasts(): void {
   for (const item of [...toast.items.value]) toast.dismiss(item.id);
 }
 
-function pauseProfilePoll(): () => void {
-  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
-  return () => { Reflect.deleteProperty(document, 'visibilityState'); };
-}
-
-async function setupGeneric(name: GenericMockName = 'g60', opts: GenericMockOptions = {}) {
+async function setupGeneric(name: GenericMockName = 'g60', opts: GenericMockOptions = {}, checkNoMkbw = true) {
+  const active = getActivePinia();
+  if (checkNoMkbw && active) handGrantPinias.push(active);
   const device = useDeviceStore();
   await device.connectGenericMock(name, { latencyMs: 0, ...opts });
   const mock = device.transport as GenericMockTransport;
@@ -151,13 +152,11 @@ function freshOutcome(): BatchOutcome {
 }
 
 async function resetEnv(): Promise<void> {
-  try {
-    const device = useDeviceStore();
-    if (device.transport) await device.disconnect({ flush: false });
-  } catch {
-    // ignore
+  for (const pinia of handGrantPinias.splice(0)) {
+    expect('mkbw' in pinia.state.value).toBe(false);
   }
-  setActivePinia(createPinia());
+  await pinias.disconnectAll();
+  pinias.freshPinia();
   clearToasts();
   localStorage.clear();
   setLocale('vi');
@@ -165,26 +164,28 @@ async function resetEnv(): Promise<void> {
 
 beforeEach(() => {
   installLocks();
-  pauseProfilePoll();
+  fakeProfilePollInterval();
   clearToasts();
-  setActivePinia(createPinia());
+  handGrantPinias.length = 0;
+  pinias.freshPinia();
   setLocale('vi');
   localStorage.clear();
 });
 
 afterEach(async () => {
   try {
-    const device = useDeviceStore();
-    if (device.transport) await device.disconnect({ flush: false });
-  } catch {
-    // ignore
+    for (const pinia of handGrantPinias.splice(0)) {
+      expect('mkbw' in pinia.state.value).toBe(false);
+    }
+  } finally {
+    await pinias.disconnectAll();
+    vi.useRealTimers();
+    removeLocks();
+    clearToasts();
+    vi.restoreAllMocks();
+    localStorage.clear();
+    setLocale('vi');
   }
-  Reflect.deleteProperty(document, 'visibilityState');
-  removeLocks();
-  clearToasts();
-  vi.restoreAllMocks();
-  localStorage.clear();
-  setLocale('vi');
 });
 
 /** C4A-R1 (v6.39): a false end with no stop returns summarize(problems), the shared sync.failed phrase: source 'other'. */
@@ -556,7 +557,8 @@ describe('MKB-W C4a runner primitives (onJobDrop, DropSource, step-5, v6.44 boar
 
   it('T6: disconnect during batch calls onJobDrop once per unsettled own job with lost; F2 queued edits never reach onJobDrop', async () => {
     // (a) Disconnect mid-batch (sync.lost loop): atOnce job 0 already settled -> 0 calls; unsettled jobs 1, 2, 3 -> 1 call each with 'lost'
-    const { mock, rgbSleep, perf0, perf1, perf2 } = await setupGeneric('g60');
+    // mock.replug() triggers handleDisconnect -> useFirmwareStore -> useMkbwStore on generic, so skip the no-mkbw assertion for (a).
+    const { mock, rgbSleep, perf0, perf1, perf2 } = await setupGeneric('g60', {}, false);
     const sync = useSyncStore();
 
     const job0 = makeRgbSleepJob(rgbSleep, rgbSleep === 15 ? 20 : 15, 'thời gian tắt đèn RGB');

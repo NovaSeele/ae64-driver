@@ -3917,7 +3917,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
       } catch {
         return { damaged: true };
       }
-      if (raw === null) return { missing: true };
+      if (raw === null) return { damaged: true };
       try {
         rawObj = JSON.parse(raw);
       } catch {

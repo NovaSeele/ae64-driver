@@ -39,6 +39,9 @@ import { useSettingsStore } from '../src/stores/settings';
 import { PermanentSyncError, useSyncStore } from '../src/stores/sync';
 import { installLocks, removeLocks } from './fake-locks';
 import { advanceUntilSettled } from './helpers/advanceUntil';
+import { createPiniaTracker, fakeProfilePollInterval } from './helpers/stopProfilePoll';
+
+const pinias = createPiniaTracker();
 
 /** Reviewer N-G1: a lock-2 refusal counts only when it came from the failed-address check, not another lock-2 rule. */
 const isAddressRefusal = (err: unknown): boolean => err instanceof UnsafeCommandError && /failed address/.test(err.reason);
@@ -51,19 +54,14 @@ function clearToasts(): void {
 beforeEach(() => {
   installLocks();
   clearToasts();
-  setActivePinia(createPinia());
+  pinias.freshPinia();
   setLocale('vi');
   localStorage.clear();
 });
 
 afterEach(async () => {
+  await pinias.disconnectAll();
   vi.useRealTimers();
-  try {
-    const device = useDeviceStore();
-    if (device.transport) await device.disconnect({ flush: false });
-  } catch {
-    // ignore
-  }
   removeLocks();
   clearToasts();
   vi.restoreAllMocks();
@@ -188,7 +186,7 @@ describe('MW9-20 end-to-end (carry-over item 6, reviewer-exact)', () => {
 
     // Now mock.replug() (drops uncommitted RAM back to flash) and reconnect in a NEW Pinia page!
     const replugged = s2.mock.replug({ quirks: {} });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const dNext = useDeviceStore();
     const mNext = useMkbwStore();
     await dNext.adoptFromFirmware(replugged, true);
@@ -268,7 +266,7 @@ describe('RG6 store parts: stops, WR7 + WR15/C1 timeouts, journal, X1/X2, WR6 at
 
     // Survives a new Pinia page (kills MW6-5)
     const replugged = mock.replug({ quirks: {} });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d2 = useDeviceStore();
     const m2 = useMkbwStore();
     await d2.adoptFromFirmware(replugged, true);
@@ -380,7 +378,7 @@ describe('RG6 store parts: stops, WR7 + WR15/C1 timeouts, journal, X1/X2, WR6 at
 
     // Clean replug + replug check -> journal empties, writes resume, count STAYS 1 (C1)!
     const replug1 = s1.mock.replug({ quirks: {} });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d2 = useDeviceStore();
     const m2 = useMkbwStore();
     vi.useFakeTimers();
@@ -422,7 +420,7 @@ describe('RG6 store parts: stops, WR7 + WR15/C1 timeouts, journal, X1/X2, WR6 at
 
     // Replug again, clean replug check, now 2nd timeout of SAME kind ('perf') with no perf success in between -> BOARD STOP!
     const replug2 = replug1.replug({ quirks: { timeoutOn: '04 01' } });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d3 = useDeviceStore();
     const sync3 = useSyncStore();
     const m3 = useMkbwStore();
@@ -462,7 +460,7 @@ describe('RG6 store parts: stops, WR7 + WR15/C1 timeouts, journal, X1/X2, WR6 at
     expect(b1.mkbw.timeouts.perf?.count).toBe(1);
 
     const bReplug = b1.mock.replug({ quirks: {} });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const bd2 = useDeviceStore();
     const bSync2 = useSyncStore();
     const bm2 = useMkbwStore();
@@ -531,7 +529,7 @@ describe('RG6 store parts: stops, WR7 + WR15/C1 timeouts, journal, X1/X2, WR6 at
 
     // Reconnect WITHOUT replug (RAM still holds 1.5 mm, before was 2.0 mm!)
     const reconnected = mock.reconnect({ quirks: {} });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d2 = useDeviceStore();
     const sync2 = useSyncStore();
     const m2 = useMkbwStore();
@@ -572,7 +570,7 @@ describe('RG6 store parts: stops, WR7 + WR15/C1 timeouts, journal, X1/X2, WR6 at
       noserialUnchecked: {},
       noserialOpen: {},
     }));
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d3 = useDeviceStore();
     const m3 = useMkbwStore();
     await d3.connectGenericMock('g60', { latencyMs: 0 });
@@ -609,7 +607,7 @@ describe('RG6 store parts: stops, WR7 + WR15/C1 timeouts, journal, X1/X2, WR6 at
 
     // WR6 atOnce mismatch on 02 0D 00: persists in flash across mock.replug()
     localStorage.clear();
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const s2 = await connectAndEnable('g60', { latencyMs: 0, quirks: { mismatchOn: '02 0D 00' } });
     const sleepBefore = await s2.mock.getRgbSleep();
     s2.sync.enqueue({
@@ -629,7 +627,7 @@ describe('RG6 store parts: stops, WR7 + WR15/C1 timeouts, journal, X1/X2, WR6 at
 
     // After mock.replug(), flash STILL has the mismatched value -> replug check still marks differs!
     const replugged = s2.mock.replug({ quirks: {} });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d3 = useDeviceStore();
     const m3 = useMkbwStore();
     await d3.adoptFromFirmware(replugged, true);
@@ -925,7 +923,7 @@ describe('DESIGN v6.13 S2A-1 & S2A-3 end-to-end with mkbw store (MW6-21, MW6-22,
 
     // 2. Refused commit at step 5 -> same sessionStop.kind="refused" (check en toast too)
     localStorage.clear();
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     setLocale('en');
     const s2 = await connectAndEnable('g60');
     const q0 = await s2.mock.getPerformance({ row: 1, col: 0 });
@@ -994,7 +992,7 @@ describe('DESIGN v6.13 S2A-1 & S2A-3 end-to-end with mkbw store (MW6-21, MW6-22,
 
     // 2. Step-1 02 03 01 NoEchoError -> turns profile-tagged features off with WR10 notice, leaves rgbSleep on, no stop
     localStorage.clear();
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const s2 = await connectAndEnable('g60');
     const q0 = await s2.mock.getPerformance({ row: 1, col: 0 });
     s2.mock.setReplyOverride((req) => (req[0] === 0x02 && req[1] === 0x03 && req[2] === 0x01 ? [0x02, 0x03, 0xfe, 0] : undefined));
@@ -1105,7 +1103,7 @@ describe('DESIGN v6.14 S2PB-2, S2PB-4 & D2 (MW9-29, MW9-33, MW9-34)', () => {
 
     // Reload without unplugging: RAM is STILL p10.normalPress (never written!), later edit on 1,2 commits cleanly, flash on 1,0 untouched
     const again1 = s1.mock.reconnect({ quirks: {} });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d1b = useDeviceStore();
     const s1b = useSyncStore();
     const m1b = useMkbwStore();
@@ -1154,7 +1152,7 @@ describe('DESIGN v6.14 S2PB-2, S2PB-4 & D2 (MW9-29, MW9-33, MW9-34)', () => {
 
     // Reload without unplugging -> replug check sees 1.5 != 2.0 ("1 value still different") and blocks later edit!
     const again2 = s2.mock.reconnect({ quirks: {} });
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d2b = useDeviceStore();
     const s2b = useSyncStore();
     const m2b = useMkbwStore();
@@ -1203,8 +1201,8 @@ describe('DESIGN v6.15 V14-1: journal union across pages & unique "<conn>:<n>" i
     const kbKey = '00f00001:102030405060708090a0b0c0';
     const storageKey = `${MKBW_RECORD_PREFIX}${kbKey}`;
 
-    const piniaA = createPinia();
-    const piniaB = createPinia();
+    const piniaA = pinias.trackPinia(createPinia());
+    const piniaB = pinias.trackPinia(createPinia());
 
     // 1. Tab A connects g60, opts in, writes a clean batch, disconnects, and STAYS OPEN (pageMap initialized with journal: [])
     setActivePinia(piniaA);
@@ -1338,8 +1336,8 @@ describe('DESIGN v6.15 V14-1: journal union across pages & unique "<conn>:<n>" i
       noserialOpen: {},
     }));
 
-    const piniaA = createPinia();
-    const piniaB = createPinia();
+    const piniaA = pinias.trackPinia(createPinia());
+    const piniaB = pinias.trackPinia(createPinia());
     const dA = useDeviceStore(piniaA);
     const sA = useSyncStore(piniaA);
     const mA = useMkbwStore(piniaA);
@@ -1427,7 +1425,7 @@ describe('DESIGN v6.15 V14-1: journal union across pages & unique "<conn>:<n>" i
     withoutB.journal = [];
     localStorage.setItem(storageKey, JSON.stringify(withoutB));
 
-    const piniaA2 = createPinia();
+    const piniaA2 = pinias.trackPinia(createPinia());
     setActivePinia(piniaA2);
     const dA2 = useDeviceStore(piniaA2);
     const sA2 = useSyncStore(piniaA2);
@@ -2010,7 +2008,7 @@ describe('DESIGN v6.17 S2F-4 & S2F-5 (MW6-29, MW6-30, MW6-31) + Reviewer T1 & T4
     stored.stop.build = '0.0.1-old';
     localStorage.setItem(storageKey, JSON.stringify(stored));
 
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const d = useDeviceStore();
     const m = useMkbwStore();
     const soft1 = mock.reconnect({ quirks: {} });
@@ -2169,7 +2167,7 @@ describe('DESIGN v6.17 S2F-4 & S2F-5 (MW6-29, MW6-30, MW6-31) + Reviewer T1 & T4
     expect(storedAfterReconnect.stop.kind).toBe('board');
 
     // A brand-new Pinia app over the same localStorage sees E7 failing (kills B22)!
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const dNew = useDeviceStore();
     const mNew = useMkbwStore();
     await dNew.adoptFromFirmware(m2.replug({ quirks: {} }), true);
@@ -2236,7 +2234,7 @@ describe('RG6 v6.19 (S2F-6): No write frame outside a job', () => {
     // 1b. Legal write inside verify (D6 / WR11 DKS tuning write-back on tuningReset quirk for declared target perf:1,0) PASSES!
     await useDeviceStore().disconnect({ flush: false });
     localStorage.clear();
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const s2 = await connectAndEnable('g60', { latencyMs: 0, quirks: { tuningReset: true } });
     const a10 = await s2.mock.getAdvanced({ row: 1, col: 0 });
     const p10b = await s2.mock.getPerformance({ row: 1, col: 0 });
@@ -2862,6 +2860,7 @@ describe('DESIGN v6.20–v6.23 S2F-R1, S2F-R3, S2F-R4, N1 & Reviewer T6/T8', () 
   });
 
   it('S2F-R1 Lock-2 pin (RG6 v6.20, kills MW6-36): after poll 02 03 01 no-echo, with Lock 1 forced open and pass-all S2F check, Lock 2 refuses setPerformance 1,0 with UnsafeCommandError and 0 04 02 frames', async () => {
+    fakeProfilePollInterval();
     const ALL_KINDS = ['lightBase', 'palette', 'ledPage', 'keymap', 'perf', 'advanced', 'profileSelect', 'profileName', 'rgbSleep'] as const;
     const { device, mock } = await connectAndEnable('g60');
     const p0 = await mock.getPerformance({ row: 1, col: 0 });
@@ -3115,6 +3114,7 @@ describe('DESIGN v6.20–v6.23 S2F-R1, S2F-R3, S2F-R4, N1 & Reviewer T6/T8', () 
   });
 
   it('S2F-R3 (RG6 v6.21, kills MW6-40): store rows ON while Lock 1 grant is narrowed directly on transport -> first frame of job 2 refused by Lock 1 causes (b) session stop, not rule (a)', async () => {
+    fakeProfilePollInterval();
     const { sync, mkbw, mock } = await connectAndEnable('g60');
     const km0 = await mock.getKeycode({ row: 1, col: 0 }, 0);
     const p0 = await mock.getPerformance({ row: 1, col: 0 });
@@ -3425,7 +3425,7 @@ describe('DESIGN v6.20–v6.23 S2F-R1, S2F-R3, S2F-R4, N1 & Reviewer T6/T8', () 
     //         Job 2's write sends NO frame and returns, and its verify sends 02 02 02 -> not sent, (b) session stop! (kills MW6-43 & MW6-42)
     {
       localStorage.clear();
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       const { sync, mkbw, mock } = await connectAndEnable('g60');
       const p0 = await mock.getPerformance({ row: 1, col: 0 });
       const p1 = await mock.getPerformance({ row: 1, col: 1 });
@@ -3496,7 +3496,7 @@ describe('DESIGN v6.20–v6.23 S2F-R1, S2F-R3, S2F-R4, N1 & Reviewer T6/T8', () 
     // 2. Same 04 02 as SECOND frame after 02 0D 00 -> 0 04 02 frames, (b) session stop, entry differs!
     {
       localStorage.clear();
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       const { sync, mkbw, mock } = await connectAndEnable('g60');
       const rgb0 = await mock.getRgbSleep();
       const p0 = await mock.getPerformance({ row: 1, col: 0 });

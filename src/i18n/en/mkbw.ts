@@ -145,6 +145,7 @@ export const mkbwEn: Record<keyof typeof mkbwVi, string> = {
   'mkbw.restore.action': 'Restore',
   'mkbw.restore.running': 'Restoring the keyboard. Edit again when the restore ends.',
   'mkbw.restore.invalidFile': 'The backup file is not valid: {field}.',
+  'mkbw.restore.fileTooLarge': 'This file is too large to be a backup (over 1 MB).',
   'mkbw.restore.outOfLimit': 'Cannot restore: {what} in the file is outside the limit ({limit}).',
   'mkbw.restore.axisDiffers': 'The axis value differs from the backup; the keyboard sets it itself.',
   'mkbw.restore.sensorDiffers': 'The sensor or calibration values differ from the backup; the app kept the keyboard\'s current values.',

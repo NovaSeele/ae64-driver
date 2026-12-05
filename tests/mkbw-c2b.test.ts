@@ -4,7 +4,6 @@
 // MW6-64), V30-4 storedProfileName + rename verify (MW6-63), and complete MKB-W i18n keys.
 // Covers DESIGN v6.29–v6.31 §14.2–§14.16 and §16.3 F15 / RG6 v6.30–v6.31.
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { createPinia, setActivePinia } from 'pinia';
 import { nextTick } from 'vue';
 import { flushPromises, mount } from '@vue/test-utils';
 import type { VueWrapper } from '@vue/test-utils';
@@ -40,6 +39,9 @@ import type { BatchOutcome, GenericBatchHooks, GenericJobTarget, SyncJob } from 
 import { deniedText } from '../src/lib/deniedText';
 import { installLocks, removeLocks } from './fake-locks';
 import { advanceUntilSettled } from './helpers/advanceUntil';
+import { createPiniaTracker } from './helpers/stopProfilePoll';
+
+const pinias = createPiniaTracker();
 
 function deferred<T = void>() {
   let resolve!: (v: T) => void;
@@ -134,20 +136,15 @@ beforeEach(() => {
   installLocks();
   clearToasts();
   document.body.innerHTML = '';
-  setActivePinia(createPinia());
+  pinias.freshPinia();
   setLocale('vi');
   localStorage.clear();
 });
 
 afterEach(async () => {
   while (mountedWrappers.length) mountedWrappers.pop()?.unmount();
+  await pinias.disconnectAll();
   vi.useRealTimers();
-  try {
-    const device = useDeviceStore();
-    if (device.transport) await device.disconnect({ flush: false });
-  } catch {
-    // ignore
-  }
   removeLocks();
   clearToasts();
   vi.restoreAllMocks();
@@ -296,7 +293,7 @@ describe('history F15 on generic (DESIGN §14.14, §16.3 F15, MW15-1)', () => {
 
     // AE64 path unchanged.
     vi.useRealTimers();
-    setActivePinia(createPinia());
+    pinias.freshPinia();
     const dev = useDeviceStore();
     await dev.connectDemo();
     const aeHistory = useHistoryStore();
@@ -617,7 +614,7 @@ describe('F4 handling in device.ts & the stop toast recovery action (DESIGN §14
       const prevDev = useDeviceStore();
       if (prevDev.transport) await prevDev.disconnect({ flush: false });
       vi.useRealTimers();
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       localStorage.clear();
       clearToasts();
 
@@ -1338,7 +1335,7 @@ describe('V-C2A-1: switchProfile and profileChangedOnKeyboard with failing layer
     // 2. AE64 (max demo)
     {
       vi.useRealTimers();
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       clearToasts();
       const aeDevice = useDeviceStore();
       await aeDevice.connectDemo('max');
@@ -1622,7 +1619,7 @@ describe('V30-3 & V31-1: one failure, one toast through real callers (DESIGN v6.
     //    - when switchProfile rejects with an unreported Error (gate / Lock 1) -> 1 caller toast!
     {
       vi.useRealTimers();
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       clearToasts();
       const aeDevice = useDeviceStore();
       await aeDevice.connectDemo('max');
@@ -1655,7 +1652,7 @@ describe('V30-3 & V31-1: one failure, one toast through real callers (DESIGN v6.
     // 3. Switch timeout stop via ProfileSelect.choose(1) -> 1 stop toast only.
     {
       vi.useRealTimers();
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       localStorage.clear();
       clearToasts();
       const { device, mkbw } = await connectAndEnable('g60', { quirks: { timeoutWriteOn: '02 03 02' } });
@@ -1670,7 +1667,7 @@ describe('V30-3 & V31-1: one failure, one toast through real callers (DESIGN v6.
     // 4. Rename mismatch stop via ProfileSelect.finishRename(true) (P4, kills MW6-61 on finishRename) -> 1 stop toast only!
     {
       vi.useRealTimers();
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       localStorage.clear();
       clearToasts();
       const { device, mkbw } = await connectAndEnable('g60', { quirks: { mismatchOn: '02 03 04' } });
@@ -1688,7 +1685,7 @@ describe('V30-3 & V31-1: one failure, one toast through real callers (DESIGN v6.
     // 5. Rename mismatch stop + timeout stop via ProfileCard (kills MW6-61 on ProfileCard.vue) -> 1 stop toast, no role="alert"!
     for (const quirks of [{ mismatchOn: '02 03 04' }, { timeoutWriteOn: '02 03 04' }] as const) {
       vi.useRealTimers();
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       localStorage.clear();
       clearToasts();
       const { device, sync } = await connectAndEnable('g60', { quirks });
@@ -1726,7 +1723,7 @@ describe('V30-3 & V31-1: one failure, one toast through real callers (DESIGN v6.
     // 2. Switch disconnect during readLayer0 via ProfileSelect.choose(1) (kills MW6-60 unmarked rejection!) -> 1 disconnect toast only.
     {
       vi.useRealTimers();
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       localStorage.clear();
       clearToasts();
       const { mock } = await connectAndEnable('g60');
@@ -1750,7 +1747,7 @@ describe('V30-3 & V31-1: one failure, one toast through real callers (DESIGN v6.
     // 3. Rename disconnect during 02 03 04 batch via ProfileSelect.finishRename(true) -> 1 disconnect toast only.
     {
       vi.useRealTimers();
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       localStorage.clear();
       clearToasts();
       const { mock } = await connectAndEnable('g60');
@@ -1786,7 +1783,7 @@ describe('V30-3 & V31-1: one failure, one toast through real callers (DESIGN v6.
     // 2. Rename identity drift during batch via ProfileSelect.finishRename(true) -> 0 toasts, error.protocolUnknown.
     {
       vi.useRealTimers();
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       localStorage.clear();
       clearToasts();
       const { device, mock } = await connectAndEnable('g60', { quirks: { secondBoard: '00f09999' } });
@@ -1806,7 +1803,7 @@ describe('V30-3 & V31-1: one failure, one toast through real callers (DESIGN v6.
     // 3. Rename identity drift via ProfileCard -> 0 toasts, inline error without role="alert", error.protocolUnknown.
     {
       vi.useRealTimers();
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       localStorage.clear();
       clearToasts();
       const { device, mock } = await connectAndEnable('g60', { quirks: { secondBoard: '00f09999' } });
@@ -2060,7 +2057,7 @@ describe('v6.32 flush() contract (G-C2a-3, G-C2a-4, V32-1, V32-2; RG6 v6.32 (a)�
     // Drops only (lock 2): the drop toast only.
     {
       vi.useRealTimers();
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       localStorage.clear();
       clearToasts();
       const { device, sync, mkbw, mock } = await connectAndEnable('g60');
@@ -2080,7 +2077,7 @@ describe('v6.32 flush() contract (G-C2a-3, G-C2a-4, V32-1, V32-2; RG6 v6.32 (a)�
     // Lock 1's refusal: plain, the caller's toast with lock 1's text is the only one.
     {
       vi.useRealTimers();
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       localStorage.clear();
       clearToasts();
       const { device, sync, mock } = await connectAndEnable('g60');
@@ -2707,7 +2704,7 @@ describe('v6.35 V34-R2: an error from the runner\'s own code (RG6 v6.35 (m), (o)
     // 2. Lock-2 refused step-5 commit (unacknowledged save group) -> sessionStop.kind === 'refused'.
     {
       vi.useRealTimers();
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       localStorage.clear();
       clearToasts();
       const { sync, mkbw, mock } = await connectAndEnable('g60');
@@ -2760,7 +2757,7 @@ describe('v6.35 V34-R2: an error from the runner\'s own code (RG6 v6.35 (m), (o)
     // 2. Refused stop (Lock-2 commit refusal) -> report.payload.sessionStop has kind 'refused' + at, no reason; reconnect -> null.
     {
       vi.useRealTimers();
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       localStorage.clear();
       clearToasts();
       const { device, sync, mkbw, mock } = await connectAndEnable('g60');
@@ -2786,7 +2783,7 @@ describe('v6.35 V34-R2: an error from the runner\'s own code (RG6 v6.35 (m), (o)
     // 3. V34-R2 unexpected stop -> report.payload.sessionStop has kind 'unexpected' + at, no reason; reconnect -> null.
     {
       vi.useRealTimers();
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       localStorage.clear();
       clearToasts();
       let thrown = false;
@@ -3016,7 +3013,7 @@ describe('AE64 commit (DESIGN v6.30–v6.35 §14.6: V-C2A-1, V32-4, V32-R1, V32-
     // 1. Failing first layer-0 getKeymapRow (session unchanged): resolves, layer0=[], activeProfile=1, history cleared,
     //    one success toast, listeners fired once, outgoing frames byte-for-byte equal to normal switch up to failed read.
     {
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       clearToasts();
       const device = useDeviceStore();
       const history = useHistoryStore();
@@ -3081,7 +3078,7 @@ describe('AE64 commit (DESIGN v6.30–v6.35 §14.6: V-C2A-1, V32-4, V32-R1, V32-
 
     // 2. Disconnect during that layer-0 read: rejects ReportedError, no success toast, no listener, only disconnect toast.
     {
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       clearToasts();
       const device = useDeviceStore();
       await device.connectDemo('max');
@@ -3138,7 +3135,7 @@ describe('AE64 commit (DESIGN v6.30–v6.35 §14.6: V-C2A-1, V32-4, V32-R1, V32-
 
     // 2. Every failure dropped (permanent error): switch rejects reported, drop toast only through ProfileSelect.
     {
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       clearToasts();
       const device = useDeviceStore();
       await device.connectDemo('max');
@@ -3162,7 +3159,7 @@ describe('AE64 commit (DESIGN v6.30–v6.35 §14.6: V-C2A-1, V32-4, V32-R1, V32-
 
     // 3. One failure with a retry left: switch rejects plain Error, caller toast shows once through ProfileSelect.
     {
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       clearToasts();
       const device = useDeviceStore();
       await device.connectDemo('max');
@@ -3258,7 +3255,7 @@ describe('AE64 commit (DESIGN v6.30–v6.35 §14.6: V-C2A-1, V32-4, V32-R1, V32-
 
     // 2. Reconnect during pre-flush (idle new session, flush resolves after running a new-session edit): 0 switch frames on new session, reported.
     {
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       clearToasts();
       const device = useDeviceStore();
       await device.connectDemo('max');
@@ -3307,7 +3304,7 @@ describe('AE64 commit (DESIGN v6.30–v6.35 §14.6: V-C2A-1, V32-4, V32-R1, V32-
 
     // 3. Reconnect during pre-flush with the new session busy (exclusive job active): reported with sync.lost, NOT refuseWhileBusy's text.
     {
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       clearToasts();
       const device = useDeviceStore();
       await device.connectDemo('max');
@@ -3386,7 +3383,7 @@ describe('AE64 commit (DESIGN v6.30–v6.35 §14.6: V-C2A-1, V32-4, V32-R1, V32-
 
     // 2. Rename disconnect between setProfileName and getProfileName via ProfileCard: no role="alert".
     {
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       clearToasts();
       const device = useDeviceStore();
       await device.connectDemo('max');
@@ -3414,7 +3411,7 @@ describe('AE64 commit (DESIGN v6.30–v6.35 §14.6: V-C2A-1, V32-4, V32-R1, V32-
 
     // 3. Switch disconnect during setActiveProfile via ProfileSelect.
     {
-      setActivePinia(createPinia());
+      pinias.freshPinia();
       clearToasts();
       const device = useDeviceStore();
       await device.connectDemo('max');
@@ -3738,8 +3735,7 @@ describe('G-C2b-3: the session guards before the success toasts, and AE64 never 
   });
 
   it('4. H04: AE64 edit, undo, redo, and reading canUndo/canRedo never create the mkbw Pinia store', async () => {
-    const pinia = createPinia();
-    setActivePinia(pinia);
+    const pinia = pinias.freshPinia();
     const device = useDeviceStore();
     const history = useHistoryStore();
     const perf = usePerformanceStore();

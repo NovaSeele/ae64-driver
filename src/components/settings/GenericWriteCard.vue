@@ -461,7 +461,7 @@ async function onBackupFilePicked(ev: Event) {
   if (!file || !s) return;
 
   if (file.size > MKBW_BACKUP_FILE_MAX_BYTES) {
-    restoreResult.value = { ok: false, message: t('mkbw.restore.invalidFile', { field: 'size' }) };
+    restoreResult.value = { ok: false, message: t('mkbw.restore.fileTooLarge') };
     return;
   }
 
