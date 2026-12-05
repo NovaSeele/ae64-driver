@@ -2,7 +2,7 @@
 // View-mode / MKB-W status banner (DESIGN MKB §9.1, §14.14, v6.48): static strip under TopBar while a generic keyboard
 // is connected. While `notReleased` applies, renders MKB-V §9.1 verbatim without instantiating useMkbwStore (RG6(u), RG10).
 // Announces once per connection and once per state transition via a persistent role="status" region; never on route or locale change.
-import { computed, ref, watch } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 import { RouterLink } from 'vue-router';
 import { IconAlertTriangle, IconEye, IconPencil } from '@tabler/icons-vue';
 import Button from '../ui/Button.vue';
@@ -34,9 +34,28 @@ const showMkbw = computed(() => isMkbwUiShown(device));
 // Lazy store instantiation (RG6(u)): never created on AE64, disconnected, or while notReleased applies.
 const mkbw = computed(() => (showMkbw.value ? useMkbwStore() : null));
 
+const bannerEl = ref<HTMLElement | null>(null);
 const helpOpen = ref(false);
 const restoreConfirmOpen = ref(false);
 const turnOffBusy = ref(false);
+
+function queryBannerEnabled(selector: string): HTMLElement | null {
+  const root = bannerEl.value;
+  if (!root || !root.isConnected) return null;
+  const el = root.querySelector<HTMLElement>(selector);
+  if (!el || !el.isConnected || (el as HTMLButtonElement).disabled) return null;
+  return el;
+}
+
+// E2 (v6.48e): when a banner action disables or removes the focused control, move focus instead of leaving it on body.
+async function refocusIfLost(pick: () => HTMLElement | null | undefined) {
+  await nextTick();
+  if (!bannerEl.value || !bannerEl.value.isConnected) return;
+  const active = document.activeElement;
+  if (active !== document.body && active !== null) return;
+  const el = pick();
+  if (el && el.isConnected && !(el as HTMLButtonElement).disabled) el.focus();
+}
 
 const bannerState = computed<BannerState>(() => {
   const s = mkbw.value;
@@ -120,10 +139,17 @@ async function onTurnOff() {
   const s = mkbw.value;
   if (!s || turnOffBusy.value || s.restoreRunning) return;
   turnOffBusy.value = true;
+  const connAtClick = device.connection;
   try {
     await s.disableWrites();
   } finally {
     turnOffBusy.value = false;
+    if (device.connection === connAtClick) {
+      await refocusIfLost(() =>
+        queryBannerEnabled('[data-testid="view-mode-turn-on"]')
+        ?? queryBannerEnabled('a[href]'),
+      );
+    }
   }
 }
 
@@ -131,10 +157,19 @@ async function onConfirmRestore() {
   const s = mkbw.value;
   restoreConfirmOpen.value = false;
   if (!s) return;
+  const connAtClick = device.connection;
   try {
     await s.restoreFromBaseline(device.activeProfile);
   } catch (err) {
     if (!isReported(err)) useToast().show(readErrorText(err), 'error');
+  } finally {
+    if (device.connection === connAtClick) {
+      await refocusIfLost(() =>
+        queryBannerEnabled('[data-testid="view-mode-restore"]')
+        ?? queryBannerEnabled('[data-testid="view-mode-turn-on"]')
+        ?? queryBannerEnabled('a[href]'),
+      );
+    }
   }
 }
 
@@ -183,6 +218,7 @@ watch(
 <template>
   <div
     v-if="isGeneric"
+    ref="bannerEl"
     class="vmb"
     :class="{ 'vmb--warn': isWarn }"
     data-testid="view-mode-banner"

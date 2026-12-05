@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Generic keyboard write card (DESIGN MKB §14.3.3, §14.4.1–§14.4.3, §14.5, §14.11, §14.12, §14.15, §14.16, v6.47e, v6.48).
 // Lazily accesses `useMkbwStore()` only when `isMkbwUiShown(device)` is true (RG6(u)).
-import { computed, ref, watch } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 import { RouterLink } from 'vue-router';
 import { IconExternalLink } from '@tabler/icons-vue';
 import Card from '../ui/Card.vue';
@@ -72,6 +72,27 @@ function focusHeading() {
 
 defineExpose({ focusHeading });
 
+function cardRoot(): HTMLElement | null {
+  const el = headingEl.value?.closest<HTMLElement>('[data-testid="mkbw-write-card"]') ?? null;
+  return el && el.isConnected ? el : null;
+}
+
+function queryEnabled(testId: string): HTMLElement | null {
+  const el = cardRoot()?.querySelector<HTMLElement>(`[data-testid="${testId}"]`) ?? null;
+  if (!el || !el.isConnected || (el as HTMLButtonElement).disabled) return null;
+  return el;
+}
+
+// E2 (v6.48e): when an action disables or removes the focused control, move focus instead of leaving it on body.
+async function refocusIfLost(pick: () => HTMLElement | null | undefined) {
+  await nextTick();
+  if (!cardRoot()) return;
+  const active = document.activeElement;
+  if (active !== document.body && active !== null) return;
+  const el = pick();
+  if (el && el.isConnected && !(el as HTMLButtonElement).disabled) el.focus();
+}
+
 // Local card state (reset on reconnect)
 const step1Checked = ref(false);
 const step3Checked = ref(false);
@@ -91,7 +112,13 @@ const reportFileName = ref('');
 const discardOpen = ref(false);
 const keepOpen = ref(false);
 const rebackupOpen = ref(false);
+const rebackupReturnId = ref<'mkbw-rebackup' | 'mkbw-keep-rebackup'>('mkbw-rebackup');
 const reportDialogOpen = ref(false);
+
+function openRebackup(id: 'mkbw-rebackup' | 'mkbw-keep-rebackup') {
+  rebackupReturnId.value = id;
+  rebackupOpen.value = true;
+}
 
 // S2F-R2 (MWR5-5 / MWR5-8): keep the exact map snapshot rendered on screen and pass it to dismissNoserialNotice.
 const renderedNoserial = ref<Record<string, number>>({});
@@ -308,17 +335,22 @@ async function onTakeBackup() {
   backupError.value = null;
   enableInlineError.value = null;
   const connAtClick = device.connection;
+  let ok = false;
   try {
     const exp = await s.takeOptInBackup();
     if (device.connection !== connAtClick) return;
     downloadJsonFile(exp.fileName, exp.json);
     savedBackupExport.value = exp;
     backupFileSaved.value = true;
+    ok = true;
   } catch (err) {
     if (device.connection !== connAtClick) return;
     backupError.value = isReported(err) && err instanceof Error ? err.message : readErrorText(err);
   } finally {
     backupBusy.value = false;
+    if (device.connection === connAtClick) {
+      await refocusIfLost(() => queryEnabled(ok ? 'mkbw-step3' : 'mkbw-step2') ?? headingEl.value);
+    }
   }
 }
 
@@ -333,17 +365,26 @@ function onTurnOn() {
   if (!s) return;
   enableInlineError.value = null;
   const res = s.enableWrites({ tryAgainAfterUpdate: s.retryAfterUpdateReady });
-  if (!res.ok) enableInlineError.value = res.reason ?? null;
+  if (!res.ok) {
+    enableInlineError.value = res.reason ?? null;
+    void refocusIfLost(() => queryEnabled('mkbw-step4') ?? headingEl.value);
+  } else {
+    void refocusIfLost(() => queryEnabled('mkbw-turn-off') ?? headingEl.value);
+  }
 }
 
 async function onTurnOff() {
   const s = mkbw.value;
   if (!s || turnOffBusy.value || s.restoreRunning) return;
   turnOffBusy.value = true;
+  const connAtClick = device.connection;
   try {
     await s.disableWrites();
   } finally {
     turnOffBusy.value = false;
+    if (device.connection === connAtClick) {
+      await refocusIfLost(() => queryEnabled('mkbw-step4') ?? headingEl.value);
+    }
   }
 }
 
@@ -377,11 +418,15 @@ async function onConfirmKeep() {
   if (!s || keepBusy.value) return;
   keepBusy.value = true;
   keepError.value = null;
+  const connAtClick = device.connection;
   try {
     const res = await s.keepCurrentValues();
     if (!res.ok) keepError.value = res.reason ?? null;
   } finally {
     keepBusy.value = false;
+    if (device.connection === connAtClick) {
+      await refocusIfLost(() => headingEl.value);
+    }
   }
 }
 
@@ -392,6 +437,7 @@ async function onConfirmRebackup() {
   backupBusy.value = true;
   backupError.value = null;
   const connAtClick = device.connection;
+  const targetId = rebackupReturnId.value;
   try {
     const exp = await s.rebackupProfile();
     if (device.connection !== connAtClick) return;
@@ -401,6 +447,9 @@ async function onConfirmRebackup() {
     backupError.value = isReported(err) && err instanceof Error ? err.message : readErrorText(err);
   } finally {
     backupBusy.value = false;
+    if (device.connection === connAtClick) {
+      await refocusIfLost(() => queryEnabled(targetId) ?? headingEl.value);
+    }
   }
 }
 
@@ -411,7 +460,7 @@ function onDownloadBaseline(profile: number, backup: MkbwBackup) {
   );
 }
 
-async function runRestoreAction(fn: () => Promise<RestoreResult>) {
+async function runRestoreAction(fn: () => Promise<RestoreResult>, returnTestId: string) {
   restoreResult.value = null;
   const connAtClick = device.connection;
   try {
@@ -423,19 +472,23 @@ async function runRestoreAction(fn: () => Promise<RestoreResult>) {
       ok: false,
       message: isReported(err) && err instanceof Error ? err.message : readErrorText(err),
     };
+  } finally {
+    if (device.connection === connAtClick) {
+      await refocusIfLost(() => queryEnabled(returnTestId) ?? headingEl.value);
+    }
   }
 }
 
 function onRestoreBaseline() {
   const s = mkbw.value;
   if (!s || baselineRestoreRefusal.value !== null) return;
-  void runRestoreAction(() => s.restoreFromBaseline(device.activeProfile));
+  void runRestoreAction(() => s.restoreFromBaseline(device.activeProfile), 'mkbw-restore-baseline');
 }
 
 function onRestoreJournal() {
   const s = mkbw.value;
   if (!s || journalRestoreRefusal.value !== null) return;
-  void runRestoreAction(() => s.restoreJournal());
+  void runRestoreAction(() => s.restoreJournal(), 'mkbw-restore-journal');
 }
 
 function triggerFilePick() {
@@ -462,6 +515,7 @@ async function onBackupFilePicked(ev: Event) {
 
   if (file.size > MKBW_BACKUP_FILE_MAX_BYTES) {
     restoreResult.value = { ok: false, message: t('mkbw.restore.fileTooLarge') };
+    await refocusIfLost(() => queryEnabled('mkbw-restore-file') ?? headingEl.value);
     return;
   }
 
@@ -470,6 +524,7 @@ async function onBackupFilePicked(ev: Event) {
     text = await readFileText(file);
   } catch {
     restoreResult.value = { ok: false, message: t('mkbw.restore.invalidFile', { field: 'json' }) };
+    await refocusIfLost(() => queryEnabled('mkbw-restore-file') ?? headingEl.value);
     return;
   }
 
@@ -478,10 +533,11 @@ async function onBackupFilePicked(ev: Event) {
     parsed = JSON.parse(text);
   } catch {
     restoreResult.value = { ok: false, message: t('mkbw.restore.invalidFile', { field: 'json' }) };
+    await refocusIfLost(() => queryEnabled('mkbw-restore-file') ?? headingEl.value);
     return;
   }
 
-  await runRestoreAction(() => s.restoreFromFile(parsed));
+  await runRestoreAction(() => s.restoreFromFile(parsed), 'mkbw-restore-file');
 }
 
 function onSaveReport() {
@@ -627,7 +683,7 @@ function onSaveReport() {
             size="sm"
             :disabled="mkbw.restoreRunning || backupBusy"
             data-testid="mkbw-keep-rebackup"
-            @click="rebackupOpen = true"
+            @click="openRebackup('mkbw-keep-rebackup')"
           >
             {{ t('mkbw.backup.again') }}
           </Button>
@@ -871,7 +927,7 @@ function onSaveReport() {
           variant="secondary"
           :disabled="mkbw.restoreRunning || backupBusy"
           data-testid="mkbw-rebackup"
-          @click="rebackupOpen = true"
+          @click="openRebackup('mkbw-rebackup')"
         >
           {{ t('mkbw.backup.again') }}
         </Button>

@@ -3381,12 +3381,12 @@ describe('v6.45d/v6.45e (C4D-R1, C4D-R2, C4D-R3, MW7-43): journal before validat
 
     setLocale('en');
     expect(tr('mkbw.restore.journalUnusable', { m: 1 })).toBe(
-      '1 values in the journal could not be read, so the app did not use them and kept them in the journal; if the keyboard is right, choose "Keep the keyboard\'s values".',
+      '1 value in the journal could not be read, so the app did not use it and kept it in the journal; if the keyboard is right, choose "Keep the keyboard\'s values".',
     );
     const resEn = await mkbw.restoreJournal();
     expect(resEn.ok).toBe(true);
     expect(resEn.message).toBe(
-      'Restored 0 values. 1 values in the journal could not be read, so the app did not use them and kept them in the journal; if the keyboard is right, choose "Keep the keyboard\'s values".',
+      'Restored 0 values. 1 value in the journal could not be read, so the app did not use it and kept it in the journal; if the keyboard is right, choose "Keep the keyboard\'s values".',
     );
   }, 30000);
 

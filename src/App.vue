@@ -99,9 +99,10 @@ onMounted(() => {
     narrowMql.addEventListener('change', onNarrow);
   }
   if (import.meta.env.DEV && typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('mock')) {
-    void import('./protocol/mockGeneric').then(({ devMockNameFromSearch }) => {
+    void import('./protocol/mockGeneric').then(({ devMockNameFromSearch, devQuirksFromSearch }) => {
       const mock = devMockNameFromSearch();
-      if (mock) void device.connectGenericMock(mock);
+      // `?quirk=` (dev only, with `?mock=`) sets the mock's quirks, for the stop states of RG12.
+      if (mock) void device.connectGenericMock(mock, { quirks: devQuirksFromSearch() });
       else void device.tryAutoReconnect();
     });
   } else {

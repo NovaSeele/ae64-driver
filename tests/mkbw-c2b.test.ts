@@ -1019,7 +1019,7 @@ describe('MKB-W i18n keys (DESIGN §14.2–§14.16)', () => {
       ['mkbw.restore.phaseVerify', 'lần đọc lại sau khôi phục', 'the read after the restore'],
       ['mkbw.restore.verifyMismatch',
         'Bàn phím vẫn khác bản sao lưu ở {n} giá trị.',
-        'The keyboard still differs from the backup in {n} values.'],
+        'The keyboard still differs from the backup in {n|# value|# values}.'],
       ['mkbw.restore.noBackup',
         'Không khôi phục được: không đọc được bản sao lưu của profile {n} trên máy này.',
         'Cannot restore: the backup of profile {n} on this computer cannot be read.'],
@@ -1134,8 +1134,8 @@ describe('MKB-W i18n keys (DESIGN §14.2–§14.16)', () => {
       'mkbw.restore.cannotWrite',
     ];
     for (const key of reasonFillers) {
-      expect(mkbwVi[key], `vi reason sentence start ${key}`).toMatch(/^(?:\{\w+\}|\p{Lu})/u);
-      expect(mkbwEn[key], `en reason sentence start ${key}`).toMatch(/^(?:\{\w+\}|\p{Lu})/u);
+      expect(mkbwVi[key], `vi reason sentence start ${key}`).toMatch(/^(?:\{\w+(?:\|[^|}]*\|[^}]*)?\}|\p{Lu})/u);
+      expect(mkbwEn[key], `en reason sentence start ${key}`).toMatch(/^(?:\{\w+(?:\|[^|}]*\|[^}]*)?\}|\p{Lu})/u);
       expect(mkbwVi[key], `vi reason sentence ending ${key}`).toMatch(/[.…]$/);
       expect(mkbwEn[key], `en reason sentence ending ${key}`).toMatch(/[.…]$/);
     }

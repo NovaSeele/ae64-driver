@@ -576,7 +576,10 @@ describe('DESIGN v6.47e — P3A-6 restore epoch & reload, P3A-7 gone ledPage, P3
   // Pins the exact v6.47e mkbw.replug.gone wording in both Vietnamese and English.
   it('F (P3A-7): pins mkbw.replug.gone exact text in both vi and en', () => {
     const viExpected = '{k} trang đèn không còn trên bàn phím này: bàn phím báo ít đèn hơn lúc ghi. Nếu đèn đang đúng, chọn "Giữ giá trị hiện tại" để bỏ các mục này.';
-    const enExpected = '{k} LED pages no longer exist on this keyboard: it reports fewer LEDs than when they were written. If the lights look right, choose "Keep the keyboard\'s values" to drop these entries.';
+    const enExpected = '{k|# LED page no longer exists|# LED pages no longer exist} on this keyboard: it reports fewer LEDs than when {k|it was|they were} written. If the lights look right, choose "Keep the keyboard\'s values" to drop {k|this entry|these entries}.';
+    // v6.48e (RG12): English counts use the plural form; 1 and 2 read as English.
+    const en1 = '1 LED page no longer exists on this keyboard: it reports fewer LEDs than when it was written. If the lights look right, choose "Keep the keyboard\'s values" to drop this entry.';
+    const en2 = '2 LED pages no longer exist on this keyboard: it reports fewer LEDs than when they were written. If the lights look right, choose "Keep the keyboard\'s values" to drop these entries.';
 
     setLocale('vi');
     expect(mkbwVi['mkbw.replug.gone']).toBe(viExpected);
@@ -584,6 +587,7 @@ describe('DESIGN v6.47e — P3A-6 restore epoch & reload, P3A-7 gone ledPage, P3
 
     setLocale('en');
     expect(mkbwEn['mkbw.replug.gone']).toBe(enExpected);
-    expect(tr('mkbw.replug.gone', { k: 2 })).toBe(enExpected.replace('{k}', '2'));
+    expect(tr('mkbw.replug.gone', { k: 1 })).toBe(en1);
+    expect(tr('mkbw.replug.gone', { k: 2 })).toBe(en2);
   });
 });

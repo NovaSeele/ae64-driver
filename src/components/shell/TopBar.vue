@@ -9,10 +9,20 @@ import { useDeviceStore } from '../../stores/device';
 import { useFirmwareStore } from '../../stores/firmware';
 import { useHistoryStore } from '../../stores/history';
 import { useMkbwStore } from '../../stores/mkbw';
+import type { MkbwSessionStop } from '../../stores/mkbw';
 import { useSyncStore } from '../../stores/sync';
 import { isMkbwUiShown } from '../../lib/mkbwUi';
 import { NAV } from '../../router';
 import { t } from '../../i18n/vi';
+import type { MessageKey } from '../../i18n/vi';
+
+const SESSION_WHY_KEY: Record<MkbwSessionStop['kind'], MessageKey> = {
+  f4: 'mkbw.banner.sessionWhyF4',
+  timeout: 'mkbw.banner.sessionWhyTimeout',
+  refused: 'mkbw.banner.sessionWhyRefused',
+  storage: 'mkbw.banner.sessionWhyStorage',
+  unexpected: 'mkbw.banner.sessionWhyUnexpected',
+};
 
 const route = useRoute();
 const history = useHistoryStore();
@@ -33,6 +43,32 @@ const calibrating = computed(() => calibration.phase !== 'idle' || device.calibr
 const firmware = useFirmwareStore();
 /** A firmware session or rescue mode (DESIGN FW §3.4): the pill says so (warn colours), undo / redo are off. */
 const fwPill = computed(() => (firmware.active ? t(firmware.rescue ? 'fw.pillRescue' : 'fw.pill') : null));
+// E3 (v6.48e): while MKB-W is shown and the banner is in boardStop / sessionStop / paused, the pill mirrors its title in warn tone.
+const stopPill = computed(() => {
+  const s = mkbw.value;
+  if (!s) return null;
+  if (s.boardStop !== null) {
+    const reason = s.boardStop.reason?.trim() ?? '';
+    return {
+      text: t('mkbw.banner.boardStopTitle'),
+      tip: sync.lastProblem || reason || t('mkbw.banner.boardStopBody', { name: device.displayName }),
+    };
+  }
+  if (s.sessionStop !== null) {
+    const kind = s.sessionStop.kind ?? 'unexpected';
+    return {
+      text: t('mkbw.banner.sessionStopTitle'),
+      tip: sync.lastProblem || t('mkbw.banner.sessionStopBody', { why: t(SESSION_WHY_KEY[kind]) }),
+    };
+  }
+  if (s.hasBlockingJournal) {
+    return {
+      text: t('mkbw.banner.pausedTitle'),
+      tip: sync.lastProblem || t('mkbw.banner.pausedBody', { k: s.blockingTargetCount }),
+    };
+  }
+  return null;
+});
 // Why undo/redo is unavailable right now (shown as the tooltip), or null when only the stack is empty.
 const histBlock = computed(() => {
   if (fwPill.value) return fwPill.value;
@@ -62,30 +98,36 @@ const savedTip = computed(() => (sync.lastProblem ? t('sync.lastProblem', { msg:
     </div>
     <div v-if="showRight" class="top__right">
       <!-- Always wrapped (disabled when not saved): the live region is never re-created, so "Saved" is still announced. -->
-      <Tooltip :text="savedTip" placement="bottom" :disabled="!saved || !!fwPill">
+      <Tooltip :text="stopPill ? stopPill.tip : savedTip" placement="bottom" :disabled="!!fwPill || (!stopPill && !saved)">
         <div
           class="pill"
-          :class="fwPill ? 'pill--fw' : `pill--${sync.state}`"
+          :class="fwPill ? 'pill--fw' : stopPill ? 'pill--stop' : `pill--${sync.state}`"
           role="status"
-          aria-live="polite"
-          :tabindex="saved && !fwPill ? 0 : undefined"
-          :aria-describedby="saved && !fwPill ? 'sync-saved-help' : undefined"
+          :aria-live="stopPill && !fwPill ? 'off' : 'polite'"
+          :tabindex="!fwPill && (stopPill || saved) ? 0 : undefined"
+          :aria-describedby="saved && !fwPill && !stopPill ? 'sync-saved-help' : undefined"
         >
           <template v-if="fwPill">
             <IconAlertTriangle :size="15" stroke-width="1.5" aria-hidden="true" />
             <span>{{ fwPill }}</span>
           </template>
-          <IconLoader2 v-else-if="busy" class="pill__spin" :size="15" stroke-width="1.5" aria-hidden="true" />
-          <IconAlertTriangle v-else-if="sync.state === 'error'" :size="15" stroke-width="1.5" aria-hidden="true" />
-          <IconCircleCheck v-else :size="15" stroke-width="1.5" aria-hidden="true" />
-          <Tooltip v-if="!fwPill && sync.state === 'error'" :text="sync.lastError ?? ''" placement="bottom">
-            <span>{{ t('sync.error') }}</span>
-          </Tooltip>
-          <span v-else-if="!fwPill">{{ busy ? t('sync.writing') : t('sync.saved') }}</span>
-          <span v-if="saved && !fwPill" id="sync-saved-help" hidden>{{ savedTip }}</span>
-          <button v-if="!fwPill && !isGeneric && sync.state === 'error'" type="button" class="pill__retry" :aria-label="t('sync.retry')" :title="t('sync.retry')" @click="sync.retry()">
-            <IconRefresh :size="14" stroke-width="1.5" />
-          </button>
+          <template v-else-if="stopPill">
+            <IconAlertTriangle :size="15" stroke-width="1.5" aria-hidden="true" />
+            <span>{{ stopPill.text }}</span>
+          </template>
+          <template v-else>
+            <IconLoader2 v-if="busy" class="pill__spin" :size="15" stroke-width="1.5" aria-hidden="true" />
+            <IconAlertTriangle v-else-if="sync.state === 'error'" :size="15" stroke-width="1.5" aria-hidden="true" />
+            <IconCircleCheck v-else :size="15" stroke-width="1.5" aria-hidden="true" />
+            <Tooltip v-if="sync.state === 'error'" :text="sync.lastError ?? ''" placement="bottom">
+              <span>{{ t('sync.error') }}</span>
+            </Tooltip>
+            <span v-else>{{ busy ? t('sync.writing') : t('sync.saved') }}</span>
+            <span v-if="saved" id="sync-saved-help" hidden>{{ savedTip }}</span>
+            <button v-if="!isGeneric && sync.state === 'error'" type="button" class="pill__retry" :aria-label="t('sync.retry')" :title="t('sync.retry')" @click="sync.retry()">
+              <IconRefresh :size="14" stroke-width="1.5" />
+            </button>
+          </template>
         </div>
       </Tooltip>
       <div class="top__hist">
@@ -153,6 +195,9 @@ const savedTip = computed(() => (sync.lastProblem ? t('sync.lastProblem', { msg:
 .pill--saved { color: var(--ok); }
 .pill--pending, .pill--writing { color: var(--fg-1); }
 .pill--fw { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, transparent); background: color-mix(in srgb, var(--warn) 12%, transparent); }
+/* E3 (v6.48e): the text stays --fg-1 as on the banner (warn text on the 82% top bar over a dark wallpaper fell to 3.1:1); the icon and border carry the warn tone. */
+.pill--stop { color: var(--fg-1); border-color: color-mix(in srgb, var(--warn) 45%, transparent); background: color-mix(in srgb, var(--warn) 12%, transparent); }
+.pill--stop > svg { color: var(--warn); }
 .pill--error { color: var(--danger); background: var(--danger-soft); border-color: var(--danger-line); padding-right: 4px; }
 .pill__spin { animation: spin 0.9s linear infinite; color: var(--acc); }
 @keyframes spin { to { transform: rotate(360deg); } }
