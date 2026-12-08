@@ -31,10 +31,10 @@ const state = computed<LineState | null>(() => {
   if (mkbw.sessionStop !== null) {
     return { mode: 'unavailable', reason: t('mkbw.refusal.sessionStopped') };
   }
-  if (mkbw.hasBlockingJournal) {
+  if (mkbw.journalPaused) {
     return {
       mode: 'unavailable',
-      reason: t('mkbw.refusal.journalBlocking', { k: mkbw.blockingTargetCount }),
+      reason: t('mkbw.refusal.journalBlocking', { k: mkbw.journalPausedCount }),
     };
   }
   if (!mkbw.writesEnabled) {

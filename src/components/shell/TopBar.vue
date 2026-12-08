@@ -36,7 +36,7 @@ const showRight = computed(() => {
   if (!isGeneric.value) return true;
   const s = mkbw.value;
   if (!s) return false;
-  return s.writesActive || s.writesEnabled || s.boardStop !== null || s.sessionStop !== null || s.hasBlockingJournal;
+  return s.writesActive || s.writesEnabled || s.boardStop !== null || s.sessionStop !== null || s.journalPaused;
 });
 const calibration = useCalibrationStore();
 const calibrating = computed(() => calibration.phase !== 'idle' || device.calibrationLocked());
@@ -61,10 +61,10 @@ const stopPill = computed(() => {
       tip: sync.lastProblem || t('mkbw.banner.sessionStopBody', { why: t(SESSION_WHY_KEY[kind]) }),
     };
   }
-  if (s.hasBlockingJournal) {
+  if (s.journalPaused) {
     return {
       text: t('mkbw.banner.pausedTitle'),
-      tip: sync.lastProblem || t('mkbw.banner.pausedBody', { k: s.blockingTargetCount }),
+      tip: sync.lastProblem || t('mkbw.banner.pausedBody', { k: s.journalPausedCount }),
     };
   }
   return null;

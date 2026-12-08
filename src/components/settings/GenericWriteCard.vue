@@ -167,7 +167,7 @@ const hasStopOrPause = computed(() => {
   return (
     s.boardStop !== null
     || s.sessionStop !== null
-    || s.hasBlockingJournal
+    || s.journalPaused
     || s.unreadableRecord !== null
     || s.denyEntry !== null
   );
@@ -179,7 +179,7 @@ const showRecoveryPanel = computed(() => {
   return (
     s.boardStop !== null
     || s.sessionStop !== null
-    || s.journal.length > 0
+    || s.shownJournal.length > 0
     || s.replugChecking
     || activeReplugResult.value !== null
     || s.unreadableRecord !== null
@@ -189,18 +189,18 @@ const showRecoveryPanel = computed(() => {
 });
 
 const hasOpenOnCommit = computed(() =>
-  !!mkbw.value && mkbw.value.journal.some((e) => e.applied === 'onCommit'),
+  !!mkbw.value && mkbw.value.shownJournal.some((e) => e.applied === 'onCommit'),
 );
 
 const atOnceDiffersEntries = computed(() =>
   mkbw.value
-    ? mkbw.value.journal.filter((e) => e.applied === 'atOnce' && e.state === 'differs')
+    ? mkbw.value.shownJournal.filter((e) => e.applied === 'atOnce' && e.state === 'differs')
     : [],
 );
 
 const differsEntries = computed(() =>
   mkbw.value
-    ? mkbw.value.blockingJournalEntries.filter((e) => e.state === 'differs')
+    ? mkbw.value.shownBlockingEntries.filter((e) => e.state === 'differs')
     : [],
 );
 
@@ -210,7 +210,7 @@ const differsTargetCount = computed(() =>
 
 const hasGoneEntries = computed(() =>
   !!mkbw.value
-  && mkbw.value.blockingJournalEntries.some((e) => mkbw.value!.goneJournalIds.has(e.id)),
+  && mkbw.value.shownBlockingEntries.some((e) => mkbw.value!.goneJournalIds.has(e.id)),
 );
 
 const canOfferKeep = computed(() => differsTargetCount.value > 0 || hasGoneEntries.value);
@@ -621,8 +621,8 @@ function onSaveReport() {
       </div>
 
       <!-- Open journal entries -->
-      <ul v-if="mkbw.journal.length > 0" class="mkbw-list" data-testid="mkbw-journal-list">
-        <li v-for="entry in mkbw.journal" :key="entry.id" class="mkbw-journal-item">
+      <ul v-if="mkbw.shownJournal.length > 0" class="mkbw-list" data-testid="mkbw-journal-list">
+        <li v-for="entry in mkbw.shownJournal" :key="entry.id" class="mkbw-journal-item">
           <span>{{ t('mkbw.stop.journalItem', { what: t(KIND_KEY[entry.kind]), profile: journalProfileLabel(entry) }) }}</span>
           <span
             v-if="entry.state === 'differs' && !mkbw.goneJournalIds.has(entry.id)"
@@ -634,7 +634,7 @@ function onSaveReport() {
 
       <!-- Conditional recovery steps (MW6-14: stepUnplug only when an onCommit entry is open) -->
       <ol
-        v-if="mkbw.boardStop !== null || mkbw.sessionStop !== null || mkbw.journal.length > 0"
+        v-if="mkbw.boardStop !== null || mkbw.sessionStop !== null || mkbw.shownJournal.length > 0"
         class="mkbw-steps-list"
         data-testid="mkbw-recovery-steps"
       >

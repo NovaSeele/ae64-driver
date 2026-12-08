@@ -173,6 +173,8 @@ export interface GenericBatchHooks {
   onStep1NoEcho?: () => void;
   /** Step 7 (WR15 / C1): reset `timeouts[kind]` to 0 for every kind written in a successful batch. */
   onBatchSuccess?: (kinds: ReadonlySet<WriteKind>) => void;
+  /** v6.48f (F1): called once in the `finally` of every `runGenericBatch` run (edit & restore, every outcome) before the next batch can start. */
+  onBatchEnd?: () => void;
   /** §14.6 / §14.12 (C4): returns a refusal reason while a restore owns the keyboard, or `null`. */
   enqueueRefusal?: () => string | null;
 }
@@ -1680,6 +1682,11 @@ export const useSyncStore = defineStore('sync', () => {
     state.value = queued.size ? 'pending' : 'saved';
     return true;
     } finally {
+      try {
+        genericHooks.onBatchEnd?.();
+      } catch {
+        // a store hook must never break batch teardown
+      }
       genericBatchDepth--;
     }
   }

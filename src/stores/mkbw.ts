@@ -947,6 +947,25 @@ export const useMkbwStore = defineStore('mkbw', () => {
    * this board, and no target that differs. Keep drops them like `'differs'` entries. Connection-scoped, never stored.
    */
   const goneJournalIds = shallowRef<ReadonlySet<string>>(new Set());
+  /**
+   * v6.48f (F1): journal entry ids started by the running batch on this page. Added by `journalStart`,
+   * removed by `journalUpdate` / `journalRemove`, and emptied by `onBatchEnd` and connection change.
+   */
+  const liveJournalIds = shallowRef<ReadonlySet<string>>(new Set());
+  function addLiveJournalId(id: string): void {
+    const next = new Set(liveJournalIds.value);
+    next.add(id);
+    liveJournalIds.value = next;
+  }
+  function removeLiveJournalId(id: string): void {
+    if (!liveJournalIds.value.has(id)) return;
+    const next = new Set(liveJournalIds.value);
+    next.delete(id);
+    liveJournalIds.value = next;
+  }
+  function clearLiveJournalIds(): void {
+    if (liveJournalIds.value.size > 0) liveJournalIds.value = new Set();
+  }
   /** v6.48: the running restore's phase (its `step`), so the card's progress line names it. */
   const restoreStep = shallowRef<{ label: string } | null>(null);
   /** v6.48 (§14.12): the label of the restore phase that runs, the same text a stop names; null when no restore runs. */
@@ -1358,6 +1377,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     connOpenModes.clear();
     perfLedger.clear();
     goneJournalIds.value = new Set();
+    clearLiveJournalIds();
     if (import.meta.env.MODE === 'development') disarmDevVerifyFail();
   }
 
@@ -1409,6 +1429,23 @@ export const useMkbwStore = defineStore('mkbw', () => {
   });
   const hasBlockingJournal = computed<boolean>(() => blockingJournalEntries.value.length > 0);
   const blockingTargetCount = computed<number>(() => countOpenTargets(blockingJournalEntries.value));
+
+  /**
+   * v6.48f (F1) shown view: journal entries excluding the running batch's own live `'writing'` entries.
+   * Used by UI pause/recovery indicators, `writesActive` and `refusalReason` item 5; safety checks stay on `blockingJournalEntries`.
+   */
+  const shownJournal = computed<readonly MkbwJournalEntry[]>(() => {
+    const live = liveJournalIds.value;
+    if (live.size === 0) return journal.value;
+    return journal.value.filter((e) => !live.has(e.id));
+  });
+  const shownBlockingEntries = computed<MkbwJournalEntry[]>(() => {
+    const live = liveJournalIds.value;
+    if (live.size === 0) return blockingJournalEntries.value;
+    return blockingJournalEntries.value.filter((e) => !live.has(e.id));
+  });
+  const journalPaused = computed<boolean>(() => shownBlockingEntries.value.length > 0);
+  const journalPausedCount = computed<number>(() => countOpenTargets(shownBlockingEntries.value));
 
   /** Valid stored opt-in for auto-resume: exists, not noserial, not unreadable, and rulesVersion matches current build (§14.4.2, MW9-7). */
   const hasValidStoredOptIn = computed<boolean>(() => (
@@ -1621,7 +1658,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
       && writesEnabled.value
       && sessionStop.value === null
       && allGlobalChecksPass.value
-      && !hasBlockingJournal.value
+      && !journalPaused.value
       && t instanceof BaseTransport
       && t.hasGenericGrant;
   });
@@ -1840,9 +1877,9 @@ export const useMkbwStore = defineStore('mkbw', () => {
     if (kbKey && pageMap.get(kbKey)?.dirty) {
       return tr('mkbw.storage.stopSaveFailed');
     }
-    // 5. The journal blocks (§14.11)
-    if (hasBlockingJournal.value) {
-      return tr('mkbw.refusal.journalBlocking', { k: blockingTargetCount.value });
+    // 5. The journal blocks (§14.11; v6.48f F1 shown view)
+    if (journalPaused.value) {
+      return tr('mkbw.refusal.journalBlocking', { k: journalPausedCount.value });
     }
     // 6. The facts read has not ended (§14.3.1)
     const needsProfileFacts = kind === undefined || PROFILE_KIND_SET.has(kind);
@@ -3085,6 +3122,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
       if (!saved) {
         throw new JournalSaveError(tr('mkbw.storage.stopSaveFailed'));
       }
+      addLiveJournalId(id);
       mem.journal = [...mem.journal, newEntry];
       mem.noserialOpen[connId] = nextCount;
       connNoserialHadOpen = true;
@@ -3101,12 +3139,14 @@ export const useMkbwStore = defineStore('mkbw', () => {
     if (!saved) {
       throw new JournalSaveError(tr('mkbw.storage.stopSaveFailed'));
     }
+    addLiveJournalId(id);
     mem.journal = [...mem.journal, newEntry];
     bump();
     return id;
   }
 
   function journalUpdate(id: string, state: 'stray' | 'uncertain' | 'differs'): void {
+    removeLiveJournalId(id);
     const kbKey = activeKbKey.value;
     if (!kbKey) return;
     const mem = getOrCreatePageEntry(kbKey);
@@ -3132,6 +3172,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
   }
 
   function journalRemove(id: string): void {
+    removeLiveJournalId(id);
     const kbKey = activeKbKey.value;
     if (!kbKey) return;
     const mem = getOrCreatePageEntry(kbKey);
@@ -5182,6 +5223,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     onStorageStop,
     onStep1NoEcho: () => recordReadNoEcho('02 03 01'),
     onBatchSuccess,
+    onBatchEnd: clearLiveJournalIds,
     enqueueRefusal: () => (restoreRunning.value ? tr('mkbw.restore.running') : null),
   });
 
@@ -5286,6 +5328,10 @@ export const useMkbwStore = defineStore('mkbw', () => {
     blockingJournalEntries,
     hasBlockingJournal,
     blockingTargetCount,
+    shownJournal,
+    shownBlockingEntries,
+    journalPaused,
+    journalPausedCount,
     timeouts,
     storedOptIn,
     storedRulesVersion,

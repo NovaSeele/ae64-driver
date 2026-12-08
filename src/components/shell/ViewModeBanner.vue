@@ -62,7 +62,7 @@ const bannerState = computed<BannerState>(() => {
   if (!s) return 'mkbv';
   if (s.boardStop !== null) return 'boardStop';
   if (s.sessionStop !== null) return 'sessionStop';
-  if (s.hasBlockingJournal) return 'paused';
+  if (s.journalPaused) return 'paused';
   if (s.writesActive) return 'on';
   if (!s.allGlobalChecksPass) return 'offFail';
   return 'offPass';
@@ -101,7 +101,7 @@ const currentBody = computed(() => {
       return t('mkbw.banner.sessionStopBody', { why: t(SESSION_WHY_KEY[kind]) });
     }
     case 'paused':
-      return t('mkbw.banner.pausedBody', { k: s.blockingTargetCount });
+      return t('mkbw.banner.pausedBody', { k: s.journalPausedCount });
     case 'on':
       return t('mkbw.banner.onBody', { name });
     case 'offFail':
