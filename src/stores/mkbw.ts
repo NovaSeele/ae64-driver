@@ -28,7 +28,7 @@ import {
   buildPhase1, buildPhaseFrames, buildPlanA, buildPlanB, buildRestoreSource, buildRgbSleep,
   compareAfterRestore, findNeverWritten, identityFromBackup, identityMismatch, journalBeforeUsable,
   normalizeBackupSource, normalizeJournalSource, precheckFile, pruneSourceLedPages, restoreLimitKey,
-  validateBackupFile,
+  settleAfterRestoreLedPages, validateBackupFile,
 } from '../lib/mkbwRestore';
 import type {
   JournalSourceContext, RestoreIdentity, RestoreJob, RestorePlanOptions, RestoreProfileData,
@@ -92,6 +92,7 @@ const OPTIN_KEYS = ['at', 'build'] as const;
 const STOP_KEYS = ['at', 'build', 'kind', 'reason', 'job', 'frames'] as const;
 const STOP_JOB_KEYS = ['kind', 'targets'] as const;
 const LOG_KEYS = ['t', 'kind', 'target', 'written', 'readBack', 'result'] as const;
+const LOG_OPTIONAL_KEYS = ['settleReads'] as const;
 const JOURNAL_KEYS = ['id', 'profile', 'kind', 'applied', 'targets', 'state'] as const;
 const JOURNAL_ID_RE = /^[^:\s]+:[1-9]\d*$/;
 const TARGET_KEYS = ['target', 'before'] as const;
@@ -357,15 +358,23 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
-function checkExactKeys(obj: Record<string, unknown>, allowed: readonly string[]): string | null {
-  const allowedSet = new Set(allowed);
-  for (const k of allowed) {
+function checkExactKeys(
+  obj: Record<string, unknown>,
+  required: readonly string[],
+  optional: readonly string[] = [],
+): string | null {
+  const allowedSet = new Set([...required, ...optional]);
+  for (const k of required) {
     if (!Object.prototype.hasOwnProperty.call(obj, k)) return `missing-field:${k}`;
   }
   for (const k of Object.keys(obj)) {
     if (!allowedSet.has(k)) return `unknown-field:${k}`;
   }
   return null;
+}
+
+function isSettleReads(v: unknown): v is number {
+  return typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 3;
 }
 
 function isNonNegInt(v: unknown): v is number {
@@ -389,7 +398,7 @@ function validateTargets(v: unknown): string | null {
 
 function validateWriteLogRecord(v: unknown): string | null {
   if (!isPlainObject(v)) return 'bad-frames';
-  const keyErr = checkExactKeys(v, LOG_KEYS);
+  const keyErr = checkExactKeys(v, LOG_KEYS, LOG_OPTIONAL_KEYS);
   if (keyErr) return `frames:${keyErr}`;
   if (typeof v.t !== 'number' || !Number.isFinite(v.t)) return 'bad-frames-t';
   if (typeof v.kind !== 'string' || !WRITE_KIND_SET.has(v.kind)) return 'bad-frames-kind';
@@ -397,6 +406,9 @@ function validateWriteLogRecord(v: unknown): string | null {
   if (!isStringArray(v.written)) return 'bad-frames-written';
   if (!isStringArray(v.readBack)) return 'bad-frames-readBack';
   if (typeof v.result !== 'string' || !LOG_RESULTS.has(v.result)) return 'bad-frames-result';
+  if (Object.prototype.hasOwnProperty.call(v, 'settleReads') && !isSettleReads(v.settleReads)) {
+    return 'bad-frames-settleReads';
+  }
   return null;
 }
 
@@ -667,6 +679,7 @@ function sanitizeWriteLogRecord(entry: GenericWriteLogRecord): GenericWriteLogRe
     readBack: entry.readBack.map(sanitizeLogFrameHex).filter((s): s is string => s !== null),
     result: entry.result,
     ...(entry.detail !== undefined ? { detail: entry.detail } : {}),
+    ...(isSettleReads(entry.settleReads) ? { settleReads: entry.settleReads } : {}),
   };
 }
 
@@ -2231,6 +2244,11 @@ export const useMkbwStore = defineStore('mkbw', () => {
         if (endProf !== activeProf) throw new MkbwSentenceError(tr('mkbw.backup.profileChanged'));
       }
 
+      // DESIGN v6.48h S4 (§14.3): mirror Lock 2's transport-owned profileNames facts (init, step 7, and any later read).
+      if (base) {
+        nextConnFacts.profileNamesRead = new Set(base.profileNamesSnapshot());
+      }
+
       return {
         nextConnFacts,
         nextProfileFacts,
@@ -2264,6 +2282,17 @@ export const useMkbwStore = defineStore('mkbw', () => {
     }
     factsReadError.value = null;
     bump();
+  }
+
+  /** Syncs `connFacts.profileNamesRead` from Lock 2's transport-owned facts after a later name read (DESIGN v6.48h S4). */
+  function syncProfileNamesFromTransport(t: Ae64Transport | null = device.transport, grant = true): void {
+    const cf = connFacts.value;
+    if (!cf || !(t instanceof BaseTransport) || t !== device.transport) return;
+    const snap = t.profileNamesSnapshot();
+    if (snap.size === cf.profileNamesRead.size && [...snap].every((p) => cf.profileNamesRead.has(p))) return;
+    connFacts.value = { ...cf, profileNamesRead: new Set(snap) };
+    bump();
+    if (grant && !restoreRunning.value) syncGrant();
   }
 
   function storeBaselineForProfile(profile: number, backup: MkbwBackup): void {
@@ -3417,6 +3446,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     if (target.startsWith('profileName:')) {
       const p = Number(target.slice(12));
       const actual = await t.getProfileName(p);
+      syncProfileNamesFromTransport(t);
       return { matched: actual === before, actual };
     }
     if (target === 'rgbSleep') {
@@ -4265,6 +4295,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
           profile: targetProfile,
           kind: 'ledPage',
           atOnce: false,
+          settle: true,
           label: job.label,
           targets: job.targets,
           write: async (t) => {
@@ -4875,7 +4906,17 @@ export const useMkbwStore = defineStore('mkbw', () => {
           expectedTransport: t,
           isSessionLive,
         });
-        afterData = r.data;
+        // S2 (v6.48h): before counting, re-read any differing LED page with settle waits (20/40/80 ms).
+        afterData = await settleAfterRestoreLedPages(
+          source,
+          r.data,
+          (area, page) => device.withTransport(async (trp) => {
+            if (!isSessionLive() || trp !== t) throw new Error(tr('error.notConnected'));
+            const full = await trp.readLedMatrix(area, [page]);
+            return full.slice(page * LED_RECORDS_PER_PACKET, (page + 1) * LED_RECORDS_PER_PACKET);
+          }),
+          { stillCurrent: () => isSessionLive() && t.connected },
+        );
       } catch (err) {
         if (!isSessionLive()) return lostResult(tr('mkbw.restore.phaseVerify'));
         return {
@@ -5102,6 +5143,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
       holdRelease?.();
       resumeHistory();
       if (activeRestore.value?.token === myToken) activeRestore.value = null;
+      if (isSessionLive()) syncProfileNamesFromTransport(startTransport, false);
       bump();
       if (isSessionLive()) {
         syncGrant();
@@ -5220,7 +5262,10 @@ export const useMkbwStore = defineStore('mkbw', () => {
     onStorageStop,
     onStep1NoEcho: () => recordReadNoEcho('02 03 01'),
     onBatchSuccess,
-    onBatchEnd: clearLiveJournalIds,
+    onBatchEnd: () => {
+      clearLiveJournalIds();
+      syncProfileNamesFromTransport();
+    },
     enqueueRefusal: () => (restoreRunning.value ? tr('mkbw.restore.running') : null),
   });
 

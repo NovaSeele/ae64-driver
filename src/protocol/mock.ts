@@ -19,6 +19,7 @@ import {
 } from './constants';
 import { PHYSICAL_KEYS } from './layout';
 import { FW_AXIS } from './switches';
+import { readAddressOf, readBackOf } from './genericWrite';
 
 const hex = (s: string) => s.trim().split(/\s+/).map((h) => parseInt(h, 16));
 
@@ -65,6 +66,82 @@ const KEYMAP_COLS = 30;
 const RATIO_CODE = new Map(Object.entries(RATIO_UNITS).map(([code, units]) => [units, Number(code)]));
 const keyAt = (row: number, col: number) => PHYSICAL_KEYS.find((k) => k.row === row && k.col === col);
 const posKey = (row: number, col: number) => `${row}:${col}`;
+
+/** Dev/test-only quirks for MockTransport (DESIGN §15.1, v6.48h S3). */
+export interface MockQuirks {
+  /** After a write to an address, the next `n` reads of that address return the pre-write record. */
+  staleReads?: number;
+}
+
+interface DevStaleEntry {
+  reply: Uint8Array;
+  remaining: number;
+}
+
+interface DevMockState {
+  staleReads: number;
+  stale: Map<string, DevStaleEntry>;
+}
+
+const devMockStates = import.meta.env.DEV ? new WeakMap<MockTransport, DevMockState>() : null;
+
+/** Dev-only `?quirk=<name>[:<arg>]` parser for AE64 demo mocks (DESIGN §15.1, v6.48h S3). */
+export function devMockQuirksFromSearch(search?: string): MockQuirks | undefined {
+  if (!import.meta.env.DEV) return undefined;
+  const q = search ?? (typeof window !== 'undefined' ? window.location.search : '');
+  const params = new URLSearchParams(q);
+  if (params.has('mock')) return undefined;
+  const entries = params.getAll('quirk');
+  if (!entries.length) return undefined;
+  const quirks: MockQuirks = {};
+  for (const raw of entries) {
+    const colon = raw.indexOf(':');
+    const name = colon < 0 ? raw : raw.slice(0, colon);
+    const arg = colon < 0 ? '' : raw.slice(colon + 1);
+    if (name === 'staleReads') {
+      const n = Number(arg);
+      if (Number.isInteger(n) && n > 0) quirks.staleReads = n;
+    }
+  }
+  return Object.keys(quirks).length ? quirks : undefined;
+}
+
+/** Dev/test helper: configure quirks on an existing `MockTransport` instance (no-op outside DEV). */
+export function setMockQuirks(transport: MockTransport, quirks: MockQuirks): void {
+  if (!import.meta.env.DEV || !devMockStates) return;
+  const n = quirks.staleReads !== undefined && Number.isInteger(quirks.staleReads) && quirks.staleReads > 0
+    ? quirks.staleReads
+    : 0;
+  if (n > 0) devMockStates.set(transport, { staleReads: n, stale: new Map() });
+  else devMockStates.delete(transport);
+}
+
+function devReadReqForWrite(req: readonly number[]): number[] | null {
+  const rb = readBackOf(req);
+  if (rb) return rb;
+  const [f, op, a = 0, b = 0] = req;
+  if (f === 0x02 && (op === 0x04 || op === 0x05) && a === 0x02) return [0x02, op, 0x01];
+  if (f === 0x02 && op === 0x10 && a === 0x00) return [0x02, 0x10, 0x01];
+  if (f === 0x03 && op === 0x02) return [0x03, 0x01, a, b];
+  if (f === 0x07 && op === 0x02) return [0x07, 0x01, a];
+  if (f === 0x07 && op === 0x04) return [0x07, 0x03, a, b];
+  return null;
+}
+
+function devStaleKeyForRead(activeProfile: number, readReq: readonly number[]): string | null {
+  const [f, op, a = 0, b = 0] = readReq;
+  let addr = readAddressOf(readReq);
+  if (!addr) {
+    const h = (x: number) => (x & 0xff).toString(16).padStart(2, '0');
+    if (f === 0x02 && (op === 0x04 || op === 0x05) && a === 0x01) addr = `02 ${h(op)} 01`;
+    else if (f === 0x02 && op === 0x10 && a === 0x01) addr = '02 10 01';
+    else if (f === 0x03 && op === 0x01) addr = `03 01 ${h(a)} ${h(b)}`;
+    else if (f === 0x07 && op === 0x01) addr = `07 01 ${h(a)}`;
+    else if (f === 0x07 && op === 0x03) addr = `07 03 ${h(a)} ${h(b)}`;
+  }
+  if (!addr) return null;
+  return f >= 0x03 && f <= 0x06 ? `${activeProfile}:${addr}` : addr;
+}
 
 /** Board-wide switch triple + calibration flag per key (one global array in firmware, shared by all profiles). */
 interface MockAxis {
@@ -200,8 +277,10 @@ export class MockTransport extends BaseTransport {
    */
   constructor(opts: {
     latencyMs?: number; seed?: DemoSeed; fastLedReplies?: boolean; serial?: number[]; firmware?: number[]; fwBus?: MockFwBus; fwLabel?: string;
+    quirks?: MockQuirks;
   } = {}) {
     super();
+    if (import.meta.env.DEV && opts.quirks) setMockQuirks(this, opts.quirks);
     const pro = opts.seed === 'pro' || opts.seed === 'pro-xinput';
     this.productName = pro ? 'AE64 Pro (demo)' : 'AE64-MAX (demo)';
     this.productId = pro ? PRODUCT_ID_PRO : PRODUCT_ID_MAX;
@@ -428,6 +507,33 @@ export class MockTransport extends BaseTransport {
 
   /** Byte-level command emulator shared with mockGeneric.ts. */
   handle(req: number[]): Uint8Array {
+    if (import.meta.env.DEV && devMockStates) {
+      const st = devMockStates.get(this);
+      if (st && st.staleReads > 0) {
+        const readReq = devReadReqForWrite(req);
+        if (readReq) {
+          const key = devStaleKeyForRead(this.active, readReq);
+          if (key) {
+            const oldReply = this.handleRaw(readReq).slice();
+            st.stale.set(key, { reply: oldReply, remaining: st.staleReads });
+          }
+          return this.handleRaw(req);
+        }
+        const readKey = devStaleKeyForRead(this.active, req);
+        if (readKey) {
+          const entry = st.stale.get(readKey);
+          if (entry) {
+            entry.remaining--;
+            if (entry.remaining <= 0) st.stale.delete(readKey);
+            return entry.reply.slice();
+          }
+        }
+      }
+    }
+    return this.handleRaw(req);
+  }
+
+  private handleRaw(req: number[]): Uint8Array {
     const out = new Uint8Array(64);
     const set = (bytes: number[]) => { out.set(bytes.slice(0, 64)); return out; };
     const [f, op, a = 0, b = 0, c2 = 0] = req;
@@ -662,7 +768,12 @@ export class MockTransport extends BaseTransport {
   }
 }
 
-export function createMockTransport(opts?: { seed?: DemoSeed }): MockTransport {
+export function createMockTransport(opts?: { seed?: DemoSeed; quirks?: MockQuirks }): MockTransport {
   // Fast LED replies in the browser only: the unit tests drive this demo with fake timers.
-  return new MockTransport({ seed: opts?.seed, fastLedReplies: import.meta.env.MODE !== 'test' });
+  const quirks = import.meta.env.DEV ? (opts?.quirks ?? devMockQuirksFromSearch()) : undefined;
+  return new MockTransport({
+    seed: opts?.seed,
+    fastLedReplies: import.meta.env.MODE !== 'test',
+    ...(quirks ? { quirks } : {}),
+  });
 }

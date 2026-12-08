@@ -538,6 +538,7 @@ export const useLightingStore = defineStore('lighting', () => {
         key: `light:matrix:${profile}:${area}`,
         group: SAVE_GROUP.LIGHTING,
         profile,
+        settle: true,
         label: tr('lighting.syncMatrix', { area: area === 0 ? tr('lighting.tabKeys') : tr('lighting.tabStrip') }),
         onDrop: markStale,
         write: async (t: Ae64Transport) => {
@@ -563,6 +564,7 @@ export const useLightingStore = defineStore('lighting', () => {
       profile,
       kind: 'ledPage',
       atOnce: false,
+      settle: true,
       label: tr('lighting.syncMatrix', { area: area === 0 ? tr('lighting.tabKeys') : tr('lighting.tabStrip') }),
       targets: () => {
         const prev = freshMatrix.get(area);

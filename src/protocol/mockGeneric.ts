@@ -12,6 +12,7 @@ import {
 } from './constants';
 import { PHYSICAL_KEYS } from './layout';
 import { FW_AXIS } from './switches';
+import { readAddressOf, readBackOf } from './genericWrite';
 
 /** The 12 MKB-V generic mocks (pinned by MKB-V tests). */
 export const GENERIC_MOCK_NAMES = [
@@ -70,6 +71,8 @@ export interface GenericMockQuirks {
   secondBoard?: string;
   /** On the 2nd and subsequent `01 01` read, report this `a.b.c.d` protocol version (KS3c). */
   secondProtocol?: string;
+  /** After a write to an address, the next `n` reads of that address return the pre-write record (DESIGN v6.48h S3). */
+  staleReads?: number;
 }
 
 /**
@@ -141,6 +144,7 @@ export function devQuirksFromSearch(search?: string): GenericMockQuirks | undefi
       case 'disconnectAt': { const n = Number(arg); if (Number.isInteger(n) && n > 0) quirks.disconnectAt = n; break; }
       case 'secondBoard': if (arg) quirks.secondBoard = arg; break;
       case 'secondProtocol': if (arg) quirks.secondProtocol = arg; break;
+      case 'staleReads': { const n = Number(arg); if (Number.isInteger(n) && n > 0) quirks.staleReads = n; break; }
     }
   }
   return quirks;
@@ -847,6 +851,13 @@ function readRecordHeaderLen(req: readonly number[]): number {
   return 4;
 }
 
+function genericStaleKey(activeProfile: number, readReq: readonly number[]): string | null {
+  const addr = readAddressOf(readReq);
+  if (!addr) return null;
+  const f = readReq[0];
+  return f >= 0x03 && f <= 0x06 ? `${activeProfile}:${addr}` : addr;
+}
+
 export class GenericMockTransport extends BaseTransport {
   readonly kind = 'mock' as const;
   readonly mockName: GenericMockName;
@@ -870,6 +881,7 @@ export class GenericMockTransport extends BaseTransport {
   private protocolVersionReads = 0;
   private hasWritten = false;
   private pendingWriteBackDiff = false;
+  private readonly staleReadsMap = new Map<string, { reply: Uint8Array; remaining: number }>();
 
   constructor(name: GenericMockName, opts: GenericMockOptions = {}, sharedStorage?: MockBackingStorage) {
     super();
@@ -1048,6 +1060,34 @@ export class GenericMockTransport extends BaseTransport {
     // Read-missing quirks before handling.
     if (!isWrite && cmdMatches(req, q.missing)) return null;
     if (!isWrite && this.hasWritten && cmdMatches(req, q.timeoutOn)) return null;
+
+    const staleN = q.staleReads ?? 0;
+    if (staleN > 0) {
+      if (isWrite) {
+        const readReq = readBackOf(req);
+        if (readReq) {
+          const key = genericStaleKey(this.storage.ram.activeProfile, readReq);
+          if (key) {
+            const oldOut = new Uint8Array(REPORT_LENGTH);
+            const oldReply = this.dispatch(readReq, (bytes) => {
+              oldOut.set(bytes.slice(0, REPORT_LENGTH));
+              return oldOut;
+            });
+            if (oldReply) this.staleReadsMap.set(key, { reply: oldReply.slice(), remaining: staleN });
+          }
+        }
+      } else {
+        const key = genericStaleKey(this.storage.ram.activeProfile, req);
+        if (key) {
+          const entry = this.staleReadsMap.get(key);
+          if (entry) {
+            entry.remaining--;
+            if (entry.remaining <= 0) this.staleReadsMap.delete(key);
+            return this.applyReadQuirks(req, entry.reply.slice());
+          }
+        }
+      }
+    }
 
     const reply = this.dispatch(req, set);
     if (isWrite) {

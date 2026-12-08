@@ -310,6 +310,11 @@ export abstract class BaseTransport implements Ae64Transport {
     return new Set(this.#facts.seenCodes);
   }
 
+  /** Read-only snapshot of profile indices whose `02 03 03 p` name was read with its echo on this generic connection (DESIGN §14.3 S4). */
+  profileNamesSnapshot(): ReadonlySet<number> {
+    return new Set(this.#facts.profileNames.keys());
+  }
+
   /** True once a later generic `01 02` or `01 01` disagrees with the classification read; always false on AE64/demo (DESIGN §14.15 KS3d–KS3g). */
   get identityChanged(): boolean {
     return this.#identityChanged !== null;

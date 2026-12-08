@@ -17,6 +17,8 @@ import { hex4 } from '../protocol/genericName';
 import { checkGenericWrite } from '../protocol/genericWrite';
 import type { GenericFacts, RestoreSource, WriteKind } from '../protocol/genericWrite';
 import { t as tr } from '../i18n/vi';
+import { settleVerify } from './settleVerify';
+import type { SettleVerifyOptions } from './settleVerify';
 import type {
   MkbwBackup, MkbwBackupIdentity, MkbwBackupLightingArea, MkbwHexRecord, MkbwJournalEntry,
 } from '../stores/mkbw';
@@ -1297,6 +1299,48 @@ export function precheckFile(
 }
 
 // ------------------------------------------------------------------ 5. Post-restore compare (§14.12)
+
+/**
+ * DESIGN v6.48h S2: before `compareAfterRestore` counts differences, re-read any LED page (`"area,page"`)
+ * present in `after` that differs from `source`, using the 20/40/80 ms settle waits on that page only.
+ * Only LED pages get settle re-reads (S1b); all other kinds compare on the first after-read.
+ * Returns `after` unchanged when no LED page differs; otherwise returns a shallow copy with updated `ledPages`.
+ */
+export async function settleAfterRestoreLedPages(
+  source: RestoreProfileData,
+  after: RestoreProfileData,
+  readPage: (area: number, page: number) => Promise<LedRecord[]>,
+  opts?: SettleVerifyOptions,
+): Promise<RestoreProfileData> {
+  const differing: Array<{ key: string; area: number; page: number; srcPage: readonly LedRecord[] }> = [];
+  for (const [key, srcPage] of source.ledPages) {
+    const afterPage = after.ledPages.get(key);
+    if (!afterPage || ledPageEqual(srcPage, afterPage)) continue;
+    const [areaStr, pageStr] = key.split(',');
+    const area = Number(areaStr);
+    const page = Number(pageStr);
+    if (Number.isInteger(area) && Number.isInteger(page)) {
+      differing.push({ key, area, page, srcPage });
+    }
+  }
+  if (differing.length === 0) return after;
+
+  const updatedLedPages = new Map<string, readonly LedRecord[]>(after.ledPages);
+  for (const { key, area, page, srcPage } of differing) {
+    // The initial after-read already ran and differed; settleVerify performs only the 20/40/80 ms re-reads.
+    let initialSkipped = false;
+    await settleVerify(async () => {
+      if (!initialSkipped) {
+        initialSkipped = true;
+        return false;
+      }
+      const latest = await readPage(area, page);
+      updatedLedPages.set(key, latest);
+      return ledPageEqual(srcPage, latest);
+    }, opts);
+  }
+  return { ...after, ledPages: updatedLedPages };
+}
 
 /**
  * Compares the post-restore full read (`after`) against `source` and the pre-restore read (`before`).

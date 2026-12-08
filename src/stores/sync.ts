@@ -24,6 +24,7 @@ import { isWriteCommand } from '../protocol/safety';
 import { t as tr } from '../i18n/vi';
 import { deniedText } from '../lib/deniedText';
 import { MkbwSentenceError } from '../lib/readErrorText';
+import { settleVerify } from '../lib/settleVerify';
 import { useToast } from '../components/ui/toast';
 import { useDeviceStore } from './device';
 import { useFlashStore } from './flash';
@@ -55,6 +56,11 @@ export interface SyncJob {
   targets?: readonly GenericJobTarget[] | (() => readonly GenericJobTarget[]);
   /** True for commands applied immediately without a save-group commit: `02 03 02`, `02 03 04`, `02 0D 00` (DESIGN §14.6 WR6). */
   atOnce?: boolean;
+  /**
+   * When true, a non-matching read-back is re-read after settle waits (20/40/80 ms; DESIGN §14.7 v6.48h S1b).
+   * Only a job whose `verify` is a pure read may set this, because re-calling `verify` must send reads only.
+   */
+  settle?: boolean;
 }
 
 /** An error that retrying cannot fix (the job is dropped at once). */
@@ -120,6 +126,8 @@ export interface GenericWriteLogRecord {
   result: 'ok' | 'mismatch' | 'timeout' | 'noEcho' | 'sideEffect' | 'refused' | 'unexpected';
   /** Technical detail for internal contract refusals — write log & report only, never shown in toasts (DESIGN §14.6 S2F-3). */
   detail?: string;
+  /** Count of extra verify calls after a non-matching read-back (0–3; omitted when 0; DESIGN §14.7 v6.48h). */
+  settleReads?: number;
 }
 
 export interface GenericBatchFailureInfo {
@@ -546,7 +554,12 @@ export const useSyncStore = defineStore('sync', () => {
         for (const e of committed) {
           if (!e.job.verify) { settled.add(e); continue; }
           try {
-            if (await e.job.verify(t)) settled.add(e);
+            const ok = e.job.settle === true
+              ? (await settleVerify(() => e.job.verify!(t), {
+                stillCurrent: () => gen === mine && t.connected,
+              })).ok
+              : await e.job.verify(t);
+            if (ok) settled.add(e);
             else fail(e, new Error(tr('sync.verifyMismatch')));
           } catch (err) {
             fail(e, err);
@@ -1233,7 +1246,12 @@ export const useSyncStore = defineStore('sync', () => {
             };
 
             /** Handles a failure in step 3 per DESIGN v6.13 §14.6 (a)–(d). Returns true if the batch ended, false to continue (rule (a)). */
-            const failJob = (err: unknown, duringVerify: boolean, logOverride?: GenericWriteLogRecord['result']): boolean => {
+            const failJob = (
+              err: unknown,
+              duringVerify: boolean,
+              logOverride?: GenericWriteLogRecord['result'],
+              settleReads = 0,
+            ): boolean => {
               const cap = activeCapture!;
               activeCapture = null;
               const kind = jobKind;
@@ -1345,6 +1363,7 @@ export const useSyncStore = defineStore('sync', () => {
               const log: GenericWriteLogRecord = {
                 t: Date.now(), kind, target: targetLabel,
                 written: cap.writtenHex, readBack: cap.readBackHex, result: logResult,
+                ...(logResult === 'mismatch' && settleReads > 0 ? { settleReads } : {}),
               };
 
               if (journalId !== null) guarded(() => genericHooks.journalUpdate?.(journalId!, isAtOnce ? 'differs' : 'stray'));
@@ -1370,9 +1389,9 @@ export const useSyncStore = defineStore('sync', () => {
             // in ONE finally covering write + verify + ackReadBack on every exit (match, throw, disconnect, skip).
             const declaredTargets = new Set(targets.map((x) => x.target));
             let jobOutcome:
-              | { kind: 'ok'; cap: NonNullable<typeof activeCapture> }
+              | { kind: 'ok'; cap: NonNullable<typeof activeCapture>; settleReads: number }
               | { kind: 'skip'; cap: NonNullable<typeof activeCapture> }
-              | { kind: 'fail'; err: unknown; duringVerify: boolean; logOverride?: GenericWriteLogRecord['result'] };
+              | { kind: 'fail'; err: unknown; duringVerify: boolean; logOverride?: GenericWriteLogRecord['result']; settleReads?: number };
             if (t instanceof BaseTransport) {
               t.setGenericBeforeSend((payload) => {
                 const frameKind = kindOf(payload);
@@ -1419,10 +1438,19 @@ export const useSyncStore = defineStore('sync', () => {
                 // 3b. Immediate read-back (D2, D3; verify write frames are covered by the same send-path check, S2F-6)
                 activeCapture.phase = 'verify';
                 let verified = false;
+                let settleReads = 0;
                 let verifyFailed = false;
                 let verifyErr: unknown = null;
                 try {
-                  verified = await e.job.verify!(t);
+                  if (e.job.settle === true) {
+                    const res = await settleVerify(() => e.job.verify!(t), {
+                      stillCurrent: () => gen === mine && t.connected,
+                    });
+                    verified = res.ok;
+                    settleReads = res.extraReads;
+                  } else {
+                    verified = await e.job.verify!(t);
+                  }
                   if (import.meta.env.MODE === 'development' && consumeDevVerifyFail(mode, device.connection)) verified = false;
                 } catch (err) {
                   verifyFailed = true;
@@ -1431,7 +1459,7 @@ export const useSyncStore = defineStore('sync', () => {
                 if (verifyFailed) {
                   jobOutcome = { kind: 'fail', err: verifyErr, duringVerify: true };
                 } else if (!verified) {
-                  jobOutcome = { kind: 'fail', err: new Error(tr('sync.verifyMismatch')), duringVerify: true, logOverride: 'mismatch' };
+                  jobOutcome = { kind: 'fail', err: new Error(tr('sync.verifyMismatch')), duringVerify: true, logOverride: 'mismatch', settleReads };
                 } else {
                   // 3c. Acknowledge every non-at-once write address in Lock 2's commit gate (WR2).
                   const doneCap = activeCapture;
@@ -1447,10 +1475,10 @@ export const useSyncStore = defineStore('sync', () => {
                       activeCapture = doneCap;
                       jobOutcome = { kind: 'fail', err: ackErr, duringVerify: true, logOverride: 'noEcho' };
                     } else {
-                      jobOutcome = { kind: 'ok', cap: doneCap };
+                      jobOutcome = { kind: 'ok', cap: doneCap, settleReads };
                     }
                   } else {
-                    jobOutcome = { kind: 'ok', cap: doneCap };
+                    jobOutcome = { kind: 'ok', cap: doneCap, settleReads };
                   }
                 }
               }
@@ -1459,7 +1487,7 @@ export const useSyncStore = defineStore('sync', () => {
             }
 
             if (jobOutcome.kind === 'fail') {
-              if (failJob(jobOutcome.err, jobOutcome.duringVerify, jobOutcome.logOverride)) return;
+              if (failJob(jobOutcome.err, jobOutcome.duringVerify, jobOutcome.logOverride, jobOutcome.settleReads)) return;
               continue;
             }
             if (jobOutcome.kind === 'skip') {
@@ -1496,6 +1524,7 @@ export const useSyncStore = defineStore('sync', () => {
             genericHooks.recordWriteLog?.({
               t: Date.now(), kind: jobKind, target: targetLabel,
               written: cap.writtenHex, readBack: cap.readBackHex, result: 'ok',
+              ...(jobOutcome.settleReads > 0 ? { settleReads: jobOutcome.settleReads } : {}),
             });
           }
 

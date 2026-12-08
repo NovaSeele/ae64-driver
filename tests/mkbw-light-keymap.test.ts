@@ -676,7 +676,7 @@ describe('T7 — X2 Flag-00 LED colours (effectColours) & verify length check', 
       const k0 = gen.device.keys[0];
 
       const origRead = gen.mock.readLedMatrix.bind(gen.mock);
-      vi.spyOn(gen.mock, 'readLedMatrix').mockImplementationOnce(async (area, pages) => {
+      vi.spyOn(gen.mock, 'readLedMatrix').mockImplementation(async (area, pages) => {
         const recs = await origRead(area, pages);
         return mode === 'shorter' ? recs.slice(0, 10) : [...recs, { r: 0, g: 0, b: 0, custom: false }];
       });

@@ -1718,14 +1718,14 @@ describe('DESIGN v6.16 S2F-1: WR10 no-echo at init, poll, and t.addressFailures 
     const d2 = useDeviceStore();
     const m2 = useMkbwStore();
     const mock2 = createGenericMock('g60', { latencyMs: 0, quirks: { noEchoOn: '02 03 03 01' } });
-    await d2.adoptFromFirmware(mock2, true);
-    expect(d2.status).toBe('connected');
-    expect(mock2.hasAddressFailure([0x02, 0x03, 0x03, 1])).toBe(true);
-    expect(mock2.hasAddressFailure([0x02, 0x03, 0x03, 0])).toBe(false);
-
+    // DESIGN v6.48h S4: apply 02 03 03 00 timeout before init so profile 0 is never read with its echo on this connection.
     mock2.setReplyOverride((req) => (req[0] === 0x02 && req[1] === 0x03 && req[2] === 0x03 && req[3] === 0 ? null : undefined));
     vi.useFakeTimers();
     try {
+      await advanceUntilSettled(d2.adoptFromFirmware(mock2, true));
+      expect(d2.status).toBe('connected');
+      expect(mock2.hasAddressFailure([0x02, 0x03, 0x03, 1])).toBe(true);
+      expect(mock2.hasAddressFailure([0x02, 0x03, 0x03, 0])).toBe(false);
       await advanceUntilSettled(m2.probeFeatures());
     } finally {
       vi.useRealTimers();
