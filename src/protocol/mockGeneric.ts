@@ -73,6 +73,8 @@ export interface GenericMockQuirks {
   secondProtocol?: string;
   /** After a write to an address, the next `n` reads of that address return the pre-write record (DESIGN v6.48h S3). */
   staleReads?: number;
+  /** (DESIGN v6.48i I4) replug() keeps RAM: a write never committed survives, as on the AE64 Max. */
+  persistUncommitted?: boolean;
 }
 
 /**
@@ -145,6 +147,7 @@ export function devQuirksFromSearch(search?: string): GenericMockQuirks | undefi
       case 'secondBoard': if (arg) quirks.secondBoard = arg; break;
       case 'secondProtocol': if (arg) quirks.secondProtocol = arg; break;
       case 'staleReads': { const n = Number(arg); if (Number.isInteger(n) && n > 0) quirks.staleReads = n; break; }
+      case 'persistUncommitted': quirks.persistUncommitted = arg !== 'false'; break;
     }
   }
   return quirks;
@@ -925,6 +928,10 @@ export class GenericMockTransport extends BaseTransport {
    * bound to the same backing device storage.
    */
   replug(nextOpts?: Partial<GenericMockOptions>): GenericMockTransport {
+    const q = this.quirks;
+    if (q.persistUncommitted) {
+      this.storage.flash = cloneState(this.storage.ram);
+    }
     this.storage.ram = cloneState(this.storage.flash);
     if (this.open) {
       this.open = false;

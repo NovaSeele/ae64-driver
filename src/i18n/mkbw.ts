@@ -63,11 +63,11 @@ export const mkbwVi = {
   'mkbw.stop.timeoutAgainToast': 'Bàn phím lại không trả lời khi ghi {what}. Đã dừng ghi.',
   'mkbw.stop.timeoutSessionToast': '{name} không trả lời khi ghi {what}. Đã dừng ghi cho lần kết nối này; hãy kết nối lại để ứng dụng kiểm tra.',
   'mkbw.stop.f4Toast': 'Bàn phím đổi sang profile {n} trong lúc lưu. Đã dừng ghi cho lần kết nối này; các thay đổi của lần lưu này có thể chưa được lưu. Rút cáp ra cắm lại, rồi kết nối lại để tiếp tục.',
-  'mkbw.stop.refusalSessionToast': 'Ứng dụng đã chặn một phần của lần ghi {what} để giữ an toàn cho bàn phím. Đã dừng ghi cho lần kết nối này. Hãy rút cáp rồi cắm lại: các giá trị chưa lưu sẽ mất, rồi ứng dụng đọc lại để kiểm tra.',
+  'mkbw.stop.refusalSessionToast': 'Ứng dụng đã chặn một phần của lần ghi {what} để giữ an toàn cho bàn phím. Đã dừng ghi cho lần kết nối này. Hãy rút cáp rồi cắm lại: ứng dụng sẽ đọc lại các giá trị và cho bạn khôi phục những giá trị còn khác.',
   'mkbw.contract.refused': 'Ứng dụng gặp lỗi khi chuẩn bị lần ghi này nên không gửi gì vào bàn phím.',
   'mkbw.stop.howToRecover': 'Cách khôi phục',
   'mkbw.stop.updatedSince': 'Đã có bản ứng dụng mới từ lần dừng ghi.',
-  'mkbw.stop.retryReplugPrompt': 'Hãy rút cáp bàn phím rồi cắm lại để bỏ các giá trị chưa lưu, rồi mới bật ghi lại.',
+  'mkbw.stop.retryReplugPrompt': 'Hãy rút cáp bàn phím rồi cắm lại, rồi mới bật ghi lại. Ứng dụng sẽ kiểm tra lại bàn phím và sao lưu lại trước khi ghi tiếp.',
   'mkbw.replug.what': 'kiểm tra giá trị sau khi kết nối lại',
   'mkbw.replug.readFailed': 'Không đọc lại được các giá trị bị ảnh hưởng: {error}',
   'mkbw.readWhy.timeout': 'Bàn phím không trả lời.',
@@ -131,7 +131,7 @@ export const mkbwVi = {
 
   // §14.11 stop card recovery steps & retry
   'mkbw.stop.journalItem': '{what} ({profile}) có thể khác giá trị đã lưu.',
-  'mkbw.stop.stepUnplug': 'Rút cáp bàn phím ra rồi cắm lại. Giá trị chưa được lưu thường mất khi rút cáp.',
+  'mkbw.stop.stepUnplug': 'Rút cáp bàn phím ra rồi cắm lại. Giá trị chưa lưu có thể vẫn còn trên bàn phím sau đó; nếu còn khác, hãy dùng Khôi phục.',
   'mkbw.stop.stepReconnect': 'Khi kết nối lại, ứng dụng tự đọc lại các giá trị bị ảnh hưởng và cho biết giá trị nào còn khác.',
   'mkbw.stop.stepAtOnce': 'Bàn phím đã áp dụng {what} ngay khi ghi; rút cáp không hoàn tác được. Hãy dùng Khôi phục.',
   'mkbw.stop.restoreFromBackup': 'Khôi phục từ bản sao lưu',

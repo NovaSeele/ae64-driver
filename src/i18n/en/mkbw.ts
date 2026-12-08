@@ -65,11 +65,11 @@ export const mkbwEn: Record<keyof typeof mkbwVi, string> = {
   'mkbw.stop.timeoutAgainToast': 'The keyboard again did not answer while writing {what}. Writes stopped.',
   'mkbw.stop.timeoutSessionToast': '{name} did not answer while writing {what}. Writes are stopped for this connection; connect again so the app can check.',
   'mkbw.stop.f4Toast': 'The keyboard switched to profile {n} while saving. Writes are stopped for this connection; this save\'s changes may not be stored. Unplug and replug the keyboard, then connect again to continue.',
-  'mkbw.stop.refusalSessionToast': 'The app blocked part of writing {what} to keep the keyboard safe. Writes are stopped for this connection. Unplug the keyboard and plug it back in: values that were not saved are dropped, and the app reads them again to check.',
+  'mkbw.stop.refusalSessionToast': 'The app blocked part of writing {what} to keep the keyboard safe. Writes are stopped for this connection. Unplug the keyboard and plug it back in: the app reads the values again and offers to restore any that still differ.',
   'mkbw.contract.refused': 'The app made a mistake preparing this write, so nothing was sent to the keyboard.',
   'mkbw.stop.howToRecover': 'How to recover',
   'mkbw.stop.updatedSince': 'The app was updated since writes stopped.',
-  'mkbw.stop.retryReplugPrompt': 'Unplug the keyboard and plug it back in to drop any unsaved values, then writes can be turned on again.',
+  'mkbw.stop.retryReplugPrompt': 'Unplug the keyboard and plug it back in, then writes can be turned on again. The app checks the keyboard again and takes a new backup before it writes.',
   'mkbw.replug.what': 'value check after reconnecting',
   'mkbw.replug.readFailed': 'Could not read the affected values again: {error}',
   'mkbw.readWhy.timeout': 'The keyboard did not answer.',
@@ -133,7 +133,7 @@ export const mkbwEn: Record<keyof typeof mkbwVi, string> = {
 
   // §14.11 stop card recovery steps & retry
   'mkbw.stop.journalItem': '{what} ({profile}) may differ from the saved value.',
-  'mkbw.stop.stepUnplug': 'Unplug the keyboard and plug it back in. Values that were not saved are usually gone after that.',
+  'mkbw.stop.stepUnplug': 'Unplug the keyboard and plug it back in. Unsaved values may still be on the keyboard after that; if any still differ, use Restore.',
   'mkbw.stop.stepReconnect': 'When you connect again, the app reads the affected values again and tells you which ones still differ.',
   'mkbw.stop.stepAtOnce': 'The keyboard applied {what} as soon as it was written; unplugging does not undo it. Use Restore.',
   'mkbw.stop.restoreFromBackup': 'Restore from backup',

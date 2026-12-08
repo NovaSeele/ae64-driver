@@ -2026,8 +2026,8 @@ describe('DESIGN v6.17 S2F-4 & S2F-5 (MW6-29, MW6-30, MW6-31) + Reviewer T1 & T4
     for (const loc of ['vi', 'en'] as const) {
       setLocale(loc);
       const expected = loc === 'vi'
-        ? 'Hãy rút cáp bàn phím rồi cắm lại để bỏ các giá trị chưa lưu, rồi mới bật ghi lại.'
-        : 'Unplug the keyboard and plug it back in to drop any unsaved values, then writes can be turned on again.';
+        ? 'Hãy rút cáp bàn phím rồi cắm lại, rồi mới bật ghi lại. Ứng dụng sẽ kiểm tra lại bàn phím và sao lưu lại trước khi ghi tiếp.'
+        : 'Unplug the keyboard and plug it back in, then writes can be turned on again. The app checks the keyboard again and takes a new backup before it writes.';
       expect(m.retryAfterUpdatePrompt).toBe(expected);
     }
     setLocale('vi');
