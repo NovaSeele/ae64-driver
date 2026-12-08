@@ -1472,9 +1472,6 @@ export const useMkbwStore = defineStore('mkbw', () => {
     );
   });
 
-  /** True while the shipped `notReleased` entry applies (UI hides MKB-W completely, §14.1, RG10). */
-  const isNotReleased = computed<boolean>(() => denyEntry.value?.reason === 'notReleased');
-
   /** Global eligibility checks E1–E7 (§14.3.1–§14.3.3, §14.4.3, §14.14, §14.15, S2PB-5). */
   const globalChecks = computed<GlobalCheckResult[]>(() => {
     void rev.value;
@@ -5350,7 +5347,6 @@ export const useMkbwStore = defineStore('mkbw', () => {
     lastReplugCheck,
     replugChecking,
     denyEntry,
-    isNotReleased,
     globalChecks,
     allGlobalChecksPass,
     firstFailedGlobalCheck,

@@ -200,20 +200,17 @@ describe('G-3B-R3: DeviceCard & OverviewPage cardSub / cardSubOn + lazy mkbw sto
     expect(meta).toContain(device.info!.firmware);
   });
 
-  it('notReleased board (production) keeps cardSub on DeviceCard and OverviewPage in vi and en', async () => {
-    mockDenylist.push({ all: true, reason: 'notReleased', since: '0.3.1' });
+  it('denylisted board (production) keeps cardSub on DeviceCard and OverviewPage in vi and en', async () => {
+    mockDenylist.push({ all: true, reason: 'testKill', since: '0.3.2' });
     vi.stubEnv('MODE', 'production');
 
     const device = useDeviceStore();
     await device.connectGenericMock('g60', { latencyMs: 0 });
-    expect(isMkbwUiShown(device)).toBe(false);
+    expect(isMkbwUiShown(device)).toBe(true);
     expect('mkbw' in pinia.state.value).toBe(false);
     const board = device.info!.boardIdHex.toUpperCase();
     const fw = device.info!.firmware;
 
-    // Neither DeviceCard nor OverviewPage reads useMkbwStore() when isMkbwUiShown(device) is false.
-    // (Note: usePerformanceStore(), pulled in by OverviewPage and by DeviceCard -> useCalibrationStore(),
-    // currently watches useMkbwStore().restoreEpoch whenever device.support === 'generic'; see Open issues.)
     const { w: card } = await mountComp(DeviceCard, '/overview');
     const { w: ov } = await mountComp(OverviewPage, '/overview');
     await vi.waitFor(() => {

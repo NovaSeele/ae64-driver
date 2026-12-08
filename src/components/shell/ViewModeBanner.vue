@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // View-mode / MKB-W status banner (DESIGN MKB §9.1, §14.14, v6.48): static strip under TopBar while a generic keyboard
-// is connected. While `notReleased` applies, renders MKB-V §9.1 verbatim without instantiating useMkbwStore (RG6(u), RG10).
+// is connected. Lazily instantiates useMkbwStore only on generic connections (RG6(u)).
 // Announces once per connection and once per state transition via a persistent role="status" region; never on route or locale change.
 import { computed, nextTick, ref, watch } from 'vue';
 import { RouterLink } from 'vue-router';
@@ -31,7 +31,7 @@ const SESSION_WHY_KEY: Record<MkbwSessionStop['kind'], MessageKey> = {
 const device = useDeviceStore();
 const isGeneric = computed(() => device.connected && device.support === 'generic');
 const showMkbw = computed(() => isMkbwUiShown(device));
-// Lazy store instantiation (RG6(u)): never created on AE64, disconnected, or while notReleased applies.
+// Lazy store instantiation (RG6(u)): never created on AE64, ae64-unlisted, or disconnected.
 const mkbw = computed(() => (showMkbw.value ? useMkbwStore() : null));
 
 const bannerEl = ref<HTMLElement | null>(null);

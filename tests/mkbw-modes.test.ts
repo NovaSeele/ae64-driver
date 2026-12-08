@@ -1,6 +1,6 @@
-// MKB-W step 1 — RG10 item 1 (transport mode gates), Tab lock (WR13), and Kill Switch KS1–KS3c (DESIGN §14.15, §16.3 RG9 E3).
-// Does NOT top-level mock constants.ts so it tests the real shipped WRITE_DENYLIST (`notReleased`).
-// Kills MW10-1, MWR13, MW9-9, MW9-10, MW9-11, MW9-14, MW9-15, MW9-16, MW9-17.
+// MKB-W step 1 / RG14 — RG10 item 1 (transport mode gates), Tab lock (WR13), and Kill Switch KS1–KS3c (DESIGN §14.15, §16.3 RG9 E3, v6.48g).
+// Does NOT top-level mock constants.ts so it tests the real shipped WRITE_DENYLIST (empty frozen array).
+// Kills MW10-1, MWR13, MW9-9, MW14-1, MW14-3, MW9-11, MW9-14, MW9-15, MW9-16, MW9-17.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CONFIG_USAGE, CONFIG_USAGE_PAGE, PRODUCT_ID_MAX, VENDOR_ID, WRITE_DENYLIST } from '../src/protocol/constants';
 import type { WriteDenyEntry } from '../src/protocol/constants';
@@ -57,12 +57,12 @@ function fakeAe64Device() {
 // ------------------------------------------------------------------ KS2 & KS2b: Shipped list & denylistMatch rules
 
 describe('KS2 + KS2b: shipped WRITE_DENYLIST well-formedness and fail-closed match rules', () => {
-  it('validates every entry of the shipped WRITE_DENYLIST and rejects unknown keys such as boards (KS2b)', () => {
-    expect(WRITE_DENYLIST.length).toBeGreaterThan(0);
+  it('validates the shipped WRITE_DENYLIST is empty and frozen, well-formed, and rejects unknown keys such as boards (KS2b, MW14-3)', () => {
+    expect(WRITE_DENYLIST).toEqual([]);
+    expect(Object.isFrozen(WRITE_DENYLIST)).toBe(true);
     for (const entry of WRITE_DENYLIST) {
       expect(validateShippedEntry(entry)).toBeNull();
     }
-    expect(WRITE_DENYLIST[0]).toEqual({ all: true, reason: 'notReleased', since: expect.any(String) });
     // Typo key `boards` fails the well-formed validator (KS2b)
     expect(validateShippedEntry({ boards: '00f00001', reason: 'typo', since: '0.3.1' })).not.toBeNull();
   });
@@ -127,20 +127,19 @@ describe('KS2 + KS2b: shipped WRITE_DENYLIST well-formedness and fail-closed mat
     }
   });
 
-  it('skips notReleased ONLY when mode === development, never on import.meta.env.DEV (MW9-10)', () => {
-    // Under Vitest, import.meta.env.DEV is true, yet mode !== 'development' MUST NOT skip notReleased!
-    expect(import.meta.env.DEV).toBe(true);
+  it('matches an explicit all+notReleased entry in every mode including development, and shipped list matches nothing (kills MW14-1, MW14-3)', () => {
     const target = { boardIdHex: '00f00001', protocol: { main: 1, sub: 3, hardware: 0, software: 0 } };
-    for (const mode of ['production', 'desktop', 'test']) {
-      expect(denylistMatch(WRITE_DENYLIST, target, mode)?.reason, mode).toBe('notReleased');
+    const explicitEntry: WriteDenyEntry = { all: true, reason: 'notReleased', since: '0.3.1' };
+    for (const mode of ['production', 'desktop', 'test', 'development']) {
+      expect(denylistMatch([explicitEntry], target, mode), `explicit entry in ${mode}`).toBe(explicitEntry);
+      expect(denylistMatch(WRITE_DENYLIST, target, mode), `shipped list in ${mode}`).toBeNull();
     }
-    expect(denylistMatch(WRITE_DENYLIST, target, 'development')).toBeNull();
   });
 });
 
 // ------------------------------------------------------------------ KS1 + RG10 item 1: ?forceGeneric & WritesDeniedError
 
-describe('RG10 item 1 & KS1: ?forceGeneric and WritesDeniedError under all modes (MW10-1, MW9-9, MW9-10)', () => {
+describe('RG10 item 1 & KS1: ?forceGeneric and WritesDeniedError under all modes (MW10-1, MW9-9, MW14-1, MW14-3)', () => {
   it('?forceGeneric replaces PID with 0xF0FF ONLY under MODE=development (kills MW10-1)', async () => {
     window.history.replaceState({}, '', '/?forceGeneric');
     const dev = fakeAe64Device() as unknown as HIDDevice;
@@ -161,8 +160,29 @@ describe('RG10 item 1 & KS1: ?forceGeneric and WritesDeniedError under all modes
     expect(identityFromHid(dev).productId, 'MODE=development without flag').toBe(PRODUCT_ID_MAX);
   });
 
-  it('grantGenericWrites and grantGenericRestore throw WritesDeniedError with shipped list in production/desktop/test, grant in development (MW9-9, MW9-10)', async () => {
-    for (const mode of ['production', 'desktop', 'test'] as const) {
+  it('grantGenericWrites and grantGenericRestore succeed with shipped list in all modes and refuse with WritesDeniedError when a denylist entry matches (MW9-9, MW14-3)', async () => {
+    for (const mode of ['production', 'desktop', 'test', 'development'] as const) {
+      vi.stubEnv('MODE', mode);
+      vi.resetModules();
+      const { createGenericMock } = await import('../src/protocol/mockGeneric');
+      const m = createGenericMock('g60', { latencyMs: 0 });
+      await m.getDeviceInfo();
+      await m.getProtocolVersion();
+      m.setSupport('generic');
+      expect(() => m.grantGenericWrites(['rgbSleep']), `grantGenericWrites MODE=${mode}`).not.toThrow();
+      expect(m.hasGenericGrant, `hasGenericGrant MODE=${mode}`).toBe(true);
+      m.endGenericWrites();
+      expect(() => m.grantGenericRestore(['rgbSleep'], [], 'restoreLocal'), `grantGenericRestore MODE=${mode}`).not.toThrow();
+      expect(m.hasGenericGrant, `hasGenericGrant restore MODE=${mode}`).toBe(true);
+      m.endGenericWrites();
+    }
+
+    const testEntry: WriteDenyEntry = { all: true, reason: 'testKill', since: '0.3.2' };
+    vi.doMock('../src/protocol/constants', async (importOriginal) => {
+      const orig = await importOriginal<typeof import('../src/protocol/constants')>();
+      return { ...orig, WRITE_DENYLIST: [testEntry] };
+    });
+    for (const mode of ['production', 'desktop', 'test', 'development'] as const) {
       vi.stubEnv('MODE', mode);
       vi.resetModules();
       const { createGenericMock } = await import('../src/protocol/mockGeneric');
@@ -174,26 +194,14 @@ describe('RG10 item 1 & KS1: ?forceGeneric and WritesDeniedError under all modes
 
       let err1: unknown;
       try { m.grantGenericWrites(['rgbSleep']); } catch (e) { err1 = e; }
-      expect(err1, `grantGenericWrites MODE=${mode}`).toBeInstanceOf(WritesDeniedError);
-      expect((err1 as InstanceType<typeof WritesDeniedError>).entry.reason).toBe('notReleased');
+      expect(err1, `grantGenericWrites denied MODE=${mode}`).toBeInstanceOf(WritesDeniedError);
+      expect((err1 as InstanceType<typeof WritesDeniedError>).entry.reason).toBe('testKill');
 
       let err2: unknown;
       try { m.grantGenericRestore(['rgbSleep'], [], 'restoreLocal'); } catch (e) { err2 = e; }
-      expect(err2, `grantGenericRestore MODE=${mode}`).toBeInstanceOf(WritesDeniedError);
-      expect((err2 as InstanceType<typeof WritesDeniedError>).entry.reason).toBe('notReleased');
+      expect(err2, `grantGenericRestore denied MODE=${mode}`).toBeInstanceOf(WritesDeniedError);
+      expect((err2 as InstanceType<typeof WritesDeniedError>).entry.reason).toBe('testKill');
     }
-
-    vi.stubEnv('MODE', 'development');
-    vi.resetModules();
-    const { createGenericMock } = await import('../src/protocol/mockGeneric');
-    const m = createGenericMock('g60', { latencyMs: 0 });
-    await m.getDeviceInfo();
-    await m.getProtocolVersion();
-    m.setSupport('generic');
-    expect(() => m.grantGenericWrites(['rgbSleep'])).not.toThrow();
-    expect(m.hasGenericGrant).toBe(true);
-    m.endGenericWrites();
-    expect(() => m.grantGenericRestore(['rgbSleep'], [], 'restoreLocal')).not.toThrow();
   });
 });
 

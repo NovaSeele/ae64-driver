@@ -101,11 +101,9 @@ export interface WriteDenyEntry {
 
 /**
  * Generic write denylist (DESIGN MKB §14.1, §14.15).
- * Ships with `notReleased` until §17 H1–H4 pass on real AE64 hardware; skipped only under `development`.
+ * No entries ship; this list is the kill switch for any future board, protocol, or global block.
  */
-export const WRITE_DENYLIST: readonly WriteDenyEntry[] = Object.freeze([
-  Object.freeze({ all: true as const, reason: 'notReleased', since: '0.3.1' }),
-]);
+export const WRITE_DENYLIST: readonly WriteDenyEntry[] = Object.freeze([]);
 
 /** Bumped whenever any §14.6–§14.13 write rule changes so stored opt-ins require re-enabling. */
 export const MKBW_RULES_VERSION = 1;

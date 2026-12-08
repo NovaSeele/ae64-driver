@@ -1290,7 +1290,7 @@ describe('RG7 phase failures, onJobDrop, DropSource mapping, and post-restore ve
 
     // 6. RG9 v6.40 (V39-R1, MW9-42): WritesDeniedError during a restore phase -> E3 sentence verbatim (source 'own'), never whyError or raw reason.
     spyBatch.mockRestore();
-    const denyEntry = { all: true as const, reason: 'notReleased', since: '0.3.1' };
+    const denyEntry = { all: true as const, reason: 'testKill', since: '0.3.2' };
     vi.spyOn(mock, 'grantGenericRestore').mockImplementationOnce(() => {
       throw new WritesDeniedError(denyEntry);
     });
@@ -1301,7 +1301,7 @@ describe('RG7 phase failures, onJobDrop, DropSource mapping, and post-restore ve
       reason: deniedText(denyEntry),
     }));
     expect(rDenied.message).not.toContain('Generic writes denied');
-    expect(rDenied.message).not.toContain('notReleased');
+    expect(rDenied.message).not.toContain('testKill');
   }, 30000);
 
   it('RG7 v6.38: disconnect DURING Plan A resolves with whyLost (not rejects) and releases everything', async () => {
@@ -2529,7 +2529,7 @@ describe('v6.45 / v6.45b: C4B-R1 trailing journal select phase (MW7-35) & C4A-R2
     mkbw.refresh();
 
     // Simulate Lock 1 throwing WritesDeniedError at Step 0 (before any journal entry) inside runGenericBatch.
-    const denyEntry = { all: true as const, reason: 'notReleased', since: '0.3.1' };
+    const denyEntry = { all: true as const, reason: 'testKill', since: '0.3.2' };
     const origBeforeBatch = capturedGenericHooks!.beforeBatch;
     capturedGenericHooks!.beforeBatch = () => {
       capturedGenericHooks!.beforeBatch = origBeforeBatch;
@@ -3469,7 +3469,7 @@ describe('C4d part-2 mutant kills (N60, N61, N62, N13, N12, N56, N16, N19, N67a,
 
   it('N62: denylisted board refuses restore at KS1 check with deniedText(entry) and 0 frames', async () => {
     const { mkbw, mock } = await connectAndEnable('g60');
-    const entry: WriteDenyEntry = { all: true, reason: 'notReleased', since: '0.3.1' };
+    const entry: WriteDenyEntry = { all: true, reason: 'testKill', since: '0.3.2' };
     const denylist = WRITE_DENYLIST as WriteDenyEntry[];
     denylist.push(entry);
     mkbw.refresh();

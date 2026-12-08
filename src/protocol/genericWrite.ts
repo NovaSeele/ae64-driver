@@ -227,9 +227,9 @@ const DENY_BOARD_RE = /^[0-9a-fA-F]{8}$/;
 const DENY_PROTO_RE = /^\d+\.\d+$/;
 
 /**
- * Evaluates a denylist against `{ boardIdHex, protocol }` in `mode` (DESIGN MKB §14.1, §14.15 KS1–KS2b).
+ * Evaluates a denylist against `{ boardIdHex, protocol }` (DESIGN MKB §14.1, §14.15 KS1–KS2b).
+ * `_mode` is unused and kept in the signature so callers do not change.
  * This is the single place that interprets `WriteDenyEntry` fields. Every ambiguous or malformed case fails closed:
- * - `notReleased` is skipped ONLY when `mode === 'development'` (never `import.meta.env.DEV`).
  * - An entry with no selector (`board`, `protocol`, `all`), or any malformed selector (`board` not exactly 8 hex digits
  *   without `0x`, `protocol` not `"a.b"` of two whole numbers, `all` present with a value other than `true`), matches every board.
  * - All present selectors must match (AND). A `boardIdHex` or `protocol` not read yet (null/undefined) counts as a match.
@@ -237,7 +237,7 @@ const DENY_PROTO_RE = /^\d+\.\d+$/;
 export function denylistMatch(
   list: readonly WriteDenyEntry[],
   target: { boardIdHex?: string | null; protocol?: ProtocolVersion | null },
-  mode: string,
+  _mode: string,
 ): WriteDenyEntry | null {
   const boardNorm = target.boardIdHex?.toLowerCase() ?? null;
   for (const entry of list) {
@@ -245,8 +245,6 @@ export function denylistMatch(
     const hasAll = 'all' in raw && raw.all !== undefined;
     const hasBoard = 'board' in raw && raw.board !== undefined;
     const hasProto = 'protocol' in raw && raw.protocol !== undefined;
-
-    if (entry.all === true && entry.reason === 'notReleased' && mode === 'development') continue;
 
     // Malformed selectors and entries with no selector fail closed (match every board, KS2/KS2b).
     if (!hasAll && !hasBoard && !hasProto) return entry;

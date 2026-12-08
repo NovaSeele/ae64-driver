@@ -910,9 +910,6 @@ describe('MKB-W i18n keys (DESIGN §14.2–§14.16)', () => {
       ['mkbw.e3.deniedNoReason',
         'Ghi đã bị tắt cho bàn phím này từ bản {since}.',
         'Writes were turned off for this keyboard in version {since}.'],
-      ['mkbw.e3.why.notReleased',
-        'Ghi cho bàn phím khác AE64 chưa được phát hành.',
-        'Writing to keyboards other than the AE64 is not released yet.'],
       ['mkbw.e4.missingLayout',
         'Chưa đọc đủ sơ đồ phím, hoặc bàn phím không báo phím nào.',
         'The key layout could not be read in full, or the keyboard reported no keys.'],
@@ -988,7 +985,7 @@ describe('MKB-W i18n keys (DESIGN §14.2–§14.16)', () => {
       ['mkbw.restore.whyError', 'Ứng dụng gặp lỗi khi khôi phục.', 'The app hit an error while restoring.'],
     ];
 
-    expect(step12Table).toHaveLength(34);
+    expect(step12Table).toHaveLength(33);
     for (const [key, expectedVi, expectedEn] of step12Table) {
       expect(mkbwVi[key], `vi raw ${key}`).toBe(expectedVi);
       expect(mkbwEn[key], `en raw ${key}`).toBe(expectedEn);
@@ -1073,7 +1070,6 @@ describe('MKB-W i18n keys (DESIGN §14.2–§14.16)', () => {
       'mkbw.e1.notGeneric',
       'mkbw.e2.unsupported',
       'mkbw.e3.deniedNoReason',
-      'mkbw.e3.why.notReleased',
       'mkbw.e4.missingLayout',
       'mkbw.e5.noStorage',
       'mkbw.e6.noLocks',
@@ -1178,9 +1174,9 @@ describe('MKB-W i18n keys (DESIGN §14.2–§14.16)', () => {
       expect(mkbwEn[key], `en phrase no final period ${key}`).not.toMatch(/[.…?!]$/);
     }
 
-    // V37-2 (§14.15): every reason in the real shipped WRITE_DENYLIST has mkbw.e3.why.<reason> in vi and en.
+    // V37-2 (§14.15): shipped WRITE_DENYLIST is empty; any future entry's reason must have mkbw.e3.why.<reason> in vi and en.
     const { WRITE_DENYLIST: shippedDenylist } = await vi.importActual<typeof import('../src/protocol/constants')>('../src/protocol/constants');
-    expect(shippedDenylist.length).toBeGreaterThan(0);
+    expect(shippedDenylist).toEqual([]);
     for (const entry of shippedDenylist) {
       const whyKey = `mkbw.e3.why.${entry.reason}` as keyof typeof mkbwVi;
       expect(mkbwVi[whyKey], `missing vi ${whyKey}`).toBeTruthy();
@@ -1526,31 +1522,43 @@ describe('V30-3 & V31-1: one failure, one toast through real callers (DESIGN v6.
     expect(card.get('.pfc__err').text()).not.toContain('killed-v631');
     expect(card.get('.pfc__err').attributes('role')).toBe('alert');
 
-    // 4. With an entry whose reason has mkbw.e3.why.* (notReleased): both switch and rename show full E3 sentence in vi & en, never raw word.
-    const knownErr = new WritesDeniedError({ all: true, reason: 'notReleased', since: '0.3.1' });
-    sync.setGenericHooks({
-      beforeBatch: () => { throw knownErr; },
-    });
-    for (const loc of ['vi', 'en'] as const) {
-      setLocale(loc);
-      const expectedKnown = deniedText(knownErr.entry);
-      const outKnown: BatchOutcome = { reported: false, text: '', source: 'other' };
-      expect(await settle(sync.runGenericBatch([makePerfJob(1, 0, perfAfter, 1.5)], { outcome: outKnown }))).toBe(false);
-      expect(outKnown.text).toBe(expectedKnown);
-      expect(outKnown.text).not.toContain('Generic writes denied');
-      expect(outKnown.text).not.toContain('notReleased');
+    // 4. With an entry whose reason has mkbw.e3.why.* (testKill): both switch and rename show full E3 sentence in vi & en, never raw word.
+    const whyKey = 'mkbw.e3.why.testKill';
+    const viMap = viAll as unknown as Record<string, string>;
+    const enMap = enAll as unknown as Record<string, string>;
+    viMap[whyKey] = 'Phát hiện lỗi ghi trên bo mạch này.';
+    enMap[whyKey] = 'A write problem was found on this board.';
+    try {
+      const knownErr = new WritesDeniedError({ all: true, reason: 'testKill', since: '0.3.2' });
+      sync.setGenericHooks({
+        beforeBatch: () => { throw knownErr; },
+      });
+      for (const loc of ['vi', 'en'] as const) {
+        setLocale(loc);
+        const expectedKnown = deniedText(knownErr.entry);
+        const expectedWhy = loc === 'vi' ? viMap[whyKey] : enMap[whyKey];
+        expect(expectedKnown).toBe(tr('mkbw.e3.denied', { since: '0.3.2', reason: expectedWhy }));
+        const outKnown: BatchOutcome = { reported: false, text: '', source: 'other' };
+        expect(await settle(sync.runGenericBatch([makePerfJob(1, 0, perfAfter, 1.5)], { outcome: outKnown }))).toBe(false);
+        expect(outKnown.text).toBe(expectedKnown);
+        expect(outKnown.text).not.toContain('Generic writes denied');
+        expect(outKnown.text).not.toContain('testKill');
 
-      clearToasts();
-      await settle(vm.choose(1));
-      expect(errorToasts().map((it) => it.text)).toEqual([expectedKnown]);
+        clearToasts();
+        await settle(vm.choose(1));
+        expect(errorToasts().map((it) => it.text)).toEqual([expectedKnown]);
 
-      clearToasts();
-      vm.editing = 0;
-      vm.draft = `Denied_${loc}`;
-      await settle(vm.finishRename(true));
-      expect(errorToasts().map((it) => it.text)).toEqual([expectedKnown]);
+        clearToasts();
+        vm.editing = 0;
+        vm.draft = `Denied_${loc}`;
+        await settle(vm.finishRename(true));
+        expect(errorToasts().map((it) => it.text)).toEqual([expectedKnown]);
+      }
+    } finally {
+      delete viMap[whyKey];
+      delete enMap[whyKey];
+      setLocale('vi');
     }
-    setLocale('vi');
   });
 
   it('Lock 2 refusal (drop toast): switch and rename each show exactly 1 drop toast, and ProfileCard inline error has no role="alert"', async () => {
@@ -2919,60 +2927,69 @@ describe('G-C2b-2: withTransport\'s outer catch (DESIGN v6.35 V34-R2)', () => {
     onTestFinished(showPage);
     vi.useFakeTimers();
 
-    const { WRITE_DENYLIST: shippedDenylist } = await vi.importActual<typeof import('../src/protocol/constants')>('../src/protocol/constants');
-    const entry = shippedDenylist[0];
-    expect(entry.reason).toBe('notReleased');
+    const entry = { all: true as const, reason: 'testKill', since: '0.3.2' };
+    const whyKey = 'mkbw.e3.why.testKill';
+    const viMap = viAll as unknown as Record<string, string>;
+    const enMap = enAll as unknown as Record<string, string>;
+    viMap[whyKey] = 'Phát hiện lỗi ghi trên bo mạch này.';
+    enMap[whyKey] = 'A write problem was found on this board.';
 
-    const device = useDeviceStore();
-    const sync = useSyncStore();
-    const mkbw = useMkbwStore();
-    await settle(device.connectGenericMock('g60', { latencyMs: 0 }));
-    const mock = device.transport as GenericMockTransport;
-    await settle(mkbw.takeOptInBackup());
-    expect(mock.hasGenericGrant).toBe(false);
-    const grantSpy = vi.spyOn(mock, 'grantGenericWrites');
-    onTestFinished(() => grantSpy.mockRestore());
+    try {
+      const device = useDeviceStore();
+      const sync = useSyncStore();
+      const mkbw = useMkbwStore();
+      await settle(device.connectGenericMock('g60', { latencyMs: 0 }));
+      const mock = device.transport as GenericMockTransport;
+      await settle(mkbw.takeOptInBackup());
+      expect(mock.hasGenericGrant).toBe(false);
+      const grantSpy = vi.spyOn(mock, 'grantGenericWrites');
+      onTestFinished(() => grantSpy.mockRestore());
 
-    const perf = await settle(mock.getPerformance({ row: 1, col: 0 }));
-    // Pass step 0 (beforeBatch) and throw WritesDeniedError from checkJobRow inside runInside so the inner catch
-    // rethrows it into runGenericBatch's outer catch (line ~1469).
-    sync.setGenericHooks({
-      beforeBatch: () => undefined,
-      checkJobRow: () => { throw new WritesDeniedError(entry); },
-    });
+      const perf = await settle(mock.getPerformance({ row: 1, col: 0 }));
+      // Pass step 0 (beforeBatch) and throw WritesDeniedError from checkJobRow inside runInside so the inner catch
+      // rethrows it into runGenericBatch's outer catch (line ~1469).
+      sync.setGenericHooks({
+        beforeBatch: () => undefined,
+        checkJobRow: () => { throw new WritesDeniedError(entry); },
+      });
 
-    for (const loc of ['vi', 'en'] as const) {
-      setLocale(loc);
-      const expected = deniedText(entry);
-      expect(expected).toBe(tr('mkbw.e3.denied', { since: entry.since, reason: tr('mkbw.e3.why.notReleased') }));
+      for (const loc of ['vi', 'en'] as const) {
+        setLocale(loc);
+        const expected = deniedText(entry);
+        const expectedWhy = loc === 'vi' ? viMap[whyKey] : enMap[whyKey];
+        expect(expected).toBe(tr('mkbw.e3.denied', { since: entry.since, reason: expectedWhy }));
 
-      const start = mock.frameLog.length;
-      const outcome: BatchOutcome = { reported: false, text: '', source: 'other' };
-      clearToasts();
-      const ok = await settle(sync.runGenericBatch([makePerfJob(1, 0, perf, 1.5)], { outcome }));
-      expect(ok).toBe(false);
-      expect(outcome.reported).toBe(false);
-      expect(outcome.text).toBe(expected);
-      expect(sync.lastRejectReason).toBe(expected);
-      expect(outcome.text).not.toContain('Generic writes denied');
-      expect(outcome.text).not.toMatch(/\bnotReleased\b/);
-      expect(sync.lastRejectReason).not.toContain('Generic writes denied');
-      expect(sync.lastRejectReason).not.toMatch(/\bnotReleased\b/);
-      expect(writeFramesSince(mock, start)).toBe(0);
+        const start = mock.frameLog.length;
+        const outcome: BatchOutcome = { reported: false, text: '', source: 'other' };
+        clearToasts();
+        const ok = await settle(sync.runGenericBatch([makePerfJob(1, 0, perf, 1.5)], { outcome }));
+        expect(ok).toBe(false);
+        expect(outcome.reported).toBe(false);
+        expect(outcome.text).toBe(expected);
+        expect(sync.lastRejectReason).toBe(expected);
+        expect(outcome.text).not.toContain('Generic writes denied');
+        expect(outcome.text).not.toMatch(/\btestKill\b/);
+        expect(sync.lastRejectReason).not.toContain('Generic writes denied');
+        expect(sync.lastRejectReason).not.toMatch(/\btestKill\b/);
+        expect(writeFramesSince(mock, start)).toBe(0);
 
-      sync.enqueue(makePerfJob(1, 0, perf, 1.5));
-      const flushErr = await settle(caught(sync.flush()));
-      expect(flushErr).toBeInstanceOf(Error);
-      expect(isReported(flushErr)).toBe(false);
-      expect((flushErr as Error).message).toBe(expected);
-      expect((flushErr as Error).message).not.toContain('Generic writes denied');
-      expect((flushErr as Error).message).not.toMatch(/\bnotReleased\b/);
-      expect(sync.lastRejectReason).toBe(expected);
+        sync.enqueue(makePerfJob(1, 0, perf, 1.5));
+        const flushErr = await settle(caught(sync.flush()));
+        expect(flushErr).toBeInstanceOf(Error);
+        expect(isReported(flushErr)).toBe(false);
+        expect((flushErr as Error).message).toBe(expected);
+        expect((flushErr as Error).message).not.toContain('Generic writes denied');
+        expect((flushErr as Error).message).not.toMatch(/\btestKill\b/);
+        expect(sync.lastRejectReason).toBe(expected);
+      }
+
+      expect(grantSpy).not.toHaveBeenCalled();
+      expect(mock.hasGenericGrant).toBe(false);
+    } finally {
+      delete viMap[whyKey];
+      delete enMap[whyKey];
+      setLocale('vi');
     }
-    setLocale('vi');
-
-    expect(grantSpy).not.toHaveBeenCalled();
-    expect(mock.hasGenericGrant).toBe(false);
   });
 });
 

@@ -1,6 +1,6 @@
-// MKB-W step 3b — RG10 item 1 UI mode gate tests (DESIGN §14.1, §16.3 RG10; PLAN-3b-ui §3, §5.2 item 2).
-// Does NOT top-level mock ../src/protocol/constants so it tests the real shipped WRITE_DENYLIST (`notReleased`).
-// Kills MW10-4 (Settings card shown while notReleased applies) and MW10-5 (notReleased skipped under test).
+// MKB-W step 3b / RG14 — UI mode tests (DESIGN §14.1, §16.3 RG10, v6.48g; PLAN-3b-ui §3, §5.2 item 2).
+// Does NOT top-level mock ../src/protocol/constants so it tests the real shipped WRITE_DENYLIST (empty).
+// MW10-4 and MW10-5 are retired; kills MW14-2 (isMkbwUiShown false under production/desktop/test on g60).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import type { Pinia } from 'pinia';
@@ -60,6 +60,7 @@ async function loadModulesForMode(mode: 'production' | 'desktop' | 'test' | 'dev
     { setLocale },
     { t },
     { useDeviceStore },
+    { useMkbwStore },
     { useSettingsStore },
     { MockTransport, PRODUCT_ID_MAX, VENDOR_ID },
     bannerMod,
@@ -70,6 +71,7 @@ async function loadModulesForMode(mode: 'production' | 'desktop' | 'test' | 'dev
     import('../src/i18n/locale'),
     import('../src/i18n/vi'),
     import('../src/stores/device'),
+    import('../src/stores/mkbw'),
     import('../src/stores/settings'),
     import('../src/protocol'),
     import('../src/components/shell/ViewModeBanner.vue'),
@@ -87,6 +89,7 @@ async function loadModulesForMode(mode: 'production' | 'desktop' | 'test' | 'dev
     router,
     t,
     device: useDeviceStore(),
+    useMkbwStore,
     settings: useSettingsStore(),
     MockTransport,
     PRODUCT_ID_MAX,
@@ -122,9 +125,9 @@ async function connectUnlistedAe64(ctx: Awaited<ReturnType<typeof loadModulesFor
   await flushPromises();
 }
 
-describe('MKB-W step 3b RG10 mode gates (MW10-4, MW10-5)', () => {
-  for (const mode of ['production', 'desktop', 'test'] as const) {
-    it(`hides all MKB-W banner, Settings card, scope lines, and TopBar pill under MODE=${mode} on generic and ae64-unlisted (kills MW10-4, MW10-5)`, async () => {
+describe('MKB-W step 3b RG14 modes (MW14-2)', () => {
+  for (const mode of ['production', 'desktop', 'test', 'development'] as const) {
+    it(`shows MKB-W banner, Settings card, scope lines, TopBar pill, and unlisted F8 card under MODE=${mode} (kills MW14-2)`, async () => {
       const ctx = await loadModulesForMode(mode);
       await ctx.device.connectGenericMock('g60', { latencyMs: 0 });
       await flushPromises();
@@ -148,32 +151,26 @@ describe('MKB-W step 3b RG10 mode gates (MW10-4, MW10-5)', () => {
       }, { timeout: 10000, interval: 5 });
       await flushPromises();
 
-      // ViewModeBanner renders exact MKB-V §9.1 text and opens Help dialog on "Vì sao?"
       const strip = banner.get('[data-testid="view-mode-banner"]');
-      expect(strip.attributes('data-banner-state')).toBe('mkbv');
-      expect(strip.text()).toContain(ctx.t('mkb.banner.body', { name: ctx.device.displayName }));
-      expect(strip.text()).not.toContain(ctx.t('mkbw.banner.offPassBody', { name: ctx.device.displayName }));
-      await banner.get('[data-testid="view-mode-why"]').trigger('click');
-      await flushPromises();
-      expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain(ctx.t('help.body'));
+      expect(strip.attributes('data-banner-state')).toBe('offPass');
+      expect(strip.text()).toContain(ctx.t('mkbw.banner.offPassBody', { name: ctx.device.displayName }));
 
-      // SettingsPage renders zero MKB-W UI (no card, no scope lines, no rgbSleep page line, no notReleased text)
-      expect(settingsW.find('[data-testid="mkbw-write-card"]').exists()).toBe(false);
-      expect(settingsW.find('[data-testid="mkbw-unlisted-card"]').exists()).toBe(false);
-      // No empty card wrapper either: a ?card=write link must have nothing to scroll to (MW10-4).
-      expect(settingsW.find('#mkbw-write-card').exists()).toBe(false);
-      expect(settingsW.find('[data-testid="mkbw-page-line-rgbSleep"]').exists()).toBe(false);
-      expect(settingsW.find('[data-testid="scope-pollingRate"]').exists()).toBe(false);
-      expect(settingsW.find('[data-testid="scope-systemMode"]').exists()).toBe(false);
-      expect(settingsW.find('[data-testid="scope-shakeOptimization"]').exists()).toBe(false);
-      expect(settingsW.text()).not.toContain(ctx.t('mkbw.e3.why.notReleased'));
-      expect(settingsW.text()).not.toContain('notReleased');
+      expect(settingsW.find('[data-testid="mkbw-write-card"]').exists()).toBe(true);
+      expect(settingsW.find('[data-testid="mkbw-page-line-rgbSleep"]').exists()).toBe(true);
+      expect(settingsW.get('[data-testid="scope-pollingRate"]').text()).toBe(ctx.t('mkbw.scope.polling'));
+      expect(settingsW.get('[data-testid="scope-systemMode"]').text()).toBe(ctx.t('mkbw.scope.readOnlySetting'));
+      expect(settingsW.get('[data-testid="scope-shakeOptimization"]').text()).toBe(ctx.t('mkbw.scope.readOnlySetting'));
 
-      // TopBar stays in MKB-V mode (pill and undo/redo hidden)
+      // TopBar hides the sync pill while writes are off, and shows it once writes are enabled
       expect(topBar.find('.pill').exists()).toBe(false);
-      expect(topBar.find('.top__hist').exists()).toBe(false);
+      const mkbw = ctx.useMkbwStore();
+      await mkbw.takeOptInBackup();
+      const res = mkbw.enableWrites();
+      expect(res.ok, res.reason).toBe(true);
+      await flushPromises();
+      expect(topBar.find('.pill').exists()).toBe(true);
+      expect(topBar.find('.top__hist').exists()).toBe(true);
 
-      // Clean up g60 and verify ae64-unlisted ALSO hides the F8 unlisted card under notReleased
       banner.unmount();
       settingsW.unmount();
       topBar.unmount();
@@ -181,9 +178,9 @@ describe('MKB-W step 3b RG10 mode gates (MW10-4, MW10-5)', () => {
       await ctx.device.disconnect({ flush: false });
       await flushPromises();
 
+      // ae64-unlisted shows the F8 card under every mode
       await connectUnlistedAe64(ctx);
       expect(ctx.device.support).toBe('ae64-unlisted');
-
       const unlistedSettings = mount(ctx.SettingsPage, {
         global: { plugins: [ctx.pinia, ctx.router] },
         attachTo: document.body,
@@ -191,64 +188,11 @@ describe('MKB-W step 3b RG10 mode gates (MW10-4, MW10-5)', () => {
       mounted.push(unlistedSettings);
       await flushPromises();
 
-      expect(unlistedSettings.find('[data-testid="mkbw-unlisted-card"]').exists()).toBe(false);
-      expect(unlistedSettings.find('[data-testid="mkbw-write-card"]').exists()).toBe(false);
-      expect(unlistedSettings.text()).not.toContain(ctx.t('mkbw.e1.unlisted', { board: '00300099' }));
+      const card = unlistedSettings.get('[data-testid="mkbw-unlisted-card"]');
+      expect(card.text()).toContain(ctx.t('mkbw.e1.unlisted', { board: '00300099' }));
+      expect(card.get('[data-testid="mkbw-unlisted-export-link"]').attributes('href')).toBe('/diagnostics');
 
       await ctx.device.disconnect({ flush: false });
     });
   }
-
-  it('shows MKB-W banner, Settings card, scope lines, and unlisted F8 card under MODE=development', async () => {
-    const ctx = await loadModulesForMode('development');
-    await ctx.device.connectGenericMock('g60', { latencyMs: 0 });
-    await flushPromises();
-
-    const banner = mount(ctx.ViewModeBanner, {
-      global: { plugins: [ctx.pinia, ctx.router] },
-      attachTo: document.body,
-    });
-    const settingsW = mount(ctx.SettingsPage, {
-      global: { plugins: [ctx.pinia, ctx.router] },
-      attachTo: document.body,
-    });
-    mounted.push(banner, settingsW);
-
-    await vi.waitFor(() => {
-      expect(ctx.settings.loaded).toBe(true);
-    }, { timeout: 10000, interval: 5 });
-    await flushPromises();
-
-    const strip = banner.get('[data-testid="view-mode-banner"]');
-    expect(strip.attributes('data-banner-state')).toBe('offPass');
-    expect(strip.text()).toContain(ctx.t('mkbw.banner.offPassBody', { name: ctx.device.displayName }));
-
-    expect(settingsW.find('[data-testid="mkbw-write-card"]').exists()).toBe(true);
-    expect(settingsW.find('[data-testid="mkbw-page-line-rgbSleep"]').exists()).toBe(true);
-    expect(settingsW.get('[data-testid="scope-pollingRate"]').text()).toBe(ctx.t('mkbw.scope.polling'));
-    expect(settingsW.get('[data-testid="scope-systemMode"]').text()).toBe(ctx.t('mkbw.scope.readOnlySetting'));
-    expect(settingsW.get('[data-testid="scope-shakeOptimization"]').text()).toBe(ctx.t('mkbw.scope.readOnlySetting'));
-
-    banner.unmount();
-    settingsW.unmount();
-    mounted.length = 0;
-    await ctx.device.disconnect({ flush: false });
-    await flushPromises();
-
-    // ae64-unlisted shows the F8 card in development mode
-    await connectUnlistedAe64(ctx);
-    expect(ctx.device.support).toBe('ae64-unlisted');
-    const unlistedSettings = mount(ctx.SettingsPage, {
-      global: { plugins: [ctx.pinia, ctx.router] },
-      attachTo: document.body,
-    });
-    mounted.push(unlistedSettings);
-    await flushPromises();
-
-    const card = unlistedSettings.get('[data-testid="mkbw-unlisted-card"]');
-    expect(card.text()).toContain(ctx.t('mkbw.e1.unlisted', { board: '00300099' }));
-    expect(card.get('[data-testid="mkbw-unlisted-export-link"]').attributes('href')).toBe('/diagnostics');
-
-    await ctx.device.disconnect({ flush: false });
-  });
 });

@@ -13,7 +13,6 @@ export const mkbwEn: Record<keyof typeof mkbwVi, string> = {
   'mkbw.e2.unsupported': '{name} uses protocol {version}; the app writes only with protocols 1.2 and 1.3.',
   'mkbw.e3.denied': 'Writes were turned off for this keyboard in version {since}: {reason}',
   'mkbw.e3.deniedNoReason': 'Writes were turned off for this keyboard in version {since}.',
-  'mkbw.e3.why.notReleased': 'Writing to keyboards other than the AE64 is not released yet.',
   'mkbw.e3.killedBackup': 'Your backup is still there: download the file to keep it. When a later version allows writes again, you can restore from that file. To set the values back now, change them in the maker\'s software.',
   'mkbw.e4.missingLayout': 'The key layout could not be read in full, or the keyboard reported no keys.',
   'mkbw.e5.noStorage': 'The browser is blocking site storage (private mode or blocked). Writes need to store the backup and the stop state, so they cannot be turned on.',

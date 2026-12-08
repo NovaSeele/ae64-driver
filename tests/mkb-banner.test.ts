@@ -96,14 +96,14 @@ describe('ViewModeBanner (DESIGN MKB §9.1)', () => {
     expect(scrollIdx).toBeGreaterThan(bannerIdx);
   });
 
-  it('shows exact vi and en text, aria-hidden eye icon, always-underlined link, and opens help dialog', async () => {
-    const { w, device } = await mountApp('/overview');
+  it('shows exact vi and en text, aria-hidden eye icon, always-underlined link, and navigates to write settings', async () => {
+    const { w, router, device } = await mountApp('/overview');
     await device.connectGenericMock('g60', { latencyMs: 0 });
     await flushPromises();
 
     const banner = w.find('[data-testid="view-mode-banner"]');
     expect(banner.text()).toContain('Chế độ xem');
-    expect(banner.text()).toContain('Mock 60 chưa được kiểm chứng với AE64 Control. Ứng dụng chỉ đọc, không ghi gì vào bàn phím.');
+    expect(banner.text()).toContain('Mock 60 chưa được kiểm chứng với AE64 Control. Chưa ghi được: Trình duyệt không hỗ trợ Web Locks, hoặc trang này chưa giữ khoá của bàn phím.');
 
     const icon = banner.find('.vmb__icon');
     expect(icon.exists()).toBe(true);
@@ -117,20 +117,21 @@ describe('ViewModeBanner (DESIGN MKB §9.1)', () => {
     const src = readFileSync(resolve('src/components/shell/ViewModeBanner.vue'), 'utf8');
     expect(src).toMatch(/\.vmb__why[\s\S]*text-decoration:\s*underline/);
 
-    // Clicking "Vì sao?" opens help dialog containing §12 help body
+    // Clicking "Vì sao?" navigates to the Settings write card (/settings?card=write)
+    expect(whyBtn.attributes('href')).toBe('/settings?card=write');
     await whyBtn.trigger('click');
+    await vi.waitFor(() => {
+      expect(router.currentRoute.value.path).toBe('/settings');
+      expect(w.find('[data-testid="mkbw-write-card"]').exists()).toBe(true);
+    });
     await flushPromises();
-    const dialog = document.body.querySelector('[role="dialog"]');
-    expect(dialog).not.toBeNull();
-    expect(dialog!.textContent).toContain(t('help.body'));
 
     // Switch to English and check exact en text
     setLocale('en');
     await nextTick();
     expect(banner.text()).toContain('View mode');
-    expect(banner.text()).toContain('Mock 60 has not been verified with AE64 Control. The app only reads; nothing is written to the keyboard.');
+    expect(banner.text()).toContain('Mock 60 has not been verified with AE64 Control. Writes are not available: The browser does not support Web Locks, or this page does not hold the keyboard\'s lock.');
     expect(whyBtn.text()).toBe('Why?');
-    expect(dialog!.textContent).toContain(t('help.body'));
   });
 
   it('announces once per connection in role="status" and does NOT re-announce on route or language switch (kills M17)', async () => {
@@ -141,7 +142,7 @@ describe('ViewModeBanner (DESIGN MKB §9.1)', () => {
     const liveRegion = w.find('[data-testid="view-mode-announce"]');
     expect(liveRegion.exists()).toBe(true);
     expect(liveRegion.attributes('role')).toBe('status');
-    expect(liveRegion.text()).toBe('Chế độ xem: Mock 60');
+    expect(liveRegion.text()).toBe('Chế độ xem: Mock 60 chưa được kiểm chứng với AE64 Control. Chưa ghi được: Trình duyệt không hỗ trợ Web Locks, hoặc trang này chưa giữ khoá của bàn phím.');
 
     // Observe any DOM / text mutation on the live region across navigation and locale changes
     const mutations: MutationRecord[] = [];
@@ -164,12 +165,12 @@ describe('ViewModeBanner (DESIGN MKB §9.1)', () => {
     await nextTick();
     await flushPromises();
     expect(mutations).toHaveLength(0);
-    expect(liveRegion.text()).toBe('Chế độ xem: Mock 60');
+    expect(liveRegion.text()).toBe('Chế độ xem: Mock 60 chưa được kiểm chứng với AE64 Control. Chưa ghi được: Trình duyệt không hỗ trợ Web Locks, hoặc trang này chưa giữ khoá của bàn phím.');
 
     // Connecting another generic keyboard DOES announce once for the new connection
     await device.connectGenericMock('g75', { latencyMs: 0 });
     await flushPromises();
-    expect(liveRegion.text()).toBe('Chế độ xem: Mock 75');
+    expect(liveRegion.text()).toBe('Chế độ xem: Mock 75 chưa được kiểm chứng với AE64 Control. Chưa ghi được: Trình duyệt không hỗ trợ Web Locks, hoặc trang này chưa giữ khoá của bàn phím.');
     expect(mutations.length).toBeGreaterThan(0);
 
     mo.disconnect();

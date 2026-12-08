@@ -224,36 +224,45 @@ describe('RG9 global eligibility checks E1–E7 (DESIGN v6.12 §14.3, §14.15)',
     }
   });
 
-  it('E3 shipped notReleased entry: fails E3 under production/desktop/test (isNotReleased=true, grantGenericWrites never called), passes under development', async () => {
-    const shipped: WriteDenyEntry = { all: true, reason: 'notReleased', since: '0.3.1' };
-    mockState.denylist = [shipped];
+  it('E3 all-boards denylist entry: fails E3 under production/desktop/test/development (grantGenericWrites never called), passes when denylist is empty', async () => {
+    const entry: WriteDenyEntry = { all: true, reason: 'testKill', since: '0.3.2' };
+    const whyKey = 'mkbw.e3.why.testKill';
+    const viMap = viAll as unknown as Record<string, string>;
+    const enMap = enAll as unknown as Record<string, string>;
+    viMap[whyKey] = 'Phát hiện lỗi ghi trên bo mạch này.';
+    enMap[whyKey] = 'A write problem was found on this board.';
+    mockState.denylist = [entry];
 
-    for (const mode of ['production', 'desktop', 'test'] as const) {
-      vi.stubEnv('MODE', mode);
+    try {
+      for (const mode of ['production', 'desktop', 'test', 'development'] as const) {
+        vi.stubEnv('MODE', mode);
+        pinias.freshPinia();
+        const device = useDeviceStore();
+        const mkbw = useMkbwStore();
+        const mock = createGenericMock('g60', { latencyMs: 0 });
+        const grantSpy = vi.spyOn(mock, 'grantGenericWrites');
+        await device.adoptFromFirmware(mock, true);
+
+        const e3 = mkbw.globalChecks.find((x) => x.id === 'E3')!;
+        expect(e3.ok, mode).toBe(false);
+        expect(e3.reason, mode).toBe(tr('mkbw.e3.denied', { since: '0.3.2', reason: viMap[whyKey] }));
+        expect(e3.reason, mode).not.toContain('testKill');
+        expect(mkbw.writesActive, mode).toBe(false);
+        expect(grantSpy, mode).not.toHaveBeenCalled();
+      }
+
+      mockState.denylist = [];
+      vi.stubEnv('MODE', 'production');
       pinias.freshPinia();
       const device = useDeviceStore();
       const mkbw = useMkbwStore();
-      const mock = createGenericMock('g60', { latencyMs: 0 });
-      const grantSpy = vi.spyOn(mock, 'grantGenericWrites');
-      await device.adoptFromFirmware(mock, true);
-
-      const e3 = mkbw.globalChecks.find((x) => x.id === 'E3')!;
-      expect(e3.ok, mode).toBe(false);
-      expect(e3.reason, mode).toBe(tr('mkbw.e3.denied', { since: '0.3.1', reason: tr('mkbw.e3.why.notReleased') }));
-      expect(e3.reason, mode).not.toContain('notReleased');
-      expect(mkbw.isNotReleased, mode).toBe(true);
-      expect(mkbw.writesActive, mode).toBe(false);
-      expect(grantSpy, mode).not.toHaveBeenCalled();
+      await device.connectGenericMock('g60', { latencyMs: 0 });
+      const e3Empty = mkbw.globalChecks.find((x) => x.id === 'E3')!;
+      expect(e3Empty.ok).toBe(true);
+    } finally {
+      delete viMap[whyKey];
+      delete enMap[whyKey];
     }
-
-    vi.stubEnv('MODE', 'development');
-    pinias.freshPinia();
-    const device = useDeviceStore();
-    const mkbw = useMkbwStore();
-    await device.connectGenericMock('g60', { latencyMs: 0 });
-    const e3Dev = mkbw.globalChecks.find((x) => x.id === 'E3')!;
-    expect(e3Dev.ok).toBe(true);
-    expect(mkbw.isNotReleased).toBe(false);
   });
 
   it('RG9 v6.37 (V37-2, kills MW9-41): E3 shows mkbw.e3.why.testKill when present in both languages, mkbw.e3.deniedNoReason when absent, never raw "testKill", and never grants', async () => {

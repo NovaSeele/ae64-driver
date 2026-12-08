@@ -1,8 +1,7 @@
-// MKB-W step 3b-B — RG10 item 1 (pages part): while `notReleased` applies (`production`, `desktop`, `test`),
-// none of the pages in Worker 3b-B's lane show MKB-W UI (`[data-testid^="mkbw-page-line"]`, `macro-scope-reason`,
-// or MKB-W limit notes); under `development` they do.
-// NO top-level vi.mock of constants.ts so the real shipped WRITE_DENYLIST (`notReleased`) is tested.
-// Kills MW10-5 (pages part).
+// MKB-W step 3b-B / RG14 (pages part): under every mode (`production`, `desktop`, `test`, `development`),
+// all pages in Worker 3b-B's lane show MKB-W UI (`[data-testid^="mkbw-page-line"]` and `macro-scope-reason`).
+// NO top-level vi.mock of constants.ts so the real shipped WRITE_DENYLIST (empty) is tested.
+// MW10-5 is retired; kills MW14-2 (pages part).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import { flushPromises, mount } from '@vue/test-utils';
@@ -118,86 +117,45 @@ async function loadEnvForMode(mode: 'production' | 'desktop' | 'test' | 'develop
   };
 }
 
-describe('RG10 item 1 (pages): MKB-W page UI hidden under notReleased modes and shown in development', () => {
-  it.each(['production', 'desktop', 'test'] as const)(
-    'MODE=%s: hides all MKB-W page lines and macro-scope-reason on g60 (kills MW10-5)',
+describe('RG14 (pages): MKB-W page UI shown under production, desktop, test, and development (MW14-2)', () => {
+  it.each(['production', 'desktop', 'test', 'development'] as const)(
+    'MODE=%s: shows MKB-W page lines on all 5 writable pages and macro-scope-reason on MacroPage (kills MW14-2)',
     async (mode) => {
       const env = await loadEnvForMode(mode);
       try {
         const wTravel = await env.mountPage(env.TravelTab, () => !env.perf.loading && Object.keys(env.perf.values).length > 0);
-        expect(wTravel.find('[data-testid^="mkbw-page-line"]').exists()).toBe(false);
-        expect(wTravel.find('[data-testid="travel-min-note"]').exists()).toBe(false);
-        expect(wTravel.find('[data-testid="travel-cap4mm"]').exists()).toBe(false);
+        expect(wTravel.find('[data-testid="mkbw-page-line-perf"]').exists()).toBe(true);
+        expect(wTravel.find('[data-testid="mkbw-turn-on-link"]').exists()).toBe(true);
         wTravel.unmount();
 
         const wAdv = await env.mountPage(env.AdvancedTab, () => !env.adv.loading && env.adv.loadedProfile === env.device.activeProfile);
-        expect(wAdv.find('[data-testid^="mkbw-page-line"]').exists()).toBe(false);
-        expect(wAdv.find('.cols--single').exists()).toBe(true);
-        expect(wAdv.find('.types').exists()).toBe(false);
+        expect(wAdv.find('[data-testid="mkbw-page-line-advanced"]').exists()).toBe(true);
+        expect(wAdv.find('[data-testid="mkbw-turn-on-link"]').exists()).toBe(true);
         wAdv.unmount();
 
         const wKeymap = await env.mountPage(env.KeymapPage, () => !env.keymap.loading && env.keymap.loadedProfile === env.device.activeProfile);
-        expect(wKeymap.find('[data-testid^="mkbw-page-line"]').exists()).toBe(false);
-        expect(wKeymap.find('[data-testid="keymap-blocked-cell"]').exists()).toBe(false);
+        expect(wKeymap.find('[data-testid="mkbw-page-line-keymap"]').exists()).toBe(true);
+        expect(wKeymap.find('[data-testid="mkbw-turn-on-link"]').exists()).toBe(true);
         wKeymap.unmount();
 
         const wLight = await env.mountPage(env.LightingPage, () => !env.lighting.loading && env.lighting.loadedProfile === env.device.activeProfile);
-        expect(wLight.find('[data-testid^="mkbw-page-line"]').exists()).toBe(false);
-        expect(wLight.find('[data-testid="lighting-w5-note"]').exists()).toBe(false);
-        expect(wLight.find('[data-testid="lighting-area-readonly"]').exists()).toBe(false);
-        expect(wLight.find('[data-testid="lighting-led-readonly"]').exists()).toBe(false);
+        expect(wLight.find('[data-testid="mkbw-page-line-lightBase"]').exists()).toBe(true);
+        expect(wLight.find('[data-testid="mkbw-turn-on-link"]').exists()).toBe(true);
         wLight.unmount();
 
         const wProfiles = await env.mountPage(env.ProfilesPage, () => !env.perf.loading && env.perf.loadedProfile === env.device.activeProfile);
-        expect(wProfiles.find('[data-testid^="mkbw-page-line"]').exists()).toBe(false);
+        expect(wProfiles.find('[data-testid="mkbw-page-line-profileSelect"]').exists()).toBe(true);
+        expect(wProfiles.find('[data-testid="mkbw-turn-on-link"]').exists()).toBe(true);
         wProfiles.unmount();
 
         const wMacro = await env.mountPage(env.MacroPage);
         expect(wMacro.find('[data-testid^="mkbw-page-line"]').exists()).toBe(false);
-        expect(wMacro.find('[data-testid="macro-scope-reason"]').exists()).toBe(false);
-        expect(wMacro.find('[data-testid="macro-unsupported"]').text()).toBe(env.t('mkb.page.macroUnsupported'));
+        expect(wMacro.find('[data-testid="macro-scope-reason"]').text()).toBe(env.t('mkbw.scope.macro'));
+        expect(wMacro.findAll('a')).toHaveLength(0);
         wMacro.unmount();
       } finally {
         if (env.device.transport) await env.device.disconnect({ flush: false });
       }
     },
   );
-
-  it('MODE=development: shows MKB-W page lines on all 5 writable pages and macro-scope-reason on MacroPage', async () => {
-    const env = await loadEnvForMode('development');
-    try {
-      const wTravel = await env.mountPage(env.TravelTab, () => !env.perf.loading && Object.keys(env.perf.values).length > 0);
-      expect(wTravel.find('[data-testid="mkbw-page-line-perf"]').exists()).toBe(true);
-      expect(wTravel.find('[data-testid="mkbw-turn-on-link"]').exists()).toBe(true);
-      wTravel.unmount();
-
-      const wAdv = await env.mountPage(env.AdvancedTab, () => !env.adv.loading && env.adv.loadedProfile === env.device.activeProfile);
-      expect(wAdv.find('[data-testid="mkbw-page-line-advanced"]').exists()).toBe(true);
-      expect(wAdv.find('[data-testid="mkbw-turn-on-link"]').exists()).toBe(true);
-      wAdv.unmount();
-
-      const wKeymap = await env.mountPage(env.KeymapPage, () => !env.keymap.loading && env.keymap.loadedProfile === env.device.activeProfile);
-      expect(wKeymap.find('[data-testid="mkbw-page-line-keymap"]').exists()).toBe(true);
-      expect(wKeymap.find('[data-testid="mkbw-turn-on-link"]').exists()).toBe(true);
-      wKeymap.unmount();
-
-      const wLight = await env.mountPage(env.LightingPage, () => !env.lighting.loading && env.lighting.loadedProfile === env.device.activeProfile);
-      expect(wLight.find('[data-testid="mkbw-page-line-lightBase"]').exists()).toBe(true);
-      expect(wLight.find('[data-testid="mkbw-turn-on-link"]').exists()).toBe(true);
-      wLight.unmount();
-
-      const wProfiles = await env.mountPage(env.ProfilesPage, () => !env.perf.loading && env.perf.loadedProfile === env.device.activeProfile);
-      expect(wProfiles.find('[data-testid="mkbw-page-line-profileSelect"]').exists()).toBe(true);
-      expect(wProfiles.find('[data-testid="mkbw-turn-on-link"]').exists()).toBe(true);
-      wProfiles.unmount();
-
-      const wMacro = await env.mountPage(env.MacroPage);
-      expect(wMacro.find('[data-testid^="mkbw-page-line"]').exists()).toBe(false);
-      expect(wMacro.find('[data-testid="macro-scope-reason"]').text()).toBe(env.t('mkbw.scope.macro'));
-      expect(wMacro.findAll('a')).toHaveLength(0);
-      wMacro.unmount();
-    } finally {
-      if (env.device.transport) await env.device.disconnect({ flush: false });
-    }
-  });
 });

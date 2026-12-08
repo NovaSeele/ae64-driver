@@ -30,7 +30,7 @@ const sync = useSyncStore();
 const device = useDeviceStore();
 const isGeneric = computed(() => device.support === 'generic');
 const showMkbw = computed(() => isMkbwUiShown(device));
-// Lazy instantiation (RG6(u)): never create the mkbw store on AE64 or while notReleased applies.
+// Lazy instantiation (RG6(u)): never create the mkbw store on AE64, ae64-unlisted, or disconnected.
 const mkbw = computed(() => (showMkbw.value ? useMkbwStore() : null));
 const showRight = computed(() => {
   if (!isGeneric.value) return true;

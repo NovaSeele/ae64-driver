@@ -60,7 +60,7 @@ const KIND_KEY: Record<WriteKind, MessageKey> = {
 const device = useDeviceStore();
 const showGeneric = computed(() => isMkbwUiShown(device));
 const showUnlisted = computed(() => isMkbwUnlistedCardShown(device));
-// Lazy instantiation (RG6(u)): never created on AE64, ae64-unlisted, disconnected, or while notReleased applies.
+// Lazy instantiation (RG6(u)): never created on AE64, ae64-unlisted, or disconnected.
 const mkbw = computed(() => (showGeneric.value ? useMkbwStore() : null));
 
 const headingEl = ref<HTMLElement | null>(null);

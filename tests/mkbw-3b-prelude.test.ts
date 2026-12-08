@@ -8,24 +8,12 @@ import type { VueWrapper } from '@vue/test-utils';
 import { createMemoryHistory, createRouter } from 'vue-router';
 import type { Router } from 'vue-router';
 
-const { mockDenylist, realDenylist } = vi.hoisted(() => ({
-  mockDenylist: [] as unknown[],
-  realDenylist: { value: [] as readonly unknown[] },
-}));
-
-vi.mock('../src/protocol/constants', async (importOriginal) => {
-  const orig = await importOriginal<typeof import('../src/protocol/constants')>();
-  realDenylist.value = orig.WRITE_DENYLIST;
-  return { ...orig, WRITE_DENYLIST: mockDenylist };
-});
-
 import MkbwPageLine from '../src/components/shell/MkbwPageLine.vue';
 import { setLocale } from '../src/i18n/locale';
 import { t } from '../src/i18n/vi';
 import {
   GITHUB_WRITE_ERROR_ISSUE_URL,
   SETTINGS_MKBW_ROUTE,
-  isMkbwNotReleased,
   isMkbwUiShown,
   isMkbwUnlistedCardShown,
 } from '../src/lib/mkbwUi';
@@ -125,37 +113,6 @@ describe('mkbwUi helpers', () => {
     expect(
       isMkbwUnlistedCardShown({ connected: true, support: 'ae64-unlisted', info: null, version: null }),
     ).toBe(true);
-  });
-
-  it('isMkbwNotReleased is true for the real shipped denylist under MODE=test', () => {
-    // With WRITE_DENYLIST: [], isMkbwNotReleased is false:
-    expect(isMkbwNotReleased(null, null)).toBe(false);
-
-    mockDenylist.push(...realDenylist.value);
-    try {
-      expect(isMkbwNotReleased(null, null)).toBe(true);
-      expect(
-        isMkbwNotReleased('00f00001', { main: 1, sub: 2, hardware: 0, software: 0 }),
-      ).toBe(true);
-      expect(
-        isMkbwUiShown({
-          connected: true,
-          support: 'generic',
-          info: { boardIdHex: '00f00001' },
-          version: { main: 1, sub: 2, hardware: 0, software: 0 },
-        }),
-      ).toBe(false);
-      expect(
-        isMkbwUnlistedCardShown({
-          connected: true,
-          support: 'ae64-unlisted',
-          info: { boardIdHex: '00aa0001' },
-          version: { main: 1, sub: 2, hardware: 0, software: 0 },
-        }),
-      ).toBe(false);
-    } finally {
-      mockDenylist.length = 0;
-    }
   });
 });
 

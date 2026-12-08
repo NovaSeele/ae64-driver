@@ -11,7 +11,6 @@ export const mkbwVi = {
   'mkbw.e2.unsupported': '{name} dùng giao thức {version}; ứng dụng chỉ ghi cho giao thức 1.2 và 1.3.',
   'mkbw.e3.denied': 'Ghi đã bị tắt cho bàn phím này từ bản {since}: {reason}',
   'mkbw.e3.deniedNoReason': 'Ghi đã bị tắt cho bàn phím này từ bản {since}.',
-  'mkbw.e3.why.notReleased': 'Ghi cho bàn phím khác AE64 chưa được phát hành.',
   'mkbw.e3.killedBackup': 'Bản sao lưu vẫn còn: hãy tải tệp về để giữ. Khi một bản ứng dụng sau cho ghi trở lại, bạn có thể khôi phục từ tệp đó. Nếu cần đưa các giá trị về như cũ ngay, hãy chỉnh bằng phần mềm của hãng.',
   'mkbw.e4.missingLayout': 'Chưa đọc đủ sơ đồ phím, hoặc bàn phím không báo phím nào.',
   'mkbw.e5.noStorage': 'Trình duyệt đang chặn lưu dữ liệu của trang (chế độ riêng tư hoặc đã chặn). Cần lưu được bản sao lưu và trạng thái dừng ghi thì mới bật ghi được.',
