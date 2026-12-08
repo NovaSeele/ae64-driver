@@ -212,7 +212,8 @@ export function useAppSettings() {
    * Why the page must not reload now, or null; read fresh every time (device.calibrationLocked() is not reactive).
    * Writes through sync are waited for by sync.flush(); these go straight to the keyboard (exclusive) and flush() does
    * not see them: a polling-rate change (and the USB restart after it), a config restore, gamepad writes and its USB
-   * restart, a profile switch.
+   * restart, a profile switch, and on other keyboards every MKB-W backup read, write batch and restore. The text names
+   * no cause, as there are too many (DESIGN MKB v6.48f F2).
    */
   function busyNow(): string | null {
     // A firmware session or rescue mode (DESIGN FW §3.4): a reload would cut the write or lose the bootloader.

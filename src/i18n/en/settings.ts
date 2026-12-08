@@ -137,7 +137,7 @@ export const settingsEn: Record<keyof typeof settingsVi, string> = {
   'appcfg.errWrite': 'The browser refused to store the settings. Nothing was changed.',
   'appcfg.nothing': 'Nothing differs from the defaults yet.',
   'appcfg.busyCal': 'Calibrating: finish or cancel calibration before importing or resetting (the page reloads).',
-  'appcfg.busyWrite': 'A keyboard write is running (polling rate, config restore, gamepad or profile switch): wait for it to finish before importing or resetting.',
+  'appcfg.busyWrite': 'The app is working with the keyboard: wait for it to finish before importing or resetting.',
   'appcfg.errPending': 'Some changes have not reached the keyboard yet. The page was not reloaded: {msg}',
   'appcfg.doneImport': 'App settings imported.',
   'appcfg.doneReset': 'App settings reset.',

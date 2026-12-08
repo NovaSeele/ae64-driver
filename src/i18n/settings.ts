@@ -135,7 +135,7 @@ export const settingsVi = {
   'appcfg.errWrite': 'Trình duyệt không cho lưu cài đặt. Không có gì thay đổi.',
   'appcfg.nothing': 'Chưa có cài đặt nào khác mặc định để xuất.',
   'appcfg.busyCal': 'Đang hiệu chuẩn: hoàn tất hoặc huỷ hiệu chuẩn rồi mới nhập hoặc đặt lại (trang sẽ tải lại).',
-  'appcfg.busyWrite': 'Đang ghi vào bàn phím (đổi polling rate, khôi phục cấu hình, gamepad hoặc đổi profile): chờ xong rồi mới nhập hoặc đặt lại.',
+  'appcfg.busyWrite': 'Ứng dụng đang làm việc với bàn phím: chờ xong rồi mới nhập hoặc đặt lại.',
   'appcfg.errPending': 'Còn thay đổi chưa ghi xong vào phím. Không tải lại trang: {msg}',
   'appcfg.doneImport': 'Đã nhập cài đặt ứng dụng.',
   'appcfg.doneReset': 'Đã đặt lại cài đặt ứng dụng.',
