@@ -91,6 +91,7 @@ export const advancedVi = {
   'advanced.deleteLoses': 'Sẽ mất cấu hình: {detail}',
   'advanced.confirmDeleteRo': 'Loại này chưa hỗ trợ ghi nên không thể khôi phục sau khi xoá.',
   'advanced.hallNote': 'Firmware đặt lại hành trình Hall của phím khi đổi advanced key; ứng dụng tự đọc trước và khôi phục sau khi ghi.',
+  'advanced.hallNoteGeneric': 'Ứng dụng đọc hành trình Hall của phím trước và sau khi ghi; nếu bàn phím đặt lại hành trình như AE64, ứng dụng ghi lại giá trị cũ, còn thay đổi khác thì dừng ghi.',
 
   'advanced.errDksHost': 'DKS chỉ gán được cho phím đang map phím bàn phím cơ bản.',
   'advanced.errDksEmpty': 'Gán ít nhất một đầu ra DKS.',

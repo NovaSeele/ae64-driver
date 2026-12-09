@@ -75,6 +75,10 @@ export interface GenericMockQuirks {
   staleReads?: number;
   /** (DESIGN v6.48i I4) replug() keeps RAM: a write never committed survives, as on the AE64 Max. */
   persistUncommitted?: boolean;
+  /** (DESIGN v6.48l L3) At start, seed normalRelease = normalPress − 0.2 mm (in µm, ≥ 0) on every key with even col. */
+  separateRelease?: boolean;
+  /** (DESIGN v6.48l L3) On every 04 02 performance write, store normalRelease = normalPress, like the AE64 firmware. */
+  tieRelease?: boolean;
 }
 
 /**
@@ -148,6 +152,8 @@ export function devQuirksFromSearch(search?: string): GenericMockQuirks | undefi
       case 'secondProtocol': if (arg) quirks.secondProtocol = arg; break;
       case 'staleReads': { const n = Number(arg); if (Number.isInteger(n) && n > 0) quirks.staleReads = n; break; }
       case 'persistUncommitted': quirks.persistUncommitted = arg !== 'false'; break;
+      case 'separateRelease': quirks.separateRelease = arg !== 'false'; break;
+      case 'tieRelease': quirks.tieRelease = arg !== 'false'; break;
     }
   }
   return quirks;
@@ -805,6 +811,19 @@ function buildInitialStorage(spec: GenericMockSpec, quirks: GenericMockQuirks): 
     const k = normKey(quirks.undecodable);
     for (const prof of profiles) prof.advanced.set(k, [0xfe, 0xaa, 0xbb, 0xcc]);
   }
+  if (quirks.separateRelease) {
+    for (const prof of profiles) {
+      for (const k of spec.keys) {
+        if (k.col % 2 !== 0) continue;
+        const rec = prof.perf.get(posKey(k.row, k.col));
+        if (!rec) continue;
+        const pressUm = read16(rec, 1);
+        const [lo, hi] = le16(Math.max(0, pressUm - 200));
+        rec[3] = lo;
+        rec[4] = hi;
+      }
+    }
+  }
 
   const ram: MockDeviceState = {
     activeProfile: 0,
@@ -1273,6 +1292,10 @@ export class GenericMockTransport extends BaseTransport {
             const [lo, hi] = le16(um);
             next[off] = lo;
             next[off + 1] = hi;
+          }
+          if (q.tieRelease) {
+            next[3] = next[1];
+            next[4] = next[2];
           }
           if (this.pendingWriteBackDiff) {
             this.pendingWriteBackDiff = false;

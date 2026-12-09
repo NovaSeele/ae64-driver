@@ -29,6 +29,11 @@ const isGeneric = computed(() => device.support === 'generic');
 const showMkbw = computed(() => isMkbwUiShown(device));
 const mkbw = computed(() => (showMkbw.value ? useMkbwStore() : null));
 const profilesUnknown = computed(() => isGeneric.value && device.unknown.profiles);
+const cardsSub = computed(() => {
+  if (!isGeneric.value) return t('pf.cardsSub');
+  if (profilesUnknown.value) return t('mkbw.pf.cardsSubUnknown');
+  return t('mkbw.pf.cardsSubGeneric', { n: device.profileCount });
+});
 const canSwitch = computed(() => device.canWrite('profileSelect'));
 function canRenameOf(i: number): boolean {
   if (!isGeneric.value) return device.boardAllowed;
@@ -103,7 +108,7 @@ async function use(i: number) {
       <section class="pfs" aria-labelledby="pf-title">
         <div class="pf__head">
           <h2 id="pf-title" class="pf__title">{{ t('pf.cardsTitle') }}</h2>
-          <p class="pf__sub">{{ t('pf.cardsSub') }}</p>
+          <p class="pf__sub">{{ cardsSub }}</p>
         </div>
         <MkbwPageLine kind="profileSelect" />
         <p v-if="calibrating" class="pfs__lock" role="status">

@@ -40,6 +40,19 @@ export const LIMITS = {
 /** Minimum actuation / RT distance (mm) on generic keyboards (DESIGN MKB §14.8). */
 export const GENERIC_MIN_TRAVEL_MM = 0.1;
 
+/**
+ * Generic travel release rule (DESIGN v6.48l L2): release follows the new press only when the reference record
+ * already ties them (`normalRelease === normalPress` in integer µm); otherwise release stays unchanged.
+ */
+export function genericReleaseFor(
+  ref: Pick<Performance, 'normalPress' | 'normalRelease'>,
+  nextPressMm: number,
+): number {
+  return Math.round(ref.normalRelease * 1000) === Math.round(ref.normalPress * 1000)
+    ? nextPressMm
+    : ref.normalRelease;
+}
+
 /** Smallest actuation / RT distance (mm) the connected board takes: its own step (Max 0.001, Pro 0.01), or >= 0.1 mm on grid on generic. */
 export function perfMinMm(rtPrecision: number, generic = false): number {
   if (generic) {
@@ -606,9 +619,9 @@ export const usePerformanceStore = defineStore('performance', () => {
   }
 
   /**
-   * Generic (§14.7 F3, §14.8, W2) clamping & grid snapping in integer µm multiples of `stepUm`.
-   * Keeps FST-R0 (unedited fields untouched), ties `normalRelease` to `normalPress` (MW2-1),
-   * and drops mode 2 on protocol 1.2 unless the key already reports mode 2.
+   * Generic (§14.7 F3, §14.8, W2, v6.48l L2) clamping & grid snapping in integer µm multiples of `stepUm`.
+   * Keeps FST-R0 (unedited fields untouched), ties `normalRelease` to `normalPress` only where `cur` already ties
+   * them in µm (else preserves `cur.normalRelease`), and drops mode 2 on protocol 1.2 unless the key already reports mode 2.
    */
   function clampSetGeneric(cur: Performance, p: Partial<PerfEdit>, stepUm: number): Partial<PerfEdit> {
     const floorUm = Math.round(GENERIC_MIN_TRAVEL_MM * 1000);
@@ -626,9 +639,9 @@ export const usePerformanceStore = defineStore('performance', () => {
     }
     if (p.normalPress !== undefined) {
       out.normalPress = snap(p.normalPress, loUm, actHiUm);
-      out.normalRelease = out.normalPress;
+      out.normalRelease = genericReleaseFor(cur, out.normalPress);
     } else if (p.normalRelease !== undefined) {
-      out.normalRelease = cur.normalPress;
+      out.normalRelease = genericReleaseFor(cur, cur.normalPress);
     }
     if (p.rtFirstTouch !== undefined) out.rtFirstTouch = snap(p.rtFirstTouch, loUm, actHiUm);
     if (p.rtPress !== undefined) out.rtPress = snap(p.rtPress, loUm, rtHiUm);
@@ -653,7 +666,7 @@ export const usePerformanceStore = defineStore('performance', () => {
         const entering = cur.mode !== 0;
         if (out.normalPress === undefined && (entering ? cur.normalPress < min : cur.normalPress <= 0)) {
           out.normalPress = min;
-          out.normalRelease = out.normalPress;
+          out.normalRelease = genericReleaseFor(cur, out.normalPress);
         }
       }
     }
@@ -750,7 +763,7 @@ export const usePerformanceStore = defineStore('performance', () => {
         const base = fresh.get(id);
         if (!current || !base) return 'skip';
         const edit = pickEdit(current);
-        edit.normalRelease = edit.normalPress;
+        edit.normalRelease = genericReleaseFor(base, edit.normalPress);
         // W1: preserve all five sensor fields verbatim from the latest board read.
         writtenRecord = { ...base, ...edit };
         await t.setPerformance(key, writtenRecord);
@@ -910,8 +923,11 @@ export const usePerformanceStore = defineStore('performance', () => {
     for (const [idStr, edit] of Object.entries(map)) {
       const id = Number(idStr);
       if (!next[id]) continue; // not loaded (a reload is running): nothing to write it from
-      next[id] = { ...next[id], ...edit, ...(isGeneric ? undefined : triples?.[id]) };
-      next[id].normalRelease = next[id].normalPress; // the firmware sets release = press on every write
+      const prev = next[id];
+      next[id] = { ...prev, ...edit, ...(isGeneric ? undefined : triples?.[id]) };
+      next[id].normalRelease = isGeneric
+        ? genericReleaseFor(prev, next[id].normalPress)
+        : next[id].normalPress; // the firmware sets release = press on every write
       if (!isGeneric) {
         const hasTriple = Boolean(triples?.[id]);
         const meta = switchMeta?.[id];
@@ -1104,7 +1120,7 @@ export const usePerformanceStore = defineStore('performance', () => {
         const patch: Partial<PerfEdit> = {};
         for (const c of fitted.clamped) patch[c.field] = c.to;
         a = { ...b, ...clampSetGeneric(cur, patch, stepUm!) };
-        a.normalRelease = a.normalPress;
+        a.normalRelease = genericReleaseFor(cur, a.normalPress);
       } else {
         a = { ...fitted.edit, normalRelease: fitted.edit.normalPress };
       }

@@ -93,6 +93,7 @@ export const advancedEn: Record<keyof typeof advancedVi, string> = {
   'advanced.deleteLoses': 'This configuration will be lost: {detail}',
   'advanced.confirmDeleteRo': 'This type does not support writing yet and cannot be restored once deleted.',
   'advanced.hallNote': 'Firmware resets Hall travel when updating advanced keys; the app preserves and restores it automatically.',
+  'advanced.hallNoteGeneric': 'The app reads the key\'s Hall travel before and after writing; if the keyboard resets it as an AE64 does, the app writes the old value back, and any other change stops writes.',
 
   'advanced.errDksHost': 'DKS can only be assigned to keys mapped to basic keyboard keys.',
   'advanced.errDksEmpty': 'Assign at least one DKS output.',

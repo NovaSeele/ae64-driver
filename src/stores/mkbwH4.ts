@@ -5,6 +5,7 @@ import type { KeyPos, Performance } from '../protocol';
 import type { WriteKind } from '../protocol/genericWrite';
 import { t as tr } from '../i18n/vi';
 import { useDeviceStore } from './device';
+import { genericReleaseFor } from './performance';
 import { armDevVerifyFail, useSyncStore } from './sync';
 import type { BatchOutcome, SyncJob } from './sync';
 
@@ -89,7 +90,11 @@ export function createMkbwH4(deps: MkbwH4Deps): MkbwH4Seam {
           ) {
             return { ok: false, reason: tr('sync.lost') };
           }
-          const written: Performance = { ...before, normalPress: targetMm, normalRelease: targetMm };
+          const written: Performance = {
+            ...before,
+            normalPress: targetMm,
+            normalRelease: genericReleaseFor(before, targetMm),
+          };
           let readBack: Performance | null = null;
           const job: SyncJob = {
             key: `h4:perf:${row},${col}`,

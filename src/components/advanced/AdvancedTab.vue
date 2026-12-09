@@ -683,7 +683,7 @@ const pair = computed({ get: () => draft.value as SocdAssignment | RsAssignment,
       <footer class="ed__foot">
         <p class="ed__note" aria-live="polite">
           <span v-if="shownProblem" class="ed__problem">{{ shownProblem }}</span>
-          <span v-else>{{ t('advanced.hallNote') }}</span>
+          <span v-else>{{ t(isGeneric ? 'advanced.hallNoteGeneric' : 'advanced.hallNote') }}</span>
         </p>
         <Button v-if="editing" variant="ghost" :icon="IconTrash" :disabled="ro || !!assignmentReadOnlyReason(editing)" @click="confirmDel = editing">{{ t('advanced.delete') }}</Button>
         <Button variant="secondary" @click="guard(close)">{{ t('advanced.cancel') }}</Button>
