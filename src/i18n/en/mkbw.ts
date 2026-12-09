@@ -135,7 +135,7 @@ export const mkbwEn: Record<keyof typeof mkbwVi, string> = {
   'mkbw.stop.journalItem': '{what} ({profile}) may differ from the saved value.',
   'mkbw.stop.stepUnplug': 'Unplug the keyboard and plug it back in. Unsaved values may still be on the keyboard after that; if any still differ, use Restore.',
   'mkbw.stop.stepReconnect': 'When you connect again, the app reads the affected values again and tells you which ones still differ.',
-  'mkbw.stop.stepAtOnce': 'The keyboard applied {what} as soon as it was written; unplugging does not undo it. Use Restore.',
+  'mkbw.stop.stepAtOnce': 'The keyboard applied {what} as soon as it was written. Use Restore to put the old value back.',
   'mkbw.stop.restoreFromBackup': 'Restore from backup',
   'mkbw.stop.tryAgain': 'Try writes again',
   'mkbw.profile.global': 'all profiles',

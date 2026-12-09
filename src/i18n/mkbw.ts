@@ -133,7 +133,7 @@ export const mkbwVi = {
   'mkbw.stop.journalItem': '{what} ({profile}) có thể khác giá trị đã lưu.',
   'mkbw.stop.stepUnplug': 'Rút cáp bàn phím ra rồi cắm lại. Giá trị chưa lưu có thể vẫn còn trên bàn phím sau đó; nếu còn khác, hãy dùng Khôi phục.',
   'mkbw.stop.stepReconnect': 'Khi kết nối lại, ứng dụng tự đọc lại các giá trị bị ảnh hưởng và cho biết giá trị nào còn khác.',
-  'mkbw.stop.stepAtOnce': 'Bàn phím đã áp dụng {what} ngay khi ghi; rút cáp không hoàn tác được. Hãy dùng Khôi phục.',
+  'mkbw.stop.stepAtOnce': 'Bàn phím đã áp dụng {what} ngay khi ghi. Hãy dùng Khôi phục để trả lại giá trị cũ.',
   'mkbw.stop.restoreFromBackup': 'Khôi phục từ bản sao lưu',
   'mkbw.stop.tryAgain': 'Thử ghi lại',
   'mkbw.profile.global': 'mọi profile',

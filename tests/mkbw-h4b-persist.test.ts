@@ -236,8 +236,14 @@ describe('v6.48i (d): exact texts for the 5 changed keys and forbidden-promise s
     );
   });
 
+  it('pins mkbw.stop.stepAtOnce in vi and en to the DESIGN v6.48j J2 strings (kills MJ-1)', () => {
+    expect(mkbwVi['mkbw.stop.stepAtOnce']).toBe('Bàn phím đã áp dụng {what} ngay khi ghi. Hãy dùng Khôi phục để trả lại giá trị cũ.');
+    expect(mkbwEn['mkbw.stop.stepAtOnce']).toBe('The keyboard applied {what} as soon as it was written. Use Restore to put the old value back.');
+  });
+
   it('scans all mkbw.* and diagnostics.restoreFailed* strings (vi and en) for any drop-on-unplug promise', () => {
-    const forbidden = /sẽ mất|thường mất|bỏ các giá trị chưa lưu|cho tới khi bạn rút|are dropped|drop any unsaved|usually gone|until you unplug|come back with the file/i;
+    // v6.48j J3: no text says what a replug does to a value, in either direction ("không hoàn tác" / "does not undo" added).
+    const forbidden = /sẽ mất|thường mất|bỏ các giá trị chưa lưu|cho tới khi bạn rút|are dropped|drop any unsaved|usually gone|until you unplug|come back with the file|không hoàn tác|does not undo/i;
     const allowed: Record<string, string> = {
       // Confirming a restore from an earlier backup warns that subsequent edits will be overwritten ("sẽ mất"), unrelated to unplugging.
       'mkbw.restore.bannerConfirm': 'restore-overwrite warning, not an unplug promise',
