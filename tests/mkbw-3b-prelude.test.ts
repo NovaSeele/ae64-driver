@@ -138,7 +138,7 @@ describe('MkbwPageLine', () => {
     expect(wrapper.find('[data-testid="mkbw-page-line-perf"]').exists()).toBe(false);
   });
 
-  it('v6.49 P7 (backupReading): shows mkbw.auto.reading as a normal note with no link in vi and en', async () => {
+  it('v6.49 P7 / F-G-3 (backupReading): shows mkbw.page.reading as a normal note with no link in vi and en', async () => {
     const device = useDeviceStore();
     await device.connectGenericMock('g60', { latencyMs: 0 });
     const mock = device.transport as GenericMockTransport;
@@ -153,12 +153,12 @@ describe('MkbwPageLine', () => {
     const { wrapper } = await mountPageLine('perf');
     const line = wrapper.get('[data-testid="mkbw-page-line-perf"]');
     expect(line.classes()).not.toContain('mkbw-line--warn');
-    expect(line.text()).toBe(t('mkbw.auto.reading'));
+    expect(line.text()).toBe(t('mkbw.page.reading'));
     expect(wrapper.find('[data-testid="mkbw-turn-on-link"]').exists()).toBe(false);
 
     setLocale('en');
     await flushPromises();
-    expect(line.text()).toBe(t('mkbw.auto.reading'));
+    expect(line.text()).toBe(t('mkbw.page.reading'));
     releaseRead();
     await waitForAutoWrites();
   });

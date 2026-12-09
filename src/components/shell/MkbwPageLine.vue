@@ -37,7 +37,7 @@ const state = computed<LineState | null>(() => {
     role="note"
     :data-testid="`mkbw-page-line-${kind}`"
   >
-    {{ state.mode === 'reading' ? t('mkbw.auto.reading') : t('mkbw.page.unavailable', { reason: state.reason }) }}
+    {{ state.mode === 'reading' ? t('mkbw.page.reading') : t('mkbw.page.unavailable', { reason: state.reason }) }}
   </p>
 </template>
 

@@ -58,11 +58,6 @@ async function refocusIfLost(pick: () => HTMLElement | null | undefined) {
 }
 
 // DESIGN v6.49 D-1: exact priority order (dead 'mkbv' branch preserved per R148-1).
-/** F-P2-2: nothing was written, so a grant refused after a good read is shown as a state, not as a blocked write. */
-function blockedStateReason(reason: string): string {
-  return reason === t('mkbw.refusal.blocked') ? t('mkbw.auto.notOn') : reason;
-}
-
 const bannerState = computed<BannerState>(() => {
   const s = mkbw.value;
   if (!s) return 'mkbv';
@@ -124,8 +119,13 @@ const currentBody = computed(() => {
     case 'readFailed':
       // F-P2-1: factsReadError is already a whole sentence; never wrap it in offFailBody again.
       return t('mkbw.banner.readFailedBody', { name, reason: s.factsReadError ?? '' });
-    case 'blocked':
-      return t('mkbw.banner.offFailBody', { name, reason: blockedStateReason(s.refusalReason()) });
+    case 'blocked': {
+      // F-G-1: use dedicated blockedBody when reason is the generic refusal.blocked fallback so "not available" is not repeated.
+      const reason = s.refusalReason();
+      return reason === t('mkbw.refusal.blocked')
+        ? t('mkbw.banner.blockedBody', { name })
+        : t('mkbw.banner.offFailBody', { name, reason });
+    }
     case 'mkbv':
       return t('mkb.banner.body', { name });
   }

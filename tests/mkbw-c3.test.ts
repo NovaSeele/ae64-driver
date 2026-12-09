@@ -4053,7 +4053,10 @@ describe('G. v6.43b read error text (N-C3FU-1)', () => {
         device.activeProfile = 1;
         await settle(mkbw.waitForFactsRead());
 
-        const expectedMessage = tr('mkbw.facts.readFailed', { error: sc.expected() });
+        // DESIGN v6.49 F-G-2: MkbwSentenceError is shown verbatim instead of wrapped in mkbw.facts.readFailed.
+        const expectedMessage = sc.label === 'mkbwSentencePassthrough'
+          ? sc.expected()
+          : tr('mkbw.facts.readFailed', { error: sc.expected() });
         expect(mkbw.factsReadError, `${loc}/${sc.label}`).toBe(expectedMessage);
         assertCleanUserSentence(mkbw.factsReadError!);
         expect(mkbw.writesEnabled).toBe(true);
@@ -4106,7 +4109,8 @@ describe('G. v6.43b read error text (N-C3FU-1)', () => {
     await settle(mkbw.waitForFactsRead());
     spy.mockRestore();
 
-    const expected = tr('mkbw.facts.readFailed', { error: tr('mkbw.storage.backupSaveFailed') });
+    // DESIGN v6.49 F-G-2: MkbwSentenceError is shown verbatim, not wrapped in mkbw.facts.readFailed.
+    const expected = tr('mkbw.storage.backupSaveFailed');
     expect(mkbw.factsReadError).toBe(expected);
     expect(mkbw.factsReadError!.endsWith('.')).toBe(true);
     expect(mkbw.factsReadError!.endsWith('..')).toBe(false);
@@ -4117,7 +4121,8 @@ describe('G. v6.43b read error text (N-C3FU-1)', () => {
 
   it('G6 (kills ~2126 and ~2104 MkbwSentenceError tags): facts read when record save fails or record is unreadable sets exact factsReadError with backupSaveFailed and single trailing period', async () => {
     onTestFinished(pauseProfilePoll());
-    const expected = tr('mkbw.facts.readFailed', { error: tr('mkbw.storage.backupSaveFailed') });
+    // DESIGN v6.49 F-G-2: MkbwSentenceError is shown verbatim, not wrapped in mkbw.facts.readFailed.
+    const expected = tr('mkbw.storage.backupSaveFailed');
 
     // (a) Record save fails after writeStoredBackup succeeds (~2126 path)
     {
@@ -4210,7 +4215,8 @@ describe('G. v6.43b read error text (N-C3FU-1)', () => {
       await settle(mkbw.waitForFactsRead());
 
       expect(getProfCalls).toBe(2);
-      expect(mkbw.factsReadError).toBe(expected);
+      // DESIGN v6.49 F-G-2: runFactsRead surfaces MkbwSentenceError directly without wrapping in facts.readFailed.
+      expect(mkbw.factsReadError).toBe(tr('mkbw.backup.profileChanged'));
       expect(mkbw.factsReadError!.endsWith('.')).toBe(true);
       expect(mkbw.factsReadError!.endsWith('..')).toBe(false);
       assertCleanUserSentence(mkbw.factsReadError!);

@@ -19,9 +19,11 @@ export const mkbwVi = {
   'mkbw.e7.newerVersion': 'Trạng thái ghi của bàn phím này do một bản ứng dụng mới hơn lưu, nên bản này không ghi. Hãy dùng bản mới nhất (trên web: tải lại trang).',
 
   // §14.3.1 & §14.7 per-feature checks + WR10 / WR1b / S2PB-1 (DESIGN v6.49 P8)
-  'mkbw.auto.reading': 'Đang đọc và sao lưu bàn phím; có thể sửa khi xong.',
+  'mkbw.auto.reading': 'Đang đọc và sao lưu bàn phím; thử lại khi xong.',
+  'mkbw.page.reading': 'Đang đọc và sao lưu bàn phím; có thể sửa khi xong.',
   'mkbw.feat.notRead': 'Dữ liệu của tính năng này chưa được đọc trong lần kết nối này.',
   'mkbw.facts.readFailed': 'Không đọc được dữ liệu của bàn phím nên chưa ghi được: {error}',
+  'mkbw.facts.backupIncomplete': 'Bản sao lưu đọc từ bàn phím chưa đầy đủ, nên chưa bật ghi. Bấm Đọc lại để thử lại.',
   'mkbw.facts.readAgain': 'Đọc lại',
   'mkbw.feat.profiles': 'Bàn phím báo {n} profile; ứng dụng chỉ ghi khi bàn phím có 1–4 profile và cho biết profile đang dùng.',
   'mkbw.feat.noEcho': 'Bàn phím trả lời {cmd} không kèm địa chỉ, nên không kiểm được giá trị đọc lại.',
@@ -185,6 +187,7 @@ export const mkbwVi = {
   'mkbw.banner.readingTitle': 'Đang sao lưu',
   'mkbw.banner.readingBody': '{name} chưa được kiểm chứng với AE64 Control. Ứng dụng đang đọc bàn phím và lưu bản sao lưu trên máy này trước khi ghi.',
   'mkbw.banner.readFailedBody': '{name} chưa được kiểm chứng với AE64 Control. {reason}',
+  'mkbw.banner.blockedBody': '{name} chưa được kiểm chứng với AE64 Control. Chưa bật ghi được cho bàn phím này. Bấm Đọc lại để thử lại.',
   'mkbw.auto.notOn': 'Chưa bật ghi được cho bàn phím này. Bấm Đọc lại để thử lại.',
   'mkbw.banner.offFailBody': '{name} chưa được kiểm chứng với AE64 Control. Chưa ghi được: {reason}',
   'mkbw.banner.why': 'Vì sao?',

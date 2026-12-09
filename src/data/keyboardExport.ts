@@ -13,6 +13,7 @@ import type {
 import { encodeLayoutStyleEntry } from '../protocol/codec';
 import type { LayoutStyleEntry } from '../protocol/codec';
 import { t as tr } from '../i18n/vi';
+import { captureRawReply } from '../lib/rawCapture';
 import { useDeviceStore } from '../stores/device';
 import type { ConnectRefusal } from '../stores/device';
 import { useLiveStore } from '../stores/live';
@@ -249,25 +250,12 @@ export async function exportKeyboardInfo(opts: { now?: Date } = {}): Promise<Key
     let stoppedAt: string | undefined;
     let error: string | undefined;
 
-    let waitingReply = false;
-    let lastReplyHex = '';
-    const off = t.onPacketRaw((dir, bytes) => {
-      if (dir === 'out') {
-        waitingReply = true;
-        lastReplyHex = '';
-      } else if (dir === 'in' && waitingReply && bytes.length > 0) {
-        lastReplyHex = bytesToHex(sanitizeReplyBytes(bytes));
-        waitingReply = false;
-      }
-    });
-
     let currentCmd = '';
     async function step<T>(cmd: readonly number[], fn: () => Promise<T>): Promise<ExportRead<T>> {
       currentCmd = bytesToHex(cmd);
-      waitingReply = false;
-      lastReplyHex = '';
-      const value = await fn();
-      return { hex: lastReplyHex, value };
+      // F-G-5(a): bind each reply to its own outgoing command prefix so concurrent traffic cannot clear it.
+      const { value, raw } = await captureRawReply(t, cmd, fn);
+      return { hex: raw.length > 0 ? bytesToHex(sanitizeReplyBytes(raw)) : '', value };
     }
 
     try {
@@ -348,8 +336,6 @@ export async function exportKeyboardInfo(opts: { now?: Date } = {}): Promise<Key
     } catch (err) {
       stoppedAt = currentCmd;
       error = err instanceof Error ? err.message : String(err);
-    } finally {
-      off();
     }
 
     const payload: KeyboardExportPayload = {

@@ -145,7 +145,7 @@ describe('F10 locked-page lines and Macro out-of-scope notice (MW10a-1, MW10a-2)
   ] as const;
 
   it.each(['vi', 'en'] as const)(
-    'g60 backupReading (%s): every writable page shows mkbw.auto.reading with no turn-on link (DESIGN v6.49 P7)',
+    'g60 backupReading (%s): every writable page shows mkbw.page.reading with no turn-on link (DESIGN v6.49 P7 / F-G-3)',
     async (loc) => {
       setLocale(loc);
       const device = useDeviceStore();
@@ -157,7 +157,7 @@ describe('F10 locked-page lines and Macro out-of-scope notice (MW10a-1, MW10a-2)
         const line = wrapper.find(`[data-testid="mkbw-page-line-${p.kind}"]`);
         expect(line.exists(), `${p.name} missing MkbwPageLine(${p.kind})`).toBe(true);
         expect(line.classes()).not.toContain('mkbw-line--warn');
-        expect(line.text()).toBe(t('mkbw.auto.reading'));
+        expect(line.text()).toBe(t('mkbw.page.reading'));
         expect(line.find('a[data-testid="mkbw-turn-on-link"]').exists()).toBe(false);
         wrapper.unmount();
         mounted.pop();

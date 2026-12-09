@@ -19,7 +19,7 @@ import { BaseTransport, FAMILY, TransportTimeoutError, UnsafeCommandError, Write
 import type { Ae64Transport, SaveGroup } from '../protocol';
 import { GenericIdentityChangedError, NoEchoError, WritesDeniedError } from '../protocol/client';
 import type { GenericVerifyRead } from '../protocol/client';
-import { isAppliedAtOnce, kindOf, readAddressOf, saveGroupOfWrite, writeAddressOf } from '../protocol/genericWrite';
+import { isAppliedAtOnce, kindOf, readAddressOf, readReplyEchoes, saveGroupOfWrite, writeAddressOf } from '../protocol/genericWrite';
 import type { WriteKind } from '../protocol/genericWrite';
 import { isWriteCommand } from '../protocol/safety';
 import { t as tr } from '../i18n/vi';
@@ -1148,6 +1148,7 @@ export const useSyncStore = defineStore('sync', () => {
           writtenHex: string[];
           readBackHex: string[];
           writeAddrs: Set<string>;
+          verifyAddrs: Set<string>;
           writeGroups: SaveGroup[];
           writeCount: number;
           firstWriteKind: WriteKind | null;
@@ -1157,7 +1158,13 @@ export const useSyncStore = defineStore('sync', () => {
           if (!activeCapture) return;
           if (dir === 'out') {
             const copy = Array.from(bytes);
-            activeCapture.lastOut = copy;
+            if (activeCapture.phase === 'verify') {
+              // v6.49a: only arm readBackHex capture for read addresses produced by this job's writes (or verifyReads).
+              const reqAddr = !isWriteCommand(copy) ? readAddressOf(copy) : null;
+              activeCapture.lastOut = reqAddr !== null && activeCapture.verifyAddrs.has(reqAddr) ? copy : null;
+            } else {
+              activeCapture.lastOut = null;
+            }
             if (isWriteCommand(copy)) {
               const k = kindOf(copy);
               if (k !== null && k !== 'commit') {
@@ -1167,8 +1174,9 @@ export const useSyncStore = defineStore('sync', () => {
                 const frameAtOnce = isAppliedAtOnce(copy);
                 const hex = formatLogFrame(copy);
                 if (hex) activeCapture.writtenHex.push(hex);
+                const addr = writeAddressOf(copy);
+                if (addr) activeCapture.verifyAddrs.add(addr);
                 if (!frameAtOnce) {
-                  const addr = writeAddressOf(copy);
                   if (addr) activeCapture.writeAddrs.add(addr);
                   const grp = saveGroupOfWrite(copy);
                   if (grp !== null && !activeCapture.writeGroups.includes(grp)) {
@@ -1177,11 +1185,13 @@ export const useSyncStore = defineStore('sync', () => {
                 }
               }
             }
-          } else if (dir === 'in' && activeCapture.phase === 'verify' && bytes.length > 0 && activeCapture.lastOut) {
-            const req = activeCapture.lastOut;
-            if (!isWriteCommand(req) && readAddressOf(req) !== null) {
+          } else if (dir === 'in' && activeCapture.phase === 'verify' && activeCapture.lastOut) {
+            if (bytes.length === 0) {
+              activeCapture.lastOut = null;
+            } else if (readReplyEchoes(activeCapture.lastOut, bytes)) {
               const hex = formatLogFrame(bytes);
               if (hex) activeCapture.readBackHex.push(hex);
+              activeCapture.lastOut = null;
             }
           }
         });
@@ -1257,6 +1267,7 @@ export const useSyncStore = defineStore('sync', () => {
               writtenHex: [],
               readBackHex: [],
               writeAddrs: new Set(),
+              verifyAddrs: new Set((e.job.verifyReads ?? []).map((vr) => vr.address)),
               writeGroups: [],
               writeCount: 0,
               firstWriteKind: null,

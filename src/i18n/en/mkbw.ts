@@ -21,9 +21,11 @@ export const mkbwEn: Record<keyof typeof mkbwVi, string> = {
   'mkbw.e7.newerVersion': 'This keyboard\'s write state was saved by a newer version of the app, so this version does not write. Use the latest version (on the web: reload the page).',
 
   // §14.3.1 & §14.7 per-feature checks + WR10 / WR1b / S2PB-1 (DESIGN v6.49 P8)
-  'mkbw.auto.reading': 'Reading and backing up the keyboard; you can edit when it is done.',
+  'mkbw.auto.reading': 'Reading and backing up the keyboard; try again when it is done.',
+  'mkbw.page.reading': 'Reading and backing up the keyboard; you can edit when it is done.',
   'mkbw.feat.notRead': 'This feature\'s data has not been read on this connection yet.',
   'mkbw.facts.readFailed': 'The keyboard\'s data could not be read, so writes are not available: {error}',
+  'mkbw.facts.backupIncomplete': 'The backup read from the keyboard was incomplete, so writes are not on. Press Read again to try again.',
   'mkbw.facts.readAgain': 'Read again',
   'mkbw.feat.profiles': 'The keyboard reports {n|# profile|# profiles}; the app writes only when the keyboard has 1–4 profiles and reports the active one.',
   'mkbw.feat.noEcho': 'The keyboard answers {cmd} without its address, so a read-back cannot be checked.',
@@ -187,6 +189,7 @@ export const mkbwEn: Record<keyof typeof mkbwVi, string> = {
   'mkbw.banner.readingTitle': 'Backing up',
   'mkbw.banner.readingBody': '{name} has not been verified with AE64 Control. The app is reading the keyboard and saving a backup on this computer before it writes.',
   'mkbw.banner.readFailedBody': '{name} has not been verified with AE64 Control. {reason}',
+  'mkbw.banner.blockedBody': '{name} has not been verified with AE64 Control. Writes could not be turned on for this keyboard. Press Read again to try again.',
   'mkbw.auto.notOn': 'Writes could not be turned on for this keyboard. Press Read again to try again.',
   'mkbw.banner.offFailBody': '{name} has not been verified with AE64 Control. Writes are not available: {reason}',
   'mkbw.banner.why': 'Why?',
