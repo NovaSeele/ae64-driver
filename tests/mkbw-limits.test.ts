@@ -511,4 +511,171 @@ describe('RG3 specific quirk cases & policy-vs-hard-bounds (MW3-1..MW3-14)', () 
     const srcOver: RestoreSource = { perf: new Map([['1,0', overRange]]) };
     expect(checkGenericWrite(encodePerformance({ row: 1, col: 0 }, overRange), facts, ALL_KIND_SET, 'restoreLocal', srcOver)).not.toBeNull();
   });
+
+  it('v6.48m M5: seen normalRelease per cell allows <= press in edit mode, refuses deeper/other-key/after-replug, and leaves restore unchanged', async () => {
+    const mock = createGenericMock('g60', {
+      latencyMs: 0,
+      quirks: { separateRelease: true, persistUncommitted: true },
+    });
+    const evenKey: KeyPos = { row: 1, col: 0 };
+    const oddKey: KeyPos = { row: 1, col: 1 };
+
+    const initForPerf = async (trp: typeof mock) => {
+      await trp.getDeviceInfo();
+      await trp.getProtocolVersion();
+      trp.setSupport('generic');
+      await trp.getProfileCount();
+      await trp.getActiveProfile();
+      await trp.getRtPrecision();
+      await trp.getLayoutStyle(1);
+      const evenRec = await trp.getPerformance(evenKey);
+      const oddRec = await trp.getPerformance(oddKey);
+      trp.grantGenericWrites(['perf']);
+      trp.setGenericBeforeSend(() => {});
+      return { evenRec, oddRec };
+    };
+
+    const { evenRec, oddRec } = await initForPerf(mock);
+    expect(evenRec).toMatchObject({ normalPress: 2.0, normalRelease: 1.8 });
+    expect(oddRec).toMatchObject({ normalPress: 2.0, normalRelease: 2.0 });
+
+    // Move evenKey to 1.4/1.4 and read back so cur.normalRelease is now 1.4 while 1.8 stays in evenKey's seen set.
+    await rawRequest(mock, encodePerformance(evenKey, { ...evenRec, normalPress: 1.4, normalRelease: 1.4 }));
+    const tiedRec = await mock.getPerformance(evenKey);
+    expect(tiedRec).toMatchObject({ normalPress: 1.4, normalRelease: 1.4 });
+
+    // 1. Seen release (1.8) <= press (2.3) is allowed on the same cell (e.g. undo back to 2.3/1.8)
+    await rawRequest(mock, encodePerformance(evenKey, { ...tiedRec, normalPress: 2.3, normalRelease: 1.8 }));
+    expect(await mock.getPerformance(evenKey)).toMatchObject({ normalPress: 2.3, normalRelease: 1.8 });
+
+    // Move back to 1.4/1.4 so 1.8 is no longer cur.normalRelease
+    await rawRequest(mock, encodePerformance(evenKey, { ...tiedRec, normalPress: 1.4, normalRelease: 1.4 }));
+    const tiedAgain = await mock.getPerformance(evenKey);
+    expect(tiedAgain).toMatchObject({ normalPress: 1.4, normalRelease: 1.4 });
+
+    // 2. Seen release (1.8) deeper than press (1.5) is refused with 0 frames sent
+    await expectRefusedNoSend(
+      mock,
+      encodePerformance(evenKey, { ...tiedAgain, normalPress: 1.5, normalRelease: 1.8 }),
+      'seen release deeper than press',
+    );
+
+    // 3. Value seen only on another key (1.8 seen on evenKey, not oddKey) is refused on oddKey
+    await expectRefusedNoSend(
+      mock,
+      encodePerformance(oddKey, { ...oddRec, normalPress: 2.3, normalRelease: 1.8 }),
+      'release seen on another key',
+    );
+
+    // 4. Restore modes are unchanged: restoreFile still refuses seen release != current
+    const facts: GenericFacts = createGenericFacts();
+    facts.protocol = { main: 1, sub: 3, hardware: 0, software: 0 };
+    facts.profileCount = 4;
+    facts.activeProfile = 0;
+    facts.stepUm = 10;
+    facts.keyCells.add('1,0');
+    facts.perf.set('1,0', tiedAgain);
+    facts.seenNormalReleases.set('1,0', new Set([1800, 1400]));
+    const undoFrame = encodePerformance(evenKey, { ...tiedAgain, normalPress: 2.3, normalRelease: 1.8 });
+    expect(checkGenericWrite(undoFrame, facts, ALL_KIND_SET, 'edit')).toBeNull();
+    expect(checkGenericWrite(undoFrame, facts, ALL_KIND_SET, 'restoreFile')).not.toBeNull();
+
+    // 5. After a new connection (replug with 1.4/1.4 on board), old seen values are gone -> 2.3/1.8 is refused
+    const mock2 = mock.replug();
+    const { evenRec: afterReplug } = await initForPerf(mock2);
+    expect(afterReplug).toMatchObject({ normalPress: 1.4, normalRelease: 1.4 });
+    await expectRefusedNoSend(
+      mock2,
+      encodePerformance(evenKey, { ...afterReplug, normalPress: 2.3, normalRelease: 1.8 }),
+      'old seen release after new connection',
+    );
+  });
+
+  it('v6.48m M5: profile scoping — a release seen on profile 2 does not allow it on profile 1', async () => {
+    const mock = createGenericMock('g60', { latencyMs: 0 });
+    const pos: KeyPos = { row: 1, col: 0 };
+
+    // Seed profile 2 (0-based index 1) cell (1,0) to 2.0/1.8 while profile 1 (index 0) stays 2.0/2.0.
+    const baseRec = await mock.getPerformance(pos);
+    expect(baseRec).toMatchObject({ normalPress: 2.0, normalRelease: 2.0 });
+    const p2Bytes = encodePerformance(pos, { ...baseRec, normalPress: 2.0, normalRelease: 1.8 }).slice(4, 20);
+    const storage = (mock as unknown as {
+      storage: { ram: { profiles: { perf: Map<string, number[]> }[] }; flash: { profiles: { perf: Map<string, number[]> }[] } };
+    }).storage;
+    storage.ram.profiles[1].perf.set(`${pos.row}:${pos.col}`, p2Bytes.slice());
+    storage.flash.profiles[1].perf.set(`${pos.row}:${pos.col}`, p2Bytes.slice());
+
+    await mock.getDeviceInfo();
+    await mock.getProtocolVersion();
+    mock.setSupport('generic');
+    await mock.getProfileCount();
+    await mock.getActiveProfile();
+    await mock.getRtPrecision();
+    await mock.getLayoutStyle(1);
+    mock.grantGenericWrites(['perf', 'profileSelect']);
+    mock.setGenericBeforeSend(() => {});
+
+    // Switch to profile 2 (index 1) the way the app does (02 03 02 + 02 03 01) and read (1,0) -> sees 1.8
+    await mock.setActiveProfile(1);
+    expect(await mock.getActiveProfile()).toBe(1);
+    const prof2Rec = await mock.getPerformance(pos);
+    expect(prof2Rec).toMatchObject({ normalPress: 2.0, normalRelease: 1.8 });
+
+    // Switch back to profile 1 (index 0) -> clearProfileFacts clears seenNormalReleases; read (1,0) -> 2.0/2.0
+    await mock.setActiveProfile(0);
+    expect(await mock.getActiveProfile()).toBe(0);
+    const prof1Rec = await mock.getPerformance(pos);
+    expect(prof1Rec).toMatchObject({ normalPress: 2.0, normalRelease: 2.0 });
+
+    // On profile 1, writing 2.3/1.8 (<= press, seen only on profile 2) must be refused with 0 frames sent
+    await expectRefusedNoSend(
+      mock,
+      encodePerformance(pos, { ...prof1Rec, normalPress: 2.3, normalRelease: 1.8 }),
+      'release seen only on profile 2 refused on profile 1',
+    );
+  });
+
+  it('v6.48m M5: 1 µm boundary — seen release equal to written press (and press - 1 µm) is allowed; written press + 1 µm is refused', async () => {
+    // gmax has 1 µm step precision so 1.799 / 1.800 / 1.801 mm are all on-grid.
+    const mock = createGenericMock('gmax', { latencyMs: 0, quirks: { separateRelease: true } });
+    const pos: KeyPos = { row: 1, col: 0 };
+
+    await mock.getDeviceInfo();
+    await mock.getProtocolVersion();
+    mock.setSupport('generic');
+    await mock.getProfileCount();
+    await mock.getActiveProfile();
+    expect(await mock.getRtPrecision()).toBe(0.001);
+    await mock.getLayoutStyle(1);
+    const initial = await mock.getPerformance(pos);
+    expect(initial).toMatchObject({ normalPress: 2.0, normalRelease: 1.8 });
+
+    mock.grantGenericWrites(['perf']);
+    mock.setGenericBeforeSend(() => {});
+
+    // Move to 1.400/1.400 so cur.normalRelease is 1400 µm while 1800 µm stays in the seen set.
+    await rawRequest(mock, encodePerformance(pos, { ...initial, normalPress: 1.4, normalRelease: 1.4 }));
+    const tied = await mock.getPerformance(pos);
+    expect(tied).toMatchObject({ normalPress: 1.4, normalRelease: 1.4 });
+
+    // Seen release (1800 µm) === written press (1800 µm) -> allowed
+    await rawRequest(mock, encodePerformance(pos, { ...tied, normalPress: 1.8, normalRelease: 1.8 }));
+    expect(await mock.getPerformance(pos)).toMatchObject({ normalPress: 1.8, normalRelease: 1.8 });
+
+    // Move back to 1.400/1.400 so 1800 µm is only in seenNormalReleases (not cur.normalRelease)
+    await rawRequest(mock, encodePerformance(pos, { ...tied, normalPress: 1.4, normalRelease: 1.4 }));
+    const tiedAgain = await mock.getPerformance(pos);
+    expect(tiedAgain).toMatchObject({ normalPress: 1.4, normalRelease: 1.4 });
+
+    // Seen release (1800 µm) === written press (1799 µm) + 1 µm -> refused with 0 frames sent
+    await expectRefusedNoSend(
+      mock,
+      encodePerformance(pos, { ...tiedAgain, normalPress: 1.799, normalRelease: 1.8 }),
+      'seen release 1 µm deeper than written press',
+    );
+
+    // Seen release (1800 µm) === written press (1801 µm) - 1 µm -> allowed
+    await rawRequest(mock, encodePerformance(pos, { ...tiedAgain, normalPress: 1.801, normalRelease: 1.8 }));
+    expect(await mock.getPerformance(pos)).toMatchObject({ normalPress: 1.801, normalRelease: 1.8 });
+  });
 });

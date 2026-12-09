@@ -54,6 +54,8 @@ export interface GenericFacts {
 
   // Active-profile facts (dropped on every profile change, WR8)
   perf: Map<string, Performance>;              // "r,c" -> latest 04 01
+  /** DESIGN v6.48m M5: `normalRelease` values (µm) read via `04 01` per cell in the active profile. */
+  seenNormalReleases: Map<string, Set<number>>;
   advanced: Map<string, AdvancedRecord>;       // "r,c" -> latest 06 01
   keymapLayersRead: Set<number>;               // layers whose 03 01 answered in active profile
   keymap: Map<string, number>;                 // "l,r,c" -> latest keycode from 03 01 / 03 03
@@ -76,6 +78,7 @@ export function createGenericFacts(): GenericFacts {
     rgbSleep: null,
     seenCodes: new Set(),
     perf: new Map(),
+    seenNormalReleases: new Map(),
     advanced: new Map(),
     keymapLayersRead: new Set(),
     keymap: new Map(),
@@ -87,6 +90,7 @@ export function createGenericFacts(): GenericFacts {
 
 export function clearProfileFacts(facts: GenericFacts): void {
   facts.perf.clear();
+  facts.seenNormalReleases.clear();
   facts.advanced.clear();
   facts.keymapLayersRead.clear();
   facts.keymap.clear();
@@ -468,7 +472,12 @@ function checkKeymap(payload: readonly number[], facts: GenericFacts, localSourc
   return checkW3Keycode(code, facts, curCode, localSource?.keymap?.get(kk));
 }
 
-function checkPerf(payload: readonly number[], facts: GenericFacts, localSource?: RestoreSource): string | null {
+function checkPerf(
+  payload: readonly number[],
+  facts: GenericFacts,
+  writeMode: GenericWriteMode,
+  localSource?: RestoreSource,
+): string | null {
   const row = payload[2];
   const col = payload[3];
   if (!isByte(row) || !isByte(col) || !facts.keyCells.has(cellKey(row, col))) {
@@ -544,7 +553,8 @@ function checkPerf(payload: readonly number[], facts: GenericFacts, localSource?
   if (errRtp) return errRtp;
   const errRtr = checkPolicyDist('rtRelease', rtr, floorUm, 2000);
   if (errRtr) return errRtr;
-  if (nr !== np && !copied(nr, 'normalRelease')) {
+  const allowedSeenRelease = writeMode === 'edit' && nr <= np && (facts.seenNormalReleases.get(ck)?.has(nr) ?? false);
+  if (nr !== np && !copied(nr, 'normalRelease') && !allowedSeenRelease) {
     return `normalRelease ${nr} µm must equal normalPress ${np} µm or stay unchanged`;
   }
   const errPd = checkPolicyDist('pressDeadStroke', pd, 0, 1000);
@@ -825,7 +835,7 @@ export function checkGenericWrite(
     case 'palette': return checkPalette(payload, facts);
     case 'ledPage': return checkLedPage(payload, facts);
     case 'keymap': return checkKeymap(payload, facts, localSource);
-    case 'perf': return checkPerf(payload, facts, localSource);
+    case 'perf': return checkPerf(payload, facts, mode, localSource);
     case 'advanced': return checkAdvanced(payload, facts, localSource);
     case 'profileSelect': return checkProfileSelect(payload, facts);
     case 'profileName': return checkProfileName(payload, facts);

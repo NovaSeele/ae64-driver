@@ -350,8 +350,23 @@ function cloneJson<T>(v: T): T {
   return v === undefined ? v : (JSON.parse(JSON.stringify(v)) as T);
 }
 
+/** Canonical distinct target key `(entry.profile, target)` (DESIGN v6.48m M2). */
+function journalTargetKey(profile: number | null, target: string): string {
+  return `${profile ?? 'global'}:${target}`;
+}
+
+/** DESIGN v6.48m M2: counts distinct `(entry.profile, target)` pairs across open journal entries. */
 function countOpenTargets(entries: readonly MkbwJournalEntry[]): number {
-  return entries.reduce((sum, e) => sum + Math.max(1, e.targets.length), 0);
+  const seen = new Set<string>();
+  let emptyEntries = 0;
+  for (const e of entries) {
+    if (e.targets.length === 0) {
+      emptyEntries++;
+      continue;
+    }
+    for (const tg of e.targets) seen.add(journalTargetKey(e.profile, tg.target));
+  }
+  return seen.size + emptyEntries;
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -1004,6 +1019,13 @@ export const useMkbwStore = defineStore('mkbw', () => {
   const connFacts = shallowRef<ConnFacts | null>(null);
   const profileFacts = shallowRef<ProfileFacts | null>(null);
   const lastReplugCheck = shallowRef<ReplugCheckResult | null>(null);
+  /** DESIGN v6.48m M1(a): clear the replug check result for `profile` (or global) when Restore or Keep ends. */
+  function clearLastReplugCheckForProfile(profile: number): void {
+    const cur = lastReplugCheck.value;
+    if (cur !== null && (cur.profile === null || cur.profile === profile)) {
+      lastReplugCheck.value = null;
+    }
+  }
   const replugChecking = ref(false);
   /** Connection-scoped baselines for `noserial` keyboards (WR5: never persisted, never shared across connections). */
   const connNoserialBaselines = new Map<number, MkbwBackup>();
@@ -3491,6 +3513,9 @@ export const useMkbwStore = defineStore('mkbw', () => {
     const hasProfileEntry = checkable.some((e) => e.profile !== null);
     const checkProfile: number | null = hasProfileEntry ? profAtStart : null;
     const comparisons: ReplugTargetComparison[] = [];
+    const checkedTargetKeys = new Set<string>();
+    const stillDifferentTargetKeys = new Set<string>();
+    const goneTargetKeys = new Set<string>();
     const matchedIds = new Set<string>();
     const differingIds = new Set<string>();
     const goneIds = new Set<string>();
@@ -3519,13 +3544,20 @@ export const useMkbwStore = defineStore('mkbw', () => {
           let entryGone = false;
           for (const tg of entry.targets) {
             const { matched, actual, gone } = await readAndCompareTarget(t, tg.target, tg.before, runState);
+            const targetKey = journalTargetKey(entry.profile, tg.target);
+            checkedTargetKeys.add(targetKey);
             comparisons.push({
               id: entry.id, target: tg.target, matched, before: tg.before, actual, ...(gone ? { gone: true } : {}),
             });
             if (!matched) {
               entryAllMatched = false;
-              if (gone) entryGone = true;
-              else entryDiffers = true;
+              if (gone) {
+                entryGone = true;
+                goneTargetKeys.add(targetKey);
+              } else {
+                entryDiffers = true;
+                stillDifferentTargetKeys.add(targetKey);
+              }
             }
           }
           if (entryAllMatched) matchedIds.add(entry.id);
@@ -3610,9 +3642,10 @@ export const useMkbwStore = defineStore('mkbw', () => {
     goneJournalIds.value = goneIds;
     bump();
 
-    const checkedCount = comparisons.length;
-    const stillDifferentCount = comparisons.filter((c) => !c.matched && !c.gone).length;
-    const goneCount = comparisons.filter((c) => c.gone).length;
+    // DESIGN v6.48m M2: count distinct (entry.profile, target) pairs.
+    const checkedCount = checkedTargetKeys.size;
+    const stillDifferentCount = stillDifferentTargetKeys.size;
+    const goneCount = goneTargetKeys.size;
     const parts: string[] = [];
     if (stillDifferentCount > 0) parts.push(tr('mkbw.replug.stillDiff', { k: stillDifferentCount }));
     if (goneCount > 0) parts.push(tr('mkbw.replug.gone', { k: goneCount }));
@@ -3731,95 +3764,100 @@ export const useMkbwStore = defineStore('mkbw', () => {
         return { ok: false, reason: tr('mkbw.keep.profileChanged') };
       }
 
-      syncUnionFromStorage(kbKey, noSerial);
-      const differing = blockingJournalEntries.value.filter(
-        (e) => keepable(e) && confirmedIds.has(e.id),
-      );
-      if (differing.length === 0) {
-        if (!hasBlockingJournal.value) return { ok: true };
-        return { ok: false, reason: tr('mkbw.refusal.journalBlocking', { k: blockingTargetCount.value }) };
-      }
+      try {
+        syncUnionFromStorage(kbKey, noSerial);
+        const differing = blockingJournalEntries.value.filter(
+          (e) => keepable(e) && confirmedIds.has(e.id),
+        );
+        if (differing.length === 0) {
+          if (!hasBlockingJournal.value) return { ok: true };
+          return { ok: false, reason: tr('mkbw.refusal.journalBlocking', { k: blockingTargetCount.value }) };
+        }
 
-      const connAtStart = device.connection;
-      const profAtStart = device.activeProfile;
-      const differingIds = new Set(differing.map((e) => e.id));
+        const connAtStart = device.connection;
+        const profAtStart = device.activeProfile;
+        const differingIds = new Set(differing.map((e) => e.id));
 
-      if (!hasBaseline(profAtStart)) {
-        let backupRes: { backup: MkbwBackup; nextConnFacts: ConnFacts; nextProfileFacts: ProfileFacts };
-        try {
-          backupRes = await device.withTransport(
-            (trp) => readProfileBackupFromTransport(trp),
-            { exclusive: true, what: tr('mkbw.backup.what') },
-          );
-        } catch (err) {
-          return { ok: false, reason: tr('mkbw.facts.readFailed', { error: readErrorText(err) }) };
-        }
-        if (
-          device.connection !== connAtStart
-          || device.activeProfile !== profAtStart
-          || !device.connected
-          || activeKbKey.value !== kbKey
-        ) {
-          return {
-            ok: false,
-            reason: device.connection !== connAtStart || !device.connected || activeKbKey.value !== kbKey
-              ? tr('error.notConnected')
-              : tr('mkbw.backup.profileChanged'),
-          };
-        }
-        if (backupRes.backup.global.activeProfile !== profAtStart) {
-          return { ok: false, reason: tr('mkbw.backup.profileChanged') };
-        }
         if (!hasBaseline(profAtStart)) {
+          let backupRes: { backup: MkbwBackup; nextConnFacts: ConnFacts; nextProfileFacts: ProfileFacts };
           try {
-            storeBaselineForProfile(profAtStart, backupRes.backup);
-          } catch {
-            return { ok: false, reason: tr('mkbw.storage.backupSaveFailed') };
+            backupRes = await device.withTransport(
+              (trp) => readProfileBackupFromTransport(trp),
+              { exclusive: true, what: tr('mkbw.backup.what') },
+            );
+          } catch (err) {
+            return { ok: false, reason: tr('mkbw.facts.readFailed', { error: readErrorText(err) }) };
+          }
+          if (
+            device.connection !== connAtStart
+            || device.activeProfile !== profAtStart
+            || !device.connected
+            || activeKbKey.value !== kbKey
+          ) {
+            return {
+              ok: false,
+              reason: device.connection !== connAtStart || !device.connected || activeKbKey.value !== kbKey
+                ? tr('error.notConnected')
+                : tr('mkbw.backup.profileChanged'),
+            };
+          }
+          if (backupRes.backup.global.activeProfile !== profAtStart) {
+            return { ok: false, reason: tr('mkbw.backup.profileChanged') };
+          }
+          if (!hasBaseline(profAtStart)) {
+            try {
+              storeBaselineForProfile(profAtStart, backupRes.backup);
+            } catch {
+              return { ok: false, reason: tr('mkbw.storage.backupSaveFailed') };
+            }
+          }
+          applyFacts(backupRes.nextConnFacts, backupRes.nextProfileFacts);
+        }
+
+        // With no await since the guard, remove the 'differs' entries from pageMap and (unless noserial) storage; never touch timeouts[kind].
+        const mem = getOrCreatePageEntry(kbKey);
+        mem.journal = mem.journal.filter((e) => !differingIds.has(e.id));
+        if (!noSerial) {
+          const saved = mutateStoredRecord(kbKey, false, (rec) => {
+            rec.journal = rec.journal.filter((e) => !differingIds.has(e.id));
+          });
+          if (!saved) handleLaterSaveFailure(device.transport, false);
+        }
+        if ([...goneJournalIds.value].some((id) => differingIds.has(id))) {
+          goneJournalIds.value = new Set([...goneJournalIds.value].filter((id) => !differingIds.has(id)));
+        }
+        bump();
+
+        if (!hasBlockingJournal.value) {
+          if (
+            !writesEnabled.value
+            && hasValidStoredOptIn.value
+            && !turnedOffInConnection.value
+            && sessionStop.value === null
+            && boardStop.value === null
+            && allGlobalChecksPass.value
+            && !pageMap.get(kbKey)?.dirty
+          ) {
+            await tryAutoResume();
+          } else if (
+            writesEnabled.value
+            && !profileFactsReady.value
+            && sessionStop.value === null
+            && boardStop.value === null
+            && allGlobalChecksPass.value
+            && !pageMap.get(kbKey)?.dirty
+          ) {
+            syncGrant();
+            await runCase3FactsRead(connAtStart, profAtStart);
+          } else {
+            syncGrant();
           }
         }
-        applyFacts(backupRes.nextConnFacts, backupRes.nextProfileFacts);
+        return { ok: true };
+      } finally {
+        // DESIGN v6.48m M1(a): clear stale replug check result when Keep ends, success or not.
+        if (device.connection === pressConn) clearLastReplugCheckForProfile(pressProf);
       }
-
-      // With no await since the guard, remove the 'differs' entries from pageMap and (unless noserial) storage; never touch timeouts[kind].
-      const mem = getOrCreatePageEntry(kbKey);
-      mem.journal = mem.journal.filter((e) => !differingIds.has(e.id));
-      if (!noSerial) {
-        const saved = mutateStoredRecord(kbKey, false, (rec) => {
-          rec.journal = rec.journal.filter((e) => !differingIds.has(e.id));
-        });
-        if (!saved) handleLaterSaveFailure(device.transport, false);
-      }
-      if ([...goneJournalIds.value].some((id) => differingIds.has(id))) {
-        goneJournalIds.value = new Set([...goneJournalIds.value].filter((id) => !differingIds.has(id)));
-      }
-      bump();
-
-      if (!hasBlockingJournal.value) {
-        if (
-          !writesEnabled.value
-          && hasValidStoredOptIn.value
-          && !turnedOffInConnection.value
-          && sessionStop.value === null
-          && boardStop.value === null
-          && allGlobalChecksPass.value
-          && !pageMap.get(kbKey)?.dirty
-        ) {
-          await tryAutoResume();
-        } else if (
-          writesEnabled.value
-          && !profileFactsReady.value
-          && sessionStop.value === null
-          && boardStop.value === null
-          && allGlobalChecksPass.value
-          && !pageMap.get(kbKey)?.dirty
-        ) {
-          syncGrant();
-          await runCase3FactsRead(connAtStart, profAtStart);
-        } else {
-          syncGrant();
-        }
-      }
-      return { ok: true };
     }, { onStale: () => ({ ok: false, reason: tr('error.notConnected') }) });
   }
 
@@ -5146,8 +5184,14 @@ export const useMkbwStore = defineStore('mkbw', () => {
       if (isSessionLive()) syncProfileNamesFromTransport(startTransport, false);
       bump();
       if (isSessionLive()) {
-        syncGrant();
+        // DESIGN v6.48m M1(a): clear stale replug check result when Restore ends, success or not.
+        clearLastReplugCheckForProfile(startProfile);
         const curProf = device.activeProfile;
+        if (curProf !== startProfile) clearLastReplugCheckForProfile(curProf);
+        if (req.kind === 'baseline' && req.profile !== startProfile && req.profile !== curProf) {
+          clearLastReplugCheckForProfile(req.profile);
+        }
+        syncGrant();
         const kbKey = activeKbKey.value;
         if (
           kbKey

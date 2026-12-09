@@ -79,6 +79,8 @@ export interface GenericMockQuirks {
   separateRelease?: boolean;
   /** (DESIGN v6.48l L3) On every 04 02 performance write, store normalRelease = normalPress, like the AE64 firmware. */
   tieRelease?: boolean;
+  /** (DESIGN v6.48m M3) The three at-once kinds (profile select, profile name, RGB sleep) go to RAM only until any 02 02 commit copies them to flash. */
+  atOnceNeedsCommit?: boolean;
 }
 
 /**
@@ -154,6 +156,7 @@ export function devQuirksFromSearch(search?: string): GenericMockQuirks | undefi
       case 'persistUncommitted': quirks.persistUncommitted = arg !== 'false'; break;
       case 'separateRelease': quirks.separateRelease = arg !== 'false'; break;
       case 'tieRelease': quirks.tieRelease = arg !== 'false'; break;
+      case 'atOnceNeedsCommit': quirks.atOnceNeedsCommit = arg !== 'false'; break;
     }
   }
   return quirks;
@@ -1013,6 +1016,13 @@ export class GenericMockTransport extends BaseTransport {
   private commitGroup(group: number): void {
     const ram = this.storage.ram;
     const flash = this.storage.flash;
+    if (this.quirks.atOnceNeedsCommit) {
+      flash.activeProfile = ram.activeProfile;
+      flash.rgbSleep = ram.rgbSleep;
+      for (let i = 0; i < ram.profiles.length && i < flash.profiles.length; i++) {
+        flash.profiles[i].nameBytes = ram.profiles[i].nameBytes.slice();
+      }
+    }
     const pIdx = ram.activeProfile;
     const rp = ram.profiles[pIdx];
     const fp = flash.profiles[pIdx];
@@ -1166,12 +1176,12 @@ export class GenericMockTransport extends BaseTransport {
         if (a === 0x00) return set([0x02, 0x03, 0x00, this.storage.profileCount]);
         if (a === 0x01) return set([0x02, 0x03, 0x01, ram.activeProfile]);
         if (a === 0x02) {
-          // Applied at once: RAM and flash together (WR6).
+          // Applied at once: RAM and flash together (WR6), unless atOnceNeedsCommit (v6.48m M3).
           const count = Math.max(1, this.storage.profileCount);
           const next = mismatch ? ((b + 1) % count) : b;
           if (next < ram.profiles.length) {
             ram.activeProfile = next;
-            flash.activeProfile = next;
+            if (!q.atOnceNeedsCommit) flash.activeProfile = next;
           }
           return set([0x02, 0x03, 0x02, ram.activeProfile]);
         }
@@ -1180,7 +1190,7 @@ export class GenericMockTransport extends BaseTransport {
           return set([0x02, 0x03, 0x03, b, ...(target?.nameBytes ?? [])]);
         }
         if (a === 0x04) {
-          // Applied at once: RAM and flash together (WR6).
+          // Applied at once: RAM and flash together (WR6), unless atOnceNeedsCommit (v6.48m M3).
           const raw = req.slice(4, 36);
           let end = raw.length;
           while (end > 0 && raw[end - 1] === 0) end--;
@@ -1190,7 +1200,7 @@ export class GenericMockTransport extends BaseTransport {
             else stored.push(0x3f);
           }
           if (ram.profiles[b]) ram.profiles[b].nameBytes = stored.slice();
-          if (flash.profiles[b]) flash.profiles[b].nameBytes = stored.slice();
+          if (!q.atOnceNeedsCommit && flash.profiles[b]) flash.profiles[b].nameBytes = stored.slice();
           return set(req);
         }
       }
@@ -1215,11 +1225,11 @@ export class GenericMockTransport extends BaseTransport {
       if (op === 0x0d) {
         if (a === 0x01) return set([0x02, 0x0d, 0x01, ...le16(ram.rgbSleep)]);
         if (a === 0x00) {
-          // Applied at once: RAM and flash together (WR6).
+          // Applied at once: RAM and flash together (WR6), unless atOnceNeedsCommit (v6.48m M3).
           const val = read16(req, 3);
           const stored = mismatch ? (val === 120 ? 119 : val + 1) : val;
           ram.rgbSleep = stored;
-          flash.rgbSleep = stored;
+          if (!q.atOnceNeedsCommit) flash.rgbSleep = stored;
           return set(req);
         }
       }

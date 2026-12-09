@@ -857,21 +857,37 @@ describe('GenericWriteCard: recovery (MW6-14), replug + gone Keep, restore progr
     const mkbw = useMkbwStore();
     const kbKey = mkbw.activeKbKey!;
 
-    // Case A: onCommit entry -> shows stepUnplug + stepReconnect + journalItem with profile + stillDiffTag
-    const onCommitEntry: MkbwJournalEntry = {
+    // Case A1 (v6.48m M1): unchecked onCommit entry ('stray') -> shows stepUnplug + stepReconnect + journalItem with profile
+    const onCommitUnchecked: MkbwJournalEntry = {
       id: 'c:1',
       profile: 0,
       kind: 'perf',
       applied: 'onCommit',
       targets: [{ target: 'perf:1,0', before: null }],
-      state: 'differs',
+      state: 'stray',
     };
-    writeStoredRecord(kbKey, blankRecord({ journal: [onCommitEntry] }));
+    writeStoredRecord(kbKey, blankRecord({ journal: [onCommitUnchecked] }));
     mkbw.refresh();
 
     const { w } = await mountWithRouter(GenericWriteCard, '/settings');
     expect(w.find('[data-testid="mkbw-step-unplug"]').exists()).toBe(true);
     expect(w.find('[data-testid="mkbw-step-reconnect"]').exists()).toBe(true);
+    expect(w.get('[data-testid="mkbw-journal-list"]').text()).toContain(
+      t('mkbw.stop.journalItem', { what: t('mkbw.kind.perf'), profile: 'profile 1' }),
+    );
+
+    // Case A2 (v6.48m M1): checked onCommit entry ('differs') -> shows stillDiffTag + journalItem, and NO stepUnplug / stepReconnect
+    const differsSerial = '333333333333333333333333';
+    const differsKey = keyboardKeyFor('00f00001', differsSerial).key;
+    await device.disconnect({ flush: false });
+    await device.connectGenericMock('g60', { latencyMs: 0, quirks: { serial: differsSerial } });
+    const onCommitDiffers: MkbwJournalEntry = { ...onCommitUnchecked, id: 'c:2', state: 'differs' };
+    writeStoredRecord(differsKey, blankRecord({ journal: [onCommitDiffers] }));
+    mkbw.refresh();
+    await flushPromises();
+
+    expect(w.find('[data-testid="mkbw-step-unplug"]').exists()).toBe(false);
+    expect(w.find('[data-testid="mkbw-step-reconnect"]').exists()).toBe(false);
     expect(w.get('[data-testid="mkbw-journal-list"]').text()).toContain(
       t('mkbw.stop.journalItem', { what: t('mkbw.kind.perf'), profile: 'profile 1' }),
     );

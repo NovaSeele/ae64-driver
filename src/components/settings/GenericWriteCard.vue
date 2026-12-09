@@ -188,8 +188,25 @@ const showRecoveryPanel = computed(() => {
   );
 });
 
-const hasOpenOnCommit = computed(() =>
-  !!mkbw.value && mkbw.value.shownJournal.some((e) => e.applied === 'onCommit'),
+function isUncheckedEntry(entry: MkbwJournalEntry): boolean {
+  return entry.state !== 'differs';
+}
+
+function journalTargetKey(profile: number | null, target: string): string {
+  return `${profile ?? 'global'}:${target}`;
+}
+
+interface ShownJournalLine {
+  entry: MkbwJournalEntry;
+  showStillDiffTag: boolean;
+}
+
+const hasUncheckedOnCommit = computed(() =>
+  !!mkbw.value && mkbw.value.shownJournal.some((e) => e.applied === 'onCommit' && isUncheckedEntry(e)),
+);
+
+const hasUncheckedJournal = computed(() =>
+  !!mkbw.value && mkbw.value.shownJournal.some(isUncheckedEntry),
 );
 
 const atOnceDiffersEntries = computed(() =>
@@ -198,15 +215,49 @@ const atOnceDiffersEntries = computed(() =>
     : [],
 );
 
+const showRecoverySteps = computed(() =>
+  hasUncheckedOnCommit.value || hasUncheckedJournal.value || atOnceDiffersEntries.value.length > 0,
+);
+
+// DESIGN v6.48m M2: oldest first, skipping an entry whose every target is already covered by an older shown entry
+// of the same profile; a skipped entry in 'differs' still sets the "vẫn khác" tag on the covering line(s).
+const shownJournalLines = computed<ShownJournalLine[]>(() => {
+  const s = mkbw.value;
+  if (!s) return [];
+  const gone = s.goneJournalIds;
+  const lines: ShownJournalLine[] = [];
+  const coveredByTarget = new Map<string, ShownJournalLine>();
+  for (const entry of s.shownJournal) {
+    const isDiffTag = entry.state === 'differs' && !gone.has(entry.id);
+    const keys = entry.targets.map((tg) => journalTargetKey(entry.profile, tg.target));
+    if (keys.length > 0 && keys.every((k) => coveredByTarget.has(k))) {
+      if (isDiffTag) {
+        for (const k of keys) coveredByTarget.get(k)!.showStillDiffTag = true;
+      }
+      continue;
+    }
+    const line: ShownJournalLine = { entry, showStillDiffTag: isDiffTag };
+    lines.push(line);
+    for (const k of keys) {
+      if (!coveredByTarget.has(k)) coveredByTarget.set(k, line);
+    }
+  }
+  return lines;
+});
+
 const differsEntries = computed(() =>
   mkbw.value
     ? mkbw.value.shownBlockingEntries.filter((e) => e.state === 'differs')
     : [],
 );
 
-const differsTargetCount = computed(() =>
-  differsEntries.value.reduce((sum, e) => sum + e.targets.length, 0),
-);
+const differsTargetCount = computed(() => {
+  const seen = new Set<string>();
+  for (const e of differsEntries.value) {
+    for (const tg of e.targets) seen.add(journalTargetKey(e.profile, tg.target));
+  }
+  return seen.size;
+});
 
 const hasGoneEntries = computed(() =>
   !!mkbw.value
@@ -620,26 +671,26 @@ function onSaveReport() {
         </Button>
       </div>
 
-      <!-- Open journal entries -->
-      <ul v-if="mkbw.shownJournal.length > 0" class="mkbw-list" data-testid="mkbw-journal-list">
-        <li v-for="entry in mkbw.shownJournal" :key="entry.id" class="mkbw-journal-item">
-          <span>{{ t('mkbw.stop.journalItem', { what: t(KIND_KEY[entry.kind]), profile: journalProfileLabel(entry) }) }}</span>
+      <!-- Open journal entries (v6.48m M2: one line per uncovered target set, oldest first) -->
+      <ul v-if="shownJournalLines.length > 0" class="mkbw-list" data-testid="mkbw-journal-list">
+        <li v-for="line in shownJournalLines" :key="line.entry.id" class="mkbw-journal-item">
+          <span>{{ t('mkbw.stop.journalItem', { what: t(KIND_KEY[line.entry.kind]), profile: journalProfileLabel(line.entry) }) }}</span>
           <span
-            v-if="entry.state === 'differs' && !mkbw.goneJournalIds.has(entry.id)"
+            v-if="line.showStillDiffTag"
             class="mkbw-tag"
             data-testid="mkbw-still-diff-tag"
           >{{ t('mkbw.replug.stillDiffTag') }}</span>
         </li>
       </ul>
 
-      <!-- Conditional recovery steps (MW6-14: stepUnplug only when an onCommit entry is open) -->
+      <!-- Conditional recovery steps (v6.48m M1: stepUnplug / stepReconnect only while unchecked; omit empty list) -->
       <ol
-        v-if="mkbw.boardStop !== null || mkbw.sessionStop !== null || mkbw.shownJournal.length > 0"
+        v-if="showRecoverySteps"
         class="mkbw-steps-list"
         data-testid="mkbw-recovery-steps"
       >
-        <li v-if="hasOpenOnCommit" data-testid="mkbw-step-unplug">{{ t('mkbw.stop.stepUnplug') }}</li>
-        <li v-if="mkbw.boardStop !== null || mkbw.sessionStop !== null || hasOpenOnCommit" data-testid="mkbw-step-reconnect">
+        <li v-if="hasUncheckedOnCommit" data-testid="mkbw-step-unplug">{{ t('mkbw.stop.stepUnplug') }}</li>
+        <li v-if="hasUncheckedJournal" data-testid="mkbw-step-reconnect">
           {{ t('mkbw.stop.stepReconnect') }}
         </li>
         <li v-for="e in atOnceDiffersEntries" :key="e.id" data-testid="mkbw-step-at-once">

@@ -1,7 +1,7 @@
-// DESIGN v6.48l (F-AUD-1, F-AUD-2): firmware-assumptions audit fixes L1–L4.
+// DESIGN v6.48l (F-AUD-1, F-AUD-2) + v6.48m M4: firmware-assumptions audit fixes L1–L4 and M4 travel release point.
 // Kills ML-1 (old edit.normalRelease = edit.normalPress in genericJobFor),
-// ML-2 (reading page's local value instead of board's latest read in genericJobFor),
-// ML-3 (showing hallNoteGeneric on AE64), and ML-4 (reverted L1 texts, vi or en).
+// ML-3 (showing hallNoteGeneric on AE64), ML-4 (reverted L1 texts, vi or en),
+// MM-7 (depth check removed in genericReleaseFor), and MM-8 (commit re-ties against prev, losing release on undo).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import type { Pinia } from 'pinia';
@@ -28,7 +28,7 @@ import { t } from '../src/i18n/vi';
 import {
   GenericMockTransport, MockTransport, SAVE_GROUP, createGenericMock,
 } from '../src/protocol';
-import { decodePerformance } from '../src/protocol/codec';
+import { decodePerformance, encodePerformance } from '../src/protocol/codec';
 import { devQuirksFromSearch } from '../src/protocol/mockGeneric';
 import type { GenericMockName, GenericMockOptions, KeyPos, Performance } from '../src/protocol';
 import { routes } from '../src/router';
@@ -352,14 +352,36 @@ describe('v6.48l L2: generic travel release preservation, mismatch stop, presets
       .filter((e) => e.req[0] === 0x02 && e.req[1] === 0x02 && e.req[2] === SAVE_GROUP.PERFORMANCE && e.reply !== null);
   }
 
-  it('helper genericReleaseFor checks µm equality cleanly', () => {
+  function seedMockPerf(
+    mock: GenericMockTransport,
+    pos: KeyPos,
+    rec: Performance,
+    profile = 0,
+  ): void {
+    const pk = `${pos.row}:${pos.col}`;
+    const bytes = encodePerformance(pos, rec).slice(4, 20);
+    const storage = (mock as unknown as {
+      storage: { ram: { profiles: { perf: Map<string, number[]> }[] }; flash: { profiles: { perf: Map<string, number[]> }[] } };
+    }).storage;
+    storage.ram.profiles[profile].perf.set(pk, bytes.slice());
+    storage.flash.profiles[profile].perf.set(pk, bytes.slice());
+  }
+
+  it('helper genericReleaseFor checks µm equality and never leaves release deeper than press (kills MM-7)', () => {
+    // Tied -> follows newPress
     expect(genericReleaseFor({ normalPress: 2.0, normalRelease: 2.0 }, 1.5)).toBe(1.5);
-    expect(genericReleaseFor({ normalPress: 2.0, normalRelease: 1.8 }, 1.5)).toBe(1.8);
+    expect(genericReleaseFor({ normalPress: 2.0, normalRelease: 2.0 }, 2.5)).toBe(2.5);
+    // Separate and release <= newPress -> keeps release
+    expect(genericReleaseFor({ normalPress: 2.0, normalRelease: 1.8 }, 2.3)).toBe(1.8);
+    expect(genericReleaseFor({ normalPress: 2.3, normalRelease: 1.8 }, 1.8)).toBe(1.8);
+    // Separate and release > newPress -> caps to newPress (never deeper than press)
+    expect(genericReleaseFor({ normalPress: 2.3, normalRelease: 1.8 }, 1.4)).toBe(1.4);
+    expect(genericReleaseFor({ normalPress: 2.0, normalRelease: 1.8 }, 1.4)).toBe(1.4);
     // Floating-point representation noise within the same µm still counts as equal
     expect(genericReleaseFor({ normalPress: 0.1 + 0.2, normalRelease: 0.3 }, 1.2)).toBe(1.2);
   });
 
-  it('(i) separateRelease: editing press on a key with release != press keeps old release on wire/board, matches read-back, and commits 02 02 02 (kills ML-1)', async () => {
+  it('(i) separateRelease: editing press not shallower than kept release keeps release on wire/board, matches read-back, and commits 02 02 02 (kills ML-1)', async () => {
     const { device, perf, sync, mkbw, mock } = await connectGenericReady('g60', {
       quirks: { separateRelease: true },
     });
@@ -369,9 +391,9 @@ describe('v6.48l L2: generic travel release preservation, mismatch stop, presets
     expect(before.normalRelease).toBe(1.8);
 
     const start = mock.frameLog.length;
-    const changed = perf.apply([evenKey.id], () => ({ normalPress: 1.4 }), 'Actuation');
+    const changed = perf.apply([evenKey.id], () => ({ normalPress: 2.3 }), 'Actuation');
     expect(changed).toBe(1);
-    expect(perf.values[evenKey.id].normalPress).toBe(1.4);
+    expect(perf.values[evenKey.id].normalPress).toBe(2.3);
     expect(perf.values[evenKey.id].normalRelease).toBe(1.8);
 
     await sync.flush();
@@ -379,7 +401,7 @@ describe('v6.48l L2: generic travel release preservation, mismatch stop, presets
     const writes = perfWriteFrames(mock, start, evenKey);
     expect(writes).toHaveLength(1);
     const decoded = decodePerformance(new Uint8Array(writes[0].req));
-    expect(decoded.normalPress).toBe(1.4);
+    expect(decoded.normalPress).toBe(2.3);
     expect(decoded.normalRelease).toBe(1.8);
 
     const commits = perfCommitFrames(mock, start);
@@ -387,11 +409,11 @@ describe('v6.48l L2: generic travel release preservation, mismatch stop, presets
     expect(mkbw.boardStop).toBeNull();
 
     const after = await mock.getPerformance(evenKey);
-    expect(after.normalPress).toBe(1.4);
+    expect(after.normalPress).toBe(2.3);
     expect(after.normalRelease).toBe(1.8);
   });
 
-  it('(i-b) genericJobFor reads board latest read (fresh), not page local model (kills ML-2)', async () => {
+  it('(i-b) M4: genericJobFor writes the model release and takes only the 5 sensor fields from fresh (W1)', async () => {
     const { device, perf, sync, mkbw, mock } = await connectGenericReady('g60', {
       quirks: { separateRelease: true },
     });
@@ -400,24 +422,82 @@ describe('v6.48l L2: generic travel release preservation, mismatch stop, presets
     expect(boardRec.normalPress).toBe(2.0);
     expect(boardRec.normalRelease).toBe(1.8);
 
-    // Diverge the page's local model so local looks tied (2.0 / 2.0), while fresh still holds board's 2.0 / 1.8.
+    // Diverge the local model so it holds tied 2.0/2.0 AND bogus sensor fields, while fresh still holds board's 2.0/1.8 + real sensor fields.
     perf.values = {
       ...perf.values,
-      [evenKey.id]: { ...perf.values[evenKey.id], normalPress: 2.0, normalRelease: 2.0 },
+      [evenKey.id]: {
+        ...perf.values[evenKey.id],
+        normalPress: 2.0,
+        normalRelease: 2.0,
+        axis: (boardRec.axis + 7) & 0xff,
+        calibrate: boardRec.calibrate ? 0 : 1,
+        axisV2Id: boardRec.axisV2Id + 1,
+      },
     };
 
     const start = mock.frameLog.length;
-    perf.apply([evenKey.id], () => ({ normalPress: 1.4 }), 'Actuation');
+    perf.apply([evenKey.id], () => ({ normalPress: 2.3 }), 'Actuation');
     await sync.flush();
 
     const writes = perfWriteFrames(mock, start, evenKey);
     expect(writes).toHaveLength(1);
     const decoded = decodePerformance(new Uint8Array(writes[0].req));
-    expect(decoded.normalPress).toBe(1.4);
-    // Must use fresh (2.0 != 1.8 -> keep 1.8), NOT local values (2.0 == 2.0 -> 1.4).
-    expect(decoded.normalRelease).toBe(1.8);
+    // Model's release (2.3, from tied 2.0/2.0 -> 2.3/2.3) is written on the wire; sensor fields come from fresh (W1).
+    expect(decoded.normalPress).toBe(2.3);
+    expect(decoded.normalRelease).toBe(2.3);
+    expect(decoded.axis).toBe(boardRec.axis);
+    expect(decoded.calibrate).toBe(boardRec.calibrate);
+    expect(decoded.axisV2Id).toBe(boardRec.axisV2Id);
+    expect(decoded.axisRangeMax).toBe(boardRec.axisRangeMax);
+    expect(decoded.axisCoefficient).toBe(boardRec.axisCoefficient);
     expect(mkbw.boardStop).toBeNull();
     expect(perfCommitFrames(mock, start)).toHaveLength(1);
+    expect(await mock.getPerformance(evenKey)).toMatchObject({ normalPress: 2.3, normalRelease: 2.3 });
+  });
+
+  it('(i-c) M4: separateRelease 2.3/1.8 -> press 1.4 caps release to 1.4/1.4 on wire and board, matches read-back, and commits (kills MM-7)', async () => {
+    const { device, perf, sync, mkbw, mock } = await connectGenericReady('g60', {
+      quirks: { separateRelease: true },
+    });
+    const evenKey = device.keys.find((k) => k.col % 2 === 0)!;
+
+    // Move to 2.3/1.8 first
+    perf.apply([evenKey.id], () => ({ normalPress: 2.3 }), 'Actuation');
+    await sync.flush();
+    expect(await mock.getPerformance(evenKey)).toMatchObject({ normalPress: 2.3, normalRelease: 1.8 });
+
+    // Now move press shallower than release (1.4 < 1.8) -> 1.4/1.4
+    const start = mock.frameLog.length;
+    perf.apply([evenKey.id], () => ({ normalPress: 1.4 }), 'Actuation');
+    expect(perf.values[evenKey.id]).toMatchObject({ normalPress: 1.4, normalRelease: 1.4 });
+    await sync.flush();
+
+    const writes = perfWriteFrames(mock, start, evenKey);
+    expect(writes).toHaveLength(1);
+    expect(decodePerformance(new Uint8Array(writes[0].req))).toMatchObject({ normalPress: 1.4, normalRelease: 1.4 });
+    expect(perfCommitFrames(mock, start)).toHaveLength(1);
+    expect(mkbw.boardStop).toBeNull();
+    expect(await mock.getPerformance(evenKey)).toMatchObject({ normalPress: 1.4, normalRelease: 1.4 });
+  });
+
+  it('(i-d) M4: press equal to kept release (1.8) keeps release at 1.8 on wire and board and commits', async () => {
+    const { device, perf, sync, mkbw, mock } = await connectGenericReady('g60', {
+      quirks: { separateRelease: true },
+    });
+    const evenKey = device.keys.find((k) => k.col % 2 === 0)!;
+    expect(await mock.getPerformance(evenKey)).toMatchObject({ normalPress: 2.0, normalRelease: 1.8 });
+
+    const start = mock.frameLog.length;
+    perf.apply([evenKey.id], () => ({ normalPress: 1.8 }), 'Actuation');
+    expect(perf.values[evenKey.id]).toMatchObject({ normalPress: 1.8, normalRelease: 1.8 });
+    await sync.flush();
+
+    const writes = perfWriteFrames(mock, start, evenKey);
+    expect(writes).toHaveLength(1);
+    expect(decodePerformance(new Uint8Array(writes[0].req))).toMatchObject({ normalPress: 1.8, normalRelease: 1.8 });
+    expect(perfCommitFrames(mock, start)).toHaveLength(1);
+    expect(mkbw.boardStop).toBeNull();
+    expect(await mock.getPerformance(evenKey)).toMatchObject({ normalPress: 1.8, normalRelease: 1.8 });
   });
 
   it('(ii) separateRelease + tieRelease: mismatch board stop, journal before equals old record, no 02 02 02 commit', async () => {
@@ -429,8 +509,9 @@ describe('v6.48l L2: generic travel release preservation, mismatch stop, presets
     expect(before.normalPress).toBe(2.0);
     expect(before.normalRelease).toBe(1.8);
 
+    // Press 2.3 >= 1.8: app writes 2.3/1.8, while tieRelease stores 2.3/2.3 -> mismatch stop
     const start = mock.frameLog.length;
-    perf.apply([evenKey.id], () => ({ normalPress: 1.4 }), 'Actuation');
+    perf.apply([evenKey.id], () => ({ normalPress: 2.3 }), 'Actuation');
     const err = await sync.flush().catch((e) => e);
     expect(err).toBeInstanceOf(Error);
 
@@ -471,17 +552,34 @@ describe('v6.48l L2: generic travel release preservation, mismatch stop, presets
     expect(after.normalRelease).toBe(1.4);
   });
 
-  it('(iv) preset applied to 10 keys (5 with release != press, 5 with release == press): each key follows its own rule', async () => {
-    const { device, perf, sync, mkbw, mock } = await connectGenericReady('g60', {
-      quirks: { separateRelease: true },
-    });
-    const evens = device.keys.filter((k) => k.col % 2 === 0).slice(0, 5);
-    const odds = device.keys.filter((k) => k.col % 2 === 1).slice(0, 5);
-    expect(evens).toHaveLength(5);
-    expect(odds).toHaveLength(5);
+  it('(iv) M4: 10-key preset covers deeper (kept), shallower-capped, and tied keys on wire and board', async () => {
+    const mock = createGenericMock('g60', { latencyMs: 0, quirks: { separateRelease: true } });
+    const device = useDeviceStore();
+    const perf = usePerformanceStore();
+    const sync = useSyncStore();
+    const mkbw = useMkbwStore();
+    await device.adoptFromFirmware(mock, true);
+    await mkbw.waitForFactsRead();
 
-    const gaming = PRESETS.find((p) => p.id === 'gaming')!;
-    const ids = [...evens, ...odds].map((k) => k.id);
+    const evens = device.keys.filter((k) => k.col % 2 === 0).slice(0, 6);
+    const odds = device.keys.filter((k) => k.col % 2 === 1).slice(0, 4);
+    expect(evens).toHaveLength(6);
+    expect(odds).toHaveLength(4);
+    const keepKeys = evens.slice(0, 3);      // seeded 2.0/0.8 -> gaming press 1.0 >= 0.8 -> keeps 0.8
+    const capKeys = evens.slice(3, 6);       // default 2.0/1.8 -> gaming press 1.0 < 1.8 -> capped to 1.0
+    const tiedKeys = odds;                   // default 2.0/2.0 -> gaming press 1.0 -> tied 1.0
+
+    for (const k of keepKeys) {
+      const cur = await mock.getPerformance(k);
+      seedMockPerf(mock, k, { ...cur, normalPress: 2.0, normalRelease: 0.8 });
+    }
+    await mkbw.takeOptInBackup();
+    expect(mkbw.enableWrites().ok).toBe(true);
+    await perf.load();
+    clearToasts();
+
+    const gaming = PRESETS.find((p) => p.id === 'gaming')!; // normalPress: 1.0
+    const ids = [...keepKeys, ...capKeys, ...tiedKeys].map((k) => k.id);
 
     const start = mock.frameLog.length;
     const changed = perf.apply(ids, () => ({ ...gaming.values }), 'Gaming');
@@ -491,60 +589,195 @@ describe('v6.48l L2: generic travel release preservation, mismatch stop, presets
     expect(mkbw.boardStop).toBeNull();
     expect(perfCommitFrames(mock, start)).toHaveLength(1);
 
-    for (const k of evens) {
-      expect(perf.values[k.id].normalPress).toBe(gaming.values.normalPress);
-      expect(perf.values[k.id].normalRelease).toBe(1.8);
-      const after = await mock.getPerformance(k);
-      expect(after.normalPress).toBe(gaming.values.normalPress);
-      expect(after.normalRelease).toBe(1.8);
+    for (const k of keepKeys) {
+      const writes = perfWriteFrames(mock, start, k);
+      expect(writes).toHaveLength(1);
+      expect(decodePerformance(new Uint8Array(writes[0].req))).toMatchObject({ normalPress: 1.0, normalRelease: 0.8 });
+      expect(perf.values[k.id]).toMatchObject({ normalPress: 1.0, normalRelease: 0.8 });
+      expect(await mock.getPerformance(k)).toMatchObject({ normalPress: 1.0, normalRelease: 0.8 });
     }
-    for (const k of odds) {
-      expect(perf.values[k.id].normalPress).toBe(gaming.values.normalPress);
-      expect(perf.values[k.id].normalRelease).toBe(gaming.values.normalPress);
-      const after = await mock.getPerformance(k);
-      expect(after.normalPress).toBe(gaming.values.normalPress);
-      expect(after.normalRelease).toBe(gaming.values.normalPress);
+    for (const k of [...capKeys, ...tiedKeys]) {
+      const writes = perfWriteFrames(mock, start, k);
+      expect(writes).toHaveLength(1);
+      expect(decodePerformance(new Uint8Array(writes[0].req))).toMatchObject({ normalPress: 1.0, normalRelease: 1.0 });
+      expect(perf.values[k.id]).toMatchObject({ normalPress: 1.0, normalRelease: 1.0 });
+      expect(await mock.getPerformance(k)).toMatchObject({ normalPress: 1.0, normalRelease: 1.0 });
     }
   });
 
-  it('(v) undo then redo of (i): release stays the old release on the board and in the store each time', async () => {
+  it('(v) M4: undo and redo of (i) and of (i-c) restore release exactly on wire and board (kills MM-8)', async () => {
     const { device, perf, sync, history, mkbw, mock } = await connectGenericReady('g60', {
       quirks: { separateRelease: true },
     });
     const evenKey = device.keys.find((k) => k.col % 2 === 0)!;
-    expect((await mock.getPerformance(evenKey)).normalPress).toBe(2.0);
-    expect((await mock.getPerformance(evenKey)).normalRelease).toBe(1.8);
+    expect(await mock.getPerformance(evenKey)).toMatchObject({ normalPress: 2.0, normalRelease: 1.8 });
 
+    // Part 1: undo/redo of (i) (2.0/1.8 -> 2.3/1.8)
+    perf.apply([evenKey.id], () => ({ normalPress: 2.3 }), 'Actuation');
+    await sync.flush();
+    expect(await mock.getPerformance(evenKey)).toMatchObject({ normalPress: 2.3, normalRelease: 1.8 });
+
+    const u1Start = mock.frameLog.length;
+    history.undo();
+    expect(perf.values[evenKey.id]).toMatchObject({ normalPress: 2.0, normalRelease: 1.8 });
+    await sync.flush();
+    const u1Writes = perfWriteFrames(mock, u1Start, evenKey);
+    expect(u1Writes).toHaveLength(1);
+    expect(decodePerformance(new Uint8Array(u1Writes[0].req))).toMatchObject({ normalPress: 2.0, normalRelease: 1.8 });
+    expect(await mock.getPerformance(evenKey)).toMatchObject({ normalPress: 2.0, normalRelease: 1.8 });
+    expect(mkbw.boardStop).toBeNull();
+
+    const r1Start = mock.frameLog.length;
+    history.redo();
+    expect(perf.values[evenKey.id]).toMatchObject({ normalPress: 2.3, normalRelease: 1.8 });
+    await sync.flush();
+    const r1Writes = perfWriteFrames(mock, r1Start, evenKey);
+    expect(r1Writes).toHaveLength(1);
+    expect(decodePerformance(new Uint8Array(r1Writes[0].req))).toMatchObject({ normalPress: 2.3, normalRelease: 1.8 });
+    expect(await mock.getPerformance(evenKey)).toMatchObject({ normalPress: 2.3, normalRelease: 1.8 });
+    expect(mkbw.boardStop).toBeNull();
+
+    // Part 2: undo/redo of (i-c) (2.3/1.8 -> 1.4/1.4 -> undo 2.3/1.8 -> redo 1.4/1.4; kills MM-8)
     perf.apply([evenKey.id], () => ({ normalPress: 1.4 }), 'Actuation');
     await sync.flush();
-    expect((await mock.getPerformance(evenKey)).normalPress).toBe(1.4);
-    expect((await mock.getPerformance(evenKey)).normalRelease).toBe(1.8);
+    expect(await mock.getPerformance(evenKey)).toMatchObject({ normalPress: 1.4, normalRelease: 1.4 });
 
-    // Undo -> back to 2.0 press, still 1.8 release
-    const undoStart = mock.frameLog.length;
+    const u2Start = mock.frameLog.length;
     history.undo();
-    expect(perf.values[evenKey.id].normalPress).toBe(2.0);
-    expect(perf.values[evenKey.id].normalRelease).toBe(1.8);
+    expect(perf.values[evenKey.id]).toMatchObject({ normalPress: 2.3, normalRelease: 1.8 });
     await sync.flush();
-
-    const undoWrites = perfWriteFrames(mock, undoStart, evenKey);
-    expect(undoWrites).toHaveLength(1);
-    expect(decodePerformance(new Uint8Array(undoWrites[0].req))).toMatchObject({ normalPress: 2.0, normalRelease: 1.8 });
-    expect((await mock.getPerformance(evenKey))).toMatchObject({ normalPress: 2.0, normalRelease: 1.8 });
+    const u2Writes = perfWriteFrames(mock, u2Start, evenKey);
+    expect(u2Writes).toHaveLength(1);
+    expect(decodePerformance(new Uint8Array(u2Writes[0].req))).toMatchObject({ normalPress: 2.3, normalRelease: 1.8 });
+    expect(await mock.getPerformance(evenKey)).toMatchObject({ normalPress: 2.3, normalRelease: 1.8 });
+    expect(perfCommitFrames(mock, u2Start)).toHaveLength(1);
     expect(mkbw.boardStop).toBeNull();
 
-    // Redo -> back to 1.4 press, still 1.8 release
-    const redoStart = mock.frameLog.length;
+    const r2Start = mock.frameLog.length;
     history.redo();
-    expect(perf.values[evenKey.id].normalPress).toBe(1.4);
-    expect(perf.values[evenKey.id].normalRelease).toBe(1.8);
+    expect(perf.values[evenKey.id]).toMatchObject({ normalPress: 1.4, normalRelease: 1.4 });
+    await sync.flush();
+    const r2Writes = perfWriteFrames(mock, r2Start, evenKey);
+    expect(r2Writes).toHaveLength(1);
+    expect(decodePerformance(new Uint8Array(r2Writes[0].req))).toMatchObject({ normalPress: 1.4, normalRelease: 1.4 });
+    expect(await mock.getPerformance(evenKey)).toMatchObject({ normalPress: 1.4, normalRelease: 1.4 });
+    expect(perfCommitFrames(mock, r2Start)).toHaveLength(1);
+    expect(mkbw.boardStop).toBeNull();
+  });
+
+  it('(v-b) M4: deeper first (2.0/1.8 -> 2.3 gives 2.3/1.8 -> undo gives 2.0/1.8) on wire and board', async () => {
+    const { device, perf, sync, history, mkbw, mock } = await connectGenericReady('g60', {
+      quirks: { separateRelease: true },
+    });
+    const evenKey = device.keys.find((k) => k.col % 2 === 0)!;
+    expect(await mock.getPerformance(evenKey)).toMatchObject({ normalPress: 2.0, normalRelease: 1.8 });
+
+    const s1 = mock.frameLog.length;
+    perf.apply([evenKey.id], () => ({ normalPress: 2.3 }), 'Actuation');
+    await sync.flush();
+    expect(decodePerformance(new Uint8Array(perfWriteFrames(mock, s1, evenKey)[0].req))).toMatchObject({
+      normalPress: 2.3, normalRelease: 1.8,
+    });
+    expect(await mock.getPerformance(evenKey)).toMatchObject({ normalPress: 2.3, normalRelease: 1.8 });
+
+    const s2 = mock.frameLog.length;
+    history.undo();
+    await sync.flush();
+    expect(decodePerformance(new Uint8Array(perfWriteFrames(mock, s2, evenKey)[0].req))).toMatchObject({
+      normalPress: 2.0, normalRelease: 1.8,
+    });
+    expect(await mock.getPerformance(evenKey)).toMatchObject({ normalPress: 2.0, normalRelease: 1.8 });
+    expect(mkbw.boardStop).toBeNull();
+  });
+
+  it('(v-c) M4: chain 2.3/1.8 -> 1.4 (1.4/1.4) -> 2.5 (2.5/2.5 pinned) -> undo x2 (2.3/1.8 exact) on wire and board', async () => {
+    const { device, perf, sync, history, mkbw, mock } = await connectGenericReady('g60', {
+      quirks: { separateRelease: true },
+    });
+    const evenKey = device.keys.find((k) => k.col % 2 === 0)!;
+
+    // Start chain from 2.3/1.8
+    perf.apply([evenKey.id], () => ({ normalPress: 2.3 }), 'Actuation');
+    await sync.flush();
+    expect(await mock.getPerformance(evenKey)).toMatchObject({ normalPress: 2.3, normalRelease: 1.8 });
+
+    // Step 1: 2.3/1.8 -> press 1.4 gives 1.4/1.4
+    const s1 = mock.frameLog.length;
+    perf.apply([evenKey.id], () => ({ normalPress: 1.4 }), 'Actuation');
+    await sync.flush();
+    expect(decodePerformance(new Uint8Array(perfWriteFrames(mock, s1, evenKey)[0].req))).toMatchObject({
+      normalPress: 1.4, normalRelease: 1.4,
+    });
+    expect(await mock.getPerformance(evenKey)).toMatchObject({ normalPress: 1.4, normalRelease: 1.4 });
+
+    // Step 2: 1.4/1.4 -> press 2.5 gives 2.5/2.5 (tied now, so release follows; pinned)
+    const s2 = mock.frameLog.length;
+    perf.apply([evenKey.id], () => ({ normalPress: 2.5 }), 'Actuation');
+    await sync.flush();
+    expect(decodePerformance(new Uint8Array(perfWriteFrames(mock, s2, evenKey)[0].req))).toMatchObject({
+      normalPress: 2.5, normalRelease: 2.5,
+    });
+    expect(perf.values[evenKey.id]).toMatchObject({ normalPress: 2.5, normalRelease: 2.5 });
+    expect(await mock.getPerformance(evenKey)).toMatchObject({ normalPress: 2.5, normalRelease: 2.5 });
+
+    // Undo #1 -> 1.4/1.4
+    const u1 = mock.frameLog.length;
+    history.undo();
+    await sync.flush();
+    expect(decodePerformance(new Uint8Array(perfWriteFrames(mock, u1, evenKey)[0].req))).toMatchObject({
+      normalPress: 1.4, normalRelease: 1.4,
+    });
+    expect(await mock.getPerformance(evenKey)).toMatchObject({ normalPress: 1.4, normalRelease: 1.4 });
+
+    // Undo #2 -> 2.3/1.8 exact
+    const u2 = mock.frameLog.length;
+    history.undo();
+    await sync.flush();
+    expect(decodePerformance(new Uint8Array(perfWriteFrames(mock, u2, evenKey)[0].req))).toMatchObject({
+      normalPress: 2.3, normalRelease: 1.8,
+    });
+    expect(perf.values[evenKey.id]).toMatchObject({ normalPress: 2.3, normalRelease: 1.8 });
+    expect(await mock.getPerformance(evenKey)).toMatchObject({ normalPress: 2.3, normalRelease: 1.8 });
+    expect(perfCommitFrames(mock, u2)).toHaveLength(1);
+    expect(mkbw.boardStop).toBeNull();
+  });
+
+  it('(v-d) M4: key seeded inverted (1.8/2.0), editing rtPress only keeps release 2.0 on wire and board, matches read-back, and commits', async () => {
+    const mock = createGenericMock('g60', { latencyMs: 0 });
+    const device = useDeviceStore();
+    const perf = usePerformanceStore();
+    const sync = useSyncStore();
+    const mkbw = useMkbwStore();
+    await device.adoptFromFirmware(mock, true);
+    await mkbw.waitForFactsRead();
+
+    const key = device.keys[0];
+    const base = await mock.getPerformance(key);
+    seedMockPerf(mock, key, { ...base, normalPress: 1.8, normalRelease: 2.0, rtPress: 0.5 });
+
+    await mkbw.takeOptInBackup();
+    expect(mkbw.enableWrites().ok).toBe(true);
+    await perf.load();
+    clearToasts();
+
+    expect(perf.values[key.id]).toMatchObject({ normalPress: 1.8, normalRelease: 2.0, rtPress: 0.5 });
+
+    const start = mock.frameLog.length;
+    const changed = perf.apply([key.id], () => ({ rtPress: 0.3 }), 'RT press');
+    expect(changed).toBe(1);
+    expect(perf.values[key.id]).toMatchObject({ normalPress: 1.8, normalRelease: 2.0, rtPress: 0.3 });
     await sync.flush();
 
-    const redoWrites = perfWriteFrames(mock, redoStart, evenKey);
-    expect(redoWrites).toHaveLength(1);
-    expect(decodePerformance(new Uint8Array(redoWrites[0].req))).toMatchObject({ normalPress: 1.4, normalRelease: 1.8 });
-    expect((await mock.getPerformance(evenKey))).toMatchObject({ normalPress: 1.4, normalRelease: 1.8 });
+    const writes = perfWriteFrames(mock, start, key);
+    expect(writes).toHaveLength(1);
+    expect(decodePerformance(new Uint8Array(writes[0].req))).toMatchObject({
+      normalPress: 1.8, normalRelease: 2.0, rtPress: 0.3,
+    });
+    expect(perfCommitFrames(mock, start)).toHaveLength(1);
     expect(mkbw.boardStop).toBeNull();
+    expect(await mock.getPerformance(key)).toMatchObject({
+      normalPress: 1.8, normalRelease: 2.0, rtPress: 0.3,
+    });
   });
 
   it('(vi) AE64 path on max mock still writes normalRelease = normalPress (RG1)', async () => {
@@ -610,12 +843,13 @@ describe('v6.48l L2: generic travel release preservation, mismatch stop, presets
     const before2 = await s2.mock.getPerformance(k2);
     expect(before2).toMatchObject({ normalPress: 2.0, normalRelease: 1.8 });
 
-    s2.perf.apply([k2.id], () => ({ normalPress: 1.4 }), 'Actuation');
+    // Press 2.3 >= 1.8 so app writes 2.3/1.8 while tieRelease stores 2.3/2.3 -> mismatch stop
+    s2.perf.apply([k2.id], () => ({ normalPress: 2.3 }), 'Actuation');
     await s2.sync.flush().catch(() => undefined);
     expect(s2.mkbw.boardStop).not.toBeNull();
     expect(s2.mkbw.journal).toHaveLength(1);
 
-    // Replug keeping RAM (now 1.4 / 1.4 on board from tieRelease) and dropping tieRelease so restore can succeed.
+    // Replug keeping RAM (now 2.3 / 2.3 on board from tieRelease) and dropping tieRelease so restore can succeed.
     const mReplug = s2.mock.replug({ quirks: { separateRelease: true, tieRelease: false, persistUncommitted: true } });
     pinia = createPinia();
     setActivePinia(pinia);
@@ -623,7 +857,7 @@ describe('v6.48l L2: generic travel release preservation, mismatch stop, presets
     const mkbw3 = useMkbwStore();
     await d3.adoptFromFirmware(mReplug, true);
     await mkbw3.waitForFactsRead();
-    expect(await mReplug.getPerformance(k2)).toMatchObject({ normalPress: 1.4, normalRelease: 1.4 });
+    expect(await mReplug.getPerformance(k2)).toMatchObject({ normalPress: 2.3, normalRelease: 2.3 });
 
     const restoreJStart = mReplug.frameLog.length;
     const resJournal = await mkbw3.restoreJournal();
@@ -636,6 +870,42 @@ describe('v6.48l L2: generic travel release preservation, mismatch stop, presets
       normalRelease: 1.8,
     });
     expect(await mReplug.getPerformance(k2)).toMatchObject({ normalPress: 2.0, normalRelease: 1.8 });
+
+    // Part 3 (M4): baseline restore writes an inverted pair (1.8 / 2.0) verbatim too.
+    await d3.disconnect({ flush: false });
+    pinia = createPinia();
+    setActivePinia(pinia);
+    const invMock = createGenericMock('g60', { latencyMs: 0, quirks: { serial: '999999999999999999999999' } });
+    const d4 = useDeviceStore();
+    const p4 = usePerformanceStore();
+    const sync4 = useSyncStore();
+    const mkbw4 = useMkbwStore();
+    await d4.adoptFromFirmware(invMock, true);
+    await mkbw4.waitForFactsRead();
+    const k4 = d4.keys[0];
+    const base4 = await invMock.getPerformance(k4);
+    seedMockPerf(invMock, k4, { ...base4, normalPress: 1.8, normalRelease: 2.0 });
+    await mkbw4.takeOptInBackup();
+    expect(mkbw4.enableWrites().ok).toBe(true);
+    await p4.load();
+    clearToasts();
+
+    // Edit press to 1.4 -> caps to 1.4/1.4 on board
+    p4.apply([k4.id], () => ({ normalPress: 1.4 }), 'Actuation');
+    await sync4.flush();
+    expect(await invMock.getPerformance(k4)).toMatchObject({ normalPress: 1.4, normalRelease: 1.4 });
+
+    // Restore baseline -> writes inverted 1.8/2.0 back verbatim
+    const invStart = invMock.frameLog.length;
+    const resInv = await mkbw4.restoreFromBaseline(0);
+    expect(resInv.ok, resInv.message).toBe(true);
+    const invWrites = perfWriteFrames(invMock, invStart, k4);
+    expect(invWrites).toHaveLength(1);
+    expect(decodePerformance(new Uint8Array(invWrites[0].req))).toMatchObject({
+      normalPress: 1.8,
+      normalRelease: 2.0,
+    });
+    expect(await invMock.getPerformance(k4)).toMatchObject({ normalPress: 1.8, normalRelease: 2.0 });
   }, 60_000);
 });
 
@@ -726,20 +996,36 @@ describe('v6.48l L2 (viii): __mkbwH4.writeNoCommit seam preserves separate relea
     expect(env.mkbw.enableWrites().ok).toBe(true);
     env.clearEnvToasts();
 
-    // Even col: 2.0 press / 1.8 release -> writeNoCommit to 1.4 keeps 1.8 release
+    // Even col: 2.0 press / 1.8 release -> writeNoCommit to 2.3 keeps 1.8 release
     const evenKey = env.device.keys.find((k) => k.col % 2 === 0)!;
     const evenStart = mock.frameLog.length;
-    const resEven = await seam.writeNoCommit(evenKey.row, evenKey.col, 1.4);
+    const resEven = await seam.writeNoCommit(evenKey.row, evenKey.col, 2.3);
     expect(resEven.ok).toBe(true);
     if (resEven.ok) {
       expect(resEven.before).toMatchObject({ normalPress: 2.0, normalRelease: 1.8 });
-      expect(resEven.written).toMatchObject({ normalPress: 1.4, normalRelease: 1.8 });
-      expect(resEven.readBack).toMatchObject({ normalPress: 1.4, normalRelease: 1.8 });
+      expect(resEven.written).toMatchObject({ normalPress: 2.3, normalRelease: 1.8 });
+      expect(resEven.readBack).toMatchObject({ normalPress: 2.3, normalRelease: 1.8 });
     }
     const evenCommits = mock.frameLog
       .slice(evenStart)
       .filter((e) => e.req[0] === 0x02 && e.req[1] === 0x02);
     expect(evenCommits).toHaveLength(0);
+
+    // Even col shallower than 1.8 (fresh dev env): 2.0 / 1.8 -> writeNoCommit to 1.4 caps release to 1.4
+    const envCap = await loadDevEnv();
+    const seamCap = await waitForH4();
+    await envCap.device.connectGenericMock('g60', { latencyMs: 0, quirks: { separateRelease: true } });
+    await envCap.mkbw.takeOptInBackup();
+    expect(envCap.mkbw.enableWrites().ok).toBe(true);
+    envCap.clearEnvToasts();
+    const capKey = envCap.device.keys.find((k) => k.col % 2 === 0)!;
+    const resCap = await seamCap.writeNoCommit(capKey.row, capKey.col, 1.4);
+    expect(resCap.ok).toBe(true);
+    if (resCap.ok) {
+      expect(resCap.before).toMatchObject({ normalPress: 2.0, normalRelease: 1.8 });
+      expect(resCap.written).toMatchObject({ normalPress: 1.4, normalRelease: 1.4 });
+      expect(resCap.readBack).toMatchObject({ normalPress: 1.4, normalRelease: 1.4 });
+    }
 
     // Odd col (fresh dev env): 2.0 press / 2.0 release -> writeNoCommit to 1.4 writes 1.4 release
     const envOdd = await loadDevEnv();

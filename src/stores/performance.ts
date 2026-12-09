@@ -41,16 +41,20 @@ export const LIMITS = {
 export const GENERIC_MIN_TRAVEL_MM = 0.1;
 
 /**
- * Generic travel release rule (DESIGN v6.48l L2): release follows the new press only when the reference record
- * already ties them (`normalRelease === normalPress` in integer µm); otherwise release stays unchanged.
+ * Generic travel release rule (DESIGN v6.48l L2, amended v6.48m M4):
+ * - if `ref` already ties release to press (in integer µm) -> `nextPressMm`;
+ * - else if `ref.normalRelease <= nextPressMm` (in integer µm) -> keep `ref.normalRelease`;
+ * - else -> `nextPressMm` (never leave release deeper than press).
  */
 export function genericReleaseFor(
   ref: Pick<Performance, 'normalPress' | 'normalRelease'>,
   nextPressMm: number,
 ): number {
-  return Math.round(ref.normalRelease * 1000) === Math.round(ref.normalPress * 1000)
-    ? nextPressMm
-    : ref.normalRelease;
+  const refReleaseUm = Math.round(ref.normalRelease * 1000);
+  const refPressUm = Math.round(ref.normalPress * 1000);
+  const nextPressUm = Math.round(nextPressMm * 1000);
+  if (refReleaseUm === refPressUm) return nextPressMm;
+  return refReleaseUm <= nextPressUm ? ref.normalRelease : nextPressMm;
 }
 
 /** Smallest actuation / RT distance (mm) the connected board takes: its own step (Max 0.001, Pro 0.01), or >= 0.1 mm on grid on generic. */
@@ -763,7 +767,14 @@ export const usePerformanceStore = defineStore('performance', () => {
         const base = fresh.get(id);
         if (!current || !base) return 'skip';
         const edit = pickEdit(current);
-        edit.normalRelease = genericReleaseFor(base, edit.normalPress);
+        // DESIGN v6.48m M4: release travels with the edit; cap at normalPress only when press moved
+        // so editing another field on an already-inverted board record keeps its release unchanged.
+        if (
+          Math.round(edit.normalPress * 1000) !== Math.round(base.normalPress * 1000)
+          && Math.round(edit.normalRelease * 1000) > Math.round(edit.normalPress * 1000)
+        ) {
+          edit.normalRelease = edit.normalPress;
+        }
         // W1: preserve all five sensor fields verbatim from the latest board read.
         writtenRecord = { ...base, ...edit };
         await t.setPerformance(key, writtenRecord);
@@ -925,9 +936,18 @@ export const usePerformanceStore = defineStore('performance', () => {
       if (!next[id]) continue; // not loaded (a reload is running): nothing to write it from
       const prev = next[id];
       next[id] = { ...prev, ...edit, ...(isGeneric ? undefined : triples?.[id]) };
-      next[id].normalRelease = isGeneric
-        ? genericReleaseFor(prev, next[id].normalPress)
-        : next[id].normalPress; // the firmware sets release = press on every write
+      if (isGeneric) {
+        // DESIGN v6.48m M4: release travels with the edit (no re-tie against prev so undo/redo are exact);
+        // cap at normalPress only when press moved so non-press edits keep an already-inverted board record.
+        if (
+          Math.round(next[id].normalPress * 1000) !== Math.round(prev.normalPress * 1000)
+          && Math.round(next[id].normalRelease * 1000) > Math.round(next[id].normalPress * 1000)
+        ) {
+          next[id].normalRelease = next[id].normalPress;
+        }
+      } else {
+        next[id].normalRelease = next[id].normalPress; // the firmware sets release = press on every write
+      }
       if (!isGeneric) {
         const hasTriple = Boolean(triples?.[id]);
         const meta = switchMeta?.[id];

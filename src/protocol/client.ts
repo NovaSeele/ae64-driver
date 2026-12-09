@@ -870,7 +870,14 @@ export abstract class BaseTransport implements Ae64Transport {
     if (d[2] !== pos.row || d[3] !== pos.col) throw new Error(`performance reply for ${d[2]},${d[3]} does not match key ${pos.row},${pos.col}`);
     const p = c.decodePerformance(d);
     if (this.support === 'generic') {
-      this.#facts.perf.set(`${pos.row},${pos.col}`, { ...p });
+      const ck = `${pos.row},${pos.col}`;
+      this.#facts.perf.set(ck, { ...p });
+      let seen = this.#facts.seenNormalReleases.get(ck);
+      if (!seen) {
+        seen = new Set();
+        this.#facts.seenNormalReleases.set(ck, seen);
+      }
+      seen.add(c.mmToUm(p.normalRelease));
     } else {
       const k = `${pos.row}:${pos.col}`;
       const seen = this.perfSeen.get(k) ?? [];
