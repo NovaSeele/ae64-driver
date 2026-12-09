@@ -297,7 +297,7 @@ const baseEn: Record<keyof typeof base, string> = {
   'mkb.layout.overlap': 'The layout overlaps in places and may be wrong',
   'mkb.layout.empty': 'Could not read this keyboard\'s layout.',
   'mkb.banner.title': 'View mode',
-  'mkb.banner.body': '{name} has not been verified with AE64 Control. The app only reads; nothing is written to the keyboard.',
+  'mkb.banner.body': '{name} has not been verified with AE64 Control. Writes are off.',
   'mkb.banner.why': 'Why?',
   'mkb.banner.announce': 'View mode: {name}',
   'mkb.common.unknown': 'unknown',

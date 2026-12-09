@@ -30,6 +30,13 @@ describe('r147 help and README texts (F-R147-1, F-R147-2)', () => {
     expect(body).toContain('chưa nằm trong danh sách đã kiểm chứng vẫn ở chế độ xem');
   });
 
+  it('mkb.banner.body (R148-1) says writes are off and no longer says nothing is written, in en and vi', () => {
+    expect(en['mkb.banner.body']).not.toMatch(/nothing is written/i);
+    expect(vi['mkb.banner.body']).not.toMatch(/không ghi gì/i);
+    expect(en['mkb.banner.body']).toBe('{name} has not been verified with AE64 Control. Writes are off.');
+    expect(vi['mkb.banner.body']).toBe('{name} chưa được kiểm chứng với AE64 Control. Ghi đang tắt.');
+  });
+
   it('README.md Safety line: other keyboards can be turned on, and no line says they open read-only', () => {
     const md = readme('README.md');
     expect(md).not.toMatch(/other keyboards open read-only/i);

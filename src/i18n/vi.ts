@@ -300,7 +300,7 @@ export const base = {
   'mkb.layout.overlap': 'Sơ đồ phím có chỗ chồng nhau, có thể chưa đúng',
   'mkb.layout.empty': 'Không đọc được sơ đồ phím của bàn phím này.',
   'mkb.banner.title': 'Chế độ xem',
-  'mkb.banner.body': '{name} chưa được kiểm chứng với AE64 Control. Ứng dụng chỉ đọc, không ghi gì vào bàn phím.',
+  'mkb.banner.body': '{name} chưa được kiểm chứng với AE64 Control. Ghi đang tắt.',
   'mkb.banner.why': 'Vì sao?',
   'mkb.banner.announce': 'Chế độ xem: {name}',
   'mkb.common.unknown': 'không rõ',
