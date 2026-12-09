@@ -28,6 +28,7 @@ import { isReported, ReportedError, useSyncStore } from '../src/stores/sync';
 import type { GenericBatchHooks, SyncJob } from '../src/stores/sync';
 import { installLocks, removeLocks } from './fake-locks';
 import { advanceUntilSettled } from './helpers/advanceUntil';
+import { waitForAutoWrites } from './helpers/mkbwAuto';
 import { createPiniaTracker } from './helpers/stopProfilePoll';
 
 const pinias = createPiniaTracker();
@@ -104,9 +105,7 @@ async function connectAndEnable(
   const mkbw = useMkbwStore();
   await settle(device.connectGenericMock(name, { latencyMs: 0, ...opts }));
   const mock = device.transport as GenericMockTransport;
-  await settle(mkbw.takeOptInBackup());
-  const res = mkbw.enableWrites();
-  expect(res.ok, res.reason).toBe(true);
+  await waitForAutoWrites(mkbw, { stepMs: 50 });
   clearToasts();
   return { device, sync, mkbw, mock };
 }

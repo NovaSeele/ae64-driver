@@ -86,11 +86,12 @@ Khác với driver của nhà sản xuất vốn tự động tải phiên bản
   ngay ở tầng truyền
   (`src/protocol/client.ts`). Ứng dụng **không bao giờ** gửi lệnh khôi phục cài đặt gốc; mã "Factory reset" cũng
   không có trong bộ chọn phím.
-- AE64 Max (bảng mạch `0030000D`) và AE64 Pro (bảng mạch `0030000A`) được ghi như trước. Bàn phím khác cùng nền
-  tảng bắt đầu ở chế độ xem; có thể bật ghi cho từng bàn phím trong **Cài đặt thiết bị** khi các bước kiểm tra đạt
-  và đã lưu bản sao lưu. Mỗi lần ghi đều được ghi nhật ký và đọc lại, lệnh lưu chỉ được gửi khi giá trị đọc lại
-  khớp, và có thể khôi phục bản sao lưu đã lưu trước khi bật ghi. Bàn phím tự báo là AE64 nhưng có bảng mạch chưa nằm
-  trong danh sách đã kiểm chứng thì chỉ đọc.
+- AE64 Max và Pro được ghi như trước.
+- Các bàn phím khác cùng nền tảng được kiểm tra khi kết nối. Ứng dụng lưu bản sao lưu của profile đang dùng trong bộ nhớ cục bộ trên máy này (của trình duyệt hoặc của ứng dụng desktop; khi chuyển sang profile khác, profile đó cũng được sao lưu trước lần ghi đầu tiên), rồi tự bật ghi. Không có gì được tải lên.
+- Mỗi lần ghi đều được ghi nhật ký và đọc lại, và lệnh lưu chỉ được gửi khi giá trị đọc lại khớp. Nếu đọc lại không khớp, ứng dụng dừng ghi. Có thể khôi phục từ bản sao lưu đã lưu hoặc từ tệp sao lưu đã tải về.
+- Nếu một bước kiểm tra không đạt, bàn phím vẫn ở chế độ xem.
+- Bàn phím không đọc được số serial chỉ giữ bản sao lưu tới khi rút phím.
+- Bàn phím tự báo là AE64 nhưng có bảng mạch chưa nằm trong danh sách đã kiểm chứng thì chỉ đọc.
 - Mỗi lần ghi hành trình đều giữ nguyên các thông số trục/calibrate đọc từ phím, rồi đọc lại để so sánh.
 - Lớp bảo vệ cuối cùng nằm trong transport (`src/protocol/safety.ts`): mọi gói tin phải nằm trong danh sách
   lệnh được phép, kèm kiểm tra phạm vi đối số (profile, layer, hàng/cột, nhóm lưu…). Gói không khớp bị chặn

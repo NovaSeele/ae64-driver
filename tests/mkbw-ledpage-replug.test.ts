@@ -4,6 +4,7 @@
 // omits the area, reports 0 LEDs, or the page is past the count (DESIGN v6.47c).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
+import { watch } from 'vue';
 
 vi.mock('../src/protocol/constants', async (importOriginal) => {
   const orig = await importOriginal<typeof import('../src/protocol/constants')>();
@@ -49,8 +50,9 @@ function seedStoredRecord(kbKey: string, patch: Partial<MkbwRecord>): void {
   localStorage.setItem(`${MKBW_RECORD_PREFIX}${kbKey}`, JSON.stringify({ ...base, ...patch }));
 }
 
-function framesOf(mock: GenericMockTransport, prefix: readonly number[]): number[][] {
+function framesOf(mock: GenericMockTransport, prefix: readonly number[], endIdx?: number): number[][] {
   return mock.frameLog
+    .slice(0, endIdx)
     .map((e) => e.req)
     .filter((req) => prefix.every((b, i) => req[i] === b));
 }
@@ -121,12 +123,24 @@ describe('MKB-W replug check for ledPage targets on a fresh connection', () => {
 
     const device = useDeviceStore();
     const mkbw = useMkbwStore();
+    // Snapshot frameLog length when lastReplugCheck is written (strictly before DESIGN v6.49 P1 auto-on
+    // triggers its own backup read that also reads 02 08 00 once the replug check clears the entry).
+    let replugEndIdx = -1;
+    const stopWatch = watch(
+      () => mkbw.lastReplugCheck,
+      (val) => {
+        if (val && replugEndIdx < 0) replugEndIdx = (device.transport as GenericMockTransport).frameLog.length;
+      },
+      { flush: 'sync' },
+    );
     await device.connectGenericMock('g60', { latencyMs: 0 });
     await mkbw.waitForFactsRead();
+    stopWatch();
     const mock = device.transport as GenericMockTransport;
 
-    expect(framesOf(mock, [FAMILY.GLOBAL, 0x08, 0x00])).toHaveLength(1);
-    expect(framesOf(mock, [FAMILY.LIGHTING, 0x03, 0x00, 0x00])).toHaveLength(1);
+    expect(replugEndIdx).toBeGreaterThan(0);
+    expect(framesOf(mock, [FAMILY.GLOBAL, 0x08, 0x00], replugEndIdx)).toHaveLength(1);
+    expect(framesOf(mock, [FAMILY.LIGHTING, 0x03, 0x00, 0x00], replugEndIdx)).toHaveLength(1);
     expect(writeFrames(mock)).toHaveLength(0);
 
     expect(mkbw.journal).toHaveLength(0);
@@ -199,13 +213,25 @@ describe('MKB-W replug check for ledPage targets on a fresh connection', () => {
 
     const device = useDeviceStore();
     const mkbw = useMkbwStore();
+    // Snapshot frameLog length when lastReplugCheck is written (strictly before DESIGN v6.49 P1 auto-on
+    // triggers its own backup read that also reads 02 08 00 once the replug check clears the entry).
+    let replugEndIdx = -1;
+    const stopWatch = watch(
+      () => mkbw.lastReplugCheck,
+      (val) => {
+        if (val && replugEndIdx < 0) replugEndIdx = (device.transport as GenericMockTransport).frameLog.length;
+      },
+      { flush: 'sync' },
+    );
     await device.connectGenericMock('g60', { latencyMs: 0 });
     await mkbw.waitForFactsRead();
+    stopWatch();
     const mock = device.transport as GenericMockTransport;
 
-    expect(framesOf(mock, [FAMILY.GLOBAL, 0x08, 0x00])).toHaveLength(1);
-    expect(framesOf(mock, [FAMILY.LIGHTING, 0x03, 0x00, 0x00])).toHaveLength(1);
-    expect(framesOf(mock, [FAMILY.LIGHTING, 0x03, 0x00, 0x01])).toHaveLength(1);
+    expect(replugEndIdx).toBeGreaterThan(0);
+    expect(framesOf(mock, [FAMILY.GLOBAL, 0x08, 0x00], replugEndIdx)).toHaveLength(1);
+    expect(framesOf(mock, [FAMILY.LIGHTING, 0x03, 0x00, 0x00], replugEndIdx)).toHaveLength(1);
+    expect(framesOf(mock, [FAMILY.LIGHTING, 0x03, 0x00, 0x01], replugEndIdx)).toHaveLength(1);
     expect(writeFrames(mock)).toHaveLength(0);
 
     expect(mkbw.journal).toHaveLength(0);

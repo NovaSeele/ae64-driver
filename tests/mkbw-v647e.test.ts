@@ -27,6 +27,7 @@ import type { MkbwRecord } from '../src/stores/mkbw';
 import { usePerformanceStore } from '../src/stores/performance';
 import { useSyncStore } from '../src/stores/sync';
 import { installLocks, removeLocks } from './fake-locks';
+import { waitForAutoWrites } from './helpers/mkbwAuto';
 
 function pauseProfilePoll(): () => void {
   Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
@@ -73,11 +74,9 @@ async function connectAndEnable(name: GenericMockName = 'g60', opts: GenericMock
   const perf = usePerformanceStore();
   await device.connectGenericMock(name, { latencyMs: 0, ...opts });
   const mock = device.transport as GenericMockTransport;
-  const exported = await mkbw.takeOptInBackup();
-  const res = mkbw.enableWrites();
-  expect(res.ok, res.reason).toBe(true);
+  const { baseline } = await waitForAutoWrites(mkbw);
   clearToasts();
-  return { device, sync, mkbw, perf, mock, backup: exported.backup };
+  return { device, sync, mkbw, perf, mock, backup: baseline };
 }
 
 /** Probes a fresh g60 to obtain its kbKey and flash LED page 0, then resets Pinia & localStorage. */
@@ -497,9 +496,7 @@ describe('DESIGN v6.47e — P3A-6 restore epoch & reload, P3A-7 gone ledPage, P3
     expect(stored.journal).toEqual([]);
     expect(writeFramesSince(mock, 0)).toHaveLength(0);
 
-    await mkbw.takeOptInBackup();
-    const enableRes = mkbw.enableWrites();
-    expect(enableRes.ok, enableRes.reason).toBe(true);
+    await waitForAutoWrites(mkbw);
   }, 15_000);
 
   // Kills MW3A-33 boundary (unknown LED count must stay readFailed, never gone, and Keep must not remove it).
@@ -551,9 +548,10 @@ describe('DESIGN v6.47e — P3A-6 restore epoch & reload, P3A-7 gone ledPage, P3
     const mkbw = useMkbwStore();
     await device.connectGenericMock('g60', { latencyMs: 0 });
     const kbKey = mkbw.activeKbKey!;
-    await mkbw.takeOptInBackup();
+    await waitForAutoWrites(mkbw);
+    mkbw.writesEnabled = false;
 
-    // Seed an unchecked blocking entry after opt-in backup so enableWrites hits the journal gate directly.
+    // Seed an unchecked blocking entry after initial facts read so enableWrites hits the journal gate directly.
     seedStoredRecord(kbKey, {
       journal: [{
         id: 'unchecked:1',

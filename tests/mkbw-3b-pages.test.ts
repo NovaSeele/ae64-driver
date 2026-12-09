@@ -39,6 +39,23 @@ import { useMkbwStore } from '../src/stores/mkbw';
 import { useUserPresetsStore } from '../src/stores/userPresets';
 import { useToast } from '../src/components/ui/toast';
 import { installLocks, removeLocks } from './fake-locks';
+import { waitForAutoWrites } from './helpers/mkbwAuto';
+
+function holdNextAutoRead(device: ReturnType<typeof useDeviceStore>): () => void {
+  const mock = device.transport as GenericMockTransport;
+  const origLayout = mock.getLayoutStyle.bind(mock);
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  let held = false;
+  vi.spyOn(mock, 'getLayoutStyle').mockImplementation(async (row) => {
+    if (!held) {
+      held = true;
+      await gate;
+    }
+    return origLayout(row);
+  });
+  return release;
+}
 
 vi.setConfig({ testTimeout: 30000 });
 
@@ -77,9 +94,7 @@ async function connectAndEnable(name: GenericMockName = 'g60', opts: GenericMock
   const device = useDeviceStore();
   const mkbw = useMkbwStore();
   await device.connectGenericMock(name, { latencyMs: 0, ...opts });
-  await mkbw.takeOptInBackup();
-  const res = mkbw.enableWrites();
-  expect(res.ok, res.reason).toBe(true);
+  await waitForAutoWrites(mkbw);
   clearToasts();
   return { device, mkbw, mock: device.transport as GenericMockTransport };
 }
@@ -130,24 +145,25 @@ describe('F10 locked-page lines and Macro out-of-scope notice (MW10a-1, MW10a-2)
   ] as const;
 
   it.each(['vi', 'en'] as const)(
-    'g60 writes off (%s): every writable page shows mkbw.page.readOnly + link to /settings?card=write (kills MW10a-1)',
+    'g60 backupReading (%s): every writable page shows mkbw.auto.reading with no turn-on link (DESIGN v6.49 P7)',
     async (loc) => {
       setLocale(loc);
       const device = useDeviceStore();
       await device.connectGenericMock('g60', { latencyMs: 0 });
+      const release = holdNextAutoRead(device);
 
       for (const p of PAGES) {
         const { wrapper } = await mountComp(p.comp, p.path);
         const line = wrapper.find(`[data-testid="mkbw-page-line-${p.kind}"]`);
         expect(line.exists(), `${p.name} missing MkbwPageLine(${p.kind})`).toBe(true);
-        expect(line.text()).toContain(t('mkbw.page.readOnly'));
-        const link = line.find('a[data-testid="mkbw-turn-on-link"]');
-        expect(link.exists(), `${p.name} missing turn-on link`).toBe(true);
-        expect(link.text()).toBe(t('mkbw.page.turnOnInSettings'));
-        expect(link.attributes('href')).toBe('/settings?card=write');
+        expect(line.classes()).not.toContain('mkbw-line--warn');
+        expect(line.text()).toBe(t('mkbw.auto.reading'));
+        expect(line.find('a[data-testid="mkbw-turn-on-link"]').exists()).toBe(false);
         wrapper.unmount();
         mounted.pop();
       }
+      release();
+      await waitForAutoWrites();
     },
   );
 
@@ -180,6 +196,7 @@ describe('F10 locked-page lines and Macro out-of-scope notice (MW10a-1, MW10a-2)
   it('godd (6 profiles) writes off: all 5 profile-tagged pages show mkbw.feat.profiles and 0 turn-on links (v6.48)', async () => {
     const device = useDeviceStore();
     await device.connectGenericMock('godd', { latencyMs: 0 });
+    await useMkbwStore().waitForFactsRead();
     const expected = t('mkbw.page.unavailable', { reason: t('mkbw.feat.profiles', { n: 6 }) });
 
     for (const p of PAGES) {
@@ -211,8 +228,7 @@ describe('F10 locked-page lines and Macro out-of-scope notice (MW10a-1, MW10a-2)
 
     // Writes on
     const mkbw = useMkbwStore();
-    await mkbw.takeOptInBackup();
-    expect(mkbw.enableWrites().ok).toBe(true);
+    await waitForAutoWrites(mkbw);
     const { wrapper: wOn } = await mountComp(MacroPage, '/macro');
     expect(wOn.find('[data-testid="macro-unsupported"]').text()).toBe(t('mkb.page.macroUnsupported'));
     expect(wOn.find('[data-testid="macro-scope-reason"]').text()).toBe(t('mkbw.scope.macro'));
@@ -227,6 +243,7 @@ describe('TravelTab: 0.1 mm floor, W2 4.0 mm cap, and preset gating (kills MW3-5
   it('clamps minMm to 0.1 mm and editable max to 4.0 mm on a 4.5 mm key, shows both notes, and gates presets on ro', async () => {
     const device = useDeviceStore();
     await device.connectGenericMock('g60', { latencyMs: 0, quirks: { range: { key: '1,0', um: 4500 } } });
+    const release = holdNextAutoRead(device);
     useUserPresetsStore().add('Custom', {
       mode: 0, continuous: true, actuation: 1.5, rtPress: 0.3, rtRelease: 0.3, deadTop: 0.1, deadBottom: 0.1,
     });
@@ -249,10 +266,10 @@ describe('TravelTab: 0.1 mm floor, W2 4.0 mm cap, and preset gating (kills MW3-5
     expect((wrapper.find('.preset-x').element as HTMLButtonElement).disabled).toBe(true);
     expect((wrapper.find('.presets__save button').element as HTMLButtonElement).disabled).toBe(true);
 
-    // Enable writes: editable max clamps to 4.0 mm (kills MW3-6), min stays 0.1 mm (kills MW3-5), presets unlocked
+    // Enable writes via auto-on: editable max clamps to 4.0 mm (kills MW3-6), min stays 0.1 mm (kills MW3-5), presets unlocked
     const mkbw = useMkbwStore();
-    await mkbw.takeOptInBackup();
-    expect(mkbw.enableWrites().ok).toBe(true);
+    release();
+    await waitForAutoWrites(mkbw);
     await flushPromises();
 
     expect(wrapper.find('[data-testid="mkbw-page-line-perf"]').exists()).toBe(false);
@@ -335,7 +352,6 @@ describe('KeymapPage + KeyPicker: W3 unseen codes/combos/0x0001 and blocked cell
 
   it('disables ▽ quick Transparent (0x0001) with mkbw.w3.unseenCode when keyboard never reported 0x0001 (kills MW3-9)', async () => {
     const device = useDeviceStore();
-    const mkbw = useMkbwStore();
     // Override 03 01 & 03 06 so 0x0001 is replaced by 0x0000 in every keymap row reply
     await device.connectGenericMock('g60', { latencyMs: 0 });
     const mock = device.transport as GenericMockTransport;
@@ -353,8 +369,8 @@ describe('KeymapPage + KeyPicker: W3 unseen codes/combos/0x0001 and blocked cell
         return rep;
       },
     );
-    await mkbw.takeOptInBackup();
-    expect(mkbw.enableWrites().ok).toBe(true);
+    const mkbw = useMkbwStore();
+    await waitForAutoWrites(mkbw);
 
     const { wrapper } = await mountComp(KeymapPage, '/keymap');
     const keymap = useKeymapStore();
@@ -391,7 +407,8 @@ describe('AdvancedTab + DksEditor + OutputPicker: W3/W4/MW6-44 rules', () => {
       },
     });
 
-    // Writes off: MKB-V single-column DOM preserved
+    // Writes off (backup read held): MKB-V single-column DOM preserved
+    const release = holdNextAutoRead(device);
     const { wrapper } = await mountComp(AdvancedTab, '/performance?tab=advanced');
     const adv = useAdvancedStore();
     await vi.waitFor(() => {
@@ -403,10 +420,10 @@ describe('AdvancedTab + DksEditor + OutputPicker: W3/W4/MW6-44 rules', () => {
     expect(wrapper.find('.cols--single').exists()).toBe(true);
     expect(wrapper.find('.types').exists()).toBe(false);
 
-    // Enable writes -> 2-column editor unlocks
+    // Enable writes via auto-on -> 2-column editor unlocks
     const mkbw = useMkbwStore();
-    await mkbw.takeOptInBackup();
-    expect(mkbw.enableWrites().ok).toBe(true);
+    release();
+    await waitForAutoWrites(mkbw);
     await flushPromises();
 
     expect(wrapper.find('.cols--single').exists()).toBe(false);
@@ -562,7 +579,6 @@ describe('LightingPage: per-area checkJobRow notices, extra areas sibling, and W
 
   it('W5: area starting off (openMode=0) disables On option and shows mkbw.w5.unknownOpenMode (kills MW3-11)', async () => {
     const device = useDeviceStore();
-    const mkbw = useMkbwStore();
     await device.connectGenericMock('g60', { latencyMs: 0 });
     const mock = device.transport as GenericMockTransport;
     const origEx = (mock as unknown as { exchange: (f: Uint8Array, ms?: number) => Promise<Uint8Array> }).exchange.bind(mock);
@@ -577,8 +593,8 @@ describe('LightingPage: per-area checkJobRow notices, extra areas sibling, and W
         return rep;
       },
     );
-    await mkbw.takeOptInBackup();
-    expect(mkbw.enableWrites().ok).toBe(true);
+    const mkbw = useMkbwStore();
+    await waitForAutoWrites(mkbw);
 
     const { wrapper } = await mountComp(LightingPage, '/lighting');
     const lighting = useLightingStore();
@@ -604,16 +620,17 @@ describe('ProfilesPage + ProfileSelect: write gating and per-profile noEchoOn (k
     const device = useDeviceStore();
     await device.connectGenericMock('g60', { latencyMs: 0, quirks: { noEchoOn: '02 03 03 1' } });
 
-    // Writes off: trigger disabled
+    // Writes off (backup read held): trigger disabled
+    const release = holdNextAutoRead(device);
     const { wrapper: psOff } = await mountComp(ProfileSelect, '/profiles');
     expect((psOff.find('button.ps__trigger').element as HTMLButtonElement).disabled).toBe(true);
     psOff.unmount();
     mounted.pop();
 
-    // Enable writes
+    // Enable writes via auto-on
     const mkbw = useMkbwStore();
-    await mkbw.takeOptInBackup();
-    expect(mkbw.enableWrites().ok).toBe(true);
+    release();
+    await waitForAutoWrites(mkbw);
 
     // ProfileSelect: trigger enabled, profile 0 has pencil, profile 1 has NO pencil
     const { wrapper: psOn } = await mountComp(ProfileSelect, '/profiles');

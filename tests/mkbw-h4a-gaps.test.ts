@@ -25,6 +25,7 @@ import { useLightingStore } from '../src/stores/lighting';
 import { ledPageEqual, useMkbwStore } from '../src/stores/mkbw';
 import { useSyncStore } from '../src/stores/sync';
 import { installLocks, removeLocks } from './fake-locks';
+import { waitForAutoWrites } from './helpers/mkbwAuto';
 import { advanceUntilSettled } from './helpers/advanceUntil';
 
 vi.setConfig({ testTimeout: 30_000 });
@@ -66,11 +67,9 @@ async function connectGenericAndEnable(name: GenericMockName = 'g60', opts: Gene
   const lighting = useLightingStore();
   await device.connectGenericMock(name, { latencyMs: 0, ...opts });
   const mock = device.transport as GenericMockTransport;
-  const exported = await mkbw.takeOptInBackup();
-  const res = mkbw.enableWrites();
-  expect(res.ok, res.reason).toBe(true);
+  const { baseline } = await waitForAutoWrites(mkbw);
   clearToasts();
-  return { device, sync, mkbw, lighting, mock, backup: exported.backup };
+  return { device, sync, mkbw, lighting, mock, backup: baseline };
 }
 
 /** Encode a 64-byte `05 03 area page` reply from a slice of LED records (matching protocol B,G,R,flag order). */
@@ -332,8 +331,7 @@ describe('v6.48h reviewer gap tests (C1, R2, N2, N3, N4)', () => {
     // Session 1: enable writes, then leave an open journal entry targeting profileName:1 via write timeout (no boardStop).
     const mock1 = createGenericMock('g60', { latencyMs: 0 });
     await device.adoptFromFirmware(mock1, true);
-    await mkbw.takeOptInBackup();
-    expect(mkbw.enableWrites().ok).toBe(true);
+    await waitForAutoWrites(mkbw);
     const origName1 = device.profileNames[1];
     mock1.setReplyOverride((req) => (
       req[0] === 0x02 && req[1] === 0x03 && req[2] === 0x04 && req[3] === 1 ? null : undefined
@@ -373,8 +371,8 @@ describe('v6.48h reviewer gap tests (C1, R2, N2, N3, N4)', () => {
     expect(mkbw.lastReplugCheck?.failed).toBe(true);
     expect(mock2.profileNamesSnapshot().has(1)).toBe(false);
 
-    // Run takeOptInBackup on profile 0 so connFacts & profileFacts are ready (still lacking profile 1).
-    await mkbw.takeOptInBackup();
+    // Run rebackupProfile on profile 0 so connFacts & profileFacts are ready (still lacking profile 1).
+    await mkbw.rebackupProfile();
     expect(mkbw.factsReadDone).toBe(true);
     expect(mkbw.profileFactsReady).toBe(true);
     expect(mock2.profileNamesSnapshot().has(1)).toBe(false);
@@ -411,9 +409,8 @@ describe('v6.48h reviewer gap tests (C1, R2, N2, N3, N4)', () => {
     // Session 1: store baseline for profile 0 (includes name) and opt-in, then disconnect.
     const mock1 = createGenericMock('g60', { latencyMs: 0 });
     await device.adoptFromFirmware(mock1, true);
-    const exported = await mkbw.takeOptInBackup();
-    expect(exported.backup.name).toBeTruthy();
-    expect(mkbw.enableWrites().ok).toBe(true);
+    const { baseline } = await waitForAutoWrites(mkbw);
+    expect(baseline.name).toBeTruthy();
     await device.disconnect({ flush: false });
 
     // Session 2: 02 03 03 00 times out at init (#1) and during auto-resume's facts read (#2), then echoes from #3 onward.
@@ -440,7 +437,7 @@ describe('v6.48h reviewer gap tests (C1, R2, N2, N3, N4)', () => {
     expect(mock2.profileNamesSnapshot().has(0)).toBe(false);
     expect(mkbw.canWriteProfileName(0)).toBe(false);
     expect(mkbw.featureChecks.profileName.ok).toBe(false);
-    expect(mkbw.getBaseline(0)?.name).toBe(exported.backup.name);
+    expect(mkbw.getBaseline(0)?.name).toBe(baseline.name);
 
     // Restore baseline 0: Plan A reads 02 03 03 00 with echo, finds 0 diffs -> 0 write batches (onBatchEnd never runs),
     // and stays on profile 0 with profileFactsReady=true -> scheduleProfileWatcherWork does not run.
@@ -473,15 +470,6 @@ describe('v6.48h reviewer gap tests (C1, R2, N2, N3, N4)', () => {
       }
       return undefined;
     });
-    vi.useFakeTimers();
-    try {
-      await advanceUntilSettled(device.adoptFromFirmware(mock, true), { stepMs: 50, maxSteps: 600 });
-      await advanceUntilSettled(mkbw.takeOptInBackup(), { stepMs: 50, maxSteps: 600 });
-    } finally {
-      vi.useRealTimers();
-    }
-    expect(p0Reads).toBe(2);
-
     const grantedSnapshots: string[][] = [];
     const origGrant = mock.grantGenericWrites.bind(mock);
     const grantSpy = vi.spyOn(mock, 'grantGenericWrites').mockImplementation((features) => {
@@ -489,8 +477,14 @@ describe('v6.48h reviewer gap tests (C1, R2, N2, N3, N4)', () => {
       grantedSnapshots.push(list);
       return origGrant(list);
     });
-
-    expect(mkbw.enableWrites().ok).toBe(true);
+    vi.useFakeTimers();
+    try {
+      await advanceUntilSettled(device.adoptFromFirmware(mock, true), { stepMs: 50, maxSteps: 600 });
+      await waitForAutoWrites(mkbw, { stepMs: 50, maxSteps: 600 });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(p0Reads).toBe(2);
     expect(grantedSnapshots).toHaveLength(1);
     expect(grantedSnapshots[0]).not.toContain('profileName');
     expect(mkbw.writesActive).toBe(true);

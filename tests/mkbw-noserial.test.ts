@@ -19,6 +19,7 @@ import { useSyncStore } from '../src/stores/sync';
 import { installLocks, removeLocks } from './fake-locks';
 import { advanceUntilSettled } from './helpers/advanceUntil';
 import { createPiniaTracker } from './helpers/stopProfilePoll';
+import { waitForAutoWrites } from './helpers/mkbwAuto';
 
 const pinias = createPiniaTracker();
 
@@ -71,11 +72,10 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
     expect(mkbw.activeNoSerial).toBe(true);
     expect(mkbw.activeKbKey).toBe('00f00001:noserial');
 
-    await mkbw.takeOptInBackup();
+    await waitForAutoWrites(mkbw);
     expect(mkbw.getBaseline(0)).not.toBeNull();
     // WR5: noserial baselines NEVER written to localStorage
     expect(storedBackupKeys()).toHaveLength(0);
-    expect(mkbw.enableWrites().ok).toBe(true);
 
     // WR5: noserial opt-in NEVER written to localStorage
     const rawRecDuringA = localStorage.getItem(`${MKBW_RECORD_PREFIX}00f00001:noserial`);
@@ -121,21 +121,31 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
     expect(Object.values(storedAfterA.noserialUnchecked)).toEqual([1]);
 
     // Keyboard B (another noserial g60) connects in the SAME Pinia page!
+    // Hold B's initial auto-read so we inspect the pre-read state before B takes its own in-memory baseline.
     const mockB1 = createGenericMock('g60', { latencyMs: 0, quirks: { serial: serialHex } });
+    let releaseB1!: () => void;
+    const gateB1 = new Promise<void>((r) => { releaseB1 = r; });
+    const origLayoutB1 = mockB1.getLayoutStyle.bind(mockB1);
+    let b1LayoutCalls = 0;
+    vi.spyOn(mockB1, 'getLayoutStyle').mockImplementation(async (row) => {
+      if (++b1LayoutCalls === 7) await gateB1;
+      return origLayoutB1(row);
+    });
     const framesBeforeB1 = mockB1.frameLog.length;
     await device.adoptFromFirmware(mockB1, true);
 
     expect(mkbw.journal).toHaveLength(0); // Kills MWR5
     expect(mkbw.getBaseline(0)).toBeNull();
     expect(mkbw.writesActive).toBe(false); // Kills MWN-2
-    expect(mkbw.hasValidStoredOptIn).toBe(false);
-    // Count notice shows above step 2
+    // Count notice shows unchecked count from A
     expect(mkbw.noserialUncheckedCount).toBe(1);
     expect(mkbw.noserialUncheckedNotice).toBe(tr('mkbw.noserial.unchecked', { k: 1 }));
-    // Cannot enable writes without running step 2 (fresh backup) again!
-    expect(mkbw.enableWrites().ok).toBe(false);
     // No restore frames sent to B
     expect(mockB1.frameLog.slice(framesBeforeB1).some((e) => e.req[0] === 0x04 && e.req[1] === 0x02)).toBe(false);
+    releaseB1();
+    await waitForAutoWrites(mkbw);
+    expect(mkbw.getBaseline(0)).not.toBeNull();
+    expect(storedBackupKeys()).toHaveLength(0);
 
     // Keyboard B connects in a NEW Pinia page!
     await device.disconnect({ flush: false });
@@ -159,9 +169,8 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
     expect(mNew.noserialUncheckedCount).toBe(0);
     expect(mNew.noserialUncheckedNotice).toBeNull();
 
-    // Fresh backup + enable on B, then trigger a BOARD STOP on B
-    await mNew.takeOptInBackup();
-    expect(mNew.enableWrites().ok).toBe(true);
+    // Auto-on baseline + enable on B, then trigger a BOARD STOP on B
+    await waitForAutoWrites(mNew);
     const perfB = await mockB2.getPerformance({ row: 1, col: 0 });
     syncNew.enqueue({
       key: 'perf:0:0',
@@ -191,9 +200,8 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
     const m1 = useMkbwStore();
     await d1.connectGenericMock('g60', { latencyMs: 0 });
     expect(m1.activeNoSerial).toBe(false);
-    await m1.takeOptInBackup();
+    await waitForAutoWrites(m1);
     expect(storedBackupKeys().length).toBeGreaterThan(0);
-    expect(m1.enableWrites().ok).toBe(true);
 
     // New Pinia page -> baseline persists AND writes auto-resume after facts read!
     await d1.disconnect({ flush: false });
@@ -204,7 +212,6 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
     expect(m2.writesActive).toBe(false);
     await m2.waitForFactsRead();
     expect(m2.getBaseline(0)).not.toBeNull();
-    expect(m2.hasValidStoredOptIn).toBe(true);
     expect(m2.writesActive).toBe(true);
   });
 
@@ -244,15 +251,12 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
 
     // On connect, none of the pre-seeded optIn / journal / baselines are trusted
     expect(mkbw.activeNoSerial).toBe(true);
-    expect(mkbw.storedOptIn).toBeNull();
-    expect(mkbw.hasValidStoredOptIn).toBe(false);
     expect(mkbw.writesActive).toBe(false);
     expect(mkbw.journal).toEqual([]);
     expect(mkbw.getBaseline(0)).toBeNull();
 
-    // Opt in for this connection and produce a live journal entry + timeout persistRecord()
-    await mkbw.takeOptInBackup();
-    expect(mkbw.enableWrites().ok).toBe(true);
+    // Auto-on for this connection and produce a live journal entry + timeout persistRecord()
+    await waitForAutoWrites(mkbw);
     const perf0 = await mock.getPerformance({ row: 1, col: 0 });
 
     vi.useFakeTimers();
@@ -293,12 +297,11 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
     const dFresh = useDeviceStore();
     const mFresh = useMkbwStore();
     await dFresh.connectGenericMock('g60', { latencyMs: 0, quirks: { serial: serialHex } });
-    expect(mFresh.storedOptIn).toBeNull();
-    expect(mFresh.hasValidStoredOptIn).toBe(false);
     expect(mFresh.writesActive).toBe(false);
     expect(mFresh.journal).toEqual([]);
     expect(mFresh.getBaseline(0)).toBeNull();
     expect(mFresh.noserialUncheckedCount).toBe(1);
+    await mFresh.waitForFactsRead();
   });
 
   it('S2PB-6 P3 (kills MWR5-2, MWR5-3): noserialOpen[conn] is saved before first frame and folded into noserialUnchecked on page reload without disconnect; clean batch leaves noserialOpen empty', async () => {
@@ -311,8 +314,7 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
     const mkbw = useMkbwStore();
     await device.connectGenericMock('g60', { latencyMs: 0, quirks: { serial: serialHex, timeoutOn: '04 01' } });
     const mockA = device.transport as GenericMockTransport;
-    await mkbw.takeOptInBackup();
-    expect(mkbw.enableWrites().ok).toBe(true);
+    await waitForAutoWrites(mkbw);
     const p = await mockA.getPerformance({ row: 1, col: 0 });
     const next = { ...p, normalPress: 1.5, normalRelease: 1.5 };
 
@@ -343,7 +345,6 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
     const m2 = useMkbwStore();
     await d2.adoptFromFirmware(again, true);
 
-    expect((await again.getPerformance({ row: 1, col: 0 })).normalPress).toBe(1.5);
     // At connection start, noserialOpen was folded into noserialUnchecked and cleared (kills MWR5-3)!
     expect(m2.noserialUncheckedCount).toBe(1);
     expect(m2.noserialUncheckedNotice).toBe(tr('mkbw.noserial.unchecked', { k: 1 }));
@@ -354,8 +355,8 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
 
     // 2. Clean batch on noserial removes its noserialOpen entry cleanly
     m2.dismissNoserialNotice(m2.noserialUncheckedShown);
-    await m2.takeOptInBackup();
-    expect(m2.enableWrites().ok).toBe(true);
+    await waitForAutoWrites(m2);
+    expect((await again.getPerformance({ row: 1, col: 0 })).normalPress).toBe(1.5);
     const s2 = useSyncStore();
     const p2 = await again.getPerformance({ row: 1, col: 0 });
     const next2 = { ...p2, normalPress: 1.4, normalRelease: 1.4 };
@@ -407,13 +408,21 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
       }));
     };
 
-    it('step 4 "Bật ghi": dirty map refuses with F13 while storage throws (MW9-39), then saves {} first and grants (MW9-40)', async () => {
+    it('auto-on & retryFactsRead: dirty map refuses with F13 while storage throws (MW9-39), then saves {} first and grants (MW9-40)', async () => {
       seedUnchecked();
       const d = useDeviceStore();
       const s = useSyncStore();
       const m = useMkbwStore();
-      await d.connectGenericMock('g60', { latencyMs: 0, quirks: { serial: serialHex } });
-      const mock = d.transport as GenericMockTransport;
+      const mock = createGenericMock('g60', { latencyMs: 0, quirks: { serial: serialHex } });
+      let releaseRead!: () => void;
+      const readGate = new Promise<void>((r) => { releaseRead = r; });
+      const origLayout = mock.getLayoutStyle.bind(mock);
+      let layoutCalls = 0;
+      const layoutSpy = vi.spyOn(mock, 'getLayoutStyle').mockImplementation(async (row) => {
+        if (++layoutCalls === 7) await readGate;
+        return origLayout(row);
+      });
+      await d.adoptFromFirmware(mock, true);
       expect(m.noserialUncheckedCount).toBe(1);
 
       const origSetItem = Storage.prototype.setItem;
@@ -443,15 +452,14 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
         expect(m.sessionStop).toBeNull();
         expect(JSON.parse(localStorage.getItem(storageKey)!).noserialUnchecked).toEqual({ 'c-seed': 1 });
 
-        await m.takeOptInBackup();
-
-        // Storage still failing -> "Bật ghi" MUST refuse with F13 text, NO grant, 0 write frames (kills MW9-39)!
+        // Storage still failing -> auto-on MUST refuse with F13 text, NO grant, 0 write frames (kills MW9-39)!
         const f0 = mock.frameLog.length;
-        const failRes = m.enableWrites();
-        expect(failRes.ok).toBe(false);
-        expect(failRes.reason).toBe(tr('mkbw.storage.stopSaveFailed'));
+        releaseRead();
+        await m.waitForFactsRead();
+        expect(m.refusalReason('perf')).toBe(tr('mkbw.storage.stopSaveFailed'));
+        expect(await m.retryFactsRead()).toBe(false);
         expect(m.enableError).toBe(tr('mkbw.storage.stopSaveFailed'));
-        expect(m.writesEnabled).toBe(false);
+        expect(m.writesActive).toBe(false);
         expect(mock.hasGenericGrant).toBe(false);
         expect(mock.frameLog.slice(f0).some((e) => e.req[0] === 0x04 && e.req[1] === 0x02)).toBe(false);
 
@@ -466,17 +474,18 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
         await expect(s.flush()).rejects.toThrow();
         expect(mock.frameLog.slice(f1).some((e) => e.req[0] === 0x04 && e.req[1] === 0x02)).toBe(false);
 
-        // Storage working again -> "Bật ghi" saves noserialUnchecked={} FIRST, THEN grants (kills MW9-40)!
+        // Storage working again -> "Đọc lại" (retryFactsRead) saves noserialUnchecked={} FIRST, THEN grants (kills MW9-40)!
         events.length = 0;
         blockRecordSave = false;
-        const okRes = m.enableWrites();
-        expect(okRes.ok).toBe(true);
+        expect(await m.retryFactsRead()).toBe(true);
         expect(m.enableError).toBeNull();
         expect(m.writesActive).toBe(true);
         expect(mock.hasGenericGrant).toBe(true);
         expect(JSON.parse(localStorage.getItem(storageKey)!).noserialUnchecked).toEqual({});
         expect(events).toEqual(['save:noserialUnchecked=0', 'grant']);
       } finally {
+        releaseRead();
+        layoutSpy.mockRestore();
         setSpy.mockRestore();
         grantSpy.mockRestore();
       }
@@ -489,8 +498,7 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
       const m = useMkbwStore();
       await d.connectGenericMock('g60', { latencyMs: 0, quirks: { serial: serialHex } });
       const mock = d.transport as GenericMockTransport;
-      await m.takeOptInBackup();
-      expect(m.enableWrites().ok).toBe(true);
+      await waitForAutoWrites(m);
       expect(mock.hasGenericGrant).toBe(true);
 
       const origSetItem = Storage.prototype.setItem;
@@ -607,8 +615,7 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
       const m = useMkbwStore();
       await d.connectGenericMock('g60', { latencyMs: 0, quirks: { serial: serialHex, timeoutOn: '04 01' } });
       const mockA = d.transport as GenericMockTransport;
-      await m.takeOptInBackup();
-      expect(m.enableWrites().ok).toBe(true);
+      await waitForAutoWrites(m);
       const p0 = await mockA.getPerformance({ row: 1, col: 0 });
 
       vi.useFakeTimers();
@@ -688,14 +695,14 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
       });
       await d.connectGenericMock('g60', { latencyMs: 0, quirks: { serial: serialHex } });
       expect(m.noserialUncheckedCount).toBe(1);
+      await m.waitForFactsRead();
       failSave.mockRestore();
 
       // c's page updates noserialOpen[c] to 4 and closes without finalize
       localStorage.setItem(storageKey, baseRecord({ noserialOpen: { c: 4 } }));
 
-      // A's next save (opt-in -> enableWrites flushes dirty pageMap via D2) replays fold({ c: 1 }) against stored open[c] = 4!
-      await m.takeOptInBackup();
-      expect(m.enableWrites().ok).toBe(true);
+      // A's next save (retryFactsRead flushes dirty pageMap via D2) replays fold({ c: 1 }) against stored open[c] = 4!
+      expect(await m.retryFactsRead()).toBe(true);
       const stored = JSON.parse(localStorage.getItem(storageKey)!);
       expect(stored.noserialUnchecked).toEqual({ c: 4 });
       expect(stored.noserialOpen).toEqual({});
@@ -770,8 +777,7 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
       const m = useMkbwStore();
       await d.connectGenericMock('g60', { latencyMs: 0, quirks: { serial: serialHex } });
       const mockA = d.transport as GenericMockTransport;
-      await m.takeOptInBackup();
-      expect(m.enableWrites().ok).toBe(true);
+      await waitForAutoWrites(m);
       const p0 = await mockA.getPerformance({ row: 1, col: 0 });
       const next0 = { ...p0, normalPress: 1.5, normalRelease: 1.5 };
       let foldedConnId = '';
@@ -842,13 +848,7 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
     const m = useMkbwStore();
     await d.connectGenericMock('g60', { latencyMs: 0, quirks: { serial: serialHex } });
     const mock = d.transport as GenericMockTransport;
-    vi.useFakeTimers();
-    try {
-      await advanceUntilSettled(m.takeOptInBackup(), { stepMs: 1 });
-    } finally {
-      vi.useRealTimers();
-    }
-    expect(m.enableWrites().ok).toBe(true);
+    await waitForAutoWrites(m);
     expect(mock.hasGenericGrant).toBe(true);
     expect(m.writesEnabled).toBe(true);
 
@@ -892,17 +892,16 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
       expect(mock.hasGenericGrant).toBe(false);
       expect(m.writesEnabled).toBe(true);
 
-      // 3. "Đọc lại" (retryFactsRead) with storage STILL throwing -> writesEnabled STAYS true (kills S24!), no grant,
-      //    and a refused edit gives item 4's F13 text (NEVER item 3's "writes off" text!)
-      expect(await m.retryFactsRead()).toBe(true);
-      expect(m.factsReadError).toBeNull();
+      // 3. "Đọc lại" (retryFactsRead) with storage STILL throwing -> refuses early before facts read (DESIGN v6.49 D-1),
+      //    writesEnabled STAYS true (kills S24!), no grant, and a refused edit gives item 4's F13 text!
+      expect(await m.retryFactsRead()).toBe(false);
       expect(m.writesEnabled).toBe(true); // Kills S24!
       expect(mock.hasGenericGrant).toBe(false);
       expect(m.enableError).toBe(tr('mkbw.storage.stopSaveFailed'));
 
       const rgb0 = await mock.getRgbSleep();
       const expectedF13 = tr('mkbw.storage.stopSaveFailed');
-      const writesOffText = tr('mkbw.refusal.writesOff');
+      const notReadText = tr('mkbw.feat.notRead');
       clearToasts();
       const f0 = mock.frameLog.length;
       s.enqueue({
@@ -913,7 +912,7 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
       });
       await expect(s.flush()).rejects.toThrow(expectedF13);
       expect(m.refusalReason('rgbSleep')).toBe(expectedF13);
-      expect(m.refusalReason('rgbSleep')).not.toBe(writesOffText);
+      expect(m.refusalReason('rgbSleep')).not.toBe(notReadText);
       expect(useToast().items.value.at(-1)?.text).toContain(expectedF13);
       expect(mock.frameLog.slice(f0).some((e) => e.req[0] === 0x02 && e.req[1] === 0x0d && e.req[2] === 0x00)).toBe(false);
 
@@ -963,6 +962,7 @@ describe('Reviewer G3 (S2F-R2 noserial map: R45, R48, R50, R52)', () => {
     try {
       await d.connectGenericMock('g60', { latencyMs: 0, quirks: { serial: serialHex } });
       expect(m.noserialUncheckedCount).toBe(1);
+      await m.waitForFactsRead();
     } finally {
       failSave.mockRestore();
     }
@@ -1006,6 +1006,7 @@ describe('Reviewer G3 (S2F-R2 noserial map: R45, R48, R50, R52)', () => {
     try {
       await d.connectGenericMock('g60', { latencyMs: 0, quirks: { serial: serialHex } });
       expect(m.noserialUncheckedCount).toBe(1);
+      await m.waitForFactsRead();
     } finally {
       failSave.mockRestore();
     }

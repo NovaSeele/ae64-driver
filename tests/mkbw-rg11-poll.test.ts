@@ -51,6 +51,7 @@ import { ALL_WRITE_KINDS, perfRecordEqual, useMkbwStore } from '../src/stores/mk
 import { useSyncStore } from '../src/stores/sync';
 import type { SyncJob } from '../src/stores/sync';
 import { installLocks, removeLocks } from './fake-locks';
+import { waitForAutoWrites } from './helpers/mkbwAuto';
 import { isProfilePoll } from './helpers/profilePoll';
 import { createPiniaTracker } from './helpers/stopProfilePoll';
 
@@ -321,7 +322,6 @@ describe.each(WRITE_MOCK_NAMES)('RG11 poll stress [%s]', (mockName: WriteMockNam
   it(title, async () => {
     const device = useDeviceStore();
     const sync = useSyncStore();
-    const mkbw = useMkbwStore();
     const history = useHistoryStore();
     const lighting = useLightingStore();
     const keymap = useKeymapStore();
@@ -336,15 +336,14 @@ describe.each(WRITE_MOCK_NAMES)('RG11 poll stress [%s]', (mockName: WriteMockNam
     const mock = device.transport as GenericMockTransport;
     const initFrames = mock.frameLog.length;
 
-    // 2. Opt-in backup + enable writes.
+    // 2. Auto-on backup read + automatic grant (DESIGN v6.49 P1).
     const backupStart = mock.frameLog.length;
-    const { backup } = await mkbw.takeOptInBackup();
+    const mkbw = useMkbwStore();
+    const { baseline: backup } = await waitForAutoWrites(mkbw);
     const backupEnd = mock.frameLog.length;
     const backupFrames = backupEnd - backupStart;
     assertNoPollInsideExclusiveRead(mock, backupStart, backupEnd, !isOdd, `${mockName}/backup`);
 
-    const enableRes = mkbw.enableWrites();
-    expect(enableRes.ok, enableRes.reason ?? 'enableWrites failed').toBe(true);
     expect(mkbw.writesActive).toBe(true);
     clearToasts();
 
@@ -610,19 +609,18 @@ describe.each(WRITE_MOCK_NAMES)('RG11 poll stress [%s]', (mockName: WriteMockNam
     pinias.freshPinia();
     const f4Device = useDeviceStore();
     const f4Sync = useSyncStore();
-    const f4Mkbw = useMkbwStore();
     const f4History = useHistoryStore();
 
     const switchProfileAt = initFrames + backupFrames + 4;
     await f4Device.connectGenericMock(mockName, { latencyMs: LATENCY_MS, quirks: { switchProfileAt } });
     const f4Mock = f4Device.transport as GenericMockTransport;
     const f4BackupStart = f4Mock.frameLog.length;
-    const { backup: f4Backup } = await f4Mkbw.takeOptInBackup();
+    const f4Mkbw = useMkbwStore();
+    const { baseline: f4Backup } = await waitForAutoWrites(f4Mkbw);
     const f4BackupEnd = f4Mock.frameLog.length;
     assertNoPollInsideExclusiveRead(f4Mock, f4BackupStart, f4BackupEnd, true, `${mockName}/f4-backup`);
 
-    const f4En = f4Mkbw.enableWrites();
-    expect(f4En.ok, f4En.reason ?? 'F4 enableWrites failed').toBe(true);
+    expect(f4Mkbw.writesActive).toBe(true);
     clearToasts();
     f4History.push({ label: 'pre-f4', undo: () => undefined, redo: () => undefined });
 

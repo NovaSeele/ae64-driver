@@ -31,6 +31,7 @@ import { useSyncStore } from '../src/stores/sync';
 import type { SyncJob } from '../src/stores/sync';
 import { installLocks, removeLocks } from './fake-locks';
 import { createPiniaTracker, fakeProfilePollInterval } from './helpers/stopProfilePoll';
+import { waitForAutoWrites } from './helpers/mkbwAuto';
 
 vi.setConfig({ testTimeout: 30000 });
 
@@ -136,8 +137,7 @@ describe('MKB-W v6.48f re-review gaps (G-F1-1..5)', () => {
     const sync = useSyncStore();
     await device.connectGenericMock('g60', { latencyMs: 0, quirks: { serial: NOSERIAL } });
     const mkbw = useMkbwStore();
-    await mkbw.takeOptInBackup();
-    expect(mkbw.enableWrites().ok).toBe(true);
+    await waitForAutoWrites(mkbw);
 
     const { w: banner } = await mountWithRouter(ViewModeBanner, '/lighting');
     const { w: tb } = await mountWithRouter(TopBar, '/lighting');
@@ -195,8 +195,7 @@ describe('MKB-W v6.48f re-review gaps (G-F1-1..5)', () => {
     await device.connectGenericMock('g60', { latencyMs: 0 });
     const mkbw = useMkbwStore();
     const kbKey = mkbw.activeKbKey!;
-    await mkbw.takeOptInBackup();
-    expect(mkbw.enableWrites().ok).toBe(true);
+    await waitForAutoWrites(mkbw);
 
     const mock1 = device.transport as GenericMockTransport;
     const p0 = await mock1.getPerformance({ row: 1, col: 0 });
@@ -274,8 +273,7 @@ describe('MKB-W v6.48f re-review gaps (G-F1-1..5)', () => {
     await device.disconnect({ flush: false });
     await device.connectGenericMock('g60', { latencyMs: 0, quirks: part2Quirks });
     const kbKey2 = mkbw.activeKbKey!;
-    await mkbw.takeOptInBackup();
-    expect(mkbw.enableWrites().ok).toBe(true);
+    await waitForAutoWrites(mkbw);
     await device.disconnect({ flush: false });
 
     const rec2 = readStoredRecord(kbKey2);
@@ -335,8 +333,7 @@ describe('MKB-W v6.48f re-review gaps (G-F1-1..5)', () => {
     const sync = useSyncStore();
     await device.connectGenericMock('g60', { latencyMs: 0, quirks: { areas: 0 } });
     const mkbw = useMkbwStore();
-    await mkbw.takeOptInBackup();
-    expect(mkbw.enableWrites().ok).toBe(true);
+    await waitForAutoWrites(mkbw);
 
     const expectedReason = t('mkbw.feat.lightingMissing');
     expect(mkbw.writesActive).toBe(true);
@@ -384,8 +381,7 @@ describe('MKB-W v6.48f re-review gaps (G-F1-1..5)', () => {
     const sync = useSyncStore();
     await device.connectGenericMock('g60', { latencyMs: 0 });
     const mkbw = useMkbwStore();
-    await mkbw.takeOptInBackup();
-    expect(mkbw.enableWrites().ok).toBe(true);
+    await waitForAutoWrites(mkbw);
 
     const mock = device.transport as GenericMockTransport;
     const startIdx = mock.frameLog.length;
@@ -429,112 +425,5 @@ describe('MKB-W v6.48f re-review gaps (G-F1-1..5)', () => {
     const writeFrames = mock.frameLog.slice(startIdx).filter((e) => isWriteCommand(e.req));
     expect(writeFrames).toHaveLength(1);
     expect(await mock.getRgbSleep()).toBe(15);
-  });
-
-  it('G-F1-5 (kills S2): disableWrites mid-batch keeps step 2 and step 4 disabled while live; enabled on clean end, disabled on stop end', async () => {
-    const device = useDeviceStore();
-    const sync = useSyncStore();
-    await device.connectGenericMock('g60', { latencyMs: 0 });
-    const mkbw = useMkbwStore();
-
-    const { w: card } = await mountWithRouter(GenericWriteCard, '/settings');
-    const step1 = () => card.get('[data-testid="mkbw-step1"]').element as HTMLInputElement;
-    const step2 = () => card.get('[data-testid="mkbw-step2"]').element as HTMLButtonElement;
-    const step4 = () => card.get('[data-testid="mkbw-step4"]').element as HTMLButtonElement;
-
-    async function turnOnViaCard(): Promise<void> {
-      await card.get('[data-testid="mkbw-step1"]').setValue(true);
-      await card.get('[data-testid="mkbw-step2"]').trigger('click');
-      await vi.waitFor(() => expect(card.find('[data-testid="mkbw-saved-file"]').exists()).toBe(true), { timeout: 10000 });
-      await card.get('[data-testid="mkbw-step3"]').setValue(true);
-      await card.get('[data-testid="mkbw-step4"]').trigger('click');
-      await nextTick();
-      expect(mkbw.writesActive).toBe(true);
-    }
-
-    // Case A: clean end -> step 2 and step 4 stay disabled while live, then become enabled.
-    await turnOnViaCard();
-
-    const mockA = device.transport as GenericMockTransport;
-    const origSetA = mockA.setRgbSleep.bind(mockA);
-    let releaseA!: () => void;
-    const gateA = new Promise<void>((r) => { releaseA = r; });
-    const spyA = vi.spyOn(mockA, 'setRgbSleep').mockImplementationOnce(async (mins) => {
-      await gateA;
-      return origSetA(mins);
-    });
-
-    sync.enqueue(rgbSleepJob(15));
-    const flushPA = sync.flush();
-    await vi.waitFor(() => expect(mkbw.hasBlockingJournal).toBe(true));
-
-    const disablePA = mkbw.disableWrites();
-    await nextTick();
-
-    expect(mkbw.hasBlockingJournal).toBe(true);
-    expect(mkbw.journalPaused).toBe(false);
-    expect(step1().checked).toBe(true);
-    expect(step1().disabled).toBe(true);
-    expect(step2().disabled).toBe(true);
-    expect(step4().disabled).toBe(true);
-
-    releaseA();
-    await flushPA;
-    await disablePA;
-    await flushPromises();
-    await nextTick();
-    spyA.mockRestore();
-
-    expect(mkbw.journal).toHaveLength(0);
-    expect(mkbw.hasBlockingJournal).toBe(false);
-    expect(step1().disabled).toBe(false);
-    expect(step2().disabled).toBe(false);
-    expect(step4().disabled).toBe(false);
-
-    // Case B: stop quirk leaves an open entry -> step 2 and step 4 stay disabled while live and after end.
-    await device.disconnect({ flush: false });
-    localStorage.clear();
-    await device.connectGenericMock('g60', { latencyMs: 0, quirks: { mismatchOn: '02 0D 00' } });
-    await flushPromises();
-    await nextTick();
-
-    await turnOnViaCard();
-
-    const mockB = device.transport as GenericMockTransport;
-    const origSetB = mockB.setRgbSleep.bind(mockB);
-    let releaseB!: () => void;
-    const gateB = new Promise<void>((r) => { releaseB = r; });
-    const spyB = vi.spyOn(mockB, 'setRgbSleep').mockImplementationOnce(async (mins) => {
-      await gateB;
-      return origSetB(mins);
-    });
-
-    sync.enqueue(rgbSleepJob(15));
-    const flushPB = sync.flush().catch(() => undefined);
-    await vi.waitFor(() => expect(mkbw.hasBlockingJournal).toBe(true));
-
-    const disablePB = mkbw.disableWrites();
-    await nextTick();
-
-    expect(mkbw.hasBlockingJournal).toBe(true);
-    expect(mkbw.journalPaused).toBe(false);
-    expect(step1().checked).toBe(true);
-    expect(step1().disabled).toBe(true);
-    expect(step2().disabled).toBe(true);
-    expect(step4().disabled).toBe(true);
-
-    releaseB();
-    await flushPB;
-    await disablePB;
-    await flushPromises();
-    await nextTick();
-    spyB.mockRestore();
-
-    expect(mkbw.boardStop).not.toBeNull();
-    expect(mkbw.journal).toHaveLength(1);
-    expect(mkbw.hasBlockingJournal).toBe(true);
-    expect(mkbw.journalPaused).toBe(true);
-    expect(step2().disabled).toBe(true);
-    expect(step4().disabled).toBe(true);
   });
 });

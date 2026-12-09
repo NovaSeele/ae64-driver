@@ -130,6 +130,18 @@ describe('MKB-W step 3b RG14 modes (MW14-2)', () => {
     it(`shows MKB-W banner, Settings card, scope lines, TopBar pill, and unlisted F8 card under MODE=${mode} (kills MW14-2)`, async () => {
       const ctx = await loadModulesForMode(mode);
       await ctx.device.connectGenericMock('g60', { latencyMs: 0 });
+      const mock = ctx.device.transport as { getLayoutStyle: (row: number) => Promise<unknown> };
+      const origLayout = mock.getLayoutStyle.bind(mock);
+      let releaseRead!: () => void;
+      const readGate = new Promise<void>((r) => { releaseRead = r; });
+      let held = false;
+      vi.spyOn(mock, 'getLayoutStyle').mockImplementation(async (row) => {
+        if (!held) {
+          held = true;
+          await readGate;
+        }
+        return origLayout(row);
+      });
       await flushPromises();
 
       const banner = mount(ctx.ViewModeBanner, {
@@ -152,8 +164,8 @@ describe('MKB-W step 3b RG14 modes (MW14-2)', () => {
       await flushPromises();
 
       const strip = banner.get('[data-testid="view-mode-banner"]');
-      expect(strip.attributes('data-banner-state')).toBe('offPass');
-      expect(strip.text()).toContain(ctx.t('mkbw.banner.offPassBody', { name: ctx.device.displayName }));
+      expect(strip.attributes('data-banner-state')).toBe('reading');
+      expect(strip.text()).toContain(ctx.t('mkbw.banner.readingBody', { name: ctx.device.displayName }));
 
       expect(settingsW.find('[data-testid="mkbw-write-card"]').exists()).toBe(true);
       expect(settingsW.find('[data-testid="mkbw-page-line-rgbSleep"]').exists()).toBe(true);
@@ -161,12 +173,12 @@ describe('MKB-W step 3b RG14 modes (MW14-2)', () => {
       expect(settingsW.get('[data-testid="scope-systemMode"]').text()).toBe(ctx.t('mkbw.scope.readOnlySetting'));
       expect(settingsW.get('[data-testid="scope-shakeOptimization"]').text()).toBe(ctx.t('mkbw.scope.readOnlySetting'));
 
-      // TopBar hides the sync pill while writes are off, and shows it once writes are enabled
+      // TopBar hides the sync pill while the backup read is in progress, and shows it once auto-on completes
       expect(topBar.find('.pill').exists()).toBe(false);
       const mkbw = ctx.useMkbwStore();
-      await mkbw.takeOptInBackup();
-      const res = mkbw.enableWrites();
-      expect(res.ok, res.reason).toBe(true);
+      releaseRead();
+      await mkbw.waitForFactsRead();
+      expect(mkbw.writesActive, mkbw.refusalReason()).toBe(true);
       await flushPromises();
       expect(topBar.find('.pill').exists()).toBe(true);
       expect(topBar.find('.top__hist').exists()).toBe(true);

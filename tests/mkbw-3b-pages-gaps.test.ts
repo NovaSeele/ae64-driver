@@ -41,6 +41,7 @@ import { useSettingsStore } from '../src/stores/settings';
 import { useSyncStore } from '../src/stores/sync';
 import { useToast } from '../src/components/ui/toast';
 import { installLocks, removeLocks } from './fake-locks';
+import { waitForAutoWrites } from './helpers/mkbwAuto';
 
 vi.setConfig({ testTimeout: 30000 });
 
@@ -81,9 +82,7 @@ async function connectAndEnable(name: GenericMockName = 'g60', opts: GenericMock
   const device = useDeviceStore();
   const mkbw = useMkbwStore();
   await device.connectGenericMock(name, { latencyMs: 0, ...opts });
-  await mkbw.takeOptInBackup();
-  const res = mkbw.enableWrites();
-  expect(res.ok, res.reason).toBe(true);
+  await waitForAutoWrites(mkbw);
   clearToasts();
   return { device, mkbw };
 }
@@ -137,6 +136,18 @@ describe('G-3B-R3: DeviceCard & OverviewPage cardSub / cardSubOn + lazy mkbw sto
   it('g60 switches between cardSub and cardSubOn across writes off -> on -> off in vi and en', async () => {
     const device = useDeviceStore();
     await device.connectGenericMock('g60', { latencyMs: 0 });
+    const mock = device.transport as unknown as { getLayoutStyle: (row: number) => Promise<unknown>; endGenericWrites: () => void };
+    const origLayout = mock.getLayoutStyle.bind(mock);
+    let releaseRead!: () => void;
+    const readGate = new Promise<void>((r) => { releaseRead = r; });
+    let held = false;
+    vi.spyOn(mock, 'getLayoutStyle').mockImplementation(async (row) => {
+      if (!held) {
+        held = true;
+        await readGate;
+      }
+      return origLayout(row);
+    });
     const board = device.info!.boardIdHex.toUpperCase();
     const fw = device.info!.firmware;
 
@@ -163,15 +174,17 @@ describe('G-3B-R3: DeviceCard & OverviewPage cardSub / cardSubOn + lazy mkbw sto
     // Writes off -> cardSub
     await assertText('mkb.name.cardSub');
 
-    // Writes on -> cardSubOn
+    // Writes on (after auto-on backup read finishes) -> cardSubOn
     const mkbw = useMkbwStore();
-    await mkbw.takeOptInBackup();
-    expect(mkbw.enableWrites().ok).toBe(true);
+    releaseRead();
+    await waitForAutoWrites(mkbw);
     await nextTick();
     await assertText('mkb.name.cardSubOn');
 
-    // Writes off again -> back to cardSub
-    await mkbw.disableWrites();
+    // Writes off again (session stop) -> back to cardSub
+    mock.endGenericWrites();
+    mkbw.writesEnabled = false;
+    mkbw.sessionStop = { at: new Date().toISOString(), kind: 'timeout', reason: 'test stop' };
     await nextTick();
     await assertText('mkb.name.cardSub');
   });

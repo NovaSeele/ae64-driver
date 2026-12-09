@@ -77,9 +77,8 @@ async function loadEnv(mode: 'development' | 'production' | 'desktop' | 'test') 
   async function connectAndEnable(name: GenericMockName = 'g60', opts: GenericMockOptions = {}) {
     await device.connectGenericMock(name, { latencyMs: 0, ...opts });
     const mock = device.transport as GenericMockTransport;
-    await mkbw.takeOptInBackup();
-    const res = mkbw.enableWrites();
-    expect(res.ok, res.reason).toBe(true);
+    await mkbw.waitForFactsRead();
+    expect(mkbw.writesActive, mkbw.refusalReason()).toBe(true);
     clearToasts();
     return { mock };
   }
@@ -260,6 +259,7 @@ describe('MKB-W phase C5: H4 seam window.__mkbwH4', () => {
       overrideReply: ([f, op, a]) => (f === 0x02 && op === 0x0c && a === 0x00 ? [0x02, 0x0c, 0x00, 0x00, 0x01] : undefined),
     });
     const mockUnk = envUnk.device.transport as GenericMockTransport;
+    await envUnk.mkbw.waitForFactsRead();
     expect(envUnk.device.rtPrecision).toBe(0);
 
     const kUnk = envUnk.device.keys[0];
@@ -287,15 +287,18 @@ describe('MKB-W phase C5: H4 seam window.__mkbwH4', () => {
     expect(resNan.ok).toBe(false);
     expect(mock.frameLog.slice(idxNan)).toHaveLength(0);
 
-    // 3. Writes off (MWH4-5)
-    await env.mkbw.disableWrites();
+    // 3. Writes off via session stop (MWH4-5)
+    mock.endGenericWrites();
+    env.mkbw.writesEnabled = false;
+    env.mkbw.sessionStop = { at: new Date().toISOString(), kind: 'timeout', reason: 'test stop' };
     const idxOff = mock.frameLog.length;
     const resOff = await seam.writeNoCommit(k0.row, k0.col, 1.5);
     expect(resOff.ok).toBe(false);
     expect(mock.frameLog.slice(idxOff)).toHaveLength(0);
 
     // 4. Exclusive slot serialization + session change while waiting for the slot (MWH4-6)
-    expect(env.mkbw.enableWrites().ok).toBe(true);
+    env.mkbw.sessionStop = null;
+    expect(await env.mkbw.tryAutoResume()).toBe(true);
     let releaseSlot!: () => void;
     const slotHeld = new Promise<void>((resolve) => { releaseSlot = resolve; });
     const holderDone = env.sync.runGenericExclusive(() => null, () => slotHeld);
@@ -535,6 +538,9 @@ describe('MKB-W phase C5: H4 seam window.__mkbwH4', () => {
     expect(kbKey).not.toBeNull();
     const storageKey = `${env.MKBW_RECORD_PREFIX}${kbKey}`;
     const storedBefore = JSON.parse(localStorage.getItem(storageKey)!) as MkbwRecord;
+    // Seed a legacy non-null optIn to verify clearStop leaves optIn untouched (DESIGN v6.49 P5 D2 save rule).
+    storedBefore.optIn = { at: '2026-12-01T00:00:00.000Z', build: '0.1.0' };
+    localStorage.setItem(storageKey, JSON.stringify(storedBefore));
     const memJournalIdsBefore = env.mkbw.journal.map((e) => e.id);
     const storedJournalIdsBefore = storedBefore.journal.map((e) => e.id);
     expect(storedBefore.stop).not.toBeNull();

@@ -27,6 +27,7 @@ import { useMkbwStore } from '../src/stores/mkbw';
 import { usePerformanceStore } from '../src/stores/performance';
 import { useSyncStore } from '../src/stores/sync';
 import { installLocks, removeLocks } from './fake-locks';
+import { waitForAutoWrites } from './helpers/mkbwAuto';
 import { advanceUntilSettled } from './helpers/advanceUntil';
 
 vi.setConfig({ testTimeout: 30000 });
@@ -69,9 +70,7 @@ async function connectAndEnable(name: GenericMockName = 'g60', opts: GenericMock
   const mkbw = useMkbwStore();
   await device.connectGenericMock(name, { latencyMs: 0, ...opts });
   const mock = device.transport as GenericMockTransport;
-  await mkbw.takeOptInBackup();
-  const res = mkbw.enableWrites();
-  expect(res.ok, res.reason).toBe(true);
+  await waitForAutoWrites(mkbw);
   clearToasts();
   return { device, mkbw, mock };
 }
@@ -125,8 +124,7 @@ describe('F-H4A-2 / DESIGN v6.48h S4: connection-wide profileNamesRead', () => {
       expect(mkbw.canWriteProfileName(p)).toBe(false);
     }
 
-    await mkbw.takeOptInBackup();
-    expect(mkbw.enableWrites().ok).toBe(true);
+    await waitForAutoWrites(mkbw);
 
     // After facts read + enable: all 4 profiles echoed at init -> all 4 are writable (kills MH-6)
     for (let p = 0; p < 4; p++) {
@@ -260,11 +258,10 @@ describe('F-H4A-2 / DESIGN v6.48h S4: connection-wide profileNamesRead', () => {
     vi.useFakeTimers();
     try {
       await advanceUntilSettled(device.adoptFromFirmware(mock, true), { stepMs: 50, maxSteps: 600 });
-      await advanceUntilSettled(mkbw.takeOptInBackup(), { stepMs: 50, maxSteps: 600 });
+      await waitForAutoWrites(mkbw, { stepMs: 50, maxSteps: 600 });
     } finally {
       vi.useRealTimers();
     }
-    expect(mkbw.enableWrites().ok).toBe(true);
     expect(mock.hasAddressFailure([0x02, 0x03, 0x03, 1])).toBe(false);
     expect(mock.hasAddressFailure([0x02, 0x03, 0x03, 2])).toBe(false);
     expect(mkbw.canWriteProfileName(0)).toBe(true);

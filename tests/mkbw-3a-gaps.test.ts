@@ -29,6 +29,7 @@ import { DKS_FULL_HOLD, dksHostEligible, mptHostEligible, useAdvancedStore } fro
 import type { DksAssignment } from '../src/stores/advanced';
 import { useSyncStore } from '../src/stores/sync';
 import { installLocks, removeLocks } from './fake-locks';
+import { waitForAutoWrites } from './helpers/mkbwAuto';
 
 const hex2 = (b: number): string => (b & 0xff).toString(16).padStart(2, '0');
 const toHex = (bytes: ArrayLike<number>): string =>
@@ -112,11 +113,9 @@ async function connectAndEnable(name: GenericMockName = 'g60', opts: GenericMock
   const adv = useAdvancedStore();
   await device.connectGenericMock(name, { latencyMs: 0, ...opts });
   const mock = device.transport as GenericMockTransport;
-  const exported = await mkbw.takeOptInBackup();
-  const res = mkbw.enableWrites();
-  expect(res.ok, res.reason).toBe(true);
+  const { baseline } = await waitForAutoWrites(mkbw);
   clearToasts();
-  return { device, sync, mkbw, perf, adv, mock, backup: exported.backup };
+  return { device, sync, mkbw, perf, adv, mock, backup: baseline };
 }
 
 /** Probes a fresh generic mock to obtain its kbKey and flash LED page 0, then resets Pinia & localStorage. */
@@ -235,8 +234,10 @@ describe('MKB-W 3a & v6.47e reviewer gaps (G-3A-1..G-3A-6)', () => {
     await sync.flush();
     expect((await mock.getPerformance(key0)).normalPress).toBe(1.8);
 
-    // Disable writes so no post-restore case-3 facts read refills perfLedger independently of Travel's reload.
-    await mkbw.disableWrites();
+    // Session-stop writes so no post-restore auto-on or case-3 facts read refills perfLedger independently of Travel's reload.
+    mock.stopGenericWrites('test stop');
+    mkbw.writesEnabled = false;
+    mkbw.sessionStop = { at: new Date().toISOString(), kind: 'timeout', reason: 'test stop' };
 
     const kbKey = mkbw.activeKbKey!;
     const p1Before: Performance = { ...p1Orig, normalPress: 1.5, normalRelease: 1.5 };

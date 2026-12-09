@@ -39,6 +39,7 @@ import {
 } from '../src/lib/mkbwRestore';
 import type { JournalSourceContext, RestoreIdentity, RestoreProfileData } from '../src/lib/mkbwRestore';
 import { installLocks, removeLocks } from './fake-locks';
+import { waitForAutoWrites } from './helpers/mkbwAuto';
 
 const ALL_KINDS: readonly WriteKind[] = [
   'lightBase', 'palette', 'ledPage', 'keymap', 'perf', 'advanced', 'profileSelect', 'profileName', 'rgbSleep',
@@ -270,8 +271,8 @@ describe('validateBackupFile (DESIGN v6.44 §14.12 "Schema first")', () => {
       const mkbw = useMkbwStore();
       await device.connectGenericMock(name, { latencyMs: 0 });
       try {
-        const exp = await mkbw.takeOptInBackup();
-        const res = validateBackupFile(JSON.parse(exp.json));
+        const { baseline } = await waitForAutoWrites(mkbw);
+        const res = validateBackupFile(JSON.parse(JSON.stringify(baseline)));
         expect(res.ok, `${name} failed at ${res.ok ? '' : res.field}`).toBe(true);
         if (name === 'g75' && res.ok) {
           // Verify g75 last LED page has short value array (6 LEDs for 126 total) and strip omits ledPages

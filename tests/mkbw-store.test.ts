@@ -40,6 +40,7 @@ import { PermanentSyncError, useSyncStore } from '../src/stores/sync';
 import { installLocks, removeLocks } from './fake-locks';
 import { advanceUntilSettled } from './helpers/advanceUntil';
 import { createPiniaTracker, fakeProfilePollInterval } from './helpers/stopProfilePoll';
+import { waitForAutoWrites } from './helpers/mkbwAuto';
 
 const pinias = createPiniaTracker();
 
@@ -74,9 +75,7 @@ async function connectAndEnable(name: GenericMockName = 'g60', opts: GenericMock
   const mkbw = useMkbwStore();
   await device.connectGenericMock(name, { latencyMs: 0, ...opts });
   const mock = device.transport as GenericMockTransport;
-  await mkbw.takeOptInBackup();
-  const res = mkbw.enableWrites();
-  expect(res.ok, res.reason).toBe(true);
+  await waitForAutoWrites(mkbw);
   clearToasts();
   return { device, sync, mkbw, mock };
 }
@@ -338,22 +337,14 @@ describe('RG6 store parts: stops, WR7 + WR15/C1 timeouts, journal, X1/X2, WR6 at
     expect(mkbw.canRetryAfterUpdate).toBe(true);
     expect(mkbw.retryAfterUpdateReady).toBe(false);
 
-    // Click "Thử ghi lại" -> unplug (WebHID disconnect) -> replug
+    // Click "Thử ghi lại" -> unplug (WebHID disconnect) -> replug -> auto-finisher clears stop and runs P1
     expect(mkbw.requestRetryAfterUpdate()).toBe(true);
     expect(mkbw.pendingRetryAfterUpdate).toBe(true);
     emitDisconnect(mock.identity.vendorId, mock.identity.productId);
     const replugged = mock.replug({});
     await device.adoptFromFirmware(replugged, true);
+    await waitForAutoWrites(mkbw);
     expect(mkbw.pendingRetryAfterUpdate).toBe(false);
-    expect(mkbw.retryAfterUpdateReady).toBe(true);
-
-    // Without backup (step 2), step 4 fails and stop stays!
-    expect(mkbw.enableWrites({ tryAgainAfterUpdate: true }).ok).toBe(false);
-    expect(mkbw.boardStop).not.toBeNull();
-
-    // After fresh backup (step 2), step 4 clears stop and turns writes on
-    await mkbw.takeOptInBackup();
-    expect(mkbw.enableWrites({ tryAgainAfterUpdate: true }).ok).toBe(true);
     expect(mkbw.boardStop).toBeNull();
     expect(mkbw.writesActive).toBe(true);
   });
@@ -644,15 +635,14 @@ describe('RG6 store parts: stops, WR7 + WR15/C1 timeouts, journal, X1/X2, WR6 at
     await device.connectGenericMock('g60', { latencyMs: 0 });
     const mock = device.transport as GenericMockTransport;
 
-    const { backup, json: backupJson } = await mkbw.takeOptInBackup();
+    await waitForAutoWrites(mkbw);
+    const { backup, json: backupJson } = await mkbw.rebackupProfile();
     expect(backup.schema).toBe(MKBW_BACKUP_SCHEMA);
     expect(backup.identity.layoutRowsHex).toHaveLength(6);
     expect(backup.name).toBe('Profile 1');
     // No serial or serialHex anywhere in backup JSON (kills MW7-4)
     expect(backupJson).not.toContain('102030405060708090a0b0c0');
     expect(backupJson).not.toMatch(/serial/i);
-
-    expect(mkbw.enableWrites().ok).toBe(true);
 
     // Rename profile with secret text -> verify report strips name bytes & backup.name & serial & 01 02 & 07!
     const secretName = 'SecretProfileXYZ';
@@ -1016,63 +1006,7 @@ describe('DESIGN v6.13 S2A-1 & S2A-3 end-to-end with mkbw store (MW6-21, MW6-22,
   });
 });
 
-describe('DESIGN v6.14 S2PB-2, S2PB-4 & D2 (MW9-29, MW9-33, MW9-34)', () => {
-  it('S2PB-2 P2 (kills MW9-34): "Tắt ghi" while batch A runs drops queued edit B with onDrop (0 frames), refuses edit C made while waiting, lets A finish & commit, then ends grant and clears opt-in', async () => {
-    const { sync, mkbw, mock } = await connectAndEnable('g60', { latencyMs: 3 });
-    const pa = await mock.getPerformance({ row: 1, col: 0 });
-    const pb = await mock.getPerformance({ row: 1, col: 2 });
-    const pc = await mock.getPerformance({ row: 1, col: 3 });
-    const kbKey = mkbw.activeKbKey!;
-
-    const f0 = mock.frameLog.length;
-    const droppedB: string[] = [];
-    sync.enqueue(makePerfJob(1, 0, pa, 1.5, 'perf:0:1,0', 'Travel A'));
-    const runningA = sync.flush();
-
-    // Wait until batch A is actively running
-    for (let i = 0; i < 50 && !sync.busy(); i++) await new Promise((r) => setTimeout(r, 1));
-    expect(sync.busy()).toBe(true);
-
-    // Queue B while A runs
-    sync.enqueue({
-      ...makePerfJob(1, 2, pb, 1.7, 'perf:0:1,2', 'Travel B'),
-      onDrop: (why) => droppedB.push(why),
-    });
-    expect(sync.pendingCount()).toBe(1);
-
-    // Click "Tắt ghi": immediately turns writesEnabled off, drops B, waits ONLY for A!
-    const disableP = mkbw.disableWrites();
-    expect(mkbw.writesEnabled).toBe(false);
-    expect(droppedB).toHaveLength(1);
-    expect(droppedB[0]).toContain(tr('mkbw.refusal.writesOff'));
-
-    // Edit C made while disableWrites waits is refused with 0 frames!
-    sync.enqueue(makePerfJob(1, 3, pc, 1.8, 'perf:0:1,3', 'Travel C'));
-    const flushC = sync.flush().catch((e) => e);
-
-    await disableP;
-    await runningA;
-    await flushC;
-
-    const log = mock.frameLog.slice(f0);
-    const writesA = log.filter((e) => e.req[0] === 0x04 && e.req[1] === 0x02 && e.req[2] === 1 && e.req[3] === 0);
-    const writesB = log.filter((e) => e.req[0] === 0x04 && e.req[1] === 0x02 && e.req[2] === 1 && e.req[3] === 2);
-    const writesC = log.filter((e) => e.req[0] === 0x04 && e.req[1] === 0x02 && e.req[2] === 1 && e.req[3] === 3);
-    const commits = log.filter((e) => e.req[0] === 0x02 && e.req[1] === 0x02);
-
-    expect(writesA).toHaveLength(1);
-    expect(writesB).toHaveLength(0); // kills MW9-34!
-    expect(writesC).toHaveLength(0);
-    expect(commits).toHaveLength(1);
-    expect(mkbw.writesEnabled).toBe(false);
-    expect(mock.hasGenericGrant).toBe(false);
-    expect((await mock.getPerformance({ row: 1, col: 0 })).normalPress).toBe(1.5);
-    expect((await mock.getPerformance({ row: 1, col: 2 })).normalPress).toBe(pb.normalPress);
-    expect((await mock.getPerformance({ row: 1, col: 3 })).normalPress).toBe(pc.normalPress);
-    const stored = JSON.parse(localStorage.getItem(`${MKBW_RECORD_PREFIX}${kbKey}`)!);
-    expect(stored.optIn).toBeNull();
-  });
-
+describe('DESIGN v6.14 S2PB-4 & D2 (MW9-29, MW9-33)', () => {
   it('S2PB-4 P4 part 1 (kills MW9-29): failed journalStart save sends 0 write frames and sets storage session stop; RAM & flash stay untouched', async () => {
     const s1 = await connectAndEnable('g60', { latencyMs: 0, quirks: { timeoutOn: '04 01' } });
     const p10 = await s1.mock.getPerformance({ row: 1, col: 0 });
@@ -1185,8 +1119,8 @@ describe('DESIGN v6.14 S2PB-2, S2PB-4 & D2 (MW9-29, MW9-33, MW9-34)', () => {
     rawFromB.stop = externalStop;
     localStorage.setItem(storageKey, JSON.stringify(rawFromB));
 
-    // Page A now performs an unrelated save (disableWrites clears ONLY optIn)
-    await mkbw.disableWrites();
+    // Page A now performs an unrelated save (rebackupProfile updates ONLY baselines)
+    await mkbw.rebackupProfile();
 
     // Stored stop from page B MUST still be intact in localStorage AND adopted into page A's memory map!
     const afterA = JSON.parse(localStorage.getItem(storageKey)!);
@@ -1213,8 +1147,7 @@ describe('DESIGN v6.15 V14-1: journal union across pages & unique "<conn>:<n>" i
     try {
       await advanceUntilSettled(dA.connectGenericMock('g60', { latencyMs: 0 }), { stepMs: 1 });
       const mockA1 = dA.transport as GenericMockTransport;
-      await advanceUntilSettled(mA.takeOptInBackup(), { stepMs: 1 });
-      expect(mA.enableWrites().ok).toBe(true);
+      await waitForAutoWrites(mA, { stepMs: 1 });
       const pA0 = await advanceUntilSettled(mockA1.getPerformance({ row: 1, col: 0 }), { stepMs: 1 });
       sA.enqueue(makePerfJob(1, 0, pA0, 1.4));
       await advanceUntilSettled(sA.flush(), { stepMs: 1 });
@@ -2026,8 +1959,8 @@ describe('DESIGN v6.17 S2F-4 & S2F-5 (MW6-29, MW6-30, MW6-31) + Reviewer T1 & T4
     for (const loc of ['vi', 'en'] as const) {
       setLocale(loc);
       const expected = loc === 'vi'
-        ? 'Hãy rút cáp bàn phím rồi cắm lại, rồi mới bật ghi lại. Ứng dụng sẽ kiểm tra lại bàn phím và sao lưu lại trước khi ghi tiếp.'
-        : 'Unplug the keyboard and plug it back in, then writes can be turned on again. The app checks the keyboard again and takes a new backup before it writes.';
+        ? 'Rút phím ra rồi cắm lại. Sau đó ứng dụng kiểm tra và đọc lại bàn phím trước khi ghi.'
+        : 'Unplug the keyboard and plug it back in. The app then checks and reads the keyboard again before it writes.';
       expect(m.retryAfterUpdatePrompt).toBe(expected);
     }
     setLocale('vi');
@@ -2058,24 +1991,21 @@ describe('DESIGN v6.17 S2F-4 & S2F-5 (MW6-29, MW6-30, MW6-31) + Reviewer T1 & T4
     expect(m.retryAfterUpdateReady).toBe(false);
     expect(m.enableWrites({ tryAgainAfterUpdate: true }).ok).toBe(false);
 
-    // Connect-time replug check reads flash (equals p0) and clears the journal -> NOW retry flow is offered!
+    // Connect-time replug check reads flash (equals p0) and clears the journal -> auto-finisher clears boardStop and runs P1!
     await m.waitForFactsRead();
+    await waitForAutoWrites(m);
     const rc = m.lastReplugCheck!;
     expect(rc).not.toBeNull();
     expect(rc.checkedCount).toBe(1);
     expect(rc.stillDifferentCount).toBe(0);
     expect(m.hasBlockingJournal).toBe(false);
-    expect(m.retryAfterUpdateReady).toBe(true);
-
-    // Step 2 backup reads FLASH value (p0.normalPress), NOT pre-unplug dirty RAM value!
-    const exp = await m.takeOptInBackup();
-    expect(exp.backup.perf['1,0'].value.normalPress).toBe(p0.normalPress);
-    expect(exp.backup.perf['1,0'].value.normalPress).not.toBe(dirtyRamPress);
-
-    // Step 4 clears boardStop and turns writes on!
-    expect(m.enableWrites({ tryAgainAfterUpdate: true }).ok).toBe(true);
     expect(m.boardStop).toBeNull();
     expect(m.writesActive).toBe(true);
+
+    // Backup reads FLASH value (p0.normalPress), NOT pre-unplug dirty RAM value!
+    const exp = await m.rebackupProfile();
+    expect(exp.backup.perf['1,0'].value.normalPress).toBe(p0.normalPress);
+    expect(exp.backup.perf['1,0'].value.normalPress).not.toBe(dirtyRamPress);
   });
 
   it('Reviewer T1 (kills B10): setItem throws once on journalUpdate during a board stop whose own stop save succeeds -> toast has F13 text, and next connection start flushes stray state to localStorage', async () => {
@@ -2598,11 +2528,9 @@ describe('RG6 v6.19 (S2F-6): No write frame outside a job', () => {
 
   it('case 6 (kills MW6-37): with no grant (writes off) on generic, direct t.setActiveProfile(1) and request([02 03 02 01]) reject with WriteNotAllowedError and lock 1 text, NOT S2F-3 text, 0 frames', async () => {
     const device = useDeviceStore();
-    const mkbw = useMkbwStore();
     await device.connectGenericMock('g60', { latencyMs: 0 });
     const mock = device.transport as GenericMockTransport;
     expect(mock.hasGenericGrant).toBe(false);
-    expect(mkbw.writesActive).toBe(false);
 
     const startIdx = mock.frameLog.length;
 
@@ -2633,6 +2561,9 @@ describe('RG6 v6.19 (S2F-6): No write frame outside a job', () => {
     setLocale('vi');
 
     expect(mock.frameLog.length).toBe(startIdx);
+    // Instantiate mkbw after the frame-count check so DESIGN v6.49 P1 auto-on read does not interleave.
+    const mkbw = useMkbwStore();
+    expect(mkbw.writesActive).toBe(false);
     expect(mkbw.journal).toHaveLength(0);
     expect(mkbw.boardStop).toBeNull();
     expect(mkbw.sessionStop).toBeNull();
@@ -2703,12 +2634,14 @@ describe('RG6 v6.19 (S2F-6): No write frame outside a job', () => {
     await expect(mock.setProfileName(1, 'Direct')).rejects.toBeInstanceOf(GenericWriteOutsideJobError);
     expect(mock.frameLog.length).toBe(startDirect);
 
-    // 4. With writes turned off, device.switchProfile and device.renameProfile refuse cleanly with 0 write frames
-    await mkbw.disableWrites();
+    // 4. With writes stopped, device.switchProfile and device.renameProfile refuse cleanly with 0 write frames
+    mock.endGenericWrites();
+    mkbw.writesEnabled = false;
+    mkbw.sessionStop = { at: '2026-12-09T00:00:00.000Z', kind: 'timeout', reason: 'test stop' };
     clearToasts();
     const startOff = mock.frameLog.length;
-    await expect(device.switchProfile(0)).rejects.toThrow(tr('mkbw.refusal.writesOff'));
-    await expect(device.renameProfile(1, 'OffName')).rejects.toThrow(tr('mkbw.refusal.writesOff'));
+    await expect(device.switchProfile(0)).rejects.toThrow(tr('mkbw.refusal.sessionStopped'));
+    await expect(device.renameProfile(1, 'OffName')).rejects.toThrow(tr('mkbw.refusal.sessionStopped'));
     expect(device.activeProfile).toBe(1);
     expect(device.profileNames[1]).not.toBe('OffName');
     expect(useToast().items.value).toHaveLength(0);
@@ -3039,78 +2972,6 @@ describe('DESIGN v6.20–v6.23 S2F-R1, S2F-R3, S2F-R4, N1 & Reviewer T6/T8', () 
         mock.setGenericBeforeSend(null);
       }
     }
-  });
-
-  it('S2F-R3 (RG6 v6.21, kills MW6-39): "Tắt ghi" between job 1 and job 2 of a running 2-job perf batch still writes job 2, commits both, and drops a 3rd queued edit with onDrop', async () => {
-    const { sync, mkbw, mock } = await connectAndEnable('g60');
-    const p0 = await mock.getPerformance({ row: 1, col: 0 });
-    const p1 = await mock.getPerformance({ row: 1, col: 1 });
-    const p2 = await mock.getPerformance({ row: 1, col: 2 });
-
-    let disablePromise: Promise<void> | null = null;
-    const queuedDropped = vi.fn();
-
-    // Job 1 triggers disableWrites() right after Job 1 finishes verify, BEFORE Job 2's checkJobRow runs!
-    const next0: Performance = { ...p0, normalPress: 1.5, normalRelease: 1.5 };
-    const next1: Performance = { ...p1, normalPress: 1.6, normalRelease: 1.6 };
-    const next2: Performance = { ...p2, normalPress: 1.7, normalRelease: 1.7 };
-    const startIdx = mock.frameLog.length;
-
-    sync.enqueue({
-      key: 'perf:0:1,0',
-      group: SAVE_GROUP.PERFORMANCE,
-      profile: 0,
-      kind: 'perf',
-      label: 'Travel 1,0',
-      targets: [{ target: 'perf:1,0', before: p0 }],
-      write: async (t) => { await t.setPerformance({ row: 1, col: 0 }, next0); },
-      verify: async (t) => {
-        const ok = perfRecordEqual(await t.getPerformance({ row: 1, col: 0 }), next0);
-        // Queue a 3rd edit while batch is running, then press "Tắt ghi" before Job 2 starts!
-        sync.enqueue({
-          key: 'perf:0:1,2',
-          group: SAVE_GROUP.PERFORMANCE,
-          profile: 0,
-          kind: 'perf',
-          label: 'Travel 1,2 queued',
-          targets: [{ target: 'perf:1,2', before: p2 }],
-          write: async (tr2) => { await tr2.setPerformance({ row: 1, col: 2 }, next2); },
-          verify: async () => true,
-          onDrop: queuedDropped,
-        });
-        disablePromise = mkbw.disableWrites();
-        return ok;
-      },
-    });
-    sync.enqueue({
-      key: 'perf:0:1,1',
-      group: SAVE_GROUP.PERFORMANCE,
-      profile: 0,
-      kind: 'perf',
-      label: 'Travel 1,1',
-      targets: [{ target: 'perf:1,1', before: p1 }],
-      write: async (t) => { await t.setPerformance({ row: 1, col: 1 }, next1); },
-      verify: async (t) => perfRecordEqual(await t.getPerformance({ row: 1, col: 1 }), next1),
-    });
-
-    await sync.flush();
-    expect(disablePromise).not.toBeNull();
-    await disablePromise!;
-
-    const slice = mock.frameLog.slice(startIdx);
-    const writes0402 = slice.filter((e) => e.req[0] === 0x04 && e.req[1] === 0x02);
-    expect(writes0402.map((e) => `${e.req[2]},${e.req[3]}`)).toEqual(['1,0', '1,1']); // Job 2 written! (kills MW6-39)
-    expect(slice.filter((e) => e.req[0] === 0x02 && e.req[1] === 0x02 && e.req[2] === SAVE_GROUP.PERFORMANCE)).toHaveLength(1);
-    expect(queuedDropped).toHaveBeenCalledTimes(1);
-    expect(queuedDropped.mock.calls[0][0]).toContain(tr('mkbw.refusal.writesOff'));
-    expect(mkbw.boardStop).toBeNull();
-    expect(mkbw.sessionStop).toBeNull();
-    expect(mkbw.journal).toHaveLength(0);
-    expect(mkbw.writesEnabled).toBe(false);
-    expect(mock.hasGenericGrant).toBe(false);
-    expect((await mock.getPerformance({ row: 1, col: 0 })).normalPress).toBe(1.5);
-    expect((await mock.getPerformance({ row: 1, col: 1 })).normalPress).toBe(1.6);
-    expect((await mock.getPerformance({ row: 1, col: 2 })).normalPress).toBe(p2.normalPress);
   });
 
   it('S2F-R3 (RG6 v6.21, kills MW6-40): store rows ON while Lock 1 grant is narrowed directly on transport -> first frame of job 2 refused by Lock 1 causes (b) session stop, not rule (a)', async () => {
@@ -3578,7 +3439,7 @@ describe('DESIGN v6.20–v6.23 S2F-R1, S2F-R3, S2F-R4, N1 & Reviewer T6/T8', () 
     const takeBackupFast = async () => {
       vi.useFakeTimers();
       try {
-        await advanceUntilSettled(mkbw.takeOptInBackup(), { stepMs: 1 });
+        await advanceUntilSettled(mkbw.rebackupProfile(), { stepMs: 1 });
       } finally {
         vi.useRealTimers();
       }
@@ -3616,13 +3477,11 @@ describe('DESIGN v6.20–v6.23 S2F-R1, S2F-R3, S2F-R4, N1 & Reviewer T6/T8', () 
     expect(soft.hasGenericGrant).toBe(false);
     expect(soft.frameLog.slice(f1).filter((e) => isWriteCommand(e.req))).toHaveLength(0);
 
-    // (iii) Matching WebHID disconnect + replug() -> flow offered and succeeds!
+    // (iii) Matching WebHID disconnect + replug() -> auto-finisher clears boardStop and turns writes on via P1!
     emitDisconnect(soft.identity.vendorId, soft.identity.productId);
     const replugged = soft.replug({});
     await device.adoptFromFirmware(replugged, true);
-    expect(mkbw.retryAfterUpdateReady).toBe(true);
-    await takeBackupFast();
-    expect(mkbw.enableWrites({ tryAgainAfterUpdate: true }).ok).toBe(true);
+    await waitForAutoWrites(mkbw);
     expect(mkbw.boardStop).toBeNull();
     expect(JSON.parse(localStorage.getItem(storageKey)!).stop).toBeNull();
     expect(mkbw.writesActive).toBe(true);
@@ -4465,13 +4324,11 @@ describe('DESIGN v6.24 S2F-R5: Lock-2 rule (a) drop text, failedAddressFor order
     vi.useFakeTimers();
     try {
       await advanceUntilSettled(device.connectGenericMock(name, { latencyMs: 0, ...opts }), { stepMs: 1 });
-      await advanceUntilSettled(mkbw.takeOptInBackup(), { stepMs: 1 });
+      await waitForAutoWrites(mkbw, { stepMs: 1 });
     } finally {
       vi.useRealTimers();
     }
     const mock = device.transport as GenericMockTransport;
-    const res = mkbw.enableWrites();
-    expect(res.ok, res.reason).toBe(true);
     clearToasts();
     return { device, sync, mkbw, mock };
   }
@@ -4848,6 +4705,7 @@ describe('DESIGN v6.24 S2F-R5: Lock-2 rule (a) drop text, failedAddressFor order
       vi.useFakeTimers();
       try {
         await advanceUntilSettled(device.connectGenericMock('godd', { latencyMs: 0 }), { stepMs: 1 });
+        await advanceUntilSettled(mkbw.waitForFactsRead(), { stepMs: 1 });
       } finally {
         vi.useRealTimers();
       }

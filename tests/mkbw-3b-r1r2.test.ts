@@ -19,6 +19,7 @@ import ViewModeBanner from '../src/components/shell/ViewModeBanner.vue';
 import SettingsPage from '../src/pages/SettingsPage.vue';
 import { setLocale } from '../src/i18n/locale';
 import { useDeviceStore } from '../src/stores/device';
+import { useMkbwStore } from '../src/stores/mkbw';
 import { useSettingsStore } from '../src/stores/settings';
 import { installLocks, removeLocks } from './fake-locks';
 
@@ -153,12 +154,17 @@ describe('SettingsPage ?card=write deep-link jump (G-3B-R1 & G-3B-R2)', () => {
     expect(router.currentRoute.value.query).toEqual({});
   });
 
-  it('G-3B-R2: repeat clicks on banner link and RGB-sleep page-line link each jump again (3 calls total)', async () => {
+  it('G-3B-R2: repeat clicks on banner view-mode-recover link each jump again (3 calls total)', async () => {
     const device = useDeviceStore();
     await device.connectGenericMock('g60', { latencyMs: 0 });
     const { w, router } = await mountHarness('/settings?card=write');
 
     await vi.waitFor(() => expect(useSettingsStore().loaded).toBe(true), { timeout: 10000 });
+    await flushPromises();
+
+    // Put the banner in sessionStop so the remaining SETTINGS_MKBW_ROUTE link (view-mode-recover) renders
+    // (view-mode-turn-on and mkbw-turn-on-link were removed in DESIGN v6.49 P7).
+    useMkbwStore().sessionStop = { at: '2026-12-09T00:00:00.000Z', kind: 'timeout', reason: 'test stop' };
     await flushPromises();
 
     const cardWrap = w.get('#mkbw-write-card').element;
@@ -171,34 +177,22 @@ describe('SettingsPage ?card=write deep-link jump (G-3B-R1 & G-3B-R2)', () => {
     expect(router.currentRoute.value.path).toBe('/settings');
     expect(router.currentRoute.value.query).toEqual({});
 
-    // Reset mock & blur, then click ViewModeBanner turn-on link
-    scrollSpy.mockClear();
-    heading.blur();
-    expect(document.activeElement).not.toBe(heading);
+    // Second and third jumps via repeated clicks on ViewModeBanner's recovery link
+    for (const expectedCount of [2, 3]) {
+      scrollSpy.mockClear();
+      heading.blur();
+      expect(document.activeElement).not.toBe(heading);
 
-    await w.get('[data-testid="view-mode-turn-on"]').trigger('click');
-    await vi.waitFor(() => expect(scrollSpy).toHaveBeenCalledTimes(1), { timeout: 10000 });
-    await flushPromises();
+      await w.get('[data-testid="view-mode-recover"]').trigger('click');
+      await vi.waitFor(() => expect(scrollSpy).toHaveBeenCalledTimes(1), { timeout: 10000 });
+      await flushPromises();
 
-    expect(allScrollTargets).toEqual([cardWrap, cardWrap]);
-    expect(document.activeElement).toBe(heading);
-    expect(router.currentRoute.value.path).toBe('/settings');
-    expect(router.currentRoute.value.query).toEqual({});
-
-    // Reset mock & blur, then click RGB-sleep MkbwPageLine turn-on link inside Settings
-    scrollSpy.mockClear();
-    heading.blur();
-    expect(document.activeElement).not.toBe(heading);
-
-    const sleepLine = w.get('[data-testid="mkbw-page-line-rgbSleep"]');
-    await sleepLine.get('[data-testid="mkbw-turn-on-link"]').trigger('click');
-    await vi.waitFor(() => expect(scrollSpy).toHaveBeenCalledTimes(1), { timeout: 10000 });
-    await flushPromises();
-
-    expect(allScrollTargets).toEqual([cardWrap, cardWrap, cardWrap]);
-    expect(document.activeElement).toBe(heading);
-    expect(router.currentRoute.value.path).toBe('/settings');
-    expect(router.currentRoute.value.query).toEqual({});
+      expect(allScrollTargets).toHaveLength(expectedCount);
+      expect(allScrollTargets.every((el) => el === cardWrap)).toBe(true);
+      expect(document.activeElement).toBe(heading);
+      expect(router.currentRoute.value.path).toBe('/settings');
+      expect(router.currentRoute.value.query).toEqual({});
+    }
   });
 
   it('G-3B-R2: preserves other query keys when stripping card (e.g. /settings?card=write&x=1 -> /settings?x=1)', async () => {

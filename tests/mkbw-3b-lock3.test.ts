@@ -46,6 +46,7 @@ import { useSyncStore } from '../src/stores/sync';
 import { useMkbwStore } from '../src/stores/mkbw';
 import { useToast } from '../src/components/ui/toast';
 import { installLocks, removeLocks } from './fake-locks';
+import { waitForAutoWrites } from './helpers/mkbwAuto';
 
 vi.setConfig({ testTimeout: 30000 });
 
@@ -253,7 +254,12 @@ afterEach(async () => {
 describe('RG4 Lock 3 (a): writes off — 0 enabled write controls and 0 write frames (kills MW4-6)', () => {
   it.each(WRITE_MOCK_NAMES)('%s: all pages have 0 enabled write controls and emit 0 write frames', async (mockName) => {
     const device = useDeviceStore();
+    const mkbw = useMkbwStore();
     await device.connectGenericMock(mockName, { latencyMs: 0 });
+    await waitForAutoWrites(mkbw);
+    (device.transport as GenericMockTransport).endGenericWrites();
+    mkbw.writesEnabled = false;
+    mkbw.sessionStop = { at: '2026-12-09T00:00:00.000Z', kind: 'timeout', reason: 'test stop' };
     const spy = installLock3Spy(device.transport as GenericMockTransport);
     await assertZeroEnabledWriteControls(mockName, spy);
   });
@@ -269,8 +275,7 @@ describe('RG4 Lock 3 (b): writes on with extreme inputs — every recorded write
     await device.connectGenericMock(mockName, { latencyMs: 0 });
     const spy = installLock3Spy(device.transport as GenericMockTransport);
 
-    await mkbw.takeOptInBackup();
-    expect(mkbw.enableWrites().ok).toBe(true);
+    await waitForAutoWrites(mkbw);
     spy.clear();
 
     if (mockName === 'godd') {
@@ -397,8 +402,7 @@ describe('RG4 Lock 3 (c): board stop — 0 enabled write controls and locked his
     const perf = usePerformanceStore();
 
     await device.connectGenericMock(mockName, { latencyMs: 0, quirks: { mismatchOn: '04 02' } });
-    await mkbw.takeOptInBackup();
-    expect(mkbw.enableWrites().ok).toBe(true);
+    await waitForAutoWrites(mkbw);
 
     // Load Travel and trigger a real mismatched write -> sets board stop
     await perf.load();

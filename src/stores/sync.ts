@@ -190,8 +190,8 @@ export interface GenericBatchHooks {
   onBatchSuccess?: (kinds: ReadonlySet<WriteKind>) => void;
   /** v6.48f (F1): called once in the `finally` of every `runGenericBatch` run (edit & restore, every outcome) before the next batch can start. */
   onBatchEnd?: () => void;
-  /** §14.6 / §14.12 (C4): returns a refusal reason while a restore owns the keyboard, or `null`. */
-  enqueueRefusal?: () => string | null;
+  /** §14.6 / §14.12 (C4, DESIGN v6.49 P3): returns a refusal reason while a restore or backup read blocks enqueueing, or `null`. */
+  enqueueRefusal?: (kind?: WriteKind) => string | null;
 }
 
 /** Where a generic drop or batch-end reason came from (§14.12 v6.39): only `'own'` is an MKB-W sentence. */
@@ -413,9 +413,9 @@ export const useSyncStore = defineStore('sync', () => {
     genericHooks = hooks;
   }
 
-  /** Ask the generic store whether new writes, profile switches or renames are currently refused (§14.6, §14.12). */
-  function enqueueRefusal(): string | null {
-    return genericHooks.enqueueRefusal?.() ?? null;
+  /** Ask the generic store whether new writes, profile switches or renames are currently refused (§14.6, §14.12, DESIGN v6.49 P3). */
+  function enqueueRefusal(kind?: WriteKind): string | null {
+    return genericHooks.enqueueRefusal?.(kind) ?? null;
   }
 
   /**
@@ -438,7 +438,7 @@ export const useSyncStore = defineStore('sync', () => {
   function enqueue(job: SyncJob): void {
     // v6.27 (V26-1): queue gate on generic — refuse edits while a restore owns the keyboard.
     if (useDeviceStore().support === 'generic') {
-      const refusal = enqueueRefusal();
+      const refusal = enqueueRefusal(job.kind);
       if (refusal !== null) {
         try {
           job.onDrop?.(`${job.label}: ${refusal}`);

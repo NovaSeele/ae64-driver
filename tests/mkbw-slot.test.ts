@@ -25,6 +25,7 @@ import { perfRecordEqual, useMkbwStore } from '../src/stores/mkbw';
 import { SYNC_DEBOUNCE_MS, useSyncStore } from '../src/stores/sync';
 import type { GenericBatchHooks, SyncJob } from '../src/stores/sync';
 import { installLocks, removeLocks } from './fake-locks';
+import { waitForAutoWrites } from './helpers/mkbwAuto';
 import { advanceUntilSettled } from './helpers/advanceUntil';
 
 const ALL_KINDS: readonly WriteKind[] = [
@@ -127,9 +128,7 @@ async function connectAndEnableFake(name: GenericMockName = 'g60', opts: Generic
   const mkbw = useMkbwStore();
   await tick(device.connectGenericMock(name, { latencyMs: 0, ...opts }));
   const mock = device.transport as GenericMockTransport;
-  await tick(mkbw.takeOptInBackup());
-  const res = mkbw.enableWrites();
-  expect(res.ok, res.reason).toBe(true);
+  await waitForAutoWrites(mkbw, { stepMs: 1 });
   clearToasts();
   return { device, sync, mkbw, mock };
 }
@@ -216,8 +215,7 @@ describe('RG1 item 4 — device.canWrite(kind) (DESIGN §14.13, kills MW1-2)', (
       expect(device.canWrite(kind), `off:${kind}`).toBe(false);
     }
 
-    await tick(mkbw.takeOptInBackup());
-    expect(mkbw.enableWrites().ok).toBe(true);
+    await waitForAutoWrites(mkbw, { stepMs: 1 });
     for (const kind of ALL_KINDS) {
       expect(device.canWrite(kind), `on:${kind}`).toBe(mkbw.canWriteKind(kind));
     }
@@ -472,45 +470,6 @@ describe('RG6 v6.28 & v6.29 — generic writer slot, runGenericExclusive, depth 
     renameGate.resolve();
     await tick(renameP);
     expect(device.profileNames[0]).toBe('QuietPoll');
-  });
-
-  it('RG6 v6.28: disableWrites() during a rename waits for the rename to read back clean before ending the grant', async () => {
-    const { device, sync, mkbw, mock } = await connectAndEnableFake('g60');
-
-    const renameGate = deferred();
-    const renameWritten = deferred();
-    const origSetName = mock.setProfileName.bind(mock);
-    vi.spyOn(mock, 'setProfileName').mockImplementationOnce(async (...args) => {
-      const res = await origSetName(...args);
-      renameWritten.resolve();
-      await renameGate.promise;
-      return res;
-    });
-
-    const renameP = device.renameProfile(0, 'CleanFinish');
-    await tick(renameWritten.promise);
-    expect(sync.busy()).toBe(true);
-
-    // Call disableWrites() while rename is in flight (between write and verify!)
-    const disableP = mkbw.disableWrites();
-    await flushMicrotasks();
-
-    // Grant MUST stay active while rename finishes (disableWrites waits on sync.waitCurrentBatch() -> running!)
-    expect(mock.hasGenericGrant).toBe(true);
-
-    renameGate.resolve();
-    await tick(Promise.all([renameP, disableP]));
-
-    expect(device.profileNames[0]).toBe('CleanFinish');
-    expect(mock.hasGenericGrant).toBe(false);
-    expect(mkbw.writesActive).toBe(false);
-    expect(mkbw.boardStop).toBeNull();
-    expect(mkbw.sessionStop).toBeNull();
-    expect(mkbw.journal).toHaveLength(0);
-    // Persisted at once across replug
-    const m2 = mock.replug();
-    m2.setSupport('generic');
-    expect(await tick(m2.getProfileName(0))).toBe('CleanFinish');
   });
 
   it('RG6 v6.28: flush() with nothing queued while/after a failed rename resolves (never throws the rename error)', async () => {
@@ -996,24 +955,28 @@ describe('RG6 v6.28 & v6.29 — generic writer slot, runGenericExclusive, depth 
     vi.useFakeTimers();
     const settle50 = <T>(p: Promise<T>) => advanceUntilSettled(p, { stepMs: 50, maxSteps: 600 });
 
-    // 1. Writes turned off ("Tắt ghi") + unread profile 1 name (missing 02 03 03 01) -> refuses with writesOff, NOT profileNameMissing
+    // 1. Backup read pending (auto-on) + unread profile 1 name (missing 02 03 03 01) -> refuses with mkbw.auto.reading, NOT profileNameMissing
     {
       const device = useDeviceStore();
-      const mkbw = useMkbwStore();
       await settle50(device.connectGenericMock('g60', { latencyMs: 0, quirks: { missing: '02 03 03 01' } }));
       const mock = device.transport as GenericMockTransport;
-      await settle50(mkbw.takeOptInBackup());
-      expect(mkbw.enableWrites().ok).toBe(true);
-      expect(mkbw.featureChecks.profileName.ok).toBe(true);
-      expect(mkbw.canWriteProfileName(0)).toBe(true);
-      expect(mkbw.canWriteProfileName(1)).toBe(false);
-
-      await settle50(mkbw.disableWrites());
+      const gate = deferred();
+      const origLayout = mock.getLayoutStyle.bind(mock);
+      let held = false;
+      vi.spyOn(mock, 'getLayoutStyle').mockImplementation(async (row) => {
+        if (!held) {
+          held = true;
+          await gate.promise;
+        }
+        return origLayout(row);
+      });
+      const mkbw = useMkbwStore();
+      expect(mkbw.backupReading).toBe(true);
       expect(mkbw.writesActive).toBe(false);
       expect(device.canWrite('profileName')).toBe(false);
 
       const expectedReason = mkbw.refusalReason('profileName');
-      expect(expectedReason).toBe(tr('mkbw.refusal.writesOff'));
+      expect(expectedReason).toBe(tr('mkbw.auto.reading'));
       const namesBefore = [...device.profileNames];
       const startIdx = mock.frameLog.length;
 
@@ -1026,6 +989,7 @@ describe('RG6 v6.28 & v6.29 — generic writer slot, runGenericExclusive, depth 
       expect(device.profileNames).toEqual(namesBefore);
       expect(mkbw.journal).toHaveLength(0);
 
+      gate.resolve();
       await settle50(device.disconnect({ flush: false }));
     }
 
@@ -1043,8 +1007,7 @@ describe('RG6 v6.28 & v6.29 — generic writer slot, runGenericExclusive, depth 
         quirks: { missing: '02 03 03 01', timeoutWriteOn: '02 0d 00' },
       }));
       const mock = device.transport as GenericMockTransport;
-      await settle50(mkbw.takeOptInBackup());
-      expect(mkbw.enableWrites().ok).toBe(true);
+      await waitForAutoWrites(mkbw, { stepMs: 50 });
       expect(mkbw.canWriteProfileName(1)).toBe(false);
 
       const rgbBefore = await settle50(mock.getRgbSleep());

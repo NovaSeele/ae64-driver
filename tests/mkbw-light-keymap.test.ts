@@ -35,6 +35,7 @@ import { useSettingsStore } from '../src/stores/settings';
 import { useSyncStore } from '../src/stores/sync';
 import type { SyncJob } from '../src/stores/sync';
 import { installLocks, removeLocks } from './fake-locks';
+import { waitForAutoWrites } from './helpers/mkbwAuto';
 import { isProfilePoll } from './helpers/profilePoll';
 
 vi.setConfig({ testTimeout: 30_000 });
@@ -99,9 +100,7 @@ async function connectGenericAndEnable(
   const mkbw = useMkbwStore();
   await app.device.connectGenericMock(name, { latencyMs: 0, ...opts });
   const mock = app.device.transport as GenericMockTransport;
-  await mkbw.takeOptInBackup();
-  const res = mkbw.enableWrites();
-  expect(res.ok, res.reason ?? 'enableWrites failed').toBe(true);
+  await waitForAutoWrites(mkbw);
   clearToasts();
   return { ...app, mkbw, mock };
 }
@@ -1052,7 +1051,6 @@ describe('T10 — RG3 Keymap W3 seen codes, D9 02 04 01 / 03 06, Settings reuse 
 
   it('T10b: seenCode on layer1 is refused before layer 1 is read, then allowed and written after keymap.load() (kills MW3-9)', async () => {
     const app = createFreshApp();
-    const mkbw = useMkbwStore();
     await app.device.connectGenericMock('g60', {
       latencyMs: 0,
       quirks: { seenCode: { where: 'layer1', code: 0x20e9 } },
@@ -1062,8 +1060,8 @@ describe('T10 — RG3 Keymap W3 seen codes, D9 02 04 01 / 03 06, Settings reuse 
     // Before facts/keymap read (only layer 0 read at connect): 0x20e9 has not been seen yet
     expect(app.keymap.isKeycodeAllowed(0x20e9)).toBe(false);
 
-    await mkbw.takeOptInBackup();
-    expect(mkbw.enableWrites().ok).toBe(true);
+    const mkbw = useMkbwStore();
+    await waitForAutoWrites(mkbw);
     await app.keymap.load();
 
     expect(app.keymap.isKeycodeAllowed(0x20e9)).toBe(true);
@@ -1316,12 +1314,15 @@ describe('T11 — RG3 Keymap BLOCKED_KEYCODES refused even when seen & blocked c
 // ========================================================================= T12: Refusals, onDrop put-back, stops & AE64 isolation
 describe('T12 — Refusals with 0 frames, onDrop put-back, stops/replug & AE64 isolation', () => {
   it('T12a: writes off drops lighting & keymap with 0 write frames, writesOff toast, synchronous put-back and staleSeq === 0 (kills MW3A2-19)', async () => {
-    const app = createFreshApp();
-    const mkbw = useMkbwStore();
-    await app.device.connectGenericMock('g60', { latencyMs: 0 });
-    const mock = app.device.transport as GenericMockTransport;
+    const app = await connectGenericAndEnable('g60');
+    const { mkbw, mock } = app;
     await app.lighting.load();
     await app.keymap.load();
+
+    // Put writes off via sessionStop (DESIGN v6.49 removes static writesOff / disableWrites).
+    mock.endGenericWrites();
+    mkbw.writesEnabled = false;
+    mkbw.sessionStop = { at: new Date().toISOString(), kind: 'timeout', reason: 'test stop' };
 
     const origBase = { ...app.lighting.area0Base };
     const origPal = app.lighting.area0Palette.map((e) => ({ ...e }));
@@ -1348,7 +1349,7 @@ describe('T12 — Refusals with 0 frames, onDrop put-back, stops/replug & AE64 i
     expect(app.lighting.loadedProfile).toBe(0);
     expect(app.keymap.values[0][k0.id]).toBe(origKey);
     expect(app.device.layer0[k0.id]).toBe(origKey);
-    expect(useToast().items.value.some((t) => t.text.includes(tr('mkbw.refusal.writesOff').replace(/\.$/, '')))).toBe(true);
+    expect(useToast().items.value.some((t) => t.text.includes(tr('mkbw.refusal.sessionStopped').replace(/\.$/, '')))).toBe(true);
   });
 
   it('T12b: during restoreRunning, lighting edits are refused synchronously at enqueue with 1 toast, immediate put-back & staleSeq === 0 (kills MW3A2-19)', async () => {

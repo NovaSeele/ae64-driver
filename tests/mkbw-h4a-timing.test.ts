@@ -22,6 +22,7 @@ import { useLightingStore } from '../src/stores/lighting';
 import { ledPageEqual, useMkbwStore } from '../src/stores/mkbw';
 import { useSyncStore } from '../src/stores/sync';
 import { installLocks, removeLocks } from './fake-locks';
+import { waitForAutoWrites } from './helpers/mkbwAuto';
 
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -58,9 +59,7 @@ async function connectGenericAndEnable(name: GenericMockName = 'g60', opts: Gene
   const lighting = useLightingStore();
   await device.connectGenericMock(name, { latencyMs: 0, ...opts });
   const mock = device.transport as GenericMockTransport;
-  await mkbw.takeOptInBackup();
-  const res = mkbw.enableWrites();
-  expect(res.ok, res.reason ?? 'enableWrites failed').toBe(true);
+  await waitForAutoWrites(mkbw);
   clearToasts();
   return { device, sync, mkbw, lighting, mock };
 }

@@ -19,6 +19,7 @@ import { useLightingStore } from '../src/stores/lighting';
 import { ledPageEqual, useMkbwStore } from '../src/stores/mkbw';
 import { useSyncStore } from '../src/stores/sync';
 import { installLocks, removeLocks } from './fake-locks';
+import { waitForAutoWrites } from './helpers/mkbwAuto';
 
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -42,11 +43,9 @@ async function connectAndEnable(name: GenericMockName = 'g60', opts: GenericMock
   const lighting = useLightingStore();
   await device.connectGenericMock(name, { latencyMs: 0, ...opts });
   const mock = device.transport as GenericMockTransport;
-  const exported = await mkbw.takeOptInBackup();
-  const res = mkbw.enableWrites();
-  expect(res.ok, res.reason).toBe(true);
+  const { baseline } = await waitForAutoWrites(mkbw);
   clearToasts();
-  return { device, sync, mkbw, lighting, mock, backup: exported.backup };
+  return { device, sync, mkbw, lighting, mock, backup: baseline };
 }
 
 /** Encode a 64-byte `05 03 area page` reply from a slice of LED records (matching protocol B,G,R,flag order). */

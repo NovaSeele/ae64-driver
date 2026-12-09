@@ -53,8 +53,10 @@ async function loadEnvForMode(mode: 'production' | 'desktop' | 'test' | 'develop
   const [
     { setLocale },
     { t },
+    { createGenericMock },
     { routes },
     { useDeviceStore },
+    { useMkbwStore },
     { usePerformanceStore },
     { useAdvancedStore },
     { useKeymapStore },
@@ -68,8 +70,10 @@ async function loadEnvForMode(mode: 'production' | 'desktop' | 'test' | 'develop
   ] = await Promise.all([
     import('../src/i18n/locale'),
     import('../src/i18n/vi'),
+    import('../src/protocol'),
     import('../src/router'),
     import('../src/stores/device'),
+    import('../src/stores/mkbw'),
     import('../src/stores/performance'),
     import('../src/stores/advanced'),
     import('../src/stores/keymap'),
@@ -88,7 +92,17 @@ async function loadEnvForMode(mode: 'production' | 'desktop' | 'test' | 'develop
   await router.isReady();
 
   const device = useDeviceStore();
-  await device.connectGenericMock('g60', { latencyMs: 0 });
+  const mkbw = useMkbwStore();
+  const mock = createGenericMock('g60', { latencyMs: 0 });
+  const origLayout = mock.getLayoutStyle.bind(mock);
+  // Fail DESIGN v6.49 P1's post-connect backup read so writes stay deterministically off with the
+  // unavailable reason across all 5 sequential page mounts (without holding the exclusive transport lock).
+  vi.spyOn(mock, 'getLayoutStyle').mockImplementation(async (row) => {
+    if (device.status === 'connected') throw new Error('no answer');
+    return origLayout(row);
+  });
+  await device.adoptFromFirmware(mock, true);
+  await mkbw.waitForFactsRead();
 
   const mountPage = async (comp: object, waitReady?: () => boolean) => {
     const w = mount(comp as never, { global: { plugins: [pinia, router] }, attachTo: document.body });
@@ -103,6 +117,7 @@ async function loadEnvForMode(mode: 'production' | 'desktop' | 'test' | 'develop
   return {
     t,
     device,
+    mkbw,
     perf: usePerformanceStore(),
     adv: useAdvancedStore(),
     keymap: useKeymapStore(),
@@ -123,29 +138,32 @@ describe('RG14 (pages): MKB-W page UI shown under production, desktop, test, and
     async (mode) => {
       const env = await loadEnvForMode(mode);
       try {
+        expect(env.mkbw.factsReadError).toBeTruthy();
+        const expectedLine = env.t('mkbw.page.unavailable', { reason: env.mkbw.factsReadError! });
+
         const wTravel = await env.mountPage(env.TravelTab, () => !env.perf.loading && Object.keys(env.perf.values).length > 0);
-        expect(wTravel.find('[data-testid="mkbw-page-line-perf"]').exists()).toBe(true);
-        expect(wTravel.find('[data-testid="mkbw-turn-on-link"]').exists()).toBe(true);
+        expect(wTravel.get('[data-testid="mkbw-page-line-perf"]').text()).toBe(expectedLine);
+        expect(wTravel.find('[data-testid="mkbw-turn-on-link"]').exists()).toBe(false);
         wTravel.unmount();
 
         const wAdv = await env.mountPage(env.AdvancedTab, () => !env.adv.loading && env.adv.loadedProfile === env.device.activeProfile);
-        expect(wAdv.find('[data-testid="mkbw-page-line-advanced"]').exists()).toBe(true);
-        expect(wAdv.find('[data-testid="mkbw-turn-on-link"]').exists()).toBe(true);
+        expect(wAdv.get('[data-testid="mkbw-page-line-advanced"]').text()).toBe(expectedLine);
+        expect(wAdv.find('[data-testid="mkbw-turn-on-link"]').exists()).toBe(false);
         wAdv.unmount();
 
         const wKeymap = await env.mountPage(env.KeymapPage, () => !env.keymap.loading && env.keymap.loadedProfile === env.device.activeProfile);
-        expect(wKeymap.find('[data-testid="mkbw-page-line-keymap"]').exists()).toBe(true);
-        expect(wKeymap.find('[data-testid="mkbw-turn-on-link"]').exists()).toBe(true);
+        expect(wKeymap.get('[data-testid="mkbw-page-line-keymap"]').text()).toBe(expectedLine);
+        expect(wKeymap.find('[data-testid="mkbw-turn-on-link"]').exists()).toBe(false);
         wKeymap.unmount();
 
         const wLight = await env.mountPage(env.LightingPage, () => !env.lighting.loading && env.lighting.loadedProfile === env.device.activeProfile);
-        expect(wLight.find('[data-testid="mkbw-page-line-lightBase"]').exists()).toBe(true);
-        expect(wLight.find('[data-testid="mkbw-turn-on-link"]').exists()).toBe(true);
+        expect(wLight.get('[data-testid="mkbw-page-line-lightBase"]').text()).toBe(expectedLine);
+        expect(wLight.find('[data-testid="mkbw-turn-on-link"]').exists()).toBe(false);
         wLight.unmount();
 
         const wProfiles = await env.mountPage(env.ProfilesPage, () => !env.perf.loading && env.perf.loadedProfile === env.device.activeProfile);
-        expect(wProfiles.find('[data-testid="mkbw-page-line-profileSelect"]').exists()).toBe(true);
-        expect(wProfiles.find('[data-testid="mkbw-turn-on-link"]').exists()).toBe(true);
+        expect(wProfiles.get('[data-testid="mkbw-page-line-profileSelect"]').text()).toBe(expectedLine);
+        expect(wProfiles.find('[data-testid="mkbw-turn-on-link"]').exists()).toBe(false);
         wProfiles.unmount();
 
         const wMacro = await env.mountPage(env.MacroPage);

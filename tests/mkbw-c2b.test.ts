@@ -40,6 +40,7 @@ import { deniedText } from '../src/lib/deniedText';
 import { installLocks, removeLocks } from './fake-locks';
 import { advanceUntilSettled } from './helpers/advanceUntil';
 import { createPiniaTracker } from './helpers/stopProfilePoll';
+import { waitForAutoWrites } from './helpers/mkbwAuto';
 
 const pinias = createPiniaTracker();
 
@@ -101,9 +102,7 @@ async function connectAndEnable(
   const settings = useSettingsStore();
   await settle(device.connectGenericMock(name, { latencyMs: 0, ...opts }));
   const mock = device.transport as GenericMockTransport;
-  await settle(mkbw.takeOptInBackup());
-  const res = mkbw.enableWrites();
-  expect(res.ok, res.reason).toBe(true);
+  await waitForAutoWrites(mkbw);
   clearToasts();
   return { device, sync, mkbw, history, settings, mock };
 }
@@ -279,11 +278,12 @@ describe('history F15 on generic (DESIGN §14.14, §16.3 F15, MW15-1)', () => {
     }
   });
 
-  it('does not lock history when writes are merely turned off (no stop), and keeps AE64 history unchanged', async () => {
-    const { mkbw, history } = await connectAndEnable('g60');
+  it('does not lock history when writes are merely off (no stop), and keeps AE64 history unchanged', async () => {
+    const { mkbw, history, mock } = await connectAndEnable('g60');
     const spyUndo = vi.fn();
     history.push({ label: 'edit', undo: spyUndo, redo: vi.fn() });
-    await settle(mkbw.disableWrites());
+    mock.endGenericWrites();
+    mkbw.writesEnabled = false;
     expect(mkbw.boardStop).toBeNull();
     expect(mkbw.sessionStop).toBeNull();
     expect(history.locked()).toBe(false);
@@ -374,7 +374,9 @@ describe('settings WR6 rgbSleep on generic (DESIGN §14.6 WR6, §14.13)', () => 
     await settle(settings.load());
 
     // First verify pre-write drop restores boardValue read at load() (not leaving loaded=false).
-    await settle(mkbw.disableWrites());
+    mock.endGenericWrites();
+    mkbw.writesEnabled = false;
+    mkbw.sessionStop = { at: '2026-12-09T00:00:00.000Z', kind: 'timeout', reason: 'test stop' };
     const vBlocked = initial === 15 ? 20 : 15;
     settings.setRgbSleep(vBlocked);
     expect(settings.rgbSleep).toBe(vBlocked);
@@ -382,9 +384,9 @@ describe('settings WR6 rgbSleep on generic (DESIGN §14.6 WR6, §14.13)', () => 
     expect(settings.rgbSleep).toBe(initial);
     expect(settings.loaded).toBe(true);
 
-    // Re-enable writes, succeed once to move boardValue to v1, then mismatch on v2.
-    await settle(mkbw.takeOptInBackup());
-    expect(mkbw.enableWrites().ok).toBe(true);
+    // Clear test stop & resume writes via P1 auto-on, succeed once to move boardValue to v1, then mismatch on v2.
+    mkbw.sessionStop = null;
+    expect(await settle(mkbw.tryAutoResume())).toBe(true);
     const v1 = initial === 15 ? 20 : 15;
     const v2 = 45;
     settings.setRgbSleep(v1);
@@ -738,9 +740,6 @@ describe('MKB-W i18n keys (DESIGN §14.2–§14.16)', () => {
         'Chưa ghi được cài đặt này cho bàn phím này: tác dụng của nó trên bàn phím khác AE64 chưa rõ.',
         'This setting cannot be written for this keyboard: its effect on keyboards other than the AE64 is not known.'],
       ['mkbw.card.title', undefined, 'Ghi vào bàn phím này', 'Write to this keyboard'],
-      ['mkbw.card.step2', undefined, 'Đọc và lưu bản sao lưu', 'Read and save a backup'],
-      ['mkbw.card.turnOn', undefined, 'Bật ghi cho bàn phím này', 'Turn on writes for this keyboard'],
-      ['mkbw.card.turnOff', undefined, 'Tắt ghi', 'Turn off writes'],
       ['mkbw.limit.minTravel', undefined, 'Tối thiểu 0.1 mm cho bàn phím này.', 'Minimum 0.1 mm for this keyboard.'],
       ['mkbw.limit.cap4mm', { range: '4.5' },
         'Ứng dụng giới hạn ở 4.0 mm (phím báo 4.5 mm).',
@@ -955,18 +954,12 @@ describe('MKB-W i18n keys (DESIGN §14.2–§14.16)', () => {
       ['mkbw.led.areaReadOnly',
         'Màu từng phím của vùng này chỉ xem được: đây là dải đèn chưa rõ vị trí, hoặc không đọc đủ màu từng phím của vùng.',
         'Per-key colours of this area are read-only here: it is a light strip with unknown positions, or not all its per-key colours could be read.'],
-      ['mkbw.storage.optInSaveFailed',
-        'Không lưu được trạng thái bật ghi vào bộ nhớ trình duyệt; ghi vẫn đang tắt.',
-        'Could not save the write setting in the browser\'s storage; writes stay off.'],
       ['mkbw.storage.backupSaveFailed',
         'Không lưu được bản sao lưu vào bộ nhớ trình duyệt, nên ứng dụng không ghi.',
         'Could not save the backup in the browser\'s storage, so the app did not write.'],
       ['mkbw.backup.profileChanged',
         'Bàn phím đổi profile trong lúc đọc bản sao lưu. Hãy thử lại.',
         'The keyboard changed profile while the backup was being read. Try again.'],
-      ['mkbw.optIn.needsBackup',
-        'Cần đọc và lưu bản sao lưu trước khi bật ghi.',
-        'Read and save a backup before turning writes on.'],
       ['mkbw.backup.what', 'sao lưu bàn phím', 'keyboard backup'],
       ['mkbw.replug.what', 'kiểm tra giá trị sau khi kết nối lại', 'value check after reconnecting'],
       ['mkbw.page.unavailable', 'Chưa ghi được: {reason}', 'Writes are not available: {reason}'],
@@ -985,7 +978,7 @@ describe('MKB-W i18n keys (DESIGN §14.2–§14.16)', () => {
       ['mkbw.restore.whyError', 'Ứng dụng gặp lỗi khi khôi phục.', 'The app hit an error while restoring.'],
     ];
 
-    expect(step12Table).toHaveLength(33);
+    expect(step12Table).toHaveLength(31);
     for (const [key, expectedVi, expectedEn] of step12Table) {
       expect(mkbwVi[key], `vi raw ${key}`).toBe(expectedVi);
       expect(mkbwEn[key], `en raw ${key}`).toBe(expectedEn);
@@ -1096,14 +1089,12 @@ describe('MKB-W i18n keys (DESIGN §14.2–§14.16)', () => {
       'mkbw.led.areaReadOnly',
       'mkbw.feat.rgbSleepMissing',
       'mkbw.feat.profileNameMissing',
+      'mkbw.auto.reading',
       'mkbw.storage.stopSaveFailed',
       'mkbw.storage.journalStartFailed',
-      'mkbw.storage.optInSaveFailed',
       'mkbw.storage.backupSaveFailed',
       'mkbw.backup.profileChanged',
-      'mkbw.optIn.needsBackup',
       'mkbw.refusal.sessionStopped',
-      'mkbw.refusal.writesOff',
       'mkbw.refusal.journalBlocking',
       'mkbw.refusal.blocked',
       'mkbw.stop.boardToast',
@@ -1416,9 +1407,11 @@ function errorToasts() {
 
 describe('V30-3 & V31-1: one failure, one toast through real callers (DESIGN v6.31 §14.6, RG6 v6.31, MW6-60…MW6-62, MW6-64)', () => {
   it('gate refusal: ProfileSelect (switch & rename), ProfilesPage (switch), and ProfileCard (rename) each emit the caller report only', async () => {
-    const { device, mkbw } = await connectAndEnable('g60');
-    await settle(mkbw.disableWrites());
-    const expected = tr('mkbw.refusal.writesOff');
+    const { device, mkbw, mock } = await connectAndEnable('g60');
+    mock.endGenericWrites();
+    mkbw.writesEnabled = false;
+    mkbw.sessionStop = { at: '2026-12-09T00:00:00.000Z', kind: 'timeout', reason: 'test stop' };
+    const expected = tr('mkbw.refusal.sessionStopped');
 
     // 1. ProfileSelect choose(1) -> 1 caller error toast
     const { vm } = await mountProfileSelect();
@@ -2284,8 +2277,7 @@ describe('v6.33 V32-R4: a switch or rename never writes after its session ended 
       await settle(device.connectGenericMock('g60', { latencyMs: 0 }));
       const mock2 = device.transport as GenericMockTransport;
       expect(mock2).not.toBe(mock);
-      await settle(mkbw.takeOptInBackup());
-      expect(mkbw.enableWrites().ok).toBe(true);
+      await waitForAutoWrites(mkbw);
       const start2 = mock2.frameLog.length;
       clearToasts();
 
@@ -2314,8 +2306,7 @@ describe('v6.33 V32-R4: a switch or rename never writes after its session ended 
     await flushMicrotasks();
     await settle(device.connectGenericMock('g60', { latencyMs: 0 }));
     const mock2 = device.transport as GenericMockTransport;
-    await settle(mkbw.takeOptInBackup());
-    expect(mkbw.enableWrites().ok).toBe(true);
+    await waitForAutoWrites(mkbw);
     const releaseBusy = device.holdExclusive();
     const start2 = mock2.frameLog.length;
     clearToasts();
@@ -2350,8 +2341,7 @@ describe('v6.32 V32-3: a reported end of an ended session never marks a later ba
 
     // 2. Reconnect: session 2 on another keyboard, writes on.
     await settle(device.connectGenericMock('g12', { latencyMs: 0 }));
-    await settle(mkbw.takeOptInBackup());
-    expect(mkbw.enableWrites().ok).toBe(true);
+    await waitForAutoWrites(mkbw);
 
     // 3. Session 2's switch: its batch ends in lock 1's refusal, which shows nothing itself.
     const deniedErr = new WritesDeniedError({ board: '00f00001', reason: 'killed-v632d', since: '0.3.2' });
@@ -2484,8 +2474,7 @@ describe('v6.35 V34-R1: a stale flush owner touches nothing of the new session (
     await flushMicrotasks();
     await settle(device.connectGenericMock('g12', { latencyMs: 0 }));
     const mock2 = device.transport as GenericMockTransport;
-    await settle(mkbw.takeOptInBackup());
-    expect(mkbw.enableWrites().ok).toBe(true);
+    await waitForAutoWrites(mkbw);
 
     const gate = deferred<boolean>();
     const entered = deferred();
@@ -2940,7 +2929,9 @@ describe('G-C2b-2: withTransport\'s outer catch (DESIGN v6.35 V34-R2)', () => {
       const mkbw = useMkbwStore();
       await settle(device.connectGenericMock('g60', { latencyMs: 0 }));
       const mock = device.transport as GenericMockTransport;
-      await settle(mkbw.takeOptInBackup());
+      await waitForAutoWrites(mkbw);
+      mock.endGenericWrites();
+      mkbw.writesEnabled = false;
       expect(mock.hasGenericGrant).toBe(false);
       const grantSpy = vi.spyOn(mock, 'grantGenericWrites');
       onTestFinished(() => grantSpy.mockRestore());

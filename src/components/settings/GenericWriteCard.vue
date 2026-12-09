@@ -18,7 +18,6 @@ import {
 import type {
   GlobalCheckId,
   MkbwBackup,
-  MkbwBackupExport,
   MkbwJournalEntry,
   RestoreResult,
 } from '../../stores/mkbw';
@@ -94,14 +93,8 @@ async function refocusIfLost(pick: () => HTMLElement | null | undefined) {
 }
 
 // Local card state (reset on reconnect)
-const step1Checked = ref(false);
-const step3Checked = ref(false);
-const backupFileSaved = ref(false);
-const savedBackupExport = ref<MkbwBackupExport | null>(null);
 const backupBusy = ref(false);
 const backupError = ref<string | null>(null);
-const enableInlineError = ref<string | null>(null);
-const turnOffBusy = ref(false);
 const factsBusy = ref(false);
 const keepBusy = ref(false);
 const keepError = ref<string | null>(null);
@@ -133,19 +126,10 @@ const noserialCount = computed(() =>
   Object.values(renderedNoserial.value).reduce((sum, n) => sum + n, 0),
 );
 
-watch(step1Checked, (checked) => {
-  if (!checked) step3Checked.value = false;
-});
-
 watch(
   () => device.connection,
   () => {
-    step1Checked.value = false;
-    step3Checked.value = false;
-    backupFileSaved.value = false;
-    savedBackupExport.value = null;
     backupError.value = null;
-    enableInlineError.value = null;
     keepError.value = null;
     restoreResult.value = null;
     discardOpen.value = false;
@@ -279,7 +263,6 @@ const baselineRestoreRefusal = computed<string | null>(() => {
   if (!s) return null;
   void device.addressFailureTick;
   void s.featureChecks;
-  void s.optInBackupTaken;
   void s.journal;
   return s.restoreStartRefusal({ kind: 'baseline', profile: device.activeProfile });
 });
@@ -305,7 +288,6 @@ const filePickRefusal = computed<string | null>(() => {
 const storedBaselines = computed(() => {
   const s = mkbw.value;
   if (!s) return [];
-  void s.optInBackupTaken;
   void s.featureChecks;
   void s.journal;
   const list: { profile: number; backup: MkbwBackup }[] = [];
@@ -319,38 +301,41 @@ const storedBaselines = computed(() => {
 const activeBaseline = computed(() => {
   const s = mkbw.value;
   if (!s) return null;
-  void s.optInBackupTaken;
   return s.getBaseline(device.activeProfile);
 });
 
-const showTurnOffBar = computed(() => {
-  const s = mkbw.value;
-  if (!s) return false;
-  return s.writesEnabled && s.boardStop === null && s.sessionStop === null;
-});
-
-const canStartOptIn = computed(() => {
-  const s = mkbw.value;
-  if (!s) return false;
-  return (
-    (s.allGlobalChecksPass || s.retryAfterUpdateReady)
-    && s.sessionStop === null
-    && !s.hasBlockingJournal
-    && s.denyEntry === null
-    && s.unreadableRecord === null
-  );
-});
-
-const step2Done = computed(() =>
-  canStartOptIn.value
-  && step1Checked.value
-  && !!mkbw.value?.optInBackupTaken
-  && backupFileSaved.value,
-);
-
 const inlineWriteError = computed(() =>
-  enableInlineError.value ?? mkbw.value?.enableError ?? mkbw.value?.baselineError ?? null,
+  mkbw.value?.enableError ?? mkbw.value?.baselineError ?? null,
 );
+
+interface CardStatus {
+  text: string;
+  warn: boolean;
+  canRetry: boolean;
+}
+
+// DESIGN v6.49 P7 / D-1: top status line (nothing when writes are on or journal pause panel owns recovery).
+const cardStatus = computed<CardStatus | null>(() => {
+  const s = mkbw.value;
+  if (!s || s.writesActive) return null;
+  if (!s.allGlobalChecksPass) {
+    const reason = s.firstFailedGlobalCheck?.reason ?? '';
+    return reason ? { text: reason, warn: true, canRetry: false } : null;
+  }
+  if (s.sessionStop !== null) {
+    return { text: s.refusalReason(), warn: true, canRetry: false };
+  }
+  if (s.journalPaused) return null;
+  if (s.backupReading) {
+    return { text: t('mkbw.auto.reading'), warn: false, canRetry: false };
+  }
+  if (s.factsReadError) {
+    return { text: s.factsReadError, warn: true, canRetry: true };
+  }
+  // F-P2-2: writes are off here, so the item-8 "blocked this write" sentence would describe a write that never happened.
+  const reason = s.refusalReason();
+  return { text: reason === t('mkbw.refusal.blocked') ? t('mkbw.auto.notOn') : reason, warn: true, canRetry: true };
+});
 
 const restoreStatusLine = computed(() => {
   const s = mkbw.value;
@@ -379,74 +364,22 @@ function onDismissNoserial() {
   s.dismissNoserialNotice({ ...renderedNoserial.value });
 }
 
-async function onTakeBackup() {
-  const s = mkbw.value;
-  if (!s || backupBusy.value || !canStartOptIn.value || !step1Checked.value || s.restoreRunning) return;
-  backupBusy.value = true;
-  backupError.value = null;
-  enableInlineError.value = null;
-  const connAtClick = device.connection;
-  let ok = false;
-  try {
-    const exp = await s.takeOptInBackup();
-    if (device.connection !== connAtClick) return;
-    downloadJsonFile(exp.fileName, exp.json);
-    savedBackupExport.value = exp;
-    backupFileSaved.value = true;
-    ok = true;
-  } catch (err) {
-    if (device.connection !== connAtClick) return;
-    backupError.value = isReported(err) && err instanceof Error ? err.message : readErrorText(err);
-  } finally {
-    backupBusy.value = false;
-    if (device.connection === connAtClick) {
-      await refocusIfLost(() => queryEnabled(ok ? 'mkbw-step3' : 'mkbw-step2') ?? headingEl.value);
-    }
-  }
-}
-
-function onDownloadAgain() {
-  const exp = savedBackupExport.value;
-  if (!exp) return;
-  downloadJsonFile(exp.fileName, exp.json);
-}
-
-function onTurnOn() {
-  const s = mkbw.value;
-  if (!s) return;
-  enableInlineError.value = null;
-  const res = s.enableWrites({ tryAgainAfterUpdate: s.retryAfterUpdateReady });
-  if (!res.ok) {
-    enableInlineError.value = res.reason ?? null;
-    void refocusIfLost(() => queryEnabled('mkbw-step4') ?? headingEl.value);
-  } else {
-    void refocusIfLost(() => queryEnabled('mkbw-turn-off') ?? headingEl.value);
-  }
-}
-
-async function onTurnOff() {
-  const s = mkbw.value;
-  if (!s || turnOffBusy.value || s.restoreRunning) return;
-  turnOffBusy.value = true;
-  const connAtClick = device.connection;
-  try {
-    await s.disableWrites();
-  } finally {
-    turnOffBusy.value = false;
-    if (device.connection === connAtClick) {
-      await refocusIfLost(() => queryEnabled('mkbw-step4') ?? headingEl.value);
-    }
-  }
-}
-
 async function onRetryFacts() {
   const s = mkbw.value;
   if (!s || factsBusy.value || s.restoreRunning) return;
   factsBusy.value = true;
+  const connAtClick = device.connection;
   try {
     await s.retryFactsRead();
   } finally {
     factsBusy.value = false;
+    if (device.connection === connAtClick) {
+      await refocusIfLost(() =>
+        queryEnabled('mkbw-status-retry')
+        ?? queryEnabled('mkbw-facts-retry')
+        ?? headingEl.value,
+      );
+    }
   }
 }
 
@@ -628,6 +561,24 @@ function onSaveReport() {
     </template>
 
     <p class="mkbw-body">{{ t('mkbw.card.body', { name: device.displayName }) }}</p>
+
+    <!-- Persistent top write-status live region (DESIGN v6.49 P7 / D-1) -->
+    <div class="mkbw-status-live" role="status" data-testid="mkbw-status">
+      <div v-if="cardStatus" class="mkbw-status">
+        <p :class="cardStatus.warn ? 'mkbw-warn' : 'mkbw-note'">{{ cardStatus.text }}</p>
+        <Button
+          v-if="cardStatus.canRetry"
+          size="sm"
+          variant="secondary"
+          :loading="factsBusy"
+          :disabled="mkbw.restoreRunning"
+          data-testid="mkbw-status-retry"
+          @click="onRetryFacts"
+        >
+          {{ t('mkbw.facts.readAgain') }}
+        </Button>
+      </div>
+    </div>
 
     <!-- Recovery / Stop / Replug / Unreadable / Killed panel (§14.11, §14.12, §14.15) -->
     <section v-if="showRecoveryPanel" class="mkbw-section mkbw-recovery" data-testid="mkbw-recovery-panel">
@@ -871,96 +822,26 @@ function onSaveReport() {
       </div>
     </section>
 
-    <!-- Turn-off bar (writes on) OR Steps 1–4 turn-on flow (writes off) -->
-    <section v-if="showTurnOffBar" class="mkbw-section" data-testid="mkbw-writes-on-bar">
-      <div class="mkbw-row">
-        <Button
-          variant="secondary"
-          :disabled="mkbw.restoreRunning || turnOffBusy"
-          :title="mkbw.restoreRunning ? t('mkbw.restore.running') : undefined"
-          data-testid="mkbw-turn-off"
-          @click="onTurnOff"
-        >
-          {{ t('mkbw.card.turnOff') }}
-        </Button>
-      </div>
-      <p v-if="inlineWriteError" class="mkbw-warn" role="alert" data-testid="mkbw-write-error">
-        {{ inlineWriteError }}
-      </p>
-    </section>
-
-    <section v-else class="mkbw-section mkbw-optin" data-testid="mkbw-optin-flow">
-      <!-- WR5 / S2F-R2: noserial unchecked notice ABOVE step 2 -->
+    <!-- WR5 / S2F-R2 noserial notice and inline backup/write errors (opt-in steps and turn-off removed; DESIGN v6.49 P5) -->
+    <section v-if="noserialCount > 0 || backupError || inlineWriteError" class="mkbw-section">
       <div v-if="noserialCount > 0" class="mkbw-noserial" role="note" data-testid="mkbw-noserial-notice">
         <p class="mkbw-warn">{{ t('mkbw.noserial.unchecked', { k: noserialCount }) }}</p>
         <Button size="sm" variant="secondary" data-testid="mkbw-noserial-dismiss" @click="onDismissNoserial">
           {{ t('mkbw.noserial.dismiss') }}
         </Button>
       </div>
-
-      <!-- Step 1 -->
-      <label class="mkbw-step">
-        <input
-          v-model="step1Checked"
-          type="checkbox"
-          :disabled="!canStartOptIn || mkbw.restoreRunning"
-          data-testid="mkbw-step1"
-        >
-        <span>{{ t('mkbw.card.step1') }}</span>
-      </label>
-
-      <!-- Step 2 -->
-      <div class="mkbw-step-row">
-        <Button
-          variant="secondary"
-          :loading="backupBusy"
-          :disabled="!canStartOptIn || !step1Checked || mkbw.restoreRunning"
-          data-testid="mkbw-step2"
-          @click="onTakeBackup"
-        >
-          {{ t('mkbw.card.step2') }}
-        </Button>
-        <template v-if="savedBackupExport">
-          <span class="mkbw-saved" data-testid="mkbw-saved-file">
-            {{ t('mkbw.card.savedFile', { file: savedBackupExport.fileName }) }}
-          </span>
-          <Button size="sm" variant="ghost" data-testid="mkbw-download-again" @click="onDownloadAgain">
-            {{ t('mkbw.card.downloadAgain') }}
-          </Button>
-        </template>
-      </div>
       <p v-if="backupError" class="mkbw-warn" role="alert" data-testid="mkbw-backup-error">{{ backupError }}</p>
-
-      <!-- Step 3 -->
-      <label class="mkbw-step">
-        <input
-          v-model="step3Checked"
-          type="checkbox"
-          :disabled="!step2Done || mkbw.restoreRunning"
-          data-testid="mkbw-step3"
-        >
-        <span>{{ t('mkbw.card.step3') }}</span>
-      </label>
-
-      <!-- Step 4 -->
-      <div class="mkbw-step-row">
-        <Button
-          variant="primary"
-          :disabled="!step2Done || !step3Checked || mkbw.restoreRunning"
-          data-testid="mkbw-step4"
-          @click="onTurnOn"
-        >
-          {{ t('mkbw.card.turnOn') }}
-        </Button>
-      </div>
       <p v-if="inlineWriteError" class="mkbw-warn" role="alert" data-testid="mkbw-write-error">
         {{ inlineWriteError }}
       </p>
     </section>
 
-    <!-- Backups section (§14.5, §14.12, §14.15) -->
+    <!-- Backups section (§14.5, §14.12, §14.15, DESIGN v6.49 P6) -->
     <section class="mkbw-section" data-testid="mkbw-backups-section">
       <h4 class="mkbw-subhead">{{ t('mkbw.card.backupsHeading') }}</h4>
+      <p v-if="mkbw.activeNoSerial" class="mkbw-note" data-testid="mkbw-noserial-memory-only">
+        {{ t('mkbw.noserial.memoryOnly') }}
+      </p>
       <div class="mkbw-actions">
         <Button
           v-for="item in storedBaselines"
@@ -1237,6 +1118,7 @@ function onSaveReport() {
 .mkbw-checks__state--fail {
   color: var(--fg-1);
 }
+.mkbw-status,
 .mkbw-facts-err,
 .mkbw-noserial,
 .mkbw-retry-update,
@@ -1246,34 +1128,7 @@ function onSaveReport() {
   align-items: flex-start;
   gap: var(--s-2);
 }
-.mkbw-optin {
-  gap: var(--s-3);
-}
-.mkbw-step {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--s-2);
-  color: var(--fg-1);
-  font-size: var(--fs-body);
-  line-height: 1.45;
-  cursor: pointer;
-}
-.mkbw-step input {
-  margin-top: 3px;
-  flex: none;
-}
-.mkbw-step-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--s-2);
-  min-width: 0;
-}
-.mkbw-saved {
-  color: var(--fg-2);
-  font-size: var(--fs-label);
-  overflow-wrap: anywhere;
-}
+.mkbw-status-live:empty,
 .mkbw-replug-live:empty,
 .mkbw-restore-live:empty {
   display: none;

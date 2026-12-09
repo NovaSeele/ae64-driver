@@ -19,6 +19,7 @@ import { perfRecordEqual, useMkbwStore } from '../src/stores/mkbw';
 import type { MkbwH4Seam } from '../src/stores/mkbwH4';
 import { useSyncStore } from '../src/stores/sync';
 import { installLocks, removeLocks } from './fake-locks';
+import { waitForAutoWrites } from './helpers/mkbwAuto';
 import { advanceUntilSettled } from './helpers/advanceUntil';
 import { createPiniaTracker } from './helpers/stopProfilePoll';
 
@@ -95,9 +96,7 @@ describe('v6.48i (a)–(b): interrupted edit batch + replug with persistUncommit
       quirks: { persistUncommitted: true, timeoutOn: '02 03 01' },
     });
     const mock = device.transport as GenericMockTransport;
-    await mkbw.takeOptInBackup();
-    const en = mkbw.enableWrites();
-    expect(en.ok, en.reason).toBe(true);
+    await waitForAutoWrites(mkbw);
     clearToasts();
 
     const pos: KeyPos = { row: 1, col: 0 };
@@ -208,10 +207,10 @@ describe('v6.48i (d): exact texts for the 5 changed keys and forbidden-promise s
     );
 
     expect(mkbwVi['mkbw.stop.retryReplugPrompt']).toBe(
-      'Hãy rút cáp bàn phím rồi cắm lại, rồi mới bật ghi lại. Ứng dụng sẽ kiểm tra lại bàn phím và sao lưu lại trước khi ghi tiếp.',
+      'Rút phím ra rồi cắm lại. Sau đó ứng dụng kiểm tra và đọc lại bàn phím trước khi ghi.',
     );
     expect(mkbwEn['mkbw.stop.retryReplugPrompt']).toBe(
-      'Unplug the keyboard and plug it back in, then writes can be turned on again. The app checks the keyboard again and takes a new backup before it writes.',
+      'Unplug the keyboard and plug it back in. The app then checks and reads the keyboard again before it writes.',
     );
 
     expect(mkbwVi['mkbw.stop.stepUnplug']).toBe(
@@ -366,9 +365,8 @@ describe('v6.48i (c): __mkbwH4.writeNoCommit seam + replug with persistUncommitt
     async function connectAndEnable(name: GenericMockName = 'g60', opts: GenericMockOptions = {}) {
       await device.connectGenericMock(name, { latencyMs: 0, ...opts });
       const mock = device.transport as GenericMockTransport;
-      await mkbw.takeOptInBackup();
-      const res = mkbw.enableWrites();
-      expect(res.ok, res.reason).toBe(true);
+      await mkbw.waitForFactsRead();
+      expect(mkbw.writesActive, mkbw.refusalReason()).toBe(true);
       clearEnvToasts();
       return { mock };
     }

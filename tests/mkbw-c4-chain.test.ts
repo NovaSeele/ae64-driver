@@ -26,6 +26,7 @@ import { ReportedError, isReported, useSyncStore } from '../src/stores/sync';
 import type { SyncJob } from '../src/stores/sync';
 import { installLocks, removeLocks } from './fake-locks';
 import { advanceUntilSettled } from './helpers/advanceUntil';
+import { waitForAutoWrites } from './helpers/mkbwAuto';
 
 function deferred<T = void>() {
   let resolve!: (v: T) => void;
@@ -61,9 +62,7 @@ async function connectAndEnable(
   const mkbw = useMkbwStore();
   await settle(device.connectGenericMock(name, { latencyMs: 0, ...opts }));
   const mock = device.transport as GenericMockTransport;
-  await settle(mkbw.takeOptInBackup());
-  const res = mkbw.enableWrites();
-  expect(res.ok, res.reason).toBe(true);
+  await waitForAutoWrites(mkbw);
   clearToasts();
   return { device, sync, mkbw, mock };
 }
@@ -214,11 +213,13 @@ async function connectWithExistingBaselineNoFacts() {
   const mkbw = useMkbwStore();
   await settle(device.connectGenericMock('g60', { latencyMs: 0 }));
   const mock1 = device.transport as GenericMockTransport;
-  await settle(mkbw.takeOptInBackup());
+  await waitForAutoWrites(mkbw);
   const kbKey = mkbw.activeKbKey!;
   const storageKey = `${MKBW_RECORD_PREFIX}${kbKey}`;
 
   await device.disconnect({ flush: false });
+  // Disable E6 (Web Locks) so P1 auto-on does not consume the reconnect backup read before the action under test runs.
+  removeLocks();
   const mock = mock1.reconnect({ quirks: {} });
   await settle(device.adoptFromFirmware(mock, true));
   clearToasts();
@@ -254,59 +255,14 @@ afterEach(async () => {
 });
 
 describe('C4C-R1 (v6.45, MW7-36) — case (a): profile moves while a page action is queued behind a held chain task', () => {
-  it('takeOptInBackup confirmed on profile 0 refuses with profileChanged after move to profile 1 (0 frames, both baselines untouched, optInBackupTaken stays false)', async () => {
-    onTestFinished(pauseProfilePoll());
-    const { d2, m2, conn, storageKey, gate } = await setupHeldConnectCheck(false, { withProfile1Baseline: true });
-    expect(d2.activeProfile).toBe(0);
-    expect(m2.optInBackupTaken).toBe(false);
-    const baselinesBefore = readStoredBaselines(storageKey);
-
-    // Pause watcher's auto-resume by removing optIn so ONLY takeOptInBackup could send backup frames.
-    const rec = JSON.parse(localStorage.getItem(storageKey)!) as MkbwRecord;
-    rec.optIn = null;
-    localStorage.setItem(storageKey, JSON.stringify(rec));
-    m2.refresh();
-
-    const p = m2.takeOptInBackup();
-    const out = p.then((r) => ({ ok: true as const, r }), (e: unknown) => ({ ok: false as const, e }));
-
-    conn.setHardwareProfile(1);
-    const sw = d2.profileChangedOnKeyboard(1);
-    await flushPromises();
-    const framesAtRelease = conn.frameLog.length;
-
-    clearToasts();
-    gate.resolve();
-    await settle(sw);
-    const res = await settle(out);
-    await settle(m2.waitForFactsRead());
-
-    expect(d2.activeProfile).toBe(1);
-    expect(res.ok).toBe(false);
-    if (!res.ok) {
-      expect(isReported(res.e)).toBe(true);
-      expect(res.e).toBeInstanceOf(ReportedError);
-      expect((res.e as Error).message).toBe(tr('mkbw.backup.profileChanged'));
-    }
-    expect(useToast().items.value.filter((t) => t.kind === 'error' && t.text === tr('mkbw.backup.profileChanged'))).toHaveLength(1);
-    expect(m2.optInBackupTaken).toBe(false);
-    expect(readStoredBaselines(storageKey)).toEqual(baselinesBefore);
-    // Only profileChangedOnKeyboard's own 02 03 01 + layer0 reads ran — zero backup reads (04 01 / 05 01 / 06 01)!
-    const laterFrames = conn.frameLog.slice(framesAtRelease).map((e) => e.req);
-    expect(laterFrames.some((f) => f[0] === 0x04 || f[0] === 0x05 || f[0] === 0x06)).toBe(false);
-    await d2.disconnect({ flush: false });
-  });
-
   it('rebackupProfile confirmed on profile 0 refuses with profileChanged after move to profile 1 (0 frames, both baselines untouched)', async () => {
     onTestFinished(pauseProfilePoll());
     const { d2, m2, conn, storageKey, gate } = await setupHeldConnectCheck(false, { withProfile1Baseline: true });
     expect(d2.activeProfile).toBe(0);
     const baselinesBefore = readStoredBaselines(storageKey);
 
-    // Disable auto-resume so profile 1 watcher sends no backup frames of its own.
-    const rec = JSON.parse(localStorage.getItem(storageKey)!) as MkbwRecord;
-    rec.optIn = null;
-    localStorage.setItem(storageKey, JSON.stringify(rec));
+    // Pause watcher's auto-on so profile 1 watcher sends no backup frames of its own.
+    m2.sessionStop = { at: '2026-12-09T00:00:00.000Z', kind: 'timeout', reason: 'test stop' };
     m2.refresh();
 
     const p = m2.rebackupProfile();
@@ -344,10 +300,8 @@ describe('C4C-R1 (v6.45, MW7-36) — case (a): profile moves while a page action
     const p0BaselineBefore = readStoredBaselines(storageKey)[0];
     expect(readStoredBaselines(storageKey)[1]).toBeUndefined();
 
-    // Remove optIn so watcher does not auto-resume; retryFactsRead itself performs the profile-1 facts read.
-    const rec = JSON.parse(localStorage.getItem(storageKey)!) as MkbwRecord;
-    rec.optIn = null;
-    localStorage.setItem(storageKey, JSON.stringify(rec));
+    // Pause watcher's auto-on so retryFactsRead itself performs the profile-1 facts read.
+    m2.sessionStop = { at: '2026-12-09T00:00:00.000Z', kind: 'timeout', reason: 'test stop' };
     m2.refresh();
 
     const p = m2.retryFactsRead();
@@ -376,9 +330,7 @@ describe('C4C-R1 (v6.45, MW7-36) — case (a): profile moves while a page action
     expect(d2.activeProfile).toBe(0);
     const baselinesBefore = readStoredBaselines(storageKey);
 
-    const rec = JSON.parse(localStorage.getItem(storageKey)!) as MkbwRecord;
-    rec.optIn = null;
-    localStorage.setItem(storageKey, JSON.stringify(rec));
+    m2.sessionStop = { at: '2026-12-09T00:00:00.000Z', kind: 'timeout', reason: 'test stop' };
     m2.refresh();
 
     const p = m2.probeFeatures();
@@ -399,13 +351,11 @@ describe('C4C-R1 (v6.45, MW7-36) — case (a): profile moves while a page action
 
   it('runReplugCheck queued on profile 0 checks profile 1 only after profile moves before its turn (profile 0 entries untouched)', async () => {
     onTestFinished(pauseProfilePoll());
-    const { d2, m2, conn, storageKey, gate } = await setupHeldConnectCheck();
+    const { d2, m2, conn, gate } = await setupHeldConnectCheck();
     expect(d2.activeProfile).toBe(0);
     expect(m2.journal.filter((e) => e.profile === 0).map((e) => e.state)).toEqual(['stray', 'stray']);
 
-    const rec = JSON.parse(localStorage.getItem(storageKey)!) as MkbwRecord;
-    rec.optIn = null;
-    localStorage.setItem(storageKey, JSON.stringify(rec));
+    m2.sessionStop = { at: '2026-12-09T00:00:00.000Z', kind: 'timeout', reason: 'test stop' };
     m2.refresh();
 
     const p = m2.runReplugCheck();
@@ -429,9 +379,9 @@ describe('C4C-R1 (v6.45, MW7-36) — case (a): profile moves while a page action
 });
 
 describe('C4C-R1 (v6.45, MW7-36) — case (b): replug before turn refuses every page action with error.notConnected and 0 frames on connection 2', () => {
-  type ActionName = 'takeOptInBackup' | 'rebackupProfile' | 'retryFactsRead' | 'probeFeatures' | 'runReplugCheck';
+  type ActionName = 'rebackupProfile' | 'retryFactsRead' | 'probeFeatures' | 'runReplugCheck';
 
-  it.each<ActionName>(['takeOptInBackup', 'rebackupProfile', 'retryFactsRead', 'probeFeatures', 'runReplugCheck'])(
+  it.each<ActionName>(['rebackupProfile', 'retryFactsRead', 'probeFeatures', 'runReplugCheck'])(
     '%s queued on connection 1 refuses on replug with exact V44-6 shape, 1 toast, 0 frames on conn2, and nothing written on conn2',
     async (action) => {
       onTestFinished(pauseProfilePoll());
@@ -442,7 +392,6 @@ describe('C4C-R1 (v6.45, MW7-36) — case (b): replug before turn refuses every 
       let settled = false;
       const runAction = (): Promise<unknown> => {
         switch (action) {
-          case 'takeOptInBackup': return m2.takeOptInBackup();
           case 'rebackupProfile': return m2.rebackupProfile();
           case 'retryFactsRead': return m2.retryFactsRead();
           case 'probeFeatures': return m2.probeFeatures();
@@ -480,14 +429,13 @@ describe('C4C-R1 (v6.45, MW7-36) — case (b): replug before turn refuses every 
       expect(settled).toBe(true);
       expect(framesOnConn1).toBe(0);
       expect(framesDuringHold2).toBe(0);
-      expect(m2.optInBackupTaken).toBe(false);
       expect(m2.lastReplugCheck).toBe(prevReplug);
       expect(m2.factsReadError).toBe(prevFactsErr);
       expect(readStoredBaselines(storageKey)).toEqual(baselinesBefore);
       expect(toastsRightAfterRefusal).toEqual([{ kind: 'error', text: tr('error.notConnected') }]);
 
       const res = await out;
-      if (action === 'takeOptInBackup' || action === 'rebackupProfile') {
+      if (action === 'rebackupProfile') {
         expect(res.ok).toBe(false);
         if (!res.ok) {
           expect(isReported(res.e)).toBe(true);
@@ -603,145 +551,7 @@ describe('C4C-R1 (v6.45, MW7-36) — case (b): replug before turn refuses every 
   });
 });
 
-describe('C4C-R1 second layer — chain bodies re-check connection and profile AFTER their own read (mutants N26a–N29, N31)', () => {
-  it('N26a: takeOptInBackup rejects with error.notConnected when the connection ends and reconnects during its last read (no applyFacts, no baseline, optInBackupTaken stays false)', async () => {
-    onTestFinished(pauseProfilePoll());
-    vi.useFakeTimers();
-    const device = useDeviceStore();
-    const mkbw = useMkbwStore();
-    await settle(device.connectGenericMock('g60', { latencyMs: 0 }));
-    const mock1 = device.transport as GenericMockTransport;
-    const storageKey = `${MKBW_RECORD_PREFIX}${mkbw.activeKbKey!}`;
-    const checksBefore = snapshotFeatureChecks(mkbw);
-    clearToasts();
-
-    const hook = hookLastBackupRead(mock1, async () => {
-      await device.disconnect({ flush: false });
-      const conn2 = mock1.reconnect({ quirks: {} });
-      await device.adoptFromFirmware(conn2, true);
-    });
-    const out = await settle(
-      mkbw.takeOptInBackup().then((v) => ({ ok: true as const, v }), (e: unknown) => ({ ok: false as const, e })),
-    );
-    expect(hook.getCalls()).toBe(2);
-    expect(out.ok).toBe(false);
-    if (!out.ok) {
-      expect(isReported(out.e)).toBe(true);
-      expect(out.e).toBeInstanceOf(ReportedError);
-      expect((out.e as Error).message).toBe(tr('error.notConnected'));
-    }
-    expect(useToast().items.value.map((t) => ({ kind: t.kind, text: t.text }))).toEqual([
-      { kind: 'error', text: tr('error.notConnected') },
-    ]);
-    expect(mkbw.factsReadDone).toBe(false);
-    expect(mkbw.profileFactsReady).toBe(false);
-    expect(snapshotFeatureChecks(mkbw)).toEqual(checksBefore);
-    expect(mkbw.optInBackupTaken).toBe(false);
-    expect(mkbw.optInBackup).toBeNull();
-    expect(mkbw.hasBaseline(0)).toBe(false);
-    expect(readStoredBaselines(storageKey)).toEqual({});
-    expect(storedBackupKeys()).toEqual([]);
-  });
-
-  // N26a (pure disconnect): the identity comes from the snapshot taken at the read's start, so the body's own
-  // session check refuses with error.notConnected instead of a TypeError on a null device.info.
-  it('N26a (pure disconnect): takeOptInBackup rejects with ReportedError(error.notConnected) when the connection ends without reconnecting during its last read', async () => {
-    onTestFinished(pauseProfilePoll());
-    vi.useFakeTimers();
-    const device = useDeviceStore();
-    const mkbw = useMkbwStore();
-    await settle(device.connectGenericMock('g60', { latencyMs: 0 }));
-    const mock = device.transport as GenericMockTransport;
-    const storageKey = `${MKBW_RECORD_PREFIX}${mkbw.activeKbKey!}`;
-    clearToasts();
-
-    const hook = hookLastBackupRead(mock, async () => {
-      await device.disconnect({ flush: false });
-    });
-    const out = await settle(
-      mkbw.takeOptInBackup().then((v) => ({ ok: true as const, v }), (e: unknown) => ({ ok: false as const, e })),
-    );
-    expect(hook.getCalls()).toBe(2);
-    expect(out.ok).toBe(false);
-    if (!out.ok) {
-      expect(isReported(out.e)).toBe(true);
-      expect(out.e).toBeInstanceOf(ReportedError);
-      expect((out.e as Error).message).toBe(tr('error.notConnected'));
-    }
-    expect(useToast().items.value.map((t) => ({ kind: t.kind, text: t.text }))).toEqual([
-      { kind: 'error', text: tr('error.notConnected') },
-    ]);
-    expect(mkbw.factsReadDone).toBe(false);
-    expect(mkbw.profileFactsReady).toBe(false);
-    expect(mkbw.optInBackupTaken).toBe(false);
-    expect(mkbw.optInBackup).toBeNull();
-    expect(readStoredBaselines(storageKey)).toEqual({});
-    expect(storedBackupKeys()).toEqual([]);
-  });
-
-  it('N26b: takeOptInBackup rejects with mkbw.backup.profileChanged when the profile moves during its last read (optInBackupTaken stays false, no applyFacts, no baseline)', async () => {
-    onTestFinished(pauseProfilePoll());
-    vi.useFakeTimers();
-    const device = useDeviceStore();
-    const mkbw = useMkbwStore();
-    await settle(device.connectGenericMock('g60', { latencyMs: 0 }));
-    const mock = device.transport as GenericMockTransport;
-    const storageKey = `${MKBW_RECORD_PREFIX}${mkbw.activeKbKey!}`;
-    const checksBefore = snapshotFeatureChecks(mkbw);
-    clearToasts();
-
-    // (1) Both keyboard and app profile move to profile 1 before the last read returns.
-    const hook = hookLastBackupRead(mock, () => {
-      mock.setHardwareProfile(1);
-      device.activeProfile = 1;
-    });
-    const out1 = await settle(
-      mkbw.takeOptInBackup().then((v) => ({ ok: true as const, v }), (e: unknown) => ({ ok: false as const, e })),
-    );
-    hook.spy.mockRestore();
-    expect(hook.getCalls()).toBe(2);
-    expect(device.activeProfile).toBe(1);
-    expect(out1.ok).toBe(false);
-    if (!out1.ok) {
-      expect(isReported(out1.e)).toBe(true);
-      expect(out1.e).toBeInstanceOf(ReportedError);
-      expect((out1.e as Error).message).toBe(tr('mkbw.backup.profileChanged'));
-    }
-    expect(useToast().items.value.map((t) => ({ kind: t.kind, text: t.text }))).toEqual([
-      { kind: 'error', text: tr('mkbw.backup.profileChanged') },
-    ]);
-    expect(mkbw.optInBackupTaken).toBe(false);
-    expect(mkbw.optInBackup).toBeNull();
-    expect(mkbw.factsReadDone).toBe(false);
-    expect(mkbw.profileFactsReady).toBe(false);
-    expect(snapshotFeatureChecks(mkbw)).toEqual(checksBefore);
-    expect(mkbw.hasBaseline(0)).toBe(false);
-    expect(mkbw.hasBaseline(1)).toBe(false);
-    expect(readStoredBaselines(storageKey)).toEqual({});
-    expect(storedBackupKeys()).toEqual([]);
-
-    // (2) Keyboard 02 03 01 answers profile 0 while app is still on profile 1 (`backup.global.activeProfile !== pressProfile`).
-    clearToasts();
-    mock.setHardwareProfile(0);
-    const out2 = await settle(
-      mkbw.takeOptInBackup().then((v) => ({ ok: true as const, v }), (e: unknown) => ({ ok: false as const, e })),
-    );
-    expect(out2.ok).toBe(false);
-    if (!out2.ok) {
-      expect(isReported(out2.e)).toBe(true);
-      expect(out2.e).toBeInstanceOf(ReportedError);
-      expect((out2.e as Error).message).toBe(tr('mkbw.backup.profileChanged'));
-    }
-    expect(useToast().items.value.map((t) => ({ kind: t.kind, text: t.text }))).toEqual([
-      { kind: 'error', text: tr('mkbw.backup.profileChanged') },
-    ]);
-    expect(mkbw.optInBackupTaken).toBe(false);
-    expect(mkbw.factsReadDone).toBe(false);
-    expect(mkbw.profileFactsReady).toBe(false);
-    expect(readStoredBaselines(storageKey)).toEqual({});
-    expect(storedBackupKeys()).toEqual([]);
-  });
-
+describe('C4C-R1 second layer — chain bodies re-check connection and profile AFTER their own read (mutants N27a–N29, N31)', () => {
   it('N27a: rebackupProfile rejects with error.notConnected when the connection ends and reconnects during its last read (no applyFacts, old baseline unchanged)', async () => {
     onTestFinished(pauseProfilePoll());
     const { device, mkbw, mock, storageKey } = await connectWithExistingBaselineNoFacts();
@@ -861,6 +671,7 @@ describe('C4C-R1 second layer — chain bodies re-check connection and profile A
   it('N28a: probeFeatures shows error.notConnected toast and leaves featureChecks and facts unchanged when the connection ends and reconnects during its last read', async () => {
     onTestFinished(pauseProfilePoll());
     vi.useFakeTimers();
+    removeLocks();
     const device = useDeviceStore();
     const mkbw = useMkbwStore();
     await settle(device.connectGenericMock('g60', { latencyMs: 0 }));
@@ -891,6 +702,7 @@ describe('C4C-R1 second layer — chain bodies re-check connection and profile A
   it('N28a (pure disconnect): probeFeatures shows error.notConnected toast and leaves featureChecks and facts unchanged when the connection ends without reconnecting during its last read', async () => {
     onTestFinished(pauseProfilePoll());
     vi.useFakeTimers();
+    removeLocks();
     const device = useDeviceStore();
     const mkbw = useMkbwStore();
     await settle(device.connectGenericMock('g60', { latencyMs: 0 }));
@@ -919,6 +731,7 @@ describe('C4C-R1 second layer — chain bodies re-check connection and profile A
   it('N28b: probeFeatures skips applyFacts and leaves featureChecks and facts unchanged when the profile moves during its last read', async () => {
     onTestFinished(pauseProfilePoll());
     vi.useFakeTimers();
+    removeLocks();
     const device = useDeviceStore();
     const mkbw = useMkbwStore();
     await settle(device.connectGenericMock('g60', { latencyMs: 0 }));
@@ -957,6 +770,7 @@ describe('C4C-R1 second layer — chain bodies re-check connection and profile A
   it('N29: retryFactsRead resolves false and shows error.notConnected toast when the connection ends during its last read (no applyFacts, no baseline)', async () => {
     onTestFinished(pauseProfilePoll());
     vi.useFakeTimers();
+    removeLocks();
     const device = useDeviceStore();
     const mkbw = useMkbwStore();
     await settle(device.connectGenericMock('g60', { latencyMs: 0 }));
@@ -1069,6 +883,7 @@ describe('C4d part 4 gaps (reviewer, 4012e00)', () => {
     const mkbw = useMkbwStore();
     await settle(device.connectGenericMock('g60', { latencyMs: 0 }));
     const mock1 = device.transport as GenericMockTransport;
+    await settle(mkbw.waitForFactsRead());
     const kbKey = mkbw.activeKbKey!;
     const storageKey = `${MKBW_RECORD_PREFIX}${kbKey}`;
 

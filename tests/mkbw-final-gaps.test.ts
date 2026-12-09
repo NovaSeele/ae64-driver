@@ -17,7 +17,7 @@ import { useAppSettings } from '../src/data/appSettings';
 import * as keyboardExportMod from '../src/data/keyboardExport';
 import { en } from '../src/i18n/en';
 import { setLocale } from '../src/i18n/locale';
-import { t as tr, vi as viDict } from '../src/i18n/vi';
+import { vi as viDict } from '../src/i18n/vi';
 import {
   BaseTransport,
   UnsafeCommandError,
@@ -29,6 +29,7 @@ import { useDeviceStore } from '../src/stores/device';
 import { MKBW_RECORD_PREFIX, useMkbwStore } from '../src/stores/mkbw';
 import type { MkbwRecord } from '../src/stores/mkbw';
 import { installLocks, removeLocks } from './fake-locks';
+import { waitForAutoWrites } from './helpers/mkbwAuto';
 import { createPiniaTracker, fakeProfilePollInterval } from './helpers/stopProfilePoll';
 
 vi.setConfig({ testTimeout: 30000 });
@@ -173,26 +174,6 @@ describe('MKB-W final gap tests', () => {
     await expect(rawRequest(mock, okFrame)).resolves.toBeInstanceOf(Uint8Array);
   });
 
-  it.each([
-    ['noserial board', { serial: '000000000000000000000000' }],
-    ['serial board without stored opt-in', { serial: '112233445566778899aabbcc' }],
-  ])('G-F-2 (kills M4b): reconnect resets optInBackupTaken (%s)', async (_label, quirks) => {
-    const device = useDeviceStore();
-    const mkbw = useMkbwStore();
-
-    await device.connectGenericMock('g60', { latencyMs: 0, quirks });
-    await mkbw.takeOptInBackup();
-    expect(mkbw.optInBackupTaken).toBe(true);
-
-    // Reconnect without having enabled writes (so no opt-in is stored).
-    await device.disconnect({ flush: false });
-    await device.connectGenericMock('g60', { latencyMs: 0, quirks });
-    await mkbw.waitForFactsRead();
-
-    expect(mkbw.optInBackupTaken).toBe(false);
-    expect(mkbw.enableWrites()).toEqual({ ok: false, reason: tr('mkbw.optIn.needsBackup') });
-  });
-
   it('G-F-3: restoreFile grant with source still refuses source-only policy lift (M5c equivalent via genericWrite.ts)', async () => {
     const key = { row: 1, col: 0 };
     const mock = createGenericMock('g60', { latencyMs: 0 });
@@ -222,7 +203,7 @@ describe('MKB-W final gap tests', () => {
     await device.connectGenericMock('g60', { latencyMs: 0 });
     const mkbw = useMkbwStore();
     const kbKey = mkbw.activeKbKey!;
-    await mkbw.takeOptInBackup();
+    await waitForAutoWrites(mkbw);
     await device.disconnect({ flush: false });
 
     // Keep the stored baseline (so activeBaseline is truthy) and add a differing rgbSleep journal entry.
@@ -307,7 +288,7 @@ describe('MKB-W final gap tests', () => {
       return origGetPerf(pos);
     });
 
-    const backupPromise = mkbw.takeOptInBackup();
+    const backupPromise = mkbw.rebackupProfile();
     await vi.waitFor(() => expect(device.exclusiveActive).toBe(true), { timeout: 10000 });
 
     expect(appSettings.busyNow()).toBe(

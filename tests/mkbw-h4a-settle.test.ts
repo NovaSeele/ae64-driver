@@ -23,6 +23,7 @@ import { usePerformanceStore } from '../src/stores/performance';
 import { useSyncStore } from '../src/stores/sync';
 import type { GenericBatchHooks, GenericWriteLogRecord } from '../src/stores/sync';
 import { installLocks, removeLocks } from './fake-locks';
+import { waitForAutoWrites } from './helpers/mkbwAuto';
 
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -81,9 +82,7 @@ async function connectGenericAndEnable(name: GenericMockName = 'g60', opts: Gene
   const perf = usePerformanceStore();
   await device.connectGenericMock(name, { latencyMs: 0, ...opts });
   const mock = device.transport as GenericMockTransport;
-  await mkbw.takeOptInBackup();
-  const res = mkbw.enableWrites();
-  expect(res.ok, res.reason ?? 'enableWrites failed').toBe(true);
+  await waitForAutoWrites(mkbw);
   clearToasts();
   return { device, sync, mkbw, lighting, perf, mock, rawWriteLogs };
 }
@@ -460,8 +459,8 @@ describe('F-H4A-1 S1/S1b/S3: settleVerify & staleReads quirk', () => {
     // Run LED page edit (settle: true) with staleReads=2 AND mismatchNext armed:
     // settleVerify runs 2 extra reads and succeeds, then consumeDevVerifyFail forces a mismatch + board stop (settleReads=2).
     await device.connectGenericMock('g60', { latencyMs: 0, quirks: { staleReads: 2 } });
-    await mkbw.takeOptInBackup();
-    expect(mkbw.enableWrites().ok).toBe(true);
+    await mkbw.waitForFactsRead();
+    expect(mkbw.writesActive, mkbw.refusalReason()).toBe(true);
     await lighting.load();
 
     await vi.waitFor(() => {

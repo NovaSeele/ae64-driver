@@ -30,6 +30,7 @@ import { useSyncStore } from '../src/stores/sync';
 import type { GenericBatchHooks, SyncJob } from '../src/stores/sync';
 import { installLocks, removeLocks } from './fake-locks';
 import { createPiniaTracker, fakeProfilePollInterval } from './helpers/stopProfilePoll';
+import { waitForAutoWrites } from './helpers/mkbwAuto';
 
 vi.setConfig({ testTimeout: 30000 });
 
@@ -174,8 +175,7 @@ describe('MKB-W v6.48f F1: live journal entries never show as paused', () => {
     const sync = useSyncStore();
     await device.connectGenericMock('g60', { latencyMs: 0 });
     const mkbw = useMkbwStore();
-    await mkbw.takeOptInBackup();
-    expect(mkbw.enableWrites().ok).toBe(true);
+    await waitForAutoWrites(mkbw);
 
     const { w: banner } = await mountWithRouter(ViewModeBanner, '/lighting');
     const { w: tb } = await mountWithRouter(TopBar, '/lighting');
@@ -245,37 +245,6 @@ describe('MKB-W v6.48f F1: live journal entries never show as paused', () => {
     expect(bannerEl().attributes('data-banner-state')).toBe('on');
     expect(announceEl().text()).toBe(initialAnnounce);
     expect(tb.get('.pill').text()).toContain(t('mkbw.sync.saved'));
-
-    // Second gated batch + disableWrites mid-batch: MkbwPageLine becomes visible (writesEnabled=false)
-    // and must render readOnly rather than journalBlocking while the live entry is in flight (kills MF1-4).
-    let release2!: () => void;
-    const gate2 = new Promise<void>((r) => { release2 = r; });
-    const spy2 = vi.spyOn(mock, 'setRgbSleep').mockImplementationOnce(async (mins) => {
-      await gate2;
-      return origSetRgbSleep(mins);
-    });
-
-    sync.enqueue(rgbSleepJob(20, 15));
-    const flushP2 = sync.flush();
-
-    await vi.waitFor(() => expect(mkbw.hasBlockingJournal).toBe(true));
-    const disableP = mkbw.disableWrites();
-    await nextTick();
-
-    expect(mkbw.hasBlockingJournal).toBe(true);
-    expect(mkbw.journalPaused).toBe(false);
-    const line = pageLine.get('[data-testid="mkbw-page-line-rgbSleep"]');
-    expect(line.text()).toContain(t('mkbw.page.readOnly'));
-    expect(line.text()).not.toContain(t('mkbw.refusal.journalBlocking', { k: 1 }));
-    expect(line.classes()).not.toContain('mkbw-line--warn');
-
-    release2();
-    await flushP2;
-    await disableP;
-    await flushPromises();
-    spy2.mockRestore();
-
-    expect(mkbw.journal).toHaveLength(0);
   });
 
   it('F1-b: batch ending in timeout stop leaves an open entry that pauses after batch ends with stop precedence (kills MF1-5)', async () => {
@@ -285,8 +254,7 @@ describe('MKB-W v6.48f F1: live journal entries never show as paused', () => {
 
     await settleTimers(device.connectGenericMock('g60', { latencyMs: 0, quirks: { timeoutWriteOn: '02 0D 00' } }));
     const mkbw = useMkbwStore();
-    await settleTimers(mkbw.takeOptInBackup());
-    expect(mkbw.enableWrites().ok).toBe(true);
+    await waitForAutoWrites(mkbw);
 
     const { w: banner } = await mountWithRouter(ViewModeBanner, '/lighting');
     const { w: tb } = await mountWithRouter(TopBar, '/lighting');
@@ -398,8 +366,7 @@ describe('MKB-W v6.48f F1: live journal entries never show as paused', () => {
     const sync = useSyncStore();
     await device.connectGenericMock('g60', { latencyMs: 0 });
     const mkbw = useMkbwStore();
-    await mkbw.takeOptInBackup();
-    expect(mkbw.enableWrites().ok).toBe(true);
+    await waitForAutoWrites(mkbw);
 
     const { w: banner } = await mountWithRouter(ViewModeBanner, '/lighting');
     const { w: tb } = await mountWithRouter(TopBar, '/lighting');
@@ -436,8 +403,7 @@ describe('MKB-W v6.48f F1: live journal entries never show as paused', () => {
     const sync = useSyncStore();
     await device.connectGenericMock('g60', { latencyMs: 0 });
     const mkbw = useMkbwStore();
-    await mkbw.takeOptInBackup();
-    expect(mkbw.enableWrites().ok).toBe(true);
+    await waitForAutoWrites(mkbw);
 
     const { w: banner } = await mountWithRouter(ViewModeBanner, '/lighting');
 
@@ -478,8 +444,11 @@ describe('MKB-W v6.48f F1: live journal entries never show as paused', () => {
     const onBatchEndSpy = spyOnBatchEnd();
     await device.connectGenericMock('g60', { latencyMs: 0 });
     const mkbw = useMkbwStore();
-    await mkbw.takeOptInBackup();
-    // Writes stay off -> beforeBatch throws PermanentSyncError before any journalStart.
+    await waitForAutoWrites(mkbw);
+    // Force writes off via sessionStop -> beforeBatch throws PermanentSyncError before any journalStart.
+    (device.transport as GenericMockTransport).endGenericWrites();
+    mkbw.writesEnabled = false;
+    mkbw.sessionStop = { at: '2026-12-09T00:00:00.000Z', kind: 'timeout', reason: 'test stop' };
     expect(mkbw.writesActive).toBe(false);
 
     const ok = await sync.runGenericBatch([rgbSleepJob(15)]);
@@ -495,8 +464,7 @@ describe('MKB-W v6.48f F1: live journal entries never show as paused', () => {
     const onBatchEndSpy = spyOnBatchEnd();
     await device.connectGenericMock('g60', { latencyMs: 0 });
     const mkbw = useMkbwStore();
-    await mkbw.takeOptInBackup();
-    expect(mkbw.enableWrites().ok).toBe(true);
+    await waitForAutoWrites(mkbw);
 
     // Job writes a frame after journalStart and then throws a non-transport error (see also F1-e for a throw leaving state 'writing').
     sync.enqueue({
@@ -520,8 +488,7 @@ describe('MKB-W v6.48f F1: live journal entries never show as paused', () => {
     const onBatchEndSpy = spyOnBatchEnd();
     await device.connectGenericMock('g60', { latencyMs: 0 });
     const mkbw = useMkbwStore();
-    await mkbw.takeOptInBackup();
-    expect(mkbw.enableWrites().ok).toBe(true);
+    await waitForAutoWrites(mkbw);
 
     sync.enqueue({
       ...rgbSleepJob(15),
@@ -542,8 +509,7 @@ describe('MKB-W v6.48f F1: live journal entries never show as paused', () => {
     const onBatchEndSpy = spyOnBatchEnd();
     await device.connectGenericMock('g60', { latencyMs: 0 });
     const mkbw = useMkbwStore();
-    await mkbw.takeOptInBackup();
-    expect(mkbw.enableWrites().ok).toBe(true);
+    await waitForAutoWrites(mkbw);
 
     const { w: banner } = await mountWithRouter(ViewModeBanner, '/lighting');
 
@@ -586,8 +552,7 @@ describe('MKB-W v6.48f F1: live journal entries never show as paused', () => {
     const onBatchEndSpy = spyOnBatchEnd();
     await device.connectGenericMock('g60', { latencyMs: 0 });
     const mkbw = useMkbwStore();
-    await mkbw.takeOptInBackup();
-    expect(mkbw.enableWrites().ok).toBe(true);
+    await waitForAutoWrites(mkbw);
 
     const { w: banner } = await mountWithRouter(ViewModeBanner, '/lighting');
 
@@ -634,8 +599,7 @@ describe('MKB-W v6.48f F1: live journal entries never show as paused', () => {
     const onBatchEndSpy = spyOnBatchEnd();
     await device.connectGenericMock('g60', { latencyMs: 0 });
     const mkbw = useMkbwStore();
-    await mkbw.takeOptInBackup();
-    expect(mkbw.enableWrites().ok).toBe(true);
+    await waitForAutoWrites(mkbw);
 
     const { w: banner } = await mountWithRouter(ViewModeBanner, '/profiles');
     const { w: tb } = await mountWithRouter(TopBar, '/profiles');
@@ -718,8 +682,7 @@ describe('MKB-W v6.48f F1: live journal entries never show as paused', () => {
 
     await settleTimers(device.connectGenericMock('g60', { latencyMs: 0, quirks: { timeoutWriteOn: '02 0D 00' } }));
     const mkbw = useMkbwStore();
-    await settleTimers(mkbw.takeOptInBackup());
-    expect(mkbw.enableWrites().ok).toBe(true);
+    await waitForAutoWrites(mkbw);
 
     const { w: banner } = await mountWithRouter(ViewModeBanner, '/performance');
     const { w: pageLine } = await mountWithRouter(MkbwPageLine, '/performance', { kind: 'perf' });
@@ -770,7 +733,6 @@ describe('MKB-W v6.48f F1: live journal entries never show as paused', () => {
 
     const expectedLine = t('mkbw.refusal.journalBlocking', { k: 2 });
     expect(mkbw.allGlobalChecksPass).toBe(true);
-    expect(mkbw.hasValidStoredOptIn).toBe(true);
     expect(mkbw.journalPaused).toBe(true);
     expect(mkbw.refusalReason('perf')).toBe(expectedLine);
     expect(pageLine.get('[data-testid="mkbw-page-line-perf"]').text()).toContain(expectedLine);

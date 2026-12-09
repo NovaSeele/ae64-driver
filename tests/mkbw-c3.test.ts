@@ -30,6 +30,7 @@ import type { SyncJob } from '../src/stores/sync';
 import { installLocks, removeLocks } from './fake-locks';
 import { advanceUntilSettled } from './helpers/advanceUntil';
 import { createPiniaTracker } from './helpers/stopProfilePoll';
+import { waitForAutoWrites } from './helpers/mkbwAuto';
 
 const pinias = createPiniaTracker();
 
@@ -75,9 +76,7 @@ async function connectAndEnable(
   const mkbw = useMkbwStore();
   await settle(device.connectGenericMock(name, { latencyMs: 0, ...opts }));
   const mock = device.transport as GenericMockTransport;
-  await settle(mkbw.takeOptInBackup());
-  const res = mkbw.enableWrites();
-  expect(res.ok, res.reason).toBe(true);
+  await waitForAutoWrites(mkbw);
   clearToasts();
   return { device, sync, mkbw, mock };
 }
@@ -2136,6 +2135,8 @@ describe('D. keepCurrentValues() inside the facts-task chain', () => {
 
     await settle(d2.adoptFromFirmware(conn, true));
     await settle(firstCheckFrameSent.promise);
+    // DESIGN v6.49 P1: block auto-on after the clearing check (previously optIn: null).
+    m2.sessionStop = { at: '2026-12-09T00:00:00.000Z', kind: 'timeout', reason: 'test stop' };
 
     // At press time, both entries are STILL 'differs' while the check is held.
     expect(m2.journal.map((e) => e.state)).toEqual(['differs', 'differs']);
@@ -2884,27 +2885,10 @@ describe('E. v6.43 (C3-R3 … C3-R6)', () => {
     expect(p1Second).toEqual(p1First);
   });
 
-  it('E5b (z, three never cases): profile switch while writes are off NEVER auto-resumes after Tắt ghi, under a session stop, or on noserial', async () => {
+  it('E5b (z): profile switch while writes are off NEVER auto-resumes under a session stop', async () => {
     onTestFinished(pauseProfilePoll());
 
-    // (1) After "Tắt ghi" (turnedOffInConnection)
-    {
-      const { device, mkbw, mock } = await connectAndEnable('g60');
-      await settle(mkbw.disableWrites());
-      expect(mkbw.writesEnabled).toBe(false);
-      expect(mock.hasGenericGrant).toBe(false);
-
-      mock.setHardwareProfile(1);
-      await settle(device.profileChangedOnKeyboard(1));
-      await settle(mkbw.waitForFactsRead());
-
-      expect(mkbw.writesEnabled).toBe(false);
-      expect(mkbw.writesActive).toBe(false);
-      expect(mock.hasGenericGrant).toBe(false);
-      await device.disconnect({ flush: false });
-    }
-
-    // (2) Under a session stop
+    // Under a session stop
     {
       pinias.freshPinia();
       localStorage.clear();
@@ -2936,35 +2920,6 @@ describe('E. v6.43 (C3-R3 … C3-R6)', () => {
       expect(m2.writesActive).toBe(false);
       expect(connStop.hasGenericGrant).toBe(false);
       void sync;
-      await d2.disconnect({ flush: false });
-    }
-
-    // (3) On noserial (no stored opt-in)
-    {
-      pinias.freshPinia();
-      localStorage.clear();
-      const { device, mock } = await connectAndEnable('g60', {
-        latencyMs: 0,
-        quirks: { serial: '000000000000000000000000' },
-      });
-      await device.disconnect({ flush: false });
-
-      const conn2 = mock.reconnect({ quirks: { serial: '000000000000000000000000' } });
-      pinias.freshPinia();
-      const d2 = useDeviceStore();
-      const m2 = useMkbwStore();
-      await settle(d2.adoptFromFirmware(conn2, true));
-      await settle(m2.waitForFactsRead());
-      expect(m2.activeNoSerial).toBe(true);
-      expect(m2.writesEnabled).toBe(false);
-
-      conn2.setHardwareProfile(1);
-      await settle(d2.profileChangedOnKeyboard(1));
-      await settle(m2.waitForFactsRead());
-
-      expect(m2.writesEnabled).toBe(false);
-      expect(m2.writesActive).toBe(false);
-      expect(conn2.hasGenericGrant).toBe(false);
       await d2.disconnect({ flush: false });
     }
   });
@@ -3119,6 +3074,8 @@ describe('E. v6.43 (C3-R3 … C3-R6)', () => {
 
       await settle(d2.adoptFromFirmware(conn, true));
       await settle(firstSent.promise);
+      // DESIGN v6.49 P1: block auto-on on profile move (previously optIn: null).
+      m2.sessionStop = { at: '2026-12-09T00:00:00.000Z', kind: 'timeout', reason: 'test stop' };
 
       let backupCalls = 0;
       const origWithTransport = d2.withTransport;
@@ -3395,7 +3352,7 @@ describe('E. v6.43 (C3-R3 … C3-R6)', () => {
 // ========================================================================= F. reviewer gaps G-C3-1 … G-C3-5
 
 describe('F. reviewer gaps G-C3-1 … G-C3-5', () => {
-  it('G-C3-1 (kills W7): switching to a clear profile while writes are off sends 0 backup/facts reads and stores no baseline in all four never cases', async () => {
+  it('G-C3-1 (kills W7): switching to a clear profile while writes are off sends 0 backup/facts reads and stores no baseline under sessionStop or dirty map', async () => {
     onTestFinished(pauseProfilePoll());
 
     async function assertNoSwitchFactsRead(
@@ -3435,18 +3392,6 @@ describe('F. reviewer gaps G-C3-1 … G-C3-5', () => {
       }
       expect(mkbw.writesEnabled).toBe(false);
       expect(conn.hasGenericGrant).toBe(false);
-    }
-
-    // (a) After "Tắt ghi" (turnedOffInConnection)
-    {
-      const { device, mkbw, mock } = await connectAndEnable('g60');
-      const storageKey = `${MKBW_RECORD_PREFIX}${mkbw.activeKbKey!}`;
-      await settle(mkbw.disableWrites());
-      expect(mkbw.writesEnabled).toBe(false);
-      expect(mkbw.hasBaseline(1)).toBe(false);
-
-      await assertNoSwitchFactsRead(device, mkbw, mock, storageKey);
-      await device.disconnect({ flush: false });
     }
 
     // (b) Under a session stop
@@ -3532,30 +3477,6 @@ describe('F. reviewer gaps G-C3-1 … G-C3-5', () => {
 
       await assertNoSwitchFactsRead(d2, m2, conn2, storageKey);
       setItemSpy.mockRestore();
-      await d2.disconnect({ flush: false });
-    }
-
-    // (d) noserial (no stored opt-in)
-    {
-      pinias.freshPinia();
-      localStorage.clear();
-      const { device, mock } = await connectAndEnable('g60', {
-        latencyMs: 0,
-        quirks: { serial: '000000000000000000000000' },
-      });
-      await device.disconnect({ flush: false });
-
-      const conn2 = mock.reconnect({ quirks: { serial: '000000000000000000000000' } });
-      pinias.freshPinia();
-      const d2 = useDeviceStore();
-      const m2 = useMkbwStore();
-      await settle(d2.adoptFromFirmware(conn2, true));
-      await settle(m2.waitForFactsRead());
-      expect(m2.activeNoSerial).toBe(true);
-      expect(m2.writesEnabled).toBe(false);
-      expect(m2.hasBaseline(1)).toBe(false);
-
-      await assertNoSwitchFactsRead(d2, m2, conn2, null);
       await d2.disconnect({ flush: false });
     }
   });
@@ -3783,6 +3704,8 @@ describe('F. reviewer gaps G-C3-1 … G-C3-5', () => {
 
       await settle(d2.adoptFromFirmware(conn, true));
       await settle(firstSent.promise);
+      // DESIGN v6.49 P1: block auto-on after the clearing check (previously optIn: null).
+      m2.sessionStop = { at: '2026-12-09T00:00:00.000Z', kind: 'timeout', reason: 'test stop' };
 
       expect(m2.journal.find((e) => e.id === 'c-x:1')?.state).toBe('differs');
       expect(m2.journal.find((e) => e.id === 'c-y:2')?.state).toBe('stray');
@@ -4660,8 +4583,7 @@ describe('G. v6.43b read error text (N-C3FU-1)', () => {
     conn.setReplyOverride(undefined);
     expect(m2.writesEnabled).toBe(false);
     expect(m2.factsReadError).not.toBeNull();
-    await settle(m2.takeOptInBackup());
-    expect(m2.optInBackupTaken).toBe(true);
+    await settle(m2.probeFeatures());
     expect(m2.writesEnabled).toBe(false);
 
     // 2) Keyboard -> blocking profile 0: hold its replug check after its reads end.
@@ -4690,9 +4612,8 @@ describe('G. v6.43b read error text (N-C3FU-1)', () => {
     await settle(d2.profileChangedOnKeyboard(2));
     expect(m2.writesEnabled).toBe(false);
 
-    // 4) Call enableWrites() (synchronous, outside the chain) on profile 2: writes go on while P0's check is held.
-    const enabled = m2.enableWrites();
-    expect(enabled.ok, enabled.reason).toBe(true);
+    // 4) Flip writesEnabled synchronously outside the chain on profile 2 while P0's check is held.
+    m2.writesEnabled = true;
     expect(m2.writesEnabled).toBe(true);
 
     // 5) Keyboard -> clear profile 3 while writes are on: case-3 facts read queues and 03 05 00 times out.
@@ -4750,6 +4671,7 @@ describe('C4c: page reads on the facts chain', () => {
 
   async function connectFreshGeneric() {
     vi.useFakeTimers();
+    removeLocks();
     const device = useDeviceStore();
     const mkbw = useMkbwStore();
     await settle(device.connectGenericMock('g60', { latencyMs: 0 }));
@@ -4797,30 +4719,6 @@ describe('C4c: page reads on the facts chain', () => {
       }
     }
   }
-
-  it('takeOptInBackup waits for a held chain task before sending any frame, then runs', async () => {
-    onTestFinished(pauseProfilePoll());
-    const { d2, m2, conn, gate } = await setupHeldConnectCheck();
-    const framesWhileHeld = conn.frameLog.length;
-
-    let settled = false;
-    const p = m2.takeOptInBackup().finally(() => { settled = true; });
-    await flushPromises();
-    await vi.advanceTimersByTimeAsync(100);
-    await flushPromises();
-
-    expect(settled).toBe(false);
-    expect(conn.frameLog.length).toBe(framesWhileHeld);
-
-    gate.resolve();
-    const res = await settle(p);
-    await settle(m2.waitForFactsRead());
-
-    expect(conn.frameLog.length).toBeGreaterThan(framesWhileHeld);
-    expect(res.backup.global.activeProfile).toBe(0);
-    expect(m2.optInBackupTaken).toBe(true);
-    await d2.disconnect({ flush: false });
-  });
 
   it('rebackupProfile waits for a held chain task before sending any frame, then runs', async () => {
     onTestFinished(pauseProfilePoll());
@@ -4927,21 +4825,6 @@ describe('C4c: page reads on the facts chain', () => {
     await d2.disconnect({ flush: false });
   });
 
-  it('two takeOptInBackup calls started together run sequentially without frame interleaving', async () => {
-    onTestFinished(pauseProfilePoll());
-    const { device, mkbw, mock } = await connectFreshGeneric();
-    const events = trackExclusiveTransportOrder(device, mock);
-    const f0 = mock.frameLog.length;
-
-    const p1 = mkbw.takeOptInBackup();
-    const p2 = mkbw.takeOptInBackup();
-
-    const [r1, r2] = await settle(Promise.all([p1, p2]));
-    expect(r1.backup.global.activeProfile).toBe(0);
-    expect(r2.backup.global.activeProfile).toBe(0);
-    assertTwoBackupReadsSequential(mock.frameLog.slice(f0), events, f0);
-  });
-
   it('two rebackupProfile calls started together run sequentially without frame interleaving', async () => {
     onTestFinished(pauseProfilePoll());
     const { device, mkbw, mock } = await connectFreshGeneric();
@@ -5020,7 +4903,7 @@ describe('C4c: page reads on the facts chain', () => {
     await d2.disconnect({ flush: false });
   });
 
-  it('mixed page actions (runReplugCheck + takeOptInBackup) started together run sequentially without frame interleaving', async () => {
+  it('mixed page actions (runReplugCheck + rebackupProfile) started together run sequentially without frame interleaving', async () => {
     onTestFinished(pauseProfilePoll());
     const { mock } = await triggerTwoEntryTimeoutStop();
     const conn = mock.reconnect({ quirks: {} });
@@ -5033,7 +4916,7 @@ describe('C4c: page reads on the facts chain', () => {
     const events = trackExclusiveTransportOrder(d2, conn);
     const f0 = conn.frameLog.length;
     const p1 = m2.runReplugCheck();
-    const p2 = m2.takeOptInBackup();
+    const p2 = m2.rebackupProfile();
 
     const [checkRes, backupRes] = await settle(Promise.all([p1, p2]));
     expect(checkRes.checkedCount).toBe(2);
@@ -5115,8 +4998,8 @@ describe('C4c: page reads on the facts chain', () => {
 
     await settle(d2.adoptFromFirmware(replugged, true));
     await settle(readsDone.promise);
-    // Keep auto-resume from running after the connect-time check clears the journal so any frame after readsDone would be from runReplugCheck().
-    await settle(m2.disableWrites());
+    // Keep auto-on from running after the connect-time check clears the journal so any frame after readsDone would be from runReplugCheck().
+    m2.sessionStop = { at: '2026-12-09T00:00:00.000Z', kind: 'timeout', reason: 'test stop' };
     expect(m2.hasBlockingJournal).toBe(true);
 
     const framesAfterConnectReads = replugged.frameLog.length;

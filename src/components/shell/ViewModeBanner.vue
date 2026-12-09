@@ -18,7 +18,7 @@ import { locale } from '../../i18n/locale';
 import { t } from '../../i18n/vi';
 import type { MessageKey } from '../../i18n/vi';
 
-type BannerState = 'mkbv' | 'boardStop' | 'sessionStop' | 'paused' | 'on' | 'offFail' | 'offPass';
+type BannerState = 'mkbv' | 'boardStop' | 'sessionStop' | 'paused' | 'on' | 'offFail' | 'reading' | 'readFailed' | 'blocked';
 
 const SESSION_WHY_KEY: Record<MkbwSessionStop['kind'], MessageKey> = {
   f4: 'mkbw.banner.sessionWhyF4',
@@ -37,7 +37,7 @@ const mkbw = computed(() => (showMkbw.value ? useMkbwStore() : null));
 const bannerEl = ref<HTMLElement | null>(null);
 const helpOpen = ref(false);
 const restoreConfirmOpen = ref(false);
-const turnOffBusy = ref(false);
+const factsBusy = ref(false);
 
 function queryBannerEnabled(selector: string): HTMLElement | null {
   const root = bannerEl.value;
@@ -57,6 +57,12 @@ async function refocusIfLost(pick: () => HTMLElement | null | undefined) {
   if (el && el.isConnected && !(el as HTMLButtonElement).disabled) el.focus();
 }
 
+// DESIGN v6.49 D-1: exact priority order (dead 'mkbv' branch preserved per R148-1).
+/** F-P2-2: nothing was written, so a grant refused after a good read is shown as a state, not as a blocked write. */
+function blockedStateReason(reason: string): string {
+  return reason === t('mkbw.refusal.blocked') ? t('mkbw.auto.notOn') : reason;
+}
+
 const bannerState = computed<BannerState>(() => {
   const s = mkbw.value;
   if (!s) return 'mkbv';
@@ -65,7 +71,9 @@ const bannerState = computed<BannerState>(() => {
   if (s.journalPaused) return 'paused';
   if (s.writesActive) return 'on';
   if (!s.allGlobalChecksPass) return 'offFail';
-  return 'offPass';
+  if (s.backupReading) return 'reading';
+  if (s.factsReadError) return 'readFailed';
+  return 'blocked';
 });
 
 const isWarn = computed(() =>
@@ -81,8 +89,10 @@ const currentTitle = computed(() => {
     case 'sessionStop': return t('mkbw.banner.sessionStopTitle');
     case 'paused': return t('mkbw.banner.pausedTitle');
     case 'on': return t('mkbw.banner.onTitle');
+    case 'reading': return t('mkbw.banner.readingTitle');
     case 'offFail':
-    case 'offPass': return t('mkbw.banner.viewTitle');
+    case 'readFailed':
+    case 'blocked': return t('mkbw.banner.viewTitle');
   }
 });
 
@@ -102,20 +112,28 @@ const currentBody = computed(() => {
     }
     case 'paused':
       return t('mkbw.banner.pausedBody', { k: s.journalPausedCount });
-    case 'on':
-      return t('mkbw.banner.onBody', { name });
+    case 'on': {
+      const base = t('mkbw.banner.onBody', { name });
+      // DESIGN v6.49 P6: append memory-only backup hint after body while writes are on for noserial keyboards.
+      return s.activeNoSerial ? `${base} ${t('mkbw.noserial.memoryOnly')}` : base;
+    }
     case 'offFail':
       return t('mkbw.banner.offFailBody', { name, reason: s.firstFailedGlobalCheck?.reason ?? '' });
-    case 'offPass':
+    case 'reading':
+      return t('mkbw.banner.readingBody', { name });
+    case 'readFailed':
+      // F-P2-1: factsReadError is already a whole sentence; never wrap it in offFailBody again.
+      return t('mkbw.banner.readFailedBody', { name, reason: s.factsReadError ?? '' });
+    case 'blocked':
+      return t('mkbw.banner.offFailBody', { name, reason: blockedStateReason(s.refusalReason()) });
     case 'mkbv':
-      return t('mkbw.banner.offPassBody', { name });
+      return t('mkb.banner.body', { name });
   }
 });
 
 const activeBaseline = computed(() => {
   const s = mkbw.value;
   if (!s) return null;
-  void s.optInBackupTaken;
   return s.getBaseline(device.activeProfile);
 });
 
@@ -124,7 +142,6 @@ const bannerRestoreDisabledReason = computed<string | null>(() => {
   if (!s || bannerState.value !== 'on') return null;
   void device.addressFailureTick;
   void s.featureChecks;
-  void s.optInBackupTaken;
   return s.restoreStartRefusal({ kind: 'baseline', profile: device.activeProfile });
 });
 
@@ -135,18 +152,19 @@ function formatBackupTime(iso: string | undefined): string {
   return new Intl.DateTimeFormat(locale.value, { dateStyle: 'short', timeStyle: 'short' }).format(d);
 }
 
-async function onTurnOff() {
+async function onReadAgain() {
   const s = mkbw.value;
-  if (!s || turnOffBusy.value || s.restoreRunning) return;
-  turnOffBusy.value = true;
+  if (!s || factsBusy.value || s.restoreRunning) return;
+  factsBusy.value = true;
   const connAtClick = device.connection;
   try {
-    await s.disableWrites();
+    await s.retryFactsRead();
   } finally {
-    turnOffBusy.value = false;
+    factsBusy.value = false;
     if (device.connection === connAtClick) {
       await refocusIfLost(() =>
-        queryBannerEnabled('[data-testid="view-mode-turn-on"]')
+        queryBannerEnabled('[data-testid="view-mode-read-again"]')
+        ?? queryBannerEnabled('[data-testid="view-mode-restore"]')
         ?? queryBannerEnabled('a[href]'),
       );
     }
@@ -166,7 +184,7 @@ async function onConfirmRestore() {
     if (device.connection === connAtClick) {
       await refocusIfLost(() =>
         queryBannerEnabled('[data-testid="view-mode-restore"]')
-        ?? queryBannerEnabled('[data-testid="view-mode-turn-on"]')
+        ?? queryBannerEnabled('[data-testid="view-mode-read-again"]')
         ?? queryBannerEnabled('a[href]'),
       );
     }
@@ -250,12 +268,6 @@ watch(
         class="vmb__why"
         data-testid="view-mode-why"
       >{{ t('mkbw.banner.why') }}</RouterLink>
-      <RouterLink
-        v-else-if="bannerState === 'offPass'"
-        :to="SETTINGS_MKBW_ROUTE"
-        class="vmb__why"
-        data-testid="view-mode-turn-on"
-      >{{ t('mkbw.card.turnOn') }}</RouterLink>
     </p>
 
     <div v-if="bannerState === 'on' && mkbw" class="vmb__actions">
@@ -274,15 +286,17 @@ watch(
         class="vmb__reason"
         data-testid="view-mode-restore-reason"
       >{{ bannerRestoreDisabledReason }}</span>
+    </div>
+    <div v-else-if="(bannerState === 'readFailed' || bannerState === 'blocked') && mkbw" class="vmb__actions">
       <Button
         size="sm"
         variant="ghost"
-        :disabled="mkbw.restoreRunning || turnOffBusy"
-        :title="mkbw.restoreRunning ? t('mkbw.restore.running') : undefined"
-        data-testid="view-mode-turn-off"
-        @click="onTurnOff"
+        :loading="factsBusy"
+        :disabled="mkbw.restoreRunning"
+        data-testid="view-mode-read-again"
+        @click="onReadAgain"
       >
-        {{ t('mkbw.card.turnOff') }}
+        {{ t('mkbw.facts.readAgain') }}
       </Button>
     </div>
   </div>

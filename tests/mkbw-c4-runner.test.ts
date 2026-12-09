@@ -24,6 +24,7 @@ import { perfRecordEqual, useMkbwStore } from '../src/stores/mkbw';
 import { JournalSaveError, PermanentSyncError, useSyncStore } from '../src/stores/sync';
 import type { BatchOutcome, DropSource, GenericBatchHooks, SyncJob } from '../src/stores/sync';
 import { installLocks, removeLocks } from './fake-locks';
+import { waitForAutoWrites } from './helpers/mkbwAuto';
 import { createPiniaTracker, fakeProfilePollInterval } from './helpers/stopProfilePoll';
 
 const pinias = createPiniaTracker();
@@ -72,9 +73,7 @@ async function connectAndEnableMkbw(name: GenericMockName = 'g60', opts: Generic
   const mkbw = useMkbwStore();
   await device.connectGenericMock(name, { latencyMs: 0, ...opts });
   const mock = device.transport as GenericMockTransport;
-  await mkbw.takeOptInBackup();
-  const res = mkbw.enableWrites();
-  expect(res.ok, res.reason).toBe(true);
+  await waitForAutoWrites(mkbw);
   clearToasts();
   return { device, sync, mkbw, mock };
 }

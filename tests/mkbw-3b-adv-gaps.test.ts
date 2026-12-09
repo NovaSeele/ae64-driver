@@ -31,6 +31,7 @@ import { useSelectionStore } from '../src/stores/selection';
 import { useSyncStore } from '../src/stores/sync';
 import { useToast } from '../src/components/ui/toast';
 import { installLocks, removeLocks } from './fake-locks';
+import { waitForAutoWrites } from './helpers/mkbwAuto';
 import { isProfilePoll } from './helpers/profilePoll';
 import { fakeProfilePollInterval } from './helpers/stopProfilePoll';
 
@@ -70,9 +71,7 @@ async function connectAndEnable(name: GenericMockName = 'g60', opts: GenericMock
   const device = useDeviceStore();
   const mkbw = useMkbwStore();
   await device.connectGenericMock(name, { latencyMs: 0, ...opts });
-  await mkbw.takeOptInBackup();
-  const res = mkbw.enableWrites();
-  expect(res.ok, res.reason).toBe(true);
+  await waitForAutoWrites(mkbw);
   clearToasts();
   return { device, mkbw, mock: device.transport as GenericMockTransport };
 }

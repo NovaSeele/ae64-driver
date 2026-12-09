@@ -44,6 +44,7 @@ import type { MkbwBackup, MkbwJournalEntry, MkbwRecord } from '../src/stores/mkb
 import { ReportedError, isReported, useSyncStore } from '../src/stores/sync';
 import type { GenericBatchHooks, SyncJob } from '../src/stores/sync';
 import { installLocks, removeLocks } from './fake-locks';
+import { waitForAutoWrites } from './helpers/mkbwAuto';
 
 const hex2 = (b: number): string => (b & 0xff).toString(16).padStart(2, '0');
 const toHex = (bytes: ArrayLike<number>, len = bytes.length): string =>
@@ -102,11 +103,9 @@ async function connectAndEnable(name: GenericMockName = 'g60', opts: GenericMock
   const history = useHistoryStore();
   await device.connectGenericMock(name, { latencyMs: 0, ...opts });
   const mock = device.transport as GenericMockTransport;
-  const exported = await mkbw.takeOptInBackup();
-  const res = mkbw.enableWrites();
-  expect(res.ok, res.reason).toBe(true);
+  const { baseline } = await waitForAutoWrites(mkbw);
   clearToasts();
-  return { device, sync, mkbw, history, mock, backup: exported.backup };
+  return { device, sync, mkbw, history, mock, backup: baseline };
 }
 
 /** Connect a pre-constructed GenericMockTransport through device.init via vi.mock-friendly path. */
@@ -296,8 +295,19 @@ async function editAllAllowedKinds(
 async function snapshotCurrentProfile(
   mkbw: ReturnType<typeof useMkbwStore>,
 ): Promise<RestoreProfileData> {
-  const snap = await mkbw.takeOptInBackup();
-  return normalizeBackupSource(snap.backup);
+  const saved = new Map<string, string>();
+  for (let i = 0; i < localStorage.length; i++) {
+    const k = localStorage.key(i)!;
+    saved.set(k, localStorage.getItem(k)!);
+  }
+  try {
+    const snap = await mkbw.rebackupProfile();
+    return normalizeBackupSource(snap.backup);
+  } finally {
+    localStorage.clear();
+    for (const [k, v] of saved) localStorage.setItem(k, v);
+    mkbw.refresh();
+  }
 }
 
 /** Re-encodes one `MkbwBackup` perf entry's `hex` after mutating its `value` so schema validation still passes. */
@@ -1782,11 +1792,6 @@ describe('RG7 queue gate, slot serialization, pins (a)–(e), disableWrites/enab
     });
     expect(sync.pendingCount()).toBe(1);
 
-    // disableWrites() during Plan B -> refused with no change and 1 toast, grant stays held! (kills MW7-20)
-    await mkbw.disableWrites();
-    expect(mkbw.writesEnabled).toBe(true);
-    expect(mock.hasGenericGrant).toBe(true);
-
     // enableWrites() during Plan B -> refused with no change and 1 toast!
     const enRes = mkbw.enableWrites();
     expect(enRes).toEqual({ ok: false, reason: tr('mkbw.restore.running') });
@@ -1814,13 +1819,10 @@ describe('RG7 queue gate, slot serialization, pins (a)–(e), disableWrites/enab
     expect(directWritten).toBe(false);
     expect(sync.pendingCount()).toBe(0);
 
-    // After restore: flag cleared, hold released, history resumed, canWriteKind restored, disableWrites works!
+    // After restore: flag cleared, hold released, history resumed, canWriteKind restored!
     expect(mkbw.restoreRunning).toBe(false);
     expect(history.suspended).toBe(false);
     expect(mkbw.canWriteKind('perf')).toBe(true);
-    await mkbw.disableWrites();
-    expect(mkbw.writesEnabled).toBe(false);
-    expect(mock.hasGenericGrant).toBe(false);
   });
 
   it('RG7 v6.26/v6.45d (MW7-17, MW7-23, C4D-R3): unexpected throw inside restore resolves with stopped + toast + lastErrorDetail and releases slot, hold, history, and flag', async () => {
@@ -2207,15 +2209,7 @@ describe('v6.44b: V44-2, V44-3, V44-4, V44-6, (R-b), and noserial dismiss', () =
     const beforeReplug = mkbw.lastReplugCheck;
     const framesStart = mock.frameLog.length;
 
-    // 1. takeOptInBackup -> rejects ReportedError(running)
-    clearToasts();
-    let e1: unknown = null;
-    try { await mkbw.takeOptInBackup(); } catch (e) { e1 = e; }
-    expect(isReported(e1)).toBe(true);
-    expect((e1 as Error).message).toBe(running);
-    expect(useToast().items.value.map((t) => t.text)).toEqual([running]);
-
-    // 2. rebackupProfile -> rejects ReportedError(running)
+    // 1. rebackupProfile -> rejects ReportedError(running)
     clearToasts();
     let e2: unknown = null;
     try { await mkbw.rebackupProfile(); } catch (e) { e2 = e; }
@@ -2703,13 +2697,13 @@ describe('RGB sleep (v6.45c) and mutant kills D17 & D13', () => {
 
   it('RGB sleep (2): real 02 0D 01 timeout at init is NOT a start refusal; answering in Plan A writes RGB sleep and ends with mkbw.restore.done', async () => {
     const device = useDeviceStore();
-    const mkbw = useMkbwStore();
     await device.connectGenericMock('g60', { latencyMs: 0 });
     const mock = device.transport as GenericMockTransport;
 
-    // Make 02 0D 01 time out through the mock's real timeout path during the facts init read (takeOptInBackup).
+    // Make 02 0D 01 time out through the mock's real timeout path during the facts init read (auto-on).
     mock.setReplyOverride((req) => (req[0] === FAMILY.GLOBAL && req[1] === 0x0d && req[2] === 0x01 ? null : undefined));
-    const { backup } = await mkbw.takeOptInBackup();
+    const mkbw = useMkbwStore();
+    const { baseline: backup } = await waitForAutoWrites(mkbw);
     expect(backup.global.rgbSleep).toBeNull();
     expect(mock.addressFailures.has('02 0d 01')).toBe(false);
     expect(mkbw.featureChecks.rgbSleep.ok).toBe(false);
@@ -2832,7 +2826,9 @@ describe('RGB sleep (v6.45c) and mutant kills D17 & D13', () => {
 
     // 2. After a phase that stopped (without t.stopGenericWrites): edit k0 again, turn writes off, and fail Plan B on step-1 02 03 01 timeout.
     expect(await sync.runGenericBatch([makePerfEditJob(k0, p1Perf, 1.6, 1)])).toBe(true);
-    await mkbw.disableWrites();
+    mock.endGenericWrites();
+    mkbw.writesEnabled = false;
+    mkbw.sessionStop = { at: '2026-12-09T00:00:00.000Z', kind: 'timeout', reason: 'test stop' };
     expect(mock.hasGenericGrant).toBe(false);
 
     // Timeout ONLY the 3rd 02 03 01 read (1 & 2 are Plan A's read start/end; 3 is Plan B batch step 1, which drops unwritten with no stop).

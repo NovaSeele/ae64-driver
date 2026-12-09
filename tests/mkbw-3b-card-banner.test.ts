@@ -51,6 +51,18 @@ import { useSettingsStore } from '../src/stores/settings';
 import { useSyncStore } from '../src/stores/sync';
 import { installLocks, removeLocks } from './fake-locks';
 import { FakeHidDevice, installFakeHid, removeFakeHid } from './fw-hid';
+import { waitForAutoWrites } from './helpers/mkbwAuto';
+
+function holdNextAutoRead(mock: GenericMockTransport): () => void {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const orig = mock.getLayoutStyle.bind(mock);
+  vi.spyOn(mock, 'getLayoutStyle').mockImplementationOnce(async (row) => {
+    await gate;
+    return orig(row);
+  });
+  return release;
+}
 
 vi.setConfig({ testTimeout: 30000 });
 
@@ -193,25 +205,30 @@ afterEach(async () => {
 // ================================================================== 1. ViewModeBanner (F10)
 
 describe('ViewModeBanner: 6 MKB-W states, board-stop reason, announcements & actions (F10)', () => {
-  it('renders offPass and offFail (E2, E4, E5, E6, E7) with exact vi/en texts and underlined links', async () => {
+  it('renders reading and offFail (E2, E4, E5, E6, E7) with exact vi/en texts and underlined links', async () => {
     const device = useDeviceStore();
     await device.connectGenericMock('g60', { latencyMs: 0 });
+    const release = holdNextAutoRead(device.transport as GenericMockTransport);
     const { w } = await mountWithRouter(ViewModeBanner, '/overview');
 
     const getStrip = () => w.get('[data-testid="view-mode-banner"]');
-    expect(getStrip().attributes('data-banner-state')).toBe('offPass');
-    expect(getStrip().classes()).not.toContain('vmb--warn');
-    expect(getStrip().text()).toContain(t('mkbw.banner.viewTitle'));
-    expect(getStrip().text()).toContain(t('mkbw.banner.offPassBody', { name: device.displayName }));
-    expect(w.get('[data-testid="view-mode-turn-on"]').attributes('href')).toBe('/settings?card=write');
+    try {
+      expect(getStrip().attributes('data-banner-state')).toBe('reading');
+      expect(getStrip().classes()).not.toContain('vmb--warn');
+      expect(getStrip().text()).toContain(t('mkbw.banner.readingTitle'));
+      expect(getStrip().text()).toContain(t('mkbw.banner.readingBody', { name: device.displayName }));
+      expect(w.find('[data-testid="view-mode-turn-on"]').exists()).toBe(false);
 
-    setLocale('en');
-    await nextTick();
-    expect(getStrip().text()).toContain(t('mkbw.banner.viewTitle'));
-    expect(getStrip().text()).toContain(t('mkbw.banner.offPassBody', { name: device.displayName }));
-    expect(w.get('[data-testid="view-mode-turn-on"]').text()).toBe(t('mkbw.card.turnOn'));
-    setLocale('vi');
-    await nextTick();
+      setLocale('en');
+      await nextTick();
+      expect(getStrip().text()).toContain(t('mkbw.banner.readingTitle'));
+      expect(getStrip().text()).toContain(t('mkbw.banner.readingBody', { name: device.displayName }));
+      setLocale('vi');
+      await nextTick();
+    } finally {
+      release();
+      await useMkbwStore().waitForFactsRead();
+    }
 
     // E2: protocol 1.4
     await device.disconnect({ flush: false });
@@ -290,8 +307,7 @@ describe('ViewModeBanner: 6 MKB-W states, board-stop reason, announcements & act
     const device = useDeviceStore();
     await device.connectGenericMock('g60', { latencyMs: 0 });
     const mkbw = useMkbwStore();
-    await mkbw.takeOptInBackup();
-    expect(mkbw.enableWrites().ok).toBe(true);
+    await waitForAutoWrites(mkbw);
 
     const { w } = await mountWithRouter(ViewModeBanner, '/overview');
     const strip = w.get('[data-testid="view-mode-banner"]');
@@ -343,6 +359,7 @@ describe('ViewModeBanner: 6 MKB-W states, board-stop reason, announcements & act
   it('announces once on connect and once per state transition, with 0 DOM mutations on route or locale change', async () => {
     const device = useDeviceStore();
     await device.connectGenericMock('g60', { latencyMs: 0 });
+    const release = holdNextAutoRead(device.transport as GenericMockTransport);
     const mkbw = useMkbwStore();
     const { w, router } = await mountWithRouter(ViewModeBanner, '/overview');
 
@@ -351,8 +368,8 @@ describe('ViewModeBanner: 6 MKB-W states, board-stop reason, announcements & act
     const initial = live.text();
     expect(initial).toBe(
       t('mkbw.banner.announce', {
-        title: t('mkbw.banner.viewTitle'),
-        body: t('mkbw.banner.offPassBody', { name: device.displayName }),
+        title: t('mkbw.banner.readingTitle'),
+        body: t('mkbw.banner.readingBody', { name: device.displayName }),
       }),
     );
 
@@ -372,9 +389,9 @@ describe('ViewModeBanner: 6 MKB-W states, board-stop reason, announcements & act
     expect(mutations).toHaveLength(0);
     expect(live.text()).toBe(initial);
 
-    // Transition offPass -> on announces once
-    await mkbw.takeOptInBackup();
-    expect(mkbw.enableWrites().ok).toBe(true);
+    // Transition reading -> on announces once
+    release();
+    await waitForAutoWrites(mkbw);
     await nextTick();
     await flushPromises();
     const afterOn = mutations.length;
@@ -395,8 +412,7 @@ describe('ViewModeBanner: 6 MKB-W states, board-stop reason, announcements & act
     const device = useDeviceStore();
     await device.connectGenericMock('g60', { latencyMs: 0 });
     const mkbw = useMkbwStore();
-    await mkbw.takeOptInBackup();
-    expect(mkbw.enableWrites().ok).toBe(true);
+    await waitForAutoWrites(mkbw);
 
     const { w } = await mountWithRouter(ViewModeBanner, '/overview');
     const mock = device.transport as GenericMockTransport;
@@ -437,29 +453,11 @@ describe('ViewModeBanner: 6 MKB-W states, board-stop reason, announcements & act
 
     expect(mkbw.restoreRunning).toBe(true);
     expect((w.get('[data-testid="view-mode-restore"]').element as HTMLButtonElement).disabled).toBe(true);
-    expect((w.get('[data-testid="view-mode-turn-off"]').element as HTMLButtonElement).disabled).toBe(true);
-    expect(w.get('[data-testid="view-mode-turn-off"]').attributes('title')).toBe(t('mkbw.restore.running'));
+    expect(w.find('[data-testid="view-mode-turn-off"]').exists()).toBe(false);
 
     release();
     await vi.waitFor(() => expect(mkbw.restoreRunning).toBe(false), { timeout: 10000 });
     await flushPromises();
-
-    // Turn off disables writes and drops queued edits
-    const sync = useSyncStore();
-    const dropped = vi.fn();
-    sync.enqueue({
-      key: 'rgbSleep',
-      label: 'sleep',
-      kind: 'rgbSleep',
-      targets: [{ target: 'rgbSleep', before: 5 }],
-      write: async (tr) => { await tr.setRgbSleep(10); },
-      verify: async () => true,
-      onDrop: dropped,
-    });
-    await w.get('[data-testid="view-mode-turn-off"]').trigger('click');
-    await flushPromises();
-    expect(mkbw.writesEnabled).toBe(false);
-    expect(dropped).toHaveBeenCalled();
   });
 });
 
@@ -478,8 +476,9 @@ describe('TopBar: save pill & undo/redo visibility on generic vs AE64 (v6.48)', 
     mounted.pop();
     await device.disconnect({ flush: false });
 
-    // Generic writes off & nothing open: hidden
+    // Generic writes off (initial auto-backup reading) & nothing open: hidden
     await device.connectGenericMock('g60', { latencyMs: 0 });
+    const releaseRead = holdNextAutoRead(device.transport as GenericMockTransport);
     const { w } = await mountWithRouter(TopBar, '/overview');
     expect(w.find('.pill').exists()).toBe(false);
     expect(w.find('.top__hist').exists()).toBe(false);
@@ -487,8 +486,8 @@ describe('TopBar: save pill & undo/redo visibility on generic vs AE64 (v6.48)', 
     // Writes on: pill + undo/redo shown, retry hidden even on sync error
     const mkbw = useMkbwStore();
     const sync = useSyncStore();
-    await mkbw.takeOptInBackup();
-    expect(mkbw.enableWrites().ok).toBe(true);
+    releaseRead();
+    await waitForAutoWrites(mkbw);
     await nextTick();
     expect(w.find('.pill').exists()).toBe(true);
     expect(w.find('.top__hist').exists()).toBe(true);
@@ -507,9 +506,17 @@ describe('TopBar: save pill & undo/redo visibility on generic vs AE64 (v6.48)', 
     expect((histBtns[0].element as HTMLButtonElement).disabled).toBe(true);
     expect(histBtns[0].attributes('aria-label')).toBe(t('mkbw.history.locked'));
 
-    // Reconnect with blocking journal (writes off, no stop): pill still shown
+    // Reconnect with blocking journal (differs from fresh mock so replug check keeps it open): pill still shown
+    const kbKeyBlock = mkbw.activeKbKey!;
     await device.disconnect({ flush: false });
+    writeStoredRecord(kbKeyBlock, blankRecord({
+      journal: [{
+        id: 'tb-block:1', profile: null, kind: 'rgbSleep', applied: 'atOnce',
+        targets: [{ target: 'rgbSleep', before: 55 }], state: 'stray',
+      }],
+    }));
     await device.connectGenericMock('g60', { latencyMs: 0 });
+    await mkbw.waitForFactsRead();
     await flushPromises();
     expect(mkbw.writesActive).toBe(false);
     expect(mkbw.hasBlockingJournal).toBe(true);
@@ -541,6 +548,8 @@ describe('SettingsPage: ?card=write focus, ae64-unlisted F8 card, rgbSleep gatin
     const scrollSpy = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => undefined);
 
     const { w } = await mountWithRouter(SettingsPage, '/settings?card=write');
+    const mkbw = useMkbwStore();
+    await waitForAutoWrites(mkbw);
     await vi.waitFor(() => expect(useSettingsStore().loaded).toBe(true), { timeout: 10000 });
     await flushPromises();
 
@@ -548,8 +557,10 @@ describe('SettingsPage: ?card=write focus, ae64-unlisted F8 card, rgbSleep gatin
     expect(scrollSpy).toHaveBeenCalled();
     expect(document.activeElement).toBe(heading.element);
 
-    // Writes off: rgbSleep shows MkbwPageLine and controls disabled; out-of-scope rows show scope text and 0 links
-    expect(w.find('[data-testid="mkbw-page-line-rgbSleep"]').exists()).toBe(true);
+    // Writes on (after auto-on): rgbSleep unlocked, out-of-scope rows show scope text, disabled with 0 links
+    expect(w.find('[data-testid="mkbw-page-line-rgbSleep"]').exists()).toBe(false);
+    const sleepBtns = w.get('[data-setting="rgbSleep"]').findAll('button');
+    expect(sleepBtns.some((b) => !(b.element as HTMLButtonElement).disabled)).toBe(true);
     for (const [sel, key] of [
       ['systemMode', 'mkbw.scope.readOnlySetting'],
       ['pollingRate', 'mkbw.scope.polling'],
@@ -558,23 +569,17 @@ describe('SettingsPage: ?card=write focus, ae64-unlisted F8 card, rgbSleep gatin
       const card = w.get(`[data-setting="${sel}"]`);
       expect(card.get(`[data-testid="scope-${sel}"]`).text()).toBe(t(key));
       expect(card.findAll('a')).toHaveLength(0);
-    }
-
-    // Turn writes on: rgbSleep unlocks, out-of-scope rows stay disabled with 0 links
-    const mkbw = useMkbwStore();
-    await mkbw.takeOptInBackup();
-    expect(mkbw.enableWrites().ok).toBe(true);
-    await nextTick();
-    expect(w.find('[data-testid="mkbw-page-line-rgbSleep"]').exists()).toBe(false);
-    const sleepBtns = w.get('[data-setting="rgbSleep"]').findAll('button');
-    expect(sleepBtns.some((b) => !(b.element as HTMLButtonElement).disabled)).toBe(true);
-    for (const sel of ['systemMode', 'pollingRate', 'shakeOptimization']) {
-      const card = w.get(`[data-setting="${sel}"]`);
-      expect(card.findAll('a')).toHaveLength(0);
       for (const ctrl of card.findAll('button, input')) {
         expect((ctrl.element as HTMLButtonElement).disabled).toBe(true);
       }
     }
+
+    // Writes off (sessionStop): rgbSleep shows MkbwPageLine and controls stay gated
+    (device.transport as GenericMockTransport).endGenericWrites();
+    mkbw.writesEnabled = false;
+    mkbw.sessionStop = { at: '2026-12-09T00:00:00.000Z', kind: 'timeout', reason: 'test stop' };
+    await nextTick();
+    expect(w.find('[data-testid="mkbw-page-line-rgbSleep"]').exists()).toBe(true);
   });
 
   it('shows F8 ae64-unlisted card with upper-case board ID and /diagnostics link without creating mkbw store', async () => {
@@ -612,14 +617,15 @@ describe('SettingsPage: ?card=write focus, ae64-unlisted F8 card, rgbSleep gatin
 
 // ================================================================== 4. GenericWriteCard: checks, steps 1-4, noserial, unreadable, backups
 
-describe('GenericWriteCard: checks, steps 1–4 (MW7-5), F13, noserial (MWR5-5/8), unreadable, backups', () => {
-  it('renders two real <ul> check lists (7 E + 9 features), facts-read failure + Đọc lại, and enforces strict steps 1–4 order (kills MW7-5)', async () => {
+describe('GenericWriteCard: checks, auto-on status, F13, noserial (MWR5-5/8), unreadable, backups', () => {
+  it('renders two real <ul> check lists (7 E + 9 features), auto-on status line, F13 inline write error, and facts-read failure + Đọc lại', async () => {
     const device = useDeviceStore();
     await device.connectGenericMock('g60', { latencyMs: 0 });
+    const releaseRead = holdNextAutoRead(device.transport as GenericMockTransport);
     const mkbw = useMkbwStore();
     const { w } = await mountWithRouter(GenericWriteCard, '/settings');
 
-    // Two real <ul> check lists
+    // Two real <ul> check lists while initial auto-backup reads
     const eList = w.get('ul[data-testid="mkbw-global-checks"]');
     const fList = w.get('ul[data-testid="mkbw-feature-checks"]');
     expect(eList.findAll('li')).toHaveLength(7);
@@ -630,62 +636,17 @@ describe('GenericWriteCard: checks, steps 1–4 (MW7-5), F13, noserial (MWR5-5/8
     for (const li of fList.findAll('li')) {
       expect(li.text()).toContain(t('mkbw.check.failed', { reason: t('mkbw.feat.notRead') }));
     }
+    expect(w.get('[data-testid="mkbw-status"]').text()).toContain(t('mkbw.auto.reading'));
 
-    // Strict sequential disabling of steps 1 -> 2 -> 3 -> 4 (MW7-5)
-    const s1 = () => w.get('[data-testid="mkbw-step1"]').element as HTMLInputElement;
-    const s2 = () => w.get('[data-testid="mkbw-step2"]').element as HTMLButtonElement;
-    const s3 = () => w.get('[data-testid="mkbw-step3"]').element as HTMLInputElement;
-    const s4 = () => w.get('[data-testid="mkbw-step4"]').element as HTMLButtonElement;
-
-    expect(s1().disabled).toBe(false);
-    expect(s2().disabled).toBe(true);
-    expect(s3().disabled).toBe(true);
-    expect(s4().disabled).toBe(true);
-
-    // Tick step 1 -> step 2 enables; steps 3 & 4 remain disabled
-    await w.get('[data-testid="mkbw-step1"]').setValue(true);
-    expect(s2().disabled).toBe(false);
-    expect(s3().disabled).toBe(true);
-    expect(s4().disabled).toBe(true);
-
-    // Step 2 backup -> saves file, shows "Đã lưu {file}." + "Tải lại", unlocks step 3 (step 4 still disabled)
-    const dlSpy = vi.mocked(keyboardExportMod.downloadKeyboardExport);
-    dlSpy.mockClear();
-    await w.get('[data-testid="mkbw-step2"]').trigger('click');
-    await vi.waitFor(() => expect(w.find('[data-testid="mkbw-saved-file"]').exists()).toBe(true), { timeout: 10000 });
-    expect(dlSpy).toHaveBeenCalledTimes(1);
-    const [savedFileName] = dlSpy.mock.calls[0];
-    expect(w.get('[data-testid="mkbw-saved-file"]').text()).toBe(t('mkbw.card.savedFile', { file: savedFileName }));
-    expect(s3().disabled).toBe(false);
-    expect(s4().disabled).toBe(true);
-
-    // "Tải lại" downloads again
-    await w.get('[data-testid="mkbw-download-again"]').trigger('click');
-    expect(dlSpy).toHaveBeenCalledTimes(2);
-
-    // Tick step 3 -> step 4 enables
-    await w.get('[data-testid="mkbw-step3"]').setValue(true);
-    expect(s4().disabled).toBe(false);
-
-    // F13 storage failure on step 4 shows optInSaveFailed inline and keeps writes off
-    const origSetItem = Storage.prototype.setItem;
-    const setSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
-      if (k.startsWith(MKBW_RECORD_PREFIX)) {
-        throw new DOMException('quota', 'QuotaExceededError');
-      }
-      return origSetItem.call(this, k, v);
-    });
-    await w.get('[data-testid="mkbw-step4"]').trigger('click');
-    await flushPromises();
-    expect(mkbw.writesEnabled).toBe(false);
-    expect(w.get('[data-testid="mkbw-write-error"]').text()).toBe(t('mkbw.storage.optInSaveFailed'));
-    setSpy.mockRestore();
-
-    // Retry step 4 -> enables writes!
-    await w.get('[data-testid="mkbw-step4"]').trigger('click');
-    await flushPromises();
-    expect(mkbw.writesActive).toBe(true);
-    expect(w.find('[data-testid="mkbw-turn-off"]').exists()).toBe(true);
+    // Auto-on finishes without opt-in steps or turn-off control
+    releaseRead();
+    await waitForAutoWrites(mkbw);
+    await nextTick();
+    expect(w.find('[data-testid="mkbw-step1"]').exists()).toBe(false);
+    expect(w.find('[data-testid="mkbw-step2"]').exists()).toBe(false);
+    expect(w.find('[data-testid="mkbw-step3"]').exists()).toBe(false);
+    expect(w.find('[data-testid="mkbw-step4"]').exists()).toBe(false);
+    expect(w.find('[data-testid="mkbw-turn-off"]').exists()).toBe(false);
 
     // T5 dirty-map F13 error shown inline while writes are on
     mkbw.enableError = t('mkbw.storage.stopSaveFailed');
@@ -701,56 +662,9 @@ describe('GenericWriteCard: checks, steps 1–4 (MW7-5), F13, noserial (MWR5-5/8
     await w.get('[data-testid="mkbw-facts-retry"]').trigger('click');
     expect(retrySpy).toHaveBeenCalledTimes(1);
     mkbw.factsReadError = null;
-
-    // Reconnect resets steps 1–4
-    await mkbw.disableWrites();
-    await device.disconnect({ flush: false });
-    await device.connectGenericMock('g60', { latencyMs: 0 });
-    await flushPromises();
-    expect(s1().checked).toBe(false);
-    expect(s2().disabled).toBe(true);
-    expect(s3().disabled).toBe(true);
-    expect(s4().disabled).toBe(true);
-    expect(w.find('[data-testid="mkbw-saved-file"]').exists()).toBe(false);
   });
 
-  it('step 3 stays locked until the card saved the backup file, even when the store already holds the backup (kills MW7-5)', async () => {
-    const device = useDeviceStore();
-    await device.connectGenericMock('g60', { latencyMs: 0 });
-    const mkbw = useMkbwStore();
-    const { w } = await mountWithRouter(GenericWriteCard, '/settings');
-    const s3 = () => w.get('[data-testid="mkbw-step3"]').element as HTMLInputElement;
-    const s4 = () => w.get('[data-testid="mkbw-step4"]').element as HTMLButtonElement;
-
-    await w.get('[data-testid="mkbw-step1"]').setValue(true);
-
-    // (a) The backup is taken outside the card: no file was saved, so step 3 stays locked.
-    await mkbw.takeOptInBackup();
-    await flushPromises();
-    expect(mkbw.optInBackupTaken).toBe(true);
-    expect(s3().disabled).toBe(true);
-    expect(s4().disabled).toBe(true);
-
-    // (b) Step 2 takes the backup but the download throws: the store holds it, the file is not saved.
-    const dlSpy = vi.mocked(keyboardExportMod.downloadKeyboardExport);
-    dlSpy.mockImplementationOnce(() => { throw new Error('download blocked'); });
-    await w.get('[data-testid="mkbw-step2"]').trigger('click');
-    await flushPromises();
-    await vi.waitFor(() => expect(dlSpy).toHaveBeenCalled(), { timeout: 10000 });
-    await flushPromises();
-    expect(mkbw.optInBackupTaken).toBe(true);
-    expect(w.find('[data-testid="mkbw-saved-file"]').exists()).toBe(false);
-    expect(s3().disabled).toBe(true);
-    expect(s4().disabled).toBe(true);
-
-    // (c) A step 2 that saves the file unlocks step 3.
-    await w.get('[data-testid="mkbw-step2"]').trigger('click');
-    await vi.waitFor(() => expect(w.find('[data-testid="mkbw-saved-file"]').exists()).toBe(true), { timeout: 10000 });
-    expect(s3().disabled).toBe(false);
-    expect(s4().disabled).toBe(true);
-  });
-
-  it('noserial unchecked notice renders above step 2 and passes exact rendered snapshot to dismissNoserialNotice (kills MWR5-5, MWR5-8)', async () => {
+  it('noserial unchecked notice passes exact rendered snapshot to dismissNoserialNotice (kills MWR5-5, MWR5-8)', async () => {
     const device = useDeviceStore();
     const zeroSerial = '000000000000000000000000';
     const kbKey = keyboardKeyFor('00f00001', zeroSerial).key;
@@ -759,12 +673,10 @@ describe('GenericWriteCard: checks, steps 1–4 (MW7-5), F13, noserial (MWR5-5/8
 
     await device.connectGenericMock('g60', { latencyMs: 0, quirks: { serial: zeroSerial } });
     const mkbw = useMkbwStore();
+    await mkbw.waitForFactsRead();
     const { w } = await mountWithRouter(GenericWriteCard, '/settings');
 
     const notice = w.get('[data-testid="mkbw-noserial-notice"]');
-    const step2 = w.get('[data-testid="mkbw-step2"]');
-    // Notice is rendered above step 2 in DOM order
-    expect(Boolean(notice.element.compareDocumentPosition(step2.element) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
     expect(notice.text()).toContain(t('mkbw.noserial.unchecked', { k: 2 }));
 
     // Case 1 (MWR5-8): c1 grows 2 -> 3 and c2: 4 added in localStorage after render
@@ -824,7 +736,7 @@ describe('GenericWriteCard: checks, steps 1–4 (MW7-5), F13, noserial (MWR5-5/8
     const device = useDeviceStore();
     await device.connectGenericMock('g60', { latencyMs: 0 });
     const mkbw = useMkbwStore();
-    await mkbw.takeOptInBackup();
+    await waitForAutoWrites(mkbw);
 
     const { w } = await mountWithRouter(GenericWriteCard, '/settings');
     const dlSpy = vi.mocked(keyboardExportMod.downloadKeyboardExport);
@@ -921,11 +833,11 @@ describe('GenericWriteCard: recovery (MW6-14), replug + gone Keep, restore progr
   it('replug check: checking status, profile-scoped visibility, failed retry, restoreJournal, Keep confirm, and gone-entry Keep (v6.47e)', async () => {
     const device = useDeviceStore();
     await device.connectGenericMock('g60', { latencyMs: 0 });
-    const mkbw = useMkbwStore();
-    const kbKey = mkbw.activeKbKey!;
     const mock = device.transport as GenericMockTransport;
     await mock.getLightingAreas();
     const page0 = (await mock.readLedMatrix(0, [0])).slice(0, 15);
+    const mkbw = useMkbwStore();
+    const kbKey = mkbw.activeKbKey!;
 
     // 1. Gone-entry Keep (v6.47e): g60 area 0 has 6 * 21 = 126 LEDs -> 9 pages (0..8), so ledPage:0,9 is gone!
     await device.disconnect({ flush: false });
@@ -1028,7 +940,8 @@ describe('GenericWriteCard: recovery (MW6-14), replug + gone Keep, restore progr
     const device = useDeviceStore();
     await device.connectGenericMock('g60', { latencyMs: 0 });
     const mkbw = useMkbwStore();
-    const exp = await mkbw.takeOptInBackup();
+    await waitForAutoWrites(mkbw);
+    const exp = await mkbw.rebackupProfile();
     const { w } = await mountWithRouter(GenericWriteCard, '/settings');
 
     // Invalid JSON file shows mkbw.restore.invalidFile ({ field: 'json' })
@@ -1078,7 +991,7 @@ describe('GenericWriteCard: recovery (MW6-14), replug + gone Keep, restore progr
     // 1. addressFailures: 02 0C 00 disables baseline restore with mkbw.feat.noEcho (0 write frames)
     await device.connectGenericMock('g60', { latencyMs: 0, quirks: { noEchoOn: '02 0C 00' } });
     const mkbw = useMkbwStore();
-    await mkbw.takeOptInBackup();
+    await waitForAutoWrites(mkbw);
     const { w } = await mountWithRouter(GenericWriteCard, '/settings');
 
     const baseBtn = w.get('[data-testid="mkbw-restore-baseline"]').element as HTMLButtonElement;
@@ -1091,7 +1004,7 @@ describe('GenericWriteCard: recovery (MW6-14), replug + gone Keep, restore progr
     const p03Serial = '999999999999999999999999';
     await device.disconnect({ flush: false });
     await device.connectGenericMock('g60', { latencyMs: 0, quirks: { serial: p03Serial } });
-    await mkbw.takeOptInBackup();
+    await waitForAutoWrites(mkbw);
     const p03Mock = device.transport as GenericMockTransport;
     p03Mock.setReplyOverride(([f, op, a]) => (
       f === 0x02 && op === 0x03 && a === 0x01 ? [0x02, 0x03, 0x00, 0] : undefined
@@ -1110,6 +1023,7 @@ describe('GenericWriteCard: recovery (MW6-14), replug + gone Keep, restore progr
     const goddProfSerial = '666666666666666666666666';
     const goddProfKey = keyboardKeyFor('00f00003', goddProfSerial).key;
     await device.connectGenericMock('godd', { latencyMs: 0, quirks: { serial: goddProfSerial } });
+    await mkbw.waitForFactsRead();
     const perf0 = await (device.transport as GenericMockTransport).getPerformance({ row: 1, col: 0 });
     await device.disconnect({ flush: false });
     writeStoredRecord(goddProfKey, blankRecord({
@@ -1201,15 +1115,13 @@ describe('GenericWriteCard: recovery (MW6-14), replug + gone Keep, restore progr
     expect(w.get('[data-testid="mkbw-updated-since"]').text()).toBe(t('mkbw.stop.updatedSince'));
     const tryBtn = w.get('[data-testid="mkbw-try-again"]');
     expect((tryBtn.element as HTMLButtonElement).disabled).toBe(false);
-    // Steps 1-4 still disabled before unplug+reconnect
-    expect((w.get('[data-testid="mkbw-step1"]').element as HTMLInputElement).disabled).toBe(true);
 
     // Click "Thử ghi lại" -> shows retryReplugPrompt
     await tryBtn.trigger('click');
     await flushPromises();
     expect(w.get('[data-testid="mkbw-retry-replug"]').text()).toBe(t('mkbw.stop.retryReplugPrompt'));
 
-    // Fire post-click WebHID disconnect matching g60's VID/PID, then reconnect
+    // Fire post-click WebHID disconnect matching g60's VID/PID, then reconnect -> auto-finisher clears stop and runs P1!
     const ident = device.transport!.identity;
     const ev = Object.assign(new Event('disconnect'), {
       device: { vendorId: ident.vendorId, productId: ident.productId },
@@ -1217,18 +1129,7 @@ describe('GenericWriteCard: recovery (MW6-14), replug + gone Keep, restore progr
     for (const fn of [...hidListeners]) fn(ev);
     await device.disconnect({ flush: false });
     await device.connectGenericMock('g60', { latencyMs: 0, quirks: { serial: oldSerial } });
-    await flushPromises();
-
-    expect(mkbw.retryAfterUpdateReady).toBe(true);
-    expect((w.get('[data-testid="mkbw-step1"]').element as HTMLInputElement).disabled).toBe(false);
-
-    // Complete steps 1 -> 2 -> 3 -> 4 -> clears board stop and turns writes on!
-    await w.get('[data-testid="mkbw-step1"]').setValue(true);
-    await w.get('[data-testid="mkbw-step2"]').trigger('click');
-    await vi.waitFor(() => expect(w.find('[data-testid="mkbw-saved-file"]').exists()).toBe(true), { timeout: 10000 });
-    await w.get('[data-testid="mkbw-step3"]').setValue(true);
-    await w.get('[data-testid="mkbw-step4"]').trigger('click');
-    await flushPromises();
+    await waitForAutoWrites(mkbw);
 
     expect(mkbw.boardStop).toBeNull();
     expect(mkbw.writesActive).toBe(true);
@@ -1239,7 +1140,7 @@ describe('GenericWriteCard: recovery (MW6-14), replug + gone Keep, restore progr
     await device.connectGenericMock('g60', { latencyMs: 0 });
     const mkbw = useMkbwStore();
     const kbKey = mkbw.activeKbKey!;
-    await mkbw.takeOptInBackup();
+    await waitForAutoWrites(mkbw);
     await device.disconnect({ flush: false });
 
     // Seed older-build board stop + differing rgbSleep entry + existing baseline
@@ -1299,8 +1200,7 @@ describe('GenericWriteCard: recovery (MW6-14), replug + gone Keep, restore progr
     const device = useDeviceStore();
     await device.connectGenericMock('g60', { latencyMs: 0 });
     const mkbw = useMkbwStore();
-    await mkbw.takeOptInBackup();
-    expect(mkbw.enableWrites().ok).toBe(true);
+    await waitForAutoWrites(mkbw);
 
     // Rename profile 0 to a unique secret string (13 bytes)
     const secretName = 'SecretNameXYZ';

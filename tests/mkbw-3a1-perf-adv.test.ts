@@ -40,6 +40,7 @@ import { useSyncStore } from '../src/stores/sync';
 import type { GenericJobTarget, SyncJob } from '../src/stores/sync';
 import { clearTuningSnapshots, setTuningSnapshot } from '../src/stores/tuning';
 import { installLocks, removeLocks } from './fake-locks';
+import { waitForAutoWrites } from './helpers/mkbwAuto';
 
 function pauseProfilePoll(): () => void {
   Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
@@ -158,11 +159,9 @@ async function connectAndEnable(name: GenericMockName = 'g60', opts: GenericMock
   const adv = useAdvancedStore();
   await device.connectGenericMock(name, { latencyMs: 0, ...opts });
   const mock = device.transport as GenericMockTransport;
-  const exported = await mkbw.takeOptInBackup();
-  const res = mkbw.enableWrites();
-  expect(res.ok, res.reason).toBe(true);
+  const { baseline } = await waitForAutoWrites(mkbw);
   clearToasts();
-  return { device, sync, mkbw, history, perf, adv, mock, backup: exported.backup };
+  return { device, sync, mkbw, history, perf, adv, mock, backup: baseline };
 }
 
 async function reconnectMock(mock: GenericMockTransport) {
@@ -1653,12 +1652,19 @@ describe('T18: Refusals send 0 write frames, revert UI, and preserve board befor
 
     await device.connectGenericMock('g60', { latencyMs: 0 });
     const mock = device.transport as GenericMockTransport;
+    await waitForAutoWrites(mkbw);
     await perf.load();
     await adv.load();
     const [k0] = hostKeys(device, 1);
     const origNp = perf.values[k0].normalPress;
 
-    // (a) Writes off
+    // (a) Writes off via session stop (DESIGN v6.49 removes static writesOff / disableWrites)
+    const stopWrites = () => {
+      mock.endGenericWrites();
+      mkbw.writesEnabled = false;
+      mkbw.sessionStop = { at: new Date().toISOString(), kind: 'timeout', reason: 'test stop' };
+    };
+    stopWrites();
     let start = mock.frameLog.length;
     expect(perf.apply([k0], () => ({ normalPress: 1.5 }), 'off')).toBe(1);
     await expect(sync.flush()).rejects.toThrow();
@@ -1674,12 +1680,12 @@ describe('T18: Refusals send 0 write frames, revert UI, and preserve board befor
     expect(adv.records[k0].type).toBe('NONE');
     expect(history.canUndo).toBe(false);
 
-    // Enable writes, save one DKS, then turn writes off and try remove
-    await mkbw.takeOptInBackup();
-    expect(mkbw.enableWrites().ok).toBe(true);
+    // Resume writes, save one DKS, then session-stop writes and try remove
+    mkbw.sessionStop = null;
+    expect(await mkbw.tryAutoResume()).toBe(true);
     await adv.save(makeDks(k0));
     history.clear();
-    await mkbw.disableWrites();
+    stopWrites();
     start = mock.frameLog.length;
     await expect(adv.remove(adv.byKey.get(k0)!)).rejects.toThrow();
     await flushPromises();
@@ -1688,7 +1694,8 @@ describe('T18: Refusals send 0 write frames, revert UI, and preserve board befor
     expect(history.canUndo).toBe(false);
 
     // (c) restoreRunning enqueueRefusal (synchronous put-back, 0 frames)
-    expect(mkbw.enableWrites().ok).toBe(true);
+    mkbw.sessionStop = null;
+    expect(await mkbw.tryAutoResume()).toBe(true);
     const heldAdv = adv.byKey.get(k0)!;
     // Trigger restoreFromBaseline with a deferred first read so mkbw.restoreRunning === true
     let releaseRestore!: () => void;

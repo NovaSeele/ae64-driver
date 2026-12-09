@@ -397,7 +397,7 @@ export abstract class BaseTransport implements Ae64Transport {
     this.#grant = null;
   }
 
-  /** Ends the active generic write or restore grant ("Tắt ghi" or end of restore phase). */
+  /** Ends the active generic write or restore grant (end of a restore phase, or when the grant conditions no longer hold). */
   endGenericWrites(): void {
     if (this.support !== 'generic') throw new Error('generic write grants are only allowed on generic connections');
     this.#grant = null;

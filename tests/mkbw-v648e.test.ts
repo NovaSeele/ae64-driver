@@ -32,6 +32,7 @@ import {
 import type { MkbwRecord } from '../src/stores/mkbw';
 import { useSyncStore } from '../src/stores/sync';
 import { installLocks, removeLocks } from './fake-locks';
+import { waitForAutoWrites } from './helpers/mkbwAuto';
 import { createPiniaTracker, fakeProfilePollInterval } from './helpers/stopProfilePoll';
 
 vi.setConfig({ testTimeout: 30000 });
@@ -216,83 +217,12 @@ describe('E1: English count plurals (11 §14 keys)', () => {
 // ================================================================== E2: Focus after actions
 
 describe('E2: focus after card and banner actions', () => {
-  it('E2: card step 2 failure returns focus to step 2; step 2 success moves focus to step 3', async () => {
-    const device = useDeviceStore();
-    await device.connectGenericMock('g60', { latencyMs: 0 });
-    const mkbw = useMkbwStore();
-    const { w } = await mountWithRouter(GenericWriteCard, '/settings');
-
-    await w.get('[data-testid="mkbw-step1"]').setValue(true);
-    await nextTick();
-
-    // Step 2 failure -> focus returns to step 2 button
-    const failSpy = vi.spyOn(mkbw, 'takeOptInBackup').mockImplementationOnce(async () => {
-      await nextTick();
-      await Promise.resolve();
-      throw new Error('backup read failed');
-    });
-    const step2 = w.get('[data-testid="mkbw-step2"]').element as HTMLButtonElement;
-    step2.focus();
-    expect(activeTestId()).toBe('mkbw-step2');
-    await w.get('[data-testid="mkbw-step2"]').trigger('click');
-    await vi.waitFor(() => expect(w.find('[data-testid="mkbw-backup-error"]').exists()).toBe(true));
-    await flushPromises();
-    expect(activeTestId()).toBe('mkbw-step2');
-    failSpy.mockRestore();
-
-    // Step 2 success -> focus moves to step 3 checkbox
-    step2.focus();
-    await w.get('[data-testid="mkbw-step2"]').trigger('click');
-    await vi.waitFor(() => expect(w.find('[data-testid="mkbw-saved-file"]').exists()).toBe(true), { timeout: 10000 });
-    await flushPromises();
-    expect(activeTestId()).toBe('mkbw-step3');
-  });
-
-  it('E2: card step 4 moves focus to Turn off; card Turn off moves focus to step 4 when enabled or heading when disabled', async () => {
-    const device = useDeviceStore();
-    await device.connectGenericMock('g60', { latencyMs: 0 });
-    const { w } = await mountWithRouter(GenericWriteCard, '/settings');
-
-    await w.get('[data-testid="mkbw-step1"]').setValue(true);
-    await w.get('[data-testid="mkbw-step2"]').trigger('click');
-    await vi.waitFor(() => expect(w.find('[data-testid="mkbw-saved-file"]').exists()).toBe(true), { timeout: 10000 });
-    await w.get('[data-testid="mkbw-step3"]').setValue(true);
-    await nextTick();
-
-    // Step 4 -> Turn off
-    const step4 = w.get('[data-testid="mkbw-step4"]').element as HTMLButtonElement;
-    step4.focus();
-    expect(activeTestId()).toBe('mkbw-step4');
-    await w.get('[data-testid="mkbw-step4"]').trigger('click');
-    await flushPromises();
-    expect(activeTestId()).toBe('mkbw-turn-off');
-
-    // Card Turn off (steps 1-3 still checked in this view -> step 4 is enabled) -> step 4
-    const turnOff = w.get('[data-testid="mkbw-turn-off"]').element as HTMLButtonElement;
-    turnOff.focus();
-    await w.get('[data-testid="mkbw-turn-off"]').trigger('click');
-    await flushPromises();
-    expect(activeTestId()).toBe('mkbw-step4');
-
-    // Freshly mounted card with writes already on -> step 4 is disabled after Turn off -> card heading
-    const mkbw = useMkbwStore();
-    expect(mkbw.enableWrites().ok).toBe(true);
-    w.unmount();
-    mounted.pop();
-    const { w: w2 } = await mountWithRouter(GenericWriteCard, '/settings');
-    const turnOff2 = w2.get('[data-testid="mkbw-turn-off"]').element as HTMLButtonElement;
-    turnOff2.focus();
-    await w2.get('[data-testid="mkbw-turn-off"]').trigger('click');
-    await flushPromises();
-    expect((w2.get('[data-testid="mkbw-step4"]').element as HTMLButtonElement).disabled).toBe(true);
-    expect(activeTestId()).toBe('mkbw-card-heading');
-  });
-
   it('E2: card Restore from backup, picked file, and Re-backup return focus to the same button (and Dialog Esc still works)', async () => {
     const device = useDeviceStore();
     await device.connectGenericMock('g60', { latencyMs: 0 });
     const mkbw = useMkbwStore();
-    const exported = await mkbw.takeOptInBackup();
+    const { baseline } = await waitForAutoWrites(mkbw);
+    const exported = { json: `${JSON.stringify(baseline, null, 2)}\n`, fileName: 'backup-p1.json' };
     const { w } = await mountWithRouter(GenericWriteCard, '/settings');
 
     // 1. Restore from backup -> same button
@@ -405,12 +335,11 @@ describe('E2: focus after card and banner actions', () => {
     expect(activeTestId()).toBe('mkbw-card-heading');
   });
 
-  it('E2: banner confirmed Restore returns focus to Restore (or link if stopped) and banner Turn off focuses Turn on link', async () => {
+  it('E2: banner confirmed Restore returns focus to Restore (or link if stopped)', async () => {
     const device = useDeviceStore();
     await device.connectGenericMock('g60', { latencyMs: 0 });
     const mkbw = useMkbwStore();
-    await mkbw.takeOptInBackup();
-    expect(mkbw.enableWrites().ok).toBe(true);
+    await waitForAutoWrites(mkbw);
 
     const { w } = await mountWithRouter(ViewModeBanner, '/overview');
 
@@ -426,15 +355,7 @@ describe('E2: focus after card and banner actions', () => {
     await flushPromises();
     expect(activeTestId()).toBe('view-mode-restore');
 
-    // 2. Banner Turn off -> focus moves to view-mode-turn-on link
-    const turnOffBtn = w.get('[data-testid="view-mode-turn-off"]').element as HTMLButtonElement;
-    turnOffBtn.focus();
-    await w.get('[data-testid="view-mode-turn-off"]').trigger('click');
-    await flushPromises();
-    expect(activeTestId()).toBe('view-mode-turn-on');
-
-    // 3. Banner confirmed Restore that stops (writes no longer on) -> falls back to banner link (view-mode-recover)
-    expect(mkbw.enableWrites().ok).toBe(true);
+    // 2. Banner confirmed Restore that stops (writes no longer on) -> falls back to banner link (view-mode-recover)
     await nextTick();
     const origRestore = mkbw.restoreFromBaseline.bind(mkbw);
     const stopRestoreSpy = vi.spyOn(mkbw, 'restoreFromBaseline').mockImplementationOnce(async () => {
@@ -466,31 +387,33 @@ describe('E2: focus after card and banner actions', () => {
     const device = useDeviceStore();
     await device.connectGenericMock('g60', { latencyMs: 0 });
     const mkbw = useMkbwStore();
+    await waitForAutoWrites(mkbw);
     const { w: cardW } = await mountWithRouter(GenericWriteCard, '/settings');
 
-    // Card: gate takeOptInBackup, move focus to outside button before it resolves
-    await cardW.get('[data-testid="mkbw-step1"]').setValue(true);
-    await nextTick();
-    const realBackup = mkbw.takeOptInBackup.bind(mkbw);
+    // Card: gate rebackupProfile, move focus to outside button before it resolves
+    const realBackup = mkbw.rebackupProfile.bind(mkbw);
     let releaseBackup!: () => void;
     const backupGate = new Promise<void>((r) => { releaseBackup = r; });
-    vi.spyOn(mkbw, 'takeOptInBackup').mockImplementationOnce(async () => {
+    const rebackupSpy = vi.spyOn(mkbw, 'rebackupProfile').mockImplementationOnce(async () => {
       await backupGate;
       return realBackup();
     });
-    const step2 = cardW.get('[data-testid="mkbw-step2"]').element as HTMLButtonElement;
-    step2.focus();
-    await cardW.get('[data-testid="mkbw-step2"]').trigger('click');
+    const rebackupBtn = cardW.get('[data-testid="mkbw-rebackup"]').element as HTMLButtonElement;
+    rebackupBtn.focus();
+    await cardW.get('[data-testid="mkbw-rebackup"]').trigger('click');
+    await flushPromises();
+    document.body.querySelector<HTMLButtonElement>('[data-testid="mkbw-rebackup-confirm"]')!.click();
     await nextTick();
     outside.focus();
     expect(activeTestId()).toBe('outside-btn');
     releaseBackup();
-    await vi.waitFor(() => expect(cardW.find('[data-testid="mkbw-saved-file"]').exists()).toBe(true), { timeout: 10000 });
+    await vi.waitFor(() => expect(rebackupSpy).toHaveBeenCalledTimes(1), { timeout: 10000 });
+    await mkbw.waitForFactsRead();
     await flushPromises();
     expect(activeTestId()).toBe('outside-btn');
 
     // Banner: gate restoreFromBaseline, move focus to outside button before it resolves
-    expect(mkbw.enableWrites().ok).toBe(true);
+    expect(mkbw.writesActive).toBe(true);
     const { w: bannerW } = await mountWithRouter(ViewModeBanner, '/overview');
     const realRestore = mkbw.restoreFromBaseline.bind(mkbw);
     let releaseRestore!: () => void;
@@ -552,8 +475,7 @@ describe('E3: TopBar save pill during boardStop, sessionStop, and paused', () =>
 
     await settleTimers(device.connectGenericMock('g60', { latencyMs: 0, quirks: { timeoutWriteOn: '02 0D 00' } }));
     const mkbw = useMkbwStore();
-    await settleTimers(mkbw.takeOptInBackup());
-    expect(mkbw.enableWrites().ok).toBe(true);
+    await waitForAutoWrites(mkbw, { stepMs: 50 });
 
     const { w: tb } = await mountWithRouter(TopBar, '/overview');
     const { w: banner } = await mountWithRouter(ViewModeBanner, '/overview');
