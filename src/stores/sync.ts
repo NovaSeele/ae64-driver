@@ -18,6 +18,7 @@ import { ref } from 'vue';
 import { BaseTransport, FAMILY, TransportTimeoutError, UnsafeCommandError, WriteNotAllowedError } from '../protocol';
 import type { Ae64Transport, SaveGroup } from '../protocol';
 import { GenericIdentityChangedError, NoEchoError, WritesDeniedError } from '../protocol/client';
+import type { GenericVerifyRead } from '../protocol/client';
 import { isAppliedAtOnce, kindOf, readAddressOf, saveGroupOfWrite, writeAddressOf } from '../protocol/genericWrite';
 import type { WriteKind } from '../protocol/genericWrite';
 import { isWriteCommand } from '../protocol/safety';
@@ -61,6 +62,12 @@ export interface SyncJob {
    * Only a job whose `verify` is a pure read may set this, because re-calling `verify` must send reads only.
    */
   settle?: boolean;
+  /**
+   * Restore-only read-back verify job (DESIGN v6.48n N1): sends no write frame; re-reads the target(s), compares
+   * against the source in `verify`, acknowledges these pre-declared reads via `ackVerifiedRead`, and adds their
+   * save group to the batch's commit set on match (or stops with board stop on mismatch).
+   */
+  verifyReads?: readonly GenericVerifyRead[];
 }
 
 /** An error that retrying cannot fix (the job is dropped at once). */
@@ -1098,6 +1105,12 @@ export const useSyncStore = defineStore('sync', () => {
           runnable.push(v);
         }
         if (!runnable.length) return;
+        // DESIGN v6.48n N1: in restore batches, run read-only verify jobs after all write jobs (right before commits).
+        if (mode === 'restore') {
+          const writeEntries = runnable.filter((v) => !(v.entry.job.verifyReads?.length));
+          const verifyEntries = runnable.filter((v) => Boolean(v.entry.job.verifyReads?.length));
+          runnable.splice(0, runnable.length, ...writeEntries, ...verifyEntries);
+        }
 
         // Step 2 (§14.6, §14.5 item 2, D1): baseline backup before first profile-tagged write.
         if (mode === 'edit' && runnable.some((v) => v.entry.job.profile !== undefined) && genericHooks.ensureBaseline) {
@@ -1182,6 +1195,7 @@ export const useSyncStore = defineStore('sync', () => {
               return;
             }
             const { entry: e, kind: jobKind, targets, isAtOnce } = v;
+            const isVerifyOnly = mode === 'restore' && (e.job.verifyReads?.length ?? 0) > 0;
             const targetLabel = targets.map((x) => x.target).join(',') || e.job.key;
 
             // S2F-R3 (§14.6, edit batches only, kills MW6-38, MW6-39, MW6-41): ask the store's rows right before journalStart.
@@ -1201,37 +1215,40 @@ export const useSyncStore = defineStore('sync', () => {
             }
 
             // KS3f b / §14.11 / S2PB-4: persist 'writing' entry BEFORE queueing the job's first frame.
+            // Read-only verify jobs send no write frame and already correspond to an open onCommit journal entry.
             // If saving fails (JournalSaveError), send nothing, do not keep this entry, mark earlier jobs stray, and stop session.
-            let journalId: string | null;
-            try {
-              journalId = genericHooks.journalStart?.({
-                profile: e.job.profile ?? null,
-                kind: jobKind,
-                applied: isAtOnce ? 'atOnce' : 'onCommit',
-                targets,
-              }) ?? null;
-            } catch (err) {
-              if (err instanceof JournalSaveError) {
-                markAllOnCommit('stray');
-                const log: GenericWriteLogRecord = {
-                  t: Date.now(), kind: jobKind, target: targetLabel, written: [], readBack: [], result: 'refused',
-                };
-                const info: GenericBatchFailureInfo = { kind: jobKind, label: e.job.label, targets, reason: messageOf(err), error: err, log };
-                const { text: finalReason, source: finalSource } = stopHook(
-                  () => genericHooks.onStorageStop?.(t, info),
-                  tr('mkbw.storage.journalStartFailed', { what: e.job.label }),
-                  'own',
-                );
-                ensureTransportStopped(t, finalReason);
-                boardOrSessionStop = true;
-                stopReason = finalReason;
-                stopSource = finalSource;
-                problems.push({ label: e.job.label, reason: finalReason, source: finalSource });
-                dropOwn(e, `${e.job.label}: ${finalReason}`, [], finalReason, finalSource);
-                batchEnded = true;
-                return;
+            let journalId: string | null = null;
+            if (!isVerifyOnly) {
+              try {
+                journalId = genericHooks.journalStart?.({
+                  profile: e.job.profile ?? null,
+                  kind: jobKind,
+                  applied: isAtOnce ? 'atOnce' : 'onCommit',
+                  targets,
+                }) ?? null;
+              } catch (err) {
+                if (err instanceof JournalSaveError) {
+                  markAllOnCommit('stray');
+                  const log: GenericWriteLogRecord = {
+                    t: Date.now(), kind: jobKind, target: targetLabel, written: [], readBack: [], result: 'refused',
+                  };
+                  const info: GenericBatchFailureInfo = { kind: jobKind, label: e.job.label, targets, reason: messageOf(err), error: err, log };
+                  const { text: finalReason, source: finalSource } = stopHook(
+                    () => genericHooks.onStorageStop?.(t, info),
+                    tr('mkbw.storage.journalStartFailed', { what: e.job.label }),
+                    'own',
+                  );
+                  ensureTransportStopped(t, finalReason);
+                  boardOrSessionStop = true;
+                  stopReason = finalReason;
+                  stopSource = finalSource;
+                  problems.push({ label: e.job.label, reason: finalReason, source: finalSource });
+                  dropOwn(e, `${e.job.label}: ${finalReason}`, [], finalReason, finalSource);
+                  batchEnded = true;
+                  return;
+                }
+                throw err;
               }
-              throw err;
             }
 
             activeCapture = {
@@ -1396,6 +1413,11 @@ export const useSyncStore = defineStore('sync', () => {
               t.setGenericBeforeSend((payload) => {
                 const frameKind = kindOf(payload);
                 if (frameKind === null) return;
+                if (isVerifyOnly) {
+                  throw new ContractRefusalError(
+                    `verify-only restore job ${jobKind} attempted to send write frame`,
+                  );
+                }
                 // S2F-R4 (§14.6, kills MW6-42): a job never sends 02 02; step 5 commits every group the batch wrote.
                 if (frameKind === 'commit') {
                   const grp = (payload[2] ?? 0).toString(16).padStart(2, '0');
@@ -1418,15 +1440,17 @@ export const useSyncStore = defineStore('sync', () => {
               });
             }
             try {
-              // 3a. Write
+              // 3a. Write (skipped for restore verify-only jobs)
               let writeRes: void | 'skip' = undefined;
               let writeFailed = false;
               let writeErr: unknown = null;
-              try {
-                writeRes = await e.job.write(t);
-              } catch (err) {
-                writeFailed = true;
-                writeErr = err;
+              if (!isVerifyOnly) {
+                try {
+                  writeRes = await e.job.write(t);
+                } catch (err) {
+                  writeFailed = true;
+                  writeErr = err;
+                }
               }
               if (writeFailed) {
                 jobOutcome = { kind: 'fail', err: writeErr, duringVerify: false };
@@ -1461,13 +1485,17 @@ export const useSyncStore = defineStore('sync', () => {
                 } else if (!verified) {
                   jobOutcome = { kind: 'fail', err: new Error(tr('sync.verifyMismatch')), duringVerify: true, logOverride: 'mismatch', settleReads };
                 } else {
-                  // 3c. Acknowledge every non-at-once write address in Lock 2's commit gate (WR2).
+                  // 3c. Acknowledge every non-at-once write address (or pre-declared verify read) in Lock 2's commit gate (WR2 / v6.48n N1).
                   const doneCap = activeCapture;
                   activeCapture = null;
-                  if (t instanceof BaseTransport && t.hasGenericGrant && doneCap.writeAddrs.size > 0) {
+                  if (t instanceof BaseTransport && t.hasGenericGrant && (isVerifyOnly || doneCap.writeAddrs.size > 0)) {
                     let ackErr: unknown = null;
                     try {
-                      for (const addr of doneCap.writeAddrs) t.ackReadBack(addr);
+                      if (isVerifyOnly) {
+                        for (const vr of e.job.verifyReads!) t.ackVerifiedRead(vr.address, vr.group);
+                      } else {
+                        for (const addr of doneCap.writeAddrs) t.ackReadBack(addr);
+                      }
                     } catch (err) {
                       ackErr = err;
                     }
@@ -1508,9 +1536,11 @@ export const useSyncStore = defineStore('sync', () => {
               if (journalId !== null) genericHooks.journalRemove?.(journalId);
               settled.add(e);
             } else {
-              const jobGroups = cap.writeGroups.length > 0
-                ? cap.writeGroups
-                : (e.job.group !== undefined && (!(t instanceof BaseTransport) || !t.hasGenericGrant) ? [e.job.group] : []);
+              const jobGroups = isVerifyOnly
+                ? [...new Set(e.job.verifyReads!.map((vr) => vr.group))]
+                : cap.writeGroups.length > 0
+                  ? cap.writeGroups
+                  : (e.job.group !== undefined && (!(t instanceof BaseTransport) || !t.hasGenericGrant) ? [e.job.group] : []);
               writtenOnCommit.push({ entry: e, journalId, kind: jobKind, groups: jobGroups });
               for (const g of jobGroups) {
                 if (!commitGroupSet.has(g)) {

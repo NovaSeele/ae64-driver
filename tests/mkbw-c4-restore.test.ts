@@ -3693,9 +3693,11 @@ describe('C4d part-2 mutant kills (N60, N61, N62, N13, N12, N56, N16, N19, N67a,
     expect(res.ok).toBe(false);
     await mkbw.waitForFactsRead();
 
-    // The finally scheduled exactly one replug check through the chain (reading k0 once and clearing the matched stray entry).
+    // The finally scheduled exactly one replug check through the chain (reading k0 once). DESIGN v6.48n N4(b): k0 was
+    // written on this connection, so its match is not proven and the stray entry stays open.
     expect(mkbw.lastReplugCheck).not.toBeNull();
-    expect(mkbw.lastReplugCheck!.checkedCount).toBe(1);
+    expect(mkbw.lastReplugCheck!.checkedCount).toBe(0);
+    expect(mkbw.lastReplugCheck!.notProvenCount).toBe(1);
     expect(postFailPerfReads).toBe(1);
     const replugReads = rawFramesSince(mock, failedFrameIdx).filter(
       (f) => f[0] === FAMILY.PERFORMANCE && f[1] === 0x01 && f[2] === k0.row && f[3] === k0.col,

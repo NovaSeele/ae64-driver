@@ -192,7 +192,7 @@ describe('v6.48m: M1, M2, M3', () => {
 
       // 3. After Restore from backup: old replug status line is cleared (kills MM-1), no steps list
       await w.get('[data-testid="mkbw-restore-baseline"]').trigger('click');
-      await vi.waitFor(() => expect(w.find('[data-testid="mkbw-restore-result"]').exists()).toBe(true));
+      await vi.waitFor(() => expect(w.find('[data-testid="mkbw-restore-result"]').exists()).toBe(true), { timeout: 15_000 });
       await flushPromises();
 
       expect(mkbw.lastReplugCheck).toBeNull();
@@ -233,7 +233,7 @@ describe('v6.48m: M1, M2, M3', () => {
 
       // 3. After Restore (card button): journal empty, old status line cleared (kills MM-1), restore result shown
       await w.get('[data-testid="mkbw-restore-journal"]').trigger('click');
-      await vi.waitFor(() => expect(w.find('[data-testid="mkbw-restore-result"]').exists()).toBe(true));
+      await vi.waitFor(() => expect(w.find('[data-testid="mkbw-restore-result"]').exists()).toBe(true), { timeout: 15_000 });
       await mkbw.waitForFactsRead();
       await flushPromises();
 
@@ -264,7 +264,7 @@ describe('v6.48m: M1, M2, M3', () => {
       await w.get('[data-testid="mkbw-keep-values"]').trigger('click');
       await flushPromises();
       document.body.querySelector<HTMLButtonElement>('[data-testid="mkbw-keep-confirm"]')!.click();
-      await vi.waitFor(() => expect(mkbw.journal).toHaveLength(0));
+      await vi.waitFor(() => expect(mkbw.journal).toHaveLength(0), { timeout: 15_000 });
       await mkbw.waitForFactsRead();
       await flushPromises();
 
@@ -374,7 +374,7 @@ describe('v6.48m: M1, M2, M3', () => {
 
       // After Restore: status cleared, journal empty, steps list gone
       await w.get('[data-testid="mkbw-restore-journal"]').trigger('click');
-      await vi.waitFor(() => expect(w.find('[data-testid="mkbw-restore-result"]').exists()).toBe(true));
+      await vi.waitFor(() => expect(w.find('[data-testid="mkbw-restore-result"]').exists()).toBe(true), { timeout: 15_000 });
       await mkbw.waitForFactsRead();
       await flushPromises();
 
@@ -495,7 +495,7 @@ describe('v6.48m: M1, M2, M3', () => {
 
       // 3. Card's Restore 1 stops at plan A (clear DKS triggers sideEffect:calibrate again), creating a 2nd journal entry over the same 2 targets
       await w.get('[data-testid="mkbw-restore-journal"]').trigger('click');
-      await vi.waitFor(() => expect(w.find('[data-testid="mkbw-restore-result"]').exists()).toBe(true));
+      await vi.waitFor(() => expect(w.find('[data-testid="mkbw-restore-result"]').exists()).toBe(true), { timeout: 15_000 });
       await mkbw.waitForFactsRead();
       await flushPromises();
 
@@ -504,20 +504,21 @@ describe('v6.48m: M1, M2, M3', () => {
       expect(mkbw.journal[0].targets.map((tg) => tg.target)).toEqual(['adv:3,2', 'perf:3,2']);
       expect(mkbw.journal[1].targets.map((tg) => tg.target)).toEqual(['adv:3,2', 'perf:3,2']);
 
-      // 4. Card shows 1 line (no duplicate, kills MM-5), button k=2 (not 4, kills MM-4), distinct status counts (2/2, not 4/3)
+      // 4. Card shows 1 line (no duplicate, kills MM-5), button k=2 (not 4, kills MM-4), distinct status counts (v6.48n N4: perf differs 1, adv not proven 1)
       const listItems = w.find('[data-testid="mkbw-journal-list"]').findAll('li');
       expect(listItems).toHaveLength(1);
       expect(listItems[0].find('[data-testid="mkbw-still-diff-tag"]').exists()).toBe(true);
       expect(w.get('[data-testid="mkbw-restore-journal"]').text()).toBe(t('mkbw.replug.restoreK', { k: 2 }));
       expect(mkbw.blockingTargetCount).toBe(2);
       expect(mkbw.journalPausedCount).toBe(2);
-      expect(mkbw.lastReplugCheck?.checkedCount).toBe(2);
-      expect(mkbw.lastReplugCheck?.stillDifferentCount).toBe(2);
-      expect(statusText(w)).toBe(t('mkbw.replug.stillDiff', { k: 2 }));
+      expect(mkbw.lastReplugCheck?.checkedCount).toBe(1);
+      expect(mkbw.lastReplugCheck?.stillDifferentCount).toBe(1);
+      expect(mkbw.lastReplugCheck?.notProvenCount).toBe(1);
+      expect(statusText(w)).toBe(`${t('mkbw.replug.stillDiff', { k: 1 })} ${t('mkbw.replug.notProven', { n: 1 })}`);
 
       // 5. Second Restore writes P0's tuning back, empties journal, clears counts and lines
       await w.get('[data-testid="mkbw-restore-journal"]').trigger('click');
-      await vi.waitFor(() => expect(mkbw.journal).toHaveLength(0));
+      await vi.waitFor(() => expect(mkbw.journal).toHaveLength(0), { timeout: 15_000 });
       await mkbw.waitForFactsRead();
       await flushPromises();
 

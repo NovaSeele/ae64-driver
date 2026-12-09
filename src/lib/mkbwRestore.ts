@@ -2,19 +2,22 @@
 // post-restore verification (DESIGN MKB v6.44b §14.5, §14.8, §14.12, §14.13, §14.18).
 // No Pinia store calls and no transport I/O.
 
+import { SAVE_GROUP } from '../protocol/types';
 import type {
   AdvancedRecord, KeyPos, LedRecord, LightingBase, PaletteEntry, Performance, PerfMode, PhysicalKey, ProtocolVersion,
 } from '../protocol/types';
 import {
-  FAMILY, GENERIC_ROWS, LAYER_COUNT, LAYER_NAMES, LED_RECORDS_PER_PACKET, PALETTE_SIZE, REPORT_LENGTH, SOCD_PAIR_MODES,
+  FAMILY, GENERIC_ROWS, LAYER_COUNT, LAYER_NAMES, LED_RECORDS_PER_PACKET, PALETTE_SIZE, REPORT_LENGTH,
+  SOCD_PAIR_MODES,
 } from '../protocol/constants';
 import {
   encodeClearAdvanced, encodeColors, encodeDks, encodeLightingBase, encodeMpt, encodePalette, encodePerformance,
   encodeProfileName, encodeRappySnappyPair, encodeSocdPair, le16, mmToUm, storedProfileName, umToMm,
 } from '../protocol/codec';
 import { restoreFrames } from '../protocol/client';
+import type { GenericVerifyRead } from '../protocol/client';
 import { hex4 } from '../protocol/genericName';
-import { checkGenericWrite } from '../protocol/genericWrite';
+import { checkGenericWrite, readAddressOf } from '../protocol/genericWrite';
 import type { GenericFacts, RestoreSource, WriteKind } from '../protocol/genericWrite';
 import { t as tr } from '../i18n/vi';
 import { settleVerify } from './settleVerify';
@@ -74,6 +77,8 @@ export interface RestorePlanOptions {
   keys?: readonly Pick<PhysicalKey, 'id' | 'row' | 'col' | 'name'>[];
   /** Injected key-legend lookup by `keyId` (e.g. `(id) => device.legend(device.keys[id])`). */
   legend?: (keyId: number) => string;
+  /** Target strings of open `onCommit` journal entries for this restore's profile; never skipped as equal (DESIGN v6.48n N1). */
+  forceTargets?: ReadonlySet<string>;
 }
 
 interface RestoreJobBase {
@@ -81,9 +86,13 @@ interface RestoreJobBase {
   label: string;
   targets: GenericJobTarget[];
   atOnce: boolean;
-  /** Primary write frame (sole frame for single-frame jobs; frame 0 for SOCD/RS pairs). */
+  /** True for a forced target whose plan read already equalled the source (DESIGN v6.48n N1): verify + commit only, no write frame. */
+  verifyOnly?: true;
+  /** Pre-declared read-back addresses for verify-only jobs (used by Lock 2's commit gate). */
+  verifyReads?: readonly GenericVerifyRead[];
+  /** Primary write frame (sole frame for single-frame jobs; frame 0 for SOCD/RS pairs; empty for verify-only jobs). */
   payload: number[];
-  /** Every write frame sent by this job (1 frame normally; 2 frames for SOCD/RS pairs). */
+  /** Every write frame sent by this job (1 frame normally; 2 frames for SOCD/RS pairs; empty for verify-only jobs). */
   payloads: number[][];
 }
 
@@ -979,6 +988,8 @@ export function buildPlanA(
   opts?: RestorePlanOptions,
 ): RestoreJob[] {
   const keyLegend = makeLegendLookup(opts);
+  const force = opts?.forceTargets;
+  const isForced = (target: string): boolean => force?.has(target) ?? false;
   const jobs: RestoreJob[] = [];
 
   for (const p of [...source.profileNames.keys()].sort((a, b) => a - b)) {
@@ -997,81 +1008,108 @@ export function buildPlanA(
   for (const area of [...source.lightBase.keys()].sort((a, b) => a - b)) {
     const srcBase = source.lightBase.get(area)!;
     const readBase = read.lightBase.get(area);
-    if (readBase && lightBaseEqual(srcBase, readBase)) continue;
+    const equal = Boolean(readBase && lightBaseEqual(srcBase, readBase));
+    if (equal && !isForced(`lightBase:${area}`)) continue;
     const value: LightingBase = { ...srcBase };
-    const payload = encodeLightingBase(value);
+    const payload = equal ? [] : encodeLightingBase(value);
     jobs.push({
       kind: 'lightBase', atOnce: false, area, value,
       label: tr('mkbw.restore.jobLightBase', { area: area + 1 }),
       targets: [{ target: `lightBase:${area}`, before: readBase }],
-      payload, payloads: [payload],
+      ...(equal ? {
+        verifyOnly: true as const,
+        verifyReads: [{ address: readAddressOf([FAMILY.LIGHTING, 0x01, area, 0x00])!, group: SAVE_GROUP.LIGHTING }],
+      } : {}),
+      payload, payloads: equal ? [] : [payload],
     });
   }
 
   for (const area of [...source.palette.keys()].sort((a, b) => a - b)) {
     const srcPal = source.palette.get(area)!;
     const readPal = read.palette.get(area);
-    if (readPal && paletteEqual(srcPal, readPal)) continue;
+    const equal = Boolean(readPal && paletteEqual(srcPal, readPal));
+    if (equal && !isForced(`palette:${area}`)) continue;
     // X1: keep the board's latest hue byte so Lock 2 allows the palette write.
     const value: PaletteEntry[] = srcPal.map((e, i) => ({ r: e.r, g: e.g, b: e.b, hue: readPal?.[i]?.hue ?? e.hue }));
-    const payload = encodePalette(area, value);
+    const payload = equal ? [] : encodePalette(area, value);
     jobs.push({
       kind: 'palette', atOnce: false, area, value,
       label: tr('mkbw.restore.jobPalette', { area: area + 1 }),
       targets: [{ target: `palette:${area}`, before: readPal }],
-      payload, payloads: [payload],
+      ...(equal ? {
+        verifyOnly: true as const,
+        verifyReads: [{ address: readAddressOf([FAMILY.LIGHTING, 0x01, area, 0x01])!, group: SAVE_GROUP.LIGHTING }],
+      } : {}),
+      payload, payloads: equal ? [] : [payload],
     });
   }
 
   for (const key of [...source.ledPages.keys()].sort(compareTupleKeys)) {
     const srcPage = source.ledPages.get(key)!;
     const readPage = read.ledPages.get(key);
-    if (readPage && ledPageEqual(srcPage, readPage)) continue;
     const [area, page] = key.split(',').map(Number);
+    const equal = Boolean(readPage && ledPageEqual(srcPage, readPage));
+    if (equal && !isForced(`ledPage:${area},${page}`)) continue;
     const value = srcPage.map((r) => ({ ...r }));
-    const payload = [FAMILY.LIGHTING, 0x04, area, page, ...encodeColors(value)];
+    const payload = equal ? [] : [FAMILY.LIGHTING, 0x04, area, page, ...encodeColors(value)];
     jobs.push({
       kind: 'ledPage', atOnce: false, area, page, value,
       label: tr('mkbw.restore.jobLedPage', { area: area + 1, page: page + 1 }),
       targets: [{ target: `ledPage:${area},${page}`, before: readPage }],
-      payload, payloads: [payload],
+      ...(equal ? {
+        verifyOnly: true as const,
+        verifyReads: [{ address: readAddressOf([FAMILY.LIGHTING, 0x03, area, page])!, group: SAVE_GROUP.LIGHTING }],
+      } : {}),
+      payload, payloads: equal ? [] : [payload],
     });
   }
 
   for (const key of [...source.keymap.keys()].sort(compareTupleKeys)) {
     const keycode = source.keymap.get(key)!;
     const readCode = read.keymap.get(key);
-    if (readCode !== undefined && keycode === readCode) continue;
     const [layer, row, col] = key.split(',').map(Number);
+    const equal = readCode !== undefined && keycode === readCode;
+    if (equal && !isForced(`keymap:${layer}:${row},${col}`)) continue;
     const pos: KeyPos = { row, col };
-    const payload = restoreFrames.keycode(pos, keycode, layer);
+    const payload = equal ? [] : restoreFrames.keycode(pos, keycode, layer);
     jobs.push({
       kind: 'keymap', atOnce: false, layer, pos, keycode,
       label: tr('mkbw.restore.jobKeymap', { layer: LAYER_NAMES[layer] ?? String(layer), key: keyLegend(pos) }),
       targets: [{ target: `keymap:${layer}:${row},${col}`, before: readCode }],
-      payload, payloads: [payload],
+      ...(equal ? {
+        verifyOnly: true as const,
+        verifyReads: [{ address: readAddressOf([FAMILY.LAYOUT, 0x03, layer, row, col])!, group: SAVE_GROUP.LAYOUT }],
+      } : {}),
+      payload, payloads: equal ? [] : [payload],
     });
   }
 
   const advCells = [...source.advanced.keys()].sort(compareTupleKeys);
-  const advTargetsFor = (cells: readonly string[]): GenericJobTarget[] => [
+  const advTargetsFor = (cells: readonly string[], verifyOnly = false): GenericJobTarget[] => [
     ...cells.map((c) => ({ target: `adv:${c}`, before: read.advanced.get(c) })),
-    ...cells.flatMap((c) => (read.perf.has(c) ? [{ target: `perf:${c}`, before: read.perf.get(c) }] : [])),
+    ...(verifyOnly ? [] : cells.flatMap((c) => (read.perf.has(c) ? [{ target: `perf:${c}`, before: read.perf.get(c) }] : []))),
   ];
+  const advVerifyReadsFor = (positions: readonly KeyPos[]): GenericVerifyRead[] =>
+    positions.map((pos) => ({
+      address: readAddressOf([FAMILY.ADVANCED, 0x01, pos.row, pos.col])!,
+      group: SAVE_GROUP.ADVANCED,
+    }));
 
   // Advanced clears first
   for (const cell of advCells) {
     const src = source.advanced.get(cell)!;
     if (src.type !== 'NONE') continue;
     const cur = read.advanced.get(cell);
-    if (cur && advancedRecordEqual(src, cur)) continue;
+    const equal = Boolean(cur && advancedRecordEqual(src, cur));
+    if (equal && !isForced(`adv:${cell}`)) continue;
     const pos: KeyPos = { row: src.row, col: src.col };
-    const payload = encodeClearAdvanced(pos);
+    const payload = equal ? [] : encodeClearAdvanced(pos);
     jobs.push({
       kind: 'advanced', atOnce: false, op: 'clear', pos,
       label: tr('mkbw.restore.jobAdvancedClear', { keys: keyLegend(pos) }),
-      targets: advTargetsFor([cell]),
-      payload, payloads: [payload],
+      targets: advTargetsFor([cell], equal),
+      ...(equal ? { verifyOnly: true as const, verifyReads: advVerifyReadsFor([pos]) } : {}),
+      payload, payloads: equal ? [] : [payload],
     });
   }
 
@@ -1084,24 +1122,28 @@ export function buildPlanA(
     const cur = read.advanced.get(cell);
 
     if (src.type === 'DKS') {
-      if (cur && advancedRecordEqual(src, cur)) continue;
+      const equal = Boolean(cur && advancedRecordEqual(src, cur));
+      if (equal && !isForced(`adv:${cell}`)) continue;
       const pos: KeyPos = { row: src.row, col: src.col };
-      const payload = encodeDks({ pos, keycodes: [...src.keycodes], travels: [...src.travels], dbs: [...src.deadzones] });
+      const payload = equal ? [] : encodeDks({ pos, keycodes: [...src.keycodes], travels: [...src.travels], dbs: [...src.deadzones] });
       jobs.push({
         kind: 'advanced', atOnce: false, op: 'dks', pos, record: structuredClone(src),
         label: tr('mkbw.restore.jobAdvanced', { keys: keyLegend(pos) }),
-        targets: advTargetsFor([cell]),
-        payload, payloads: [payload],
+        targets: advTargetsFor([cell], equal),
+        ...(equal ? { verifyOnly: true as const, verifyReads: advVerifyReadsFor([pos]) } : {}),
+        payload, payloads: equal ? [] : [payload],
       });
     } else if (src.type === 'MPT') {
-      if (cur && advancedRecordEqual(src, cur)) continue;
+      const equal = Boolean(cur && advancedRecordEqual(src, cur));
+      if (equal && !isForced(`adv:${cell}`)) continue;
       const pos: KeyPos = { row: src.row, col: src.col };
-      const payload = encodeMptPayload(src);
+      const payload = equal ? [] : encodeMptPayload(src);
       jobs.push({
         kind: 'advanced', atOnce: false, op: 'mpt', pos, record: structuredClone(src),
         label: tr('mkbw.restore.jobAdvanced', { keys: keyLegend(pos) }),
-        targets: advTargetsFor([cell]),
-        payload, payloads: [payload],
+        targets: advTargetsFor([cell], equal),
+        ...(equal ? { verifyOnly: true as const, verifyReads: advVerifyReadsFor([pos]) } : {}),
+        payload, payloads: equal ? [] : [payload],
       });
     } else if (src.type === 'SOCD' || src.type === 'RS') {
       const resolved = resolveWritablePair(src, source.advanced);
@@ -1109,28 +1151,34 @@ export function buildPlanA(
       visitedPairs.add(cell);
       visitedPairs.add(resolved.partnerCell);
       const curPartner = read.advanced.get(resolved.partnerCell);
-      if (cur && advancedRecordEqual(src, cur) && curPartner && advancedRecordEqual(resolved.partner, curPartner)) continue;
+      const equal = Boolean(
+        cur && advancedRecordEqual(src, cur)
+        && curPartner && advancedRecordEqual(resolved.partner, curPartner),
+      );
+      const forced = isForced(`adv:${cell}`) || isForced(`adv:${resolved.partnerCell}`);
+      if (equal && !forced) continue;
 
       const first: KeyPos = { row: src.row, col: src.col };
       const second: KeyPos = { row: src.pairedRow, col: src.pairedCol };
       const keycodes: [number, number] = [src.keycodes[0], src.keycodes[1]];
       const label = tr('mkbw.restore.jobAdvanced', { keys: `${keyLegend(first)} + ${keyLegend(second)}` });
-      const targets = advTargetsFor([cell, resolved.partnerCell]);
+      const targets = advTargetsFor([cell, resolved.partnerCell], equal);
+      const verifyProps = equal ? { verifyOnly: true as const, verifyReads: advVerifyReadsFor([first, second]) } : {};
 
       if (src.type === 'SOCD') {
         const mode = resolved.socdMode!;
-        const [f1, f2] = encodeSocdPair({ first, second, keycodes, delay: src.delay, mode });
+        const [f1, f2] = equal ? [[], []] : encodeSocdPair({ first, second, keycodes, delay: src.delay, mode });
         jobs.push({
           kind: 'advanced', atOnce: false, op: 'socd', first, second, keycodes, delay: src.delay, mode,
           records: [structuredClone(src), structuredClone(resolved.partner as Extract<AdvancedRecord, { type: 'SOCD' }>)],
-          label, targets, payload: f1, payloads: [f1, f2],
+          label, targets, ...verifyProps, payload: f1, payloads: equal ? [] : [f1, f2],
         });
       } else {
-        const [f1, f2] = encodeRappySnappyPair({ first, second, keycodes, delay: src.delay });
+        const [f1, f2] = equal ? [[], []] : encodeRappySnappyPair({ first, second, keycodes, delay: src.delay });
         jobs.push({
           kind: 'advanced', atOnce: false, op: 'rs', first, second, keycodes, delay: src.delay,
           records: [structuredClone(src), structuredClone(resolved.partner as Extract<AdvancedRecord, { type: 'RS' }>)],
-          label, targets, payload: f1, payloads: [f1, f2],
+          label, targets, ...verifyProps, payload: f1, payloads: equal ? [] : [f1, f2],
         });
       }
     }
@@ -1140,7 +1188,8 @@ export function buildPlanA(
 }
 
 /**
- * Phase 4 (Plan B): one `04 02` per key whose mode or any of the 7 distances differ from `reread`.
+ * Phase 4 (Plan B): one `04 02` per key whose mode or any of the 7 distances differ from `reread`
+ * (or a read-only verify job when equal and in `forceTargets`, DESIGN v6.48n N1).
  * Takes `source`'s mode and distances, and `reread`'s sensor block (`axis`, `calibrate`, triple) so W1 holds.
  * Never falls back to `source`'s sensor block: a cell missing from `reread` emits no job and is counted by `compareAfterRestore`.
  */
@@ -1150,12 +1199,15 @@ export function buildPlanB(
   opts?: RestorePlanOptions,
 ): RestoreJob[] {
   const keyLegend = makeLegendLookup(opts);
+  const force = opts?.forceTargets;
   const jobs: RestoreJob[] = [];
 
   for (const cell of [...source.perf.keys()].sort(compareTupleKeys)) {
     const src = source.perf.get(cell)!;
     const cur = reread.perf.get(cell);
-    if (!cur || perfTuningEqual(src, cur)) continue;
+    if (!cur) continue;
+    const equal = perfTuningEqual(src, cur);
+    if (equal && !force?.has(`perf:${cell}`)) continue;
     const [row, col] = cell.split(',').map(Number);
     const pos: KeyPos = { row, col };
     const value: Performance = {
@@ -1166,12 +1218,16 @@ export function buildPlanB(
       axis: cur.axis, calibrate: cur.calibrate,
       axisV2Id: cur.axisV2Id, axisRangeMax: cur.axisRangeMax, axisCoefficient: cur.axisCoefficient,
     };
-    const payload = restoreFrames.performance(pos, value);
+    const payload = equal ? [] : restoreFrames.performance(pos, value);
     jobs.push({
       kind: 'perf', atOnce: false, pos, value,
       label: tr('mkbw.restore.jobPerf', { key: keyLegend(pos) }),
       targets: [{ target: `perf:${cell}`, before: cur }],
-      payload, payloads: [payload],
+      ...(equal ? {
+        verifyOnly: true as const,
+        verifyReads: [{ address: readAddressOf([FAMILY.PERFORMANCE, 0x01, row, col])!, group: SAVE_GROUP.PERFORMANCE }],
+      } : {}),
+      payload, payloads: equal ? [] : [payload],
     });
   }
 
@@ -1209,10 +1265,20 @@ export function buildRestoreSource(source: RestoreProfileData): RestoreSource {
 export function buildPhaseFrames(jobs: readonly (RestoreJob | null | undefined)[]): Uint8Array[] {
   const frames: Uint8Array[] = [];
   for (const job of jobs) {
-    if (!job) continue;
+    if (!job || job.verifyOnly) continue;
     for (const payload of job.payloads) frames.push(Uint8Array.from(payload));
   }
   return frames;
+}
+
+/** Builds the pre-declared verify-only read addresses `grantGenericRestore` accepts for a phase (DESIGN v6.48n N1). */
+export function buildPhaseVerifyReads(jobs: readonly (RestoreJob | null | undefined)[]): GenericVerifyRead[] {
+  const reads: GenericVerifyRead[] = [];
+  for (const job of jobs) {
+    if (!job?.verifyOnly || !job.verifyReads) continue;
+    for (const r of job.verifyReads) reads.push(r);
+  }
+  return reads;
 }
 
 // ------------------------------------------------------------------ 4. Pre-checks (v6.44b §14.12, V44-1)

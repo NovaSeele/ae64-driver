@@ -76,6 +76,7 @@ export const mkbwVi = {
   'mkbw.readWhy.error': 'Ứng dụng gặp lỗi khi đọc bàn phím.',
   'mkbw.replug.allMatched': 'Đã đọc lại {n} giá trị: tất cả đã trở về giá trị đã lưu.',
   'mkbw.replug.stillDiff': '{k} giá trị vẫn khác giá trị đã lưu.',
+  'mkbw.replug.notProven': '{n} giá trị sẽ được đọc lại ở lần kết nối sau.',
   'mkbw.replug.stillDiffTag': 'vẫn khác',
   'mkbw.replug.gone': '{k} trang đèn không còn trên bàn phím này: bàn phím báo ít đèn hơn lúc ghi. Nếu đèn đang đúng, chọn "Giữ giá trị hiện tại" để bỏ các mục này.',
   'mkbw.replug.restoreK': 'Khôi phục {k} giá trị',
@@ -185,7 +186,9 @@ export const mkbwVi = {
   'mkbw.restore.limit.profileSelect': 'số profile của bàn phím',
   'mkbw.restore.limit.rgbSleep': 'khoảng thời gian bàn phím cho phép',
 
-  // §14.14 banner states, locked pages (F10), undo/redo (F15)
+  // §14.14 banner states, locked pages (F10), undo/redo (F15), top bar / data promise (v6.48n N2)
+  'mkbw.sync.saved': 'Đã ghi và đọc lại',
+  'mkbw.sync.savedHelp': 'Mỗi thay đổi được ghi rồi đọc lại từ phím để kiểm tra; ứng dụng không ghi các cài đặt khác của phím.',
   'mkbw.banner.viewTitle': 'Chế độ xem',
   'mkbw.banner.offPassBody': '{name} chưa được kiểm chứng với AE64 Control. Ghi đang tắt.',
   'mkbw.banner.offFailBody': '{name} chưa được kiểm chứng với AE64 Control. Chưa ghi được: {reason}',

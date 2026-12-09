@@ -244,7 +244,7 @@ describe('MKB-W v6.48f F1: live journal entries never show as paused', () => {
     expect(mkbw.writesActive).toBe(true);
     expect(bannerEl().attributes('data-banner-state')).toBe('on');
     expect(announceEl().text()).toBe(initialAnnounce);
-    expect(tb.get('.pill').text()).toContain(t('sync.saved'));
+    expect(tb.get('.pill').text()).toContain(t('mkbw.sync.saved'));
 
     // Second gated batch + disableWrites mid-batch: MkbwPageLine becomes visible (writesEnabled=false)
     // and must render readOnly rather than journalBlocking while the live entry is in flight (kills MF1-4).
@@ -660,10 +660,10 @@ describe('MKB-W v6.48f F1: live journal entries never show as paused', () => {
 
     expect(banner.get('[data-testid="view-mode-banner"]').attributes('data-banner-state')).toBe('on');
     expect(mkbw.journalPaused).toBe(false);
-    // Matches AE64's switchProfile/renameProfile, which do not go through flush(): pill stays non-stop and shows sync.saved.
+    // Matches AE64's switchProfile/renameProfile, which do not go through flush(): pill stays non-stop and shows mkbw.sync.saved.
     expect(tb.get('.pill').classes()).not.toContain('pill--stop');
     expect(tb.get('.pill').text()).not.toContain(t('mkbw.banner.pausedTitle'));
-    expect(tb.get('.pill').text()).toContain(t('sync.saved'));
+    expect(tb.get('.pill').text()).toContain(t('mkbw.sync.saved'));
     expect(selectLine.find('[data-testid="mkbw-page-line-profileSelect"]').exists()).toBe(false);
 
     releaseSwitch();
@@ -693,10 +693,10 @@ describe('MKB-W v6.48f F1: live journal entries never show as paused', () => {
 
     expect(banner.get('[data-testid="view-mode-banner"]').attributes('data-banner-state')).toBe('on');
     expect(mkbw.journalPaused).toBe(false);
-    // Matches AE64's switchProfile/renameProfile, which do not go through flush(): pill stays non-stop and shows sync.saved.
+    // Matches AE64's switchProfile/renameProfile, which do not go through flush(): pill stays non-stop and shows mkbw.sync.saved.
     expect(tb.get('.pill').classes()).not.toContain('pill--stop');
     expect(tb.get('.pill').text()).not.toContain(t('mkbw.banner.pausedTitle'));
-    expect(tb.get('.pill').text()).toContain(t('sync.saved'));
+    expect(tb.get('.pill').text()).toContain(t('mkbw.sync.saved'));
     expect(nameLine.find('[data-testid="mkbw-page-line-profileName"]').exists()).toBe(false);
 
     releaseRename();

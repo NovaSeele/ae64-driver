@@ -25,9 +25,9 @@ import { t as tr } from '../i18n/vi';
 import { deniedText } from '../lib/deniedText';
 import { MkbwSentenceError, readErrorText } from '../lib/readErrorText';
 import {
-  buildPhase1, buildPhaseFrames, buildPlanA, buildPlanB, buildRestoreSource, buildRgbSleep,
+  buildPhase1, buildPhaseFrames, buildPhaseVerifyReads, buildPlanA, buildPlanB, buildRestoreSource, buildRgbSleep,
   compareAfterRestore, findNeverWritten, identityFromBackup, identityMismatch, journalBeforeUsable,
-  normalizeBackupSource, normalizeJournalSource, precheckFile, pruneSourceLedPages, restoreLimitKey,
+  normalizeBackupSource, normalizeJournalSource, perfTuningEqual, precheckFile, pruneSourceLedPages, restoreLimitKey,
   settleAfterRestoreLedPages, validateBackupFile,
 } from '../lib/mkbwRestore';
 import type {
@@ -270,6 +270,8 @@ export interface ReplugCheckResult {
   error?: string;
   /** v6.47e (P3A-7): how many checked targets cannot exist on this board (`gone`); absent means 0. */
   goneCount?: number;
+  /** v6.48n N4 (b): how many matched onCommit targets were written on this connection and kept as not proven; absent means 0. */
+  notProvenCount?: number;
 }
 
 export interface EnableWritesResult {
@@ -3487,6 +3489,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
    */
   async function runReplugCheckBody(): Promise<ReplugCheckResult> {
     const connAtStart = device.connection;
+    const connIdAtStart = activeConnId;
     const profAtStart = device.activeProfile;
     const kbKeyAtStart = activeKbKey.value;
     const noSerialAtStart = activeNoSerial.value;
@@ -3512,10 +3515,26 @@ export const useMkbwStore = defineStore('mkbw', () => {
 
     const hasProfileEntry = checkable.some((e) => e.profile !== null);
     const checkProfile: number | null = hasProfileEntry ? profAtStart : null;
+    // DESIGN v6.48n N4 (a)–(b): compare each distinct (profile, target) against the oldest open entry's `before`,
+    // and for onCommit kinds only, never drop an entry covering a target written on the current connection.
+    const connPrefix = connIdAtStart ? `${connIdAtStart}:` : '';
+    const oldestByTarget = new Map<string, { target: string; before: unknown }>();
+    const writtenThisConnOnCommitTargets = new Set<string>();
+    for (const entry of checkable) {
+      const fromThisConnOnCommit = entry.applied === 'onCommit' && Boolean(connPrefix && entry.id.startsWith(connPrefix));
+      for (const tg of entry.targets) {
+        const targetKey = journalTargetKey(entry.profile, tg.target);
+        if (!oldestByTarget.has(targetKey)) {
+          oldestByTarget.set(targetKey, { target: tg.target, before: tg.before });
+        }
+        if (fromThisConnOnCommit) writtenThisConnOnCommitTargets.add(targetKey);
+      }
+    }
     const comparisons: ReplugTargetComparison[] = [];
     const checkedTargetKeys = new Set<string>();
     const stillDifferentTargetKeys = new Set<string>();
     const goneTargetKeys = new Set<string>();
+    const notProvenTargetKeys = new Set<string>();
     const matchedIds = new Set<string>();
     const differingIds = new Set<string>();
     const goneIds = new Set<string>();
@@ -3538,32 +3557,48 @@ export const useMkbwStore = defineStore('mkbw', () => {
           }
         }
         const runState = { areasRead: false };
+        const targetResults = new Map<string, { matched: boolean; actual: unknown; gone?: boolean; notProven: boolean; before: unknown }>();
+        for (const [targetKey, ref] of oldestByTarget) {
+          const { matched, actual, gone } = await readAndCompareTarget(t, ref.target, ref.before, runState);
+          const notProven = matched && writtenThisConnOnCommitTargets.has(targetKey);
+          targetResults.set(targetKey, { matched, actual, gone, notProven, before: ref.before });
+          if (notProven) {
+            notProvenTargetKeys.add(targetKey);
+          } else {
+            checkedTargetKeys.add(targetKey);
+            if (!matched) {
+              if (gone) goneTargetKeys.add(targetKey);
+              else stillDifferentTargetKeys.add(targetKey);
+            }
+          }
+        }
         for (const entry of checkable) {
           let entryAllMatched = entry.targets.length > 0;
+          let entryAnyNotProven = false;
           let entryDiffers = false;
           let entryGone = false;
           for (const tg of entry.targets) {
-            const { matched, actual, gone } = await readAndCompareTarget(t, tg.target, tg.before, runState);
             const targetKey = journalTargetKey(entry.profile, tg.target);
-            checkedTargetKeys.add(targetKey);
+            const r = targetResults.get(targetKey)!;
             comparisons.push({
-              id: entry.id, target: tg.target, matched, before: tg.before, actual, ...(gone ? { gone: true } : {}),
+              id: entry.id, target: tg.target, matched: r.matched, before: r.before, actual: r.actual,
+              ...(r.gone ? { gone: true } : {}),
             });
-            if (!matched) {
+            if (r.notProven) entryAnyNotProven = true;
+            if (!r.matched) {
               entryAllMatched = false;
-              if (gone) {
-                entryGone = true;
-                goneTargetKeys.add(targetKey);
-              } else {
-                entryDiffers = true;
-                stillDifferentTargetKeys.add(targetKey);
-              }
+              if (r.gone) entryGone = true;
+              else entryDiffers = true;
             }
           }
-          if (entryAllMatched) matchedIds.add(entry.id);
-          // v6.47e (P3A-7): an entry whose only mismatches are targets that cannot exist gets its own state.
-          else if (entryGone && !entryDiffers) goneIds.add(entry.id);
-          else differingIds.add(entry.id);
+          if (entryAllMatched) {
+            if (!entryAnyNotProven) matchedIds.add(entry.id);
+          } else if (entryGone && !entryDiffers) {
+            // v6.47e (P3A-7): an entry whose only mismatches are targets that cannot exist gets its own state.
+            goneIds.add(entry.id);
+          } else {
+            differingIds.add(entry.id);
+          }
         }
         if (hasProfileEntry) {
           const endProf = await t.getActiveProfile();
@@ -3642,13 +3677,15 @@ export const useMkbwStore = defineStore('mkbw', () => {
     goneJournalIds.value = goneIds;
     bump();
 
-    // DESIGN v6.48m M2: count distinct (entry.profile, target) pairs.
+    // DESIGN v6.48m M2 + v6.48n N4: count distinct (entry.profile, target) pairs; notProven excluded from checked/stillDiff.
     const checkedCount = checkedTargetKeys.size;
     const stillDifferentCount = stillDifferentTargetKeys.size;
     const goneCount = goneTargetKeys.size;
+    const notProvenCount = notProvenTargetKeys.size;
     const parts: string[] = [];
     if (stillDifferentCount > 0) parts.push(tr('mkbw.replug.stillDiff', { k: stillDifferentCount }));
     if (goneCount > 0) parts.push(tr('mkbw.replug.gone', { k: goneCount }));
+    if (notProvenCount > 0) parts.push(tr('mkbw.replug.notProven', { n: notProvenCount }));
     const message = parts.length === 0 ? tr('mkbw.replug.allMatched', { n: checkedCount }) : parts.join(' ');
     const res: ReplugCheckResult = {
       checkedCount,
@@ -3658,6 +3695,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
       profile: checkProfile,
       failed: false,
       ...(goneCount > 0 ? { goneCount } : {}),
+      ...(notProvenCount > 0 ? { notProvenCount } : {}),
     };
     lastReplugCheck.value = res;
 
@@ -4311,7 +4349,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
           atOnce: false,
           label: job.label,
           targets: job.targets,
-          write: async (t) => { await t.setLightingBase(job.value); },
+          verifyReads: job.verifyOnly ? job.verifyReads : undefined,
+          write: job.verifyOnly ? async () => undefined : async (t) => { await t.setLightingBase(job.value); },
           verify: async (t) => lightBaseEqual(await t.getLightingBase(job.area), job.value),
         };
       case 'palette':
@@ -4323,7 +4362,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
           atOnce: false,
           label: job.label,
           targets: job.targets,
-          write: async (t) => { await t.setPalette(job.area, job.value); },
+          verifyReads: job.verifyOnly ? job.verifyReads : undefined,
+          write: job.verifyOnly ? async () => undefined : async (t) => { await t.setPalette(job.area, job.value); },
           verify: async (t) => paletteEqual(await t.getPalette(job.area), job.value),
         };
       case 'ledPage':
@@ -4333,13 +4373,16 @@ export const useMkbwStore = defineStore('mkbw', () => {
           profile: targetProfile,
           kind: 'ledPage',
           atOnce: false,
-          settle: true,
+          settle: !job.verifyOnly,
           label: job.label,
           targets: job.targets,
-          write: async (t) => {
-            if (!(t instanceof BaseTransport)) throw new Error(tr('error.notConnected'));
-            await t.writeLedPage(job.area, job.page, job.value);
-          },
+          verifyReads: job.verifyOnly ? job.verifyReads : undefined,
+          write: job.verifyOnly
+            ? async () => undefined
+            : async (t) => {
+                if (!(t instanceof BaseTransport)) throw new Error(tr('error.notConnected'));
+                await t.writeLedPage(job.area, job.page, job.value);
+              },
           verify: async (t) => {
             const full = await t.readLedMatrix(job.area, [job.page]);
             const slice = full.slice(job.page * LED_RECORDS_PER_PACKET, (job.page + 1) * LED_RECORDS_PER_PACKET);
@@ -4355,7 +4398,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
           atOnce: false,
           label: job.label,
           targets: job.targets,
-          write: async (t) => { await t.setKeycode(job.pos, job.keycode, job.layer); },
+          verifyReads: job.verifyOnly ? job.verifyReads : undefined,
+          write: job.verifyOnly ? async () => undefined : async (t) => { await t.setKeycode(job.pos, job.keycode, job.layer); },
           verify: async (t) => (await t.getKeycode(job.pos, job.layer)) === job.keycode,
         };
       case 'advanced': {
@@ -4375,63 +4419,68 @@ export const useMkbwStore = defineStore('mkbw', () => {
           atOnce: false,
           label: job.label,
           targets: job.targets,
-          write: async (t) => {
-            p0Map.clear();
-            for (const pos of involved) {
-              const cell = `${pos.row},${pos.col}`;
-              p0Map.set(cell, readBefore?.perf.get(cell) ?? await t.getPerformance(pos));
-            }
-            if (job.op === 'clear') {
-              await t.clearAdvanced(job.pos);
-            } else if (job.op === 'dks') {
-              await t.setDks({
-                pos: job.pos,
-                keycodes: [...job.record.keycodes],
-                travels: [...job.record.travels],
-                dbs: [...job.record.deadzones],
-              });
-            } else if (job.op === 'mpt') {
-              await t.setMpt({
-                pos: job.pos,
-                keycodes: [...job.record.keycodes],
-                depths: [...job.record.depths],
-              });
-            } else if (job.op === 'socd') {
-              await t.setSocdPair({
-                first: job.first,
-                second: job.second,
-                keycodes: [...job.keycodes],
-                delay: job.delay,
-                mode: job.mode,
-              });
-            } else {
-              await t.setRappySnappyPair({
-                first: job.first,
-                second: job.second,
-                keycodes: [...job.keycodes],
-                delay: job.delay,
-              });
-            }
-          },
+          verifyReads: job.verifyOnly ? job.verifyReads : undefined,
+          write: job.verifyOnly
+            ? async () => undefined
+            : async (t) => {
+                p0Map.clear();
+                for (const pos of involved) {
+                  const cell = `${pos.row},${pos.col}`;
+                  p0Map.set(cell, readBefore?.perf.get(cell) ?? await t.getPerformance(pos));
+                }
+                if (job.op === 'clear') {
+                  await t.clearAdvanced(job.pos);
+                } else if (job.op === 'dks') {
+                  await t.setDks({
+                    pos: job.pos,
+                    keycodes: [...job.record.keycodes],
+                    travels: [...job.record.travels],
+                    dbs: [...job.record.deadzones],
+                  });
+                } else if (job.op === 'mpt') {
+                  await t.setMpt({
+                    pos: job.pos,
+                    keycodes: [...job.record.keycodes],
+                    depths: [...job.record.depths],
+                  });
+                } else if (job.op === 'socd') {
+                  await t.setSocdPair({
+                    first: job.first,
+                    second: job.second,
+                    keycodes: [...job.keycodes],
+                    delay: job.delay,
+                    mode: job.mode,
+                  });
+                } else {
+                  await t.setRappySnappyPair({
+                    first: job.first,
+                    second: job.second,
+                    keycodes: [...job.keycodes],
+                    delay: job.delay,
+                  });
+                }
+              },
           verify: async (t) => {
             // §14.9 steps 3–4 with NO tuning write-back (§14.12 WR3): Plan B follows.
             for (let i = 0; i < involved.length; i++) {
               const actual = await t.getAdvanced(involved[i]);
               if (!advancedRecordEqual(actual, expectedRecs[i])) return false;
             }
-            for (const pos of involved) {
-              const cell = `${pos.row},${pos.col}`;
-              const p0 = p0Map.get(cell);
-              const p1 = await t.getPerformance(pos);
-              if (
-                p0 && (
-                  p1.calibrate !== p0.calibrate
-                  || p1.axisV2Id !== p0.axisV2Id
-                  || p1.axisRangeMax !== p0.axisRangeMax
-                  || p1.axisCoefficient !== p0.axisCoefficient
-                )
-              ) {
-                throw new GenericSideEffectError(`sensor calibration or switch triple changed on ${cell}`);
+            if (!job.verifyOnly) {
+              for (const pos of involved) {
+                const cell = `${pos.row},${pos.col}`;
+                const p0 = p0Map.get(cell);
+                const p1 = await t.getPerformance(pos);
+                if (
+                  p0 && (
+                    p1.calibrate !== p0.calibrate
+                    || p1.axisV2Id !== p0.axisV2Id
+                    || p1.axisRangeMax !== p0.axisRangeMax
+                    || p1.axisCoefficient !== p0.axisCoefficient
+                  )
+                ) {
+                  throw new GenericSideEffectError(`sensor calibration or switch triple changed on ${cell}`);
+                }
               }
             }
             return true;
@@ -4447,8 +4496,13 @@ export const useMkbwStore = defineStore('mkbw', () => {
           atOnce: false,
           label: job.label,
           targets: job.targets,
-          write: async (t) => { await t.setPerformance(job.pos, job.value); },
-          verify: async (t) => perfRecordEqual(await t.getPerformance(job.pos), job.value),
+          verifyReads: job.verifyOnly ? job.verifyReads : undefined,
+          write: job.verifyOnly ? async () => undefined : async (t) => { await t.setPerformance(job.pos, job.value); },
+          verify: async (t) => (
+            job.verifyOnly
+              ? perfTuningEqual(await t.getPerformance(job.pos), job.value)
+              : perfRecordEqual(await t.getPerformance(job.pos), job.value)
+          ),
         };
       case 'rgbSleep':
         return {
@@ -4475,8 +4529,15 @@ export const useMkbwStore = defineStore('mkbw', () => {
   ): Promise<RestoreResult> {
     const kinds = new Set<WriteKind>(jobs.map((j) => j.kind));
     const phaseFrames = buildPhaseFrames(jobs);
+    const phaseVerifyReads = buildPhaseVerifyReads(jobs);
     try {
-      t.grantGenericRestore(kinds, phaseFrames, mode, mode === 'restoreLocal' ? restoreSource : undefined);
+      t.grantGenericRestore(
+        kinds,
+        phaseFrames,
+        mode,
+        mode === 'restoreLocal' ? restoreSource : undefined,
+        phaseVerifyReads,
+      );
     } catch (err) {
       if (err instanceof WritesDeniedError) {
         return {
@@ -4738,7 +4799,30 @@ export const useMkbwStore = defineStore('mkbw', () => {
     }
 
     let restoreSource = mode === 'restoreLocal' ? buildRestoreSource(source) : undefined;
-    let writtenJobsCount = 0;
+    // DESIGN v6.48n N1 (M2): count distinct targets written or verified across all phases.
+    const restoredTargets = new Set<string>();
+    const recordRestoredTargets = (jobs: readonly RestoreJob[]): void => {
+      for (const job of jobs) {
+        switch (job.kind) {
+          case 'profileSelect': restoredTargets.add('profileSelect'); break;
+          case 'profileName': restoredTargets.add(`profileName:${job.profile}`); break;
+          case 'lightBase': restoredTargets.add(`lightBase:${job.area}`); break;
+          case 'palette': restoredTargets.add(`palette:${job.area}`); break;
+          case 'ledPage': restoredTargets.add(`ledPage:${job.area},${job.page}`); break;
+          case 'keymap': restoredTargets.add(`keymap:${job.layer}:${job.pos.row},${job.pos.col}`); break;
+          case 'advanced':
+            if (job.op === 'socd' || job.op === 'rs') {
+              restoredTargets.add(`adv:${job.first.row},${job.first.col}`);
+              restoredTargets.add(`adv:${job.second.row},${job.second.col}`);
+            } else {
+              restoredTargets.add(`adv:${job.pos.row},${job.pos.col}`);
+            }
+            break;
+          case 'perf': restoredTargets.add(`perf:${job.pos.row},${job.pos.col}`); break;
+          case 'rgbSleep': restoredTargets.add('rgbSleep'); break;
+        }
+      }
+    };
     const hasProfileData = source.profileNames.size > 0
       || source.lightBase.size > 0
       || source.palette.size > 0
@@ -4762,7 +4846,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
         null,
       );
       if (!res1.ok) return res1;
-      writtenJobsCount += 1;
+      recordRestoredTargets([phase1Job]);
       // Pin (b): device.activeProfile follows INSIDE the slot and pages reload before Plan A's read.
       await device.followRestoredProfile(phase1Job.profile);
       if (!isSessionLive()) {
@@ -4833,12 +4917,21 @@ export const useMkbwStore = defineStore('mkbw', () => {
       restoreSource = buildRestoreSource(source);
     }
 
+    // DESIGN v6.48n N1: never skip a target with an open onCommit journal entry on this profile as "equal".
+    const restoreProfile = source.profile ?? startActiveProfile;
+    const forceTargets = new Set<string>();
+    for (const entry of journal.value) {
+      if (entry.applied !== 'onCommit' || entry.profile !== restoreProfile) continue;
+      for (const { target } of entry.targets) forceTargets.add(target);
+    }
+
     const planOpts: RestorePlanOptions = {
       keys: device.keys,
       legend: (id) => {
         const k = device.keys[id];
         return k ? device.legend(k) : String(id);
       },
+      forceTargets,
     };
 
     const neverLabel = findNeverWritten(source, planARead, planOpts);
@@ -4878,7 +4971,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
       );
       if (!resA.ok) return resA;
       if (!isSessionLive()) return lostResult(tr('mkbw.restore.phasePlanA'));
-      writtenJobsCount += planAJobs.length;
+      recordRestoredTargets(planAJobs);
     }
 
     // Step 10: Re-read 04 01 of every key (exclusive), build Plan B with latest sensor block, batch + commit group 2.
@@ -4910,7 +5003,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
         );
         if (!resB.ok) return resB;
         if (!isSessionLive()) return lostResult(tr('mkbw.restore.phasePlanB'));
-        writtenJobsCount += planBJobs.length;
+        recordRestoredTargets(planBJobs);
       }
     }
 
@@ -4929,7 +5022,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
       );
       if (!resRgb.ok) return resRgb;
       if (!isSessionLive()) return lostResult(tr('mkbw.restore.phaseRgbSleep'));
-      writtenJobsCount += 1;
+      recordRestoredTargets([rgbJob]);
     }
 
     // Step 12: Post-restore full read and compareAfterRestore.
@@ -4994,7 +5087,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
         null,
       );
       if (!resSel.ok) return resSel;
-      writtenJobsCount += 1;
+      recordRestoredTargets([trailingSelectJob]);
       ranTrailingSelect = true;
       // v6.47d: the last write is done; the page stores forget their records before the reload below, not after it.
       moveRestoreEpoch();
@@ -5024,7 +5117,6 @@ export const useMkbwStore = defineStore('mkbw', () => {
 
     // v6.45e: count distinct unusable targets in this restore's own scope (restore's profile or global;
     // for baseline/file, only targets the source holds).
-    const restoreProfile = source.profile ?? startActiveProfile;
     const unusableTargets = new Set<string>();
     for (const entry of journal.value) {
       if (entry.profile !== null && entry.profile !== restoreProfile) continue;
@@ -5062,7 +5154,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
       }
     }
 
-    const parts = [tr('mkbw.restore.done', { n: writtenJobsCount })];
+    const parts = [tr('mkbw.restore.done', { n: restoredTargets.size })];
     if (cmp.axisDiffers) parts.push(tr('mkbw.restore.axisDiffers'));
     if (cmp.sensorDiffers) parts.push(tr('mkbw.restore.sensorDiffers'));
     if (unusableTargets.size > 0) parts.push(tr('mkbw.restore.journalUnusable', { m: unusableTargets.size }));

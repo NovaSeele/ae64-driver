@@ -9,7 +9,7 @@ vi.mock('../src/protocol/constants', async (importOriginal) => {
 });
 
 import {
-  GENERIC_ROWS, LED_RECORDS_PER_PACKET,
+  GENERIC_ROWS, LED_RECORDS_PER_PACKET, SAVE_GROUP,
   UnsafeCommandError,
   createGenericMock,
 } from '../src/protocol';
@@ -677,5 +677,127 @@ describe('RG3 specific quirk cases & policy-vs-hard-bounds (MW3-1..MW3-14)', () 
     // Seen release (1800 µm) === written press (1801 µm) - 1 µm -> allowed
     await rawRequest(mock, encodePerformance(pos, { ...tiedAgain, normalPress: 1.801, normalRelease: 1.8 }));
     expect(await mock.getPerformance(pos)).toMatchObject({ normalPress: 1.801, normalRelease: 1.8 });
+  });
+
+  it('v6.48n N1 (b4): Lock 2 ackVerifiedRead refuses edit grants, undeclared addresses (kills MN-6), un-echoed reads, and pending writes; allows declared echoed verify read to commit', async () => {
+    const mock = createGenericMock('g60', { latencyMs: 0 });
+    const pos: KeyPos = { row: 1, col: 0 };
+    const otherPos: KeyPos = { row: 1, col: 1 };
+    const addr = '04 01 01 00';
+    const otherAddr = '04 01 01 01';
+
+    await mock.getDeviceInfo();
+    await mock.getProtocolVersion();
+    mock.setSupport('generic');
+    await mock.getProfileCount();
+    await mock.getActiveProfile();
+    await mock.getRtPrecision();
+    await mock.getLayoutStyle(1);
+    const before = await mock.getPerformance(pos);
+    const otherBefore = await mock.getPerformance(otherPos);
+
+    // 1. Edit grant: ackVerifiedRead throws even after an echoed read, and 02 02 02 stays refused
+    mock.grantGenericWrites(['perf']);
+    await mock.getPerformance(pos);
+    expect(() => mock.ackVerifiedRead(addr, SAVE_GROUP.PERFORMANCE)).toThrow(/restore grant/i);
+    await expectRefusedNoSend(mock, [0x02, 0x02, SAVE_GROUP.PERFORMANCE], 'edit grant commit after rejected ackVerifiedRead');
+    mock.endGenericWrites();
+
+    // 2. Restore grant with declared verify read on (1,0):
+    //    (a) prior read BEFORE the grant does NOT count -> ackVerifiedRead throws, 02 02 02 refused
+    mock.grantGenericRestore(['perf'], [], 'restoreLocal', undefined, [
+      { address: addr, group: SAVE_GROUP.PERFORMANCE },
+    ]);
+    expect(() => mock.ackVerifiedRead(addr, SAVE_GROUP.PERFORMANCE)).toThrow(/no echoed verify read/i);
+    await expectRefusedNoSend(mock, [0x02, 0x02, SAVE_GROUP.PERFORMANCE], 'commit without fresh read in grant');
+
+    //    (b) undeclared address (1,1) read with echoed reply -> ackVerifiedRead throws, 02 02 02 refused (kills MN-6)
+    await mock.getPerformance(otherPos);
+    expect(() => mock.ackVerifiedRead(otherAddr, SAVE_GROUP.PERFORMANCE)).toThrow(/no declared verify read/i);
+    await expectRefusedNoSend(mock, [0x02, 0x02, SAVE_GROUP.PERFORMANCE], 'commit after undeclared verify read');
+
+    //    (c) declared address (1,0) whose reply does NOT echo the address -> ackVerifiedRead throws, 02 02 02 refused
+    const badEcho = Uint8Array.from(encodePerformance(pos, before));
+    badEcho[1] = 0x01;
+    badEcho[3] = 0x09; // wrong col echo -> readReplyEchoes returns false
+    const exSpy = vi.spyOn(
+      mock as unknown as { exchange: (frame: Uint8Array, timeoutMs?: number) => Promise<Uint8Array> },
+      'exchange',
+    ).mockResolvedValueOnce(badEcho);
+    await rawRequest(mock, [0x04, 0x01, 1, 0]);
+    exSpy.mockRestore();
+    expect(() => mock.ackVerifiedRead(addr, SAVE_GROUP.PERFORMANCE)).toThrow(/no echoed verify read/i);
+    await expectRefusedNoSend(mock, [0x02, 0x02, SAVE_GROUP.PERFORMANCE], 'commit after non-echoing verify read');
+
+    //    (d) declared address (1,0) read with echoed reply, wrong group -> throws, 02 02 05 refused
+    await mock.getPerformance(pos);
+    expect(() => mock.ackVerifiedRead(addr, SAVE_GROUP.ADVANCED)).toThrow(/no declared verify read/i);
+    await expectRefusedNoSend(mock, [0x02, 0x02, SAVE_GROUP.ADVANCED], 'commit wrong group');
+
+    //    (e) declared address (1,0) + correct group + echoed read -> ackVerifiedRead succeeds and allows 02 02 02
+    expect(() => mock.ackVerifiedRead(addr, SAVE_GROUP.PERFORMANCE)).not.toThrow();
+    await mock.commit(SAVE_GROUP.PERFORMANCE);
+    mock.endGenericWrites();
+
+    // 3. grant.pending must still be empty before 02 02 g even after ackVerifiedRead succeeded
+    const writeFrame = encodePerformance(otherPos, { ...otherBefore, normalPress: 1.5, normalRelease: 1.5 });
+    mock.grantGenericRestore(['perf'], [writeFrame], 'restoreLocal', undefined, [
+      { address: addr, group: SAVE_GROUP.PERFORMANCE },
+    ]);
+    mock.setGenericBeforeSend(() => {});
+    await rawRequest(mock, writeFrame); // leaves otherAddr in grant.pending
+    await mock.getPerformance(pos);
+    mock.ackVerifiedRead(addr, SAVE_GROUP.PERFORMANCE);
+    // Commit still refused while otherAddr awaits read-back in grant.pending
+    await expectRefusedNoSend(mock, [0x02, 0x02, SAVE_GROUP.PERFORMANCE], 'commit while grant.pending non-empty');
+    // Once otherAddr is read back and acknowledged, commit succeeds
+    await mock.getPerformance(otherPos);
+    mock.ackReadBack(otherAddr);
+    await mock.commit(SAVE_GROUP.PERFORMANCE);
+    mock.setGenericBeforeSend(null);
+    mock.endGenericWrites();
+  });
+
+  it('v6.48n N1 (b5, b6): Lock 2 read-after-write voids verify read (kills MN-7) and once-per-commit refuses second 02 02 g without new ack', async () => {
+    const mock = createGenericMock('g60', { latencyMs: 0 });
+    const pos: KeyPos = { row: 1, col: 0 };
+    const addr = '04 01 01 00';
+
+    await mock.getDeviceInfo();
+    await mock.getProtocolVersion();
+    mock.setSupport('generic');
+    await mock.getProfileCount();
+    await mock.getActiveProfile();
+    await mock.getRtPrecision();
+    await mock.getLayoutStyle(1);
+    const before = await mock.getPerformance(pos);
+    const writeFrame = encodePerformance(pos, { ...before, normalPress: 1.5, normalRelease: 1.5 });
+
+    // (b5) Verify read echoes, then a write to the SAME address is sent -> voids the earlier verify read (kills MN-7):
+    // ackVerifiedRead throws and 02 02 02 is refused until the address goes through normal read-back + ackReadBack.
+    mock.grantGenericRestore(['perf'], [writeFrame], 'restoreLocal', undefined, [
+      { address: addr, group: SAVE_GROUP.PERFORMANCE },
+    ]);
+    mock.setGenericBeforeSend(() => {});
+    await mock.getPerformance(pos); // echoed verify read
+    await rawRequest(mock, writeFrame); // later write to same address voids verify read
+    expect(() => mock.ackVerifiedRead(addr, SAVE_GROUP.PERFORMANCE)).toThrow(/no echoed verify read/i);
+    await expectRefusedNoSend(mock, [0x02, 0x02, SAVE_GROUP.PERFORMANCE], 'commit after write voided verify read');
+    mock.setGenericBeforeSend(null);
+    mock.endGenericWrites();
+
+    // (b6) Verify read -> ackVerifiedRead -> 02 02 02 succeeds once -> second 02 02 02 with no new ack is refused,
+    // and re-acking the already-consumed verify address is also refused.
+    mock.grantGenericRestore(['perf'], [], 'restoreLocal', undefined, [
+      { address: addr, group: SAVE_GROUP.PERFORMANCE },
+    ]);
+    await mock.getPerformance(pos);
+    mock.ackVerifiedRead(addr, SAVE_GROUP.PERFORMANCE);
+    await mock.commit(SAVE_GROUP.PERFORMANCE);
+    await expectRefusedNoSend(mock, [0x02, 0x02, SAVE_GROUP.PERFORMANCE], 'second commit without new ack');
+    await mock.getPerformance(pos);
+    expect(() => mock.ackVerifiedRead(addr, SAVE_GROUP.PERFORMANCE)).toThrow(/no declared verify read/i);
+    await expectRefusedNoSend(mock, [0x02, 0x02, SAVE_GROUP.PERFORMANCE], 'second commit after consumed verify read');
+    mock.endGenericWrites();
   });
 });

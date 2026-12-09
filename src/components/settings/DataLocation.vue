@@ -16,6 +16,7 @@ import {
   APP_SETTING_GROUPS, MAX_IMPORT_BYTES, PRESETS_KEY, buildExport, groupsOf, parseImport, presetCount, storedSettings,
   useAppSettings, type AppSettingGroup,
 } from '../../data/appSettings';
+import { useDeviceStore } from '../../stores/device';
 import { useUserPresetsStore } from '../../stores/userPresets';
 import { useFirmwareStore } from '../../stores/firmware';
 import { FIRMWARE_UI_HIDDEN } from '../../config/firmwareUi';
@@ -30,6 +31,8 @@ const ON_KEYBOARD = ([
 const groupLabel = (g: AppSettingGroup) => t(`data.c.${g}` as const);
 
 const { busyReason, applyAndReload } = useAppSettings();
+const device = useDeviceStore();
+const isGeneric = computed(() => device.support === 'generic');
 // "Experimental features" (DESIGN FW §3.8): the Firmware page switch, a choice of this computer (never exported or imported).
 const firmware = useFirmwareStore();
 const labsFirmware = computed({ get: () => firmware.enabled, set: (v: boolean) => firmware.setEnabled(v) });
@@ -176,7 +179,7 @@ async function run(kind: 'import' | 'reset'): Promise<void> {
           <li v-for="k in ON_KEYBOARD" :key="k">{{ t(k) }}</li>
         </ul>
         <div class="dl__foot">
-          <p class="dl__promise"><IconShieldCheck :size="16" stroke-width="1.75" aria-hidden="true" /><span>{{ t('sync.savedHelp') }}</span></p>
+          <p class="dl__promise"><IconShieldCheck :size="16" stroke-width="1.75" aria-hidden="true" /><span>{{ t(isGeneric ? 'mkbw.sync.savedHelp' : 'sync.savedHelp') }}</span></p>
           <RouterLink class="dl__link" :to="{ path: '/diagnostics', query: { focus: 'backup' } }">
             {{ t('data.keyboardBackup') }}<IconArrowRight :size="15" stroke-width="1.75" aria-hidden="true" />
           </RouterLink>

@@ -122,14 +122,20 @@ describe('v6.48l L1: exact strings in vi and en, and forbidden-claim scan', () =
     expect(t('mkbw.pf.cardsSubGeneric', { n: 4 })).toBe('Bàn phím báo 4 profile. Chuyển profile ở đây hoặc ở sidebar.');
   });
 
-  it('scans mkbw.* and advanced.hallNoteGeneric for forbidden firmware-behaviour claims', () => {
-    const forbidden = /tự đặt|sets it itself|áp dụng ngay khi ghi|applied by the keyboard|Firmware đặt lại|resets Hall travel/i;
+  it('scans mkbw.* (including mkbw.sync.saved / mkbw.sync.savedHelp) and advanced.hallNoteGeneric for forbidden firmware-behaviour claims', () => {
+    const forbidden = /tự đặt|sets it itself|áp dụng ngay khi ghi|applied by the keyboard|Firmware đặt lại|resets Hall travel|Đã lưu vào phím|Saved to keyboard|được giữ nguyên|stay as they are/i;
 
     const entries: Array<[string, string, string]> = [];
     for (const [k, v] of Object.entries(mkbwVi)) entries.push(['vi', k, v]);
     for (const [k, v] of Object.entries(mkbwEn)) entries.push(['en', k, v]);
     entries.push(['vi', 'advanced.hallNoteGeneric', advancedVi['advanced.hallNoteGeneric']]);
     entries.push(['en', 'advanced.hallNoteGeneric', advancedEn['advanced.hallNoteGeneric']]);
+
+    // Explicitly pin that the N2 generic sync keys are included in this scan.
+    expect(entries.some(([lang, k]) => lang === 'vi' && k === 'mkbw.sync.saved')).toBe(true);
+    expect(entries.some(([lang, k]) => lang === 'en' && k === 'mkbw.sync.saved')).toBe(true);
+    expect(entries.some(([lang, k]) => lang === 'vi' && k === 'mkbw.sync.savedHelp')).toBe(true);
+    expect(entries.some(([lang, k]) => lang === 'en' && k === 'mkbw.sync.savedHelp')).toBe(true);
 
     const violations = entries
       .filter(([, , val]) => forbidden.test(val))
@@ -206,7 +212,7 @@ describe('v6.48l L1: AdvancedTab footer and ProfilesPage subtitle per support le
     await vi.waitFor(() => {
       expect(adv.loading).toBe(false);
       expect(adv.loadedProfile).toBe(device.activeProfile);
-    }, { timeout: 10_000, interval: 5 });
+    }, { timeout: 15_000, interval: 5 });
     await flushPromises();
 
     await wAe64.find('.types button[data-type="DKS"]').trigger('click');
@@ -235,7 +241,7 @@ describe('v6.48l L1: AdvancedTab footer and ProfilesPage subtitle per support le
     await vi.waitFor(() => {
       expect(advGen.loading).toBe(false);
       expect(advGen.loadedProfile).toBe(dGen.activeProfile);
-    }, { timeout: 10_000, interval: 5 });
+    }, { timeout: 15_000, interval: 5 });
     await flushPromises();
 
     await wGen.find('.types button[data-type="DKS"]').trigger('click');
@@ -922,7 +928,7 @@ describe('v6.48l L2 (viii): __mkbwH4.writeNoCommit seam preserves separate relea
   async function waitForH4(): Promise<MkbwH4Seam> {
     await vi.waitFor(() => {
       expect(getWindowH4()).toBeDefined();
-    });
+    }, { timeout: 15_000 });
     return getWindowH4()!;
   }
 

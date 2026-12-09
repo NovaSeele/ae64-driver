@@ -116,6 +116,11 @@ export class GenericWriteOutsideJobError extends Error {
   }
 }
 
+export interface GenericVerifyRead {
+  readonly address: string;
+  readonly group: SaveGroup;
+}
+
 interface GenericGrant {
   readonly mode: GenericWriteMode;
   readonly features: ReadonlySet<WriteKind>;
@@ -126,7 +131,9 @@ interface GenericGrant {
   readonly source?: RestoreSource;
   /** Commit gate: pending write addresses awaiting an echoed read + `ackReadBack`. */
   readonly pending: Map<string, { group: SaveGroup; readEchoed: boolean }>;
-  /** Commit gate: save groups with an acknowledged write since their last commit. */
+  /** Commit gate (restore grants only, DESIGN v6.48n N1): pre-declared verify-only read addresses awaiting a fresh echoed read + `ackVerifiedRead`. */
+  readonly verifyReads?: Map<string, { group: SaveGroup; readEchoed: boolean }>;
+  /** Commit gate: save groups with an acknowledged write or verified read since their last commit. */
   readonly ackedGroups: Set<number>;
 }
 
@@ -360,8 +367,17 @@ export abstract class BaseTransport implements Ae64Transport {
     phaseFrames: readonly (readonly number[] | Uint8Array)[],
     mode: 'restoreLocal' | 'restoreFile',
     source?: RestoreSource,
+    verifyReads?: readonly GenericVerifyRead[],
   ): void {
     this.assertCanGrantGeneric();
+    const verifyMap = new Map<string, { group: SaveGroup; readEchoed: boolean }>();
+    if (verifyReads) {
+      for (const { address, group } of verifyReads) {
+        if (GENERIC_COMMIT_GROUPS.has(group)) {
+          verifyMap.set(address, { group, readEchoed: false });
+        }
+      }
+    }
     this.#grant = {
       mode,
       features: new Set(kinds),
@@ -369,6 +385,7 @@ export abstract class BaseTransport implements Ae64Transport {
       usedPhaseIndices: new Set(),
       source: mode === 'restoreLocal' ? source : undefined,
       pending: new Map(),
+      verifyReads: verifyMap,
       ackedGroups: new Set(),
     };
   }
@@ -401,6 +418,34 @@ export abstract class BaseTransport implements Ae64Transport {
     if (!entry.readEchoed) throw new Error(`no echoed read-back received for address ${key} since its last write`);
     this.#grant.pending.delete(key);
     this.#grant.ackedGroups.add(entry.group);
+  }
+
+  /**
+   * Acknowledges a pre-declared read-only verify read in a restore grant's commit gate (DESIGN v6.48n N1).
+   * Accepted only in a restore grant (never `edit`), for a declared `(address, group)`, after a fresh read of that
+   * address echoed in this grant. `grant.pending` must still be empty before `02 02 g` is allowed.
+   */
+  ackVerifiedRead(address: string | readonly number[], group: SaveGroup): void {
+    if (this.support !== 'generic' || !this.#grant) {
+      throw new Error('ackVerifiedRead requires an active generic restore grant');
+    }
+    if (this.#grant.mode === 'edit' || !this.#grant.verifyReads) {
+      throw new Error('ackVerifiedRead is only allowed in a restore grant');
+    }
+    if (!GENERIC_COMMIT_GROUPS.has(group)) {
+      throw new Error(`invalid commit group ${group}`);
+    }
+    const key = typeof address === 'string' ? address : readAddressOf(address);
+    if (!key) throw new Error('invalid read-back address');
+    const entry = this.#grant.verifyReads.get(key);
+    if (!entry || entry.group !== group) {
+      throw new Error(`no declared verify read for address ${key} in group ${group}`);
+    }
+    if (!entry.readEchoed) {
+      throw new Error(`no echoed verify read received for address ${key} in this grant`);
+    }
+    this.#grant.verifyReads.delete(key);
+    this.#grant.ackedGroups.add(group);
   }
 
   /** Finds an unused matching restore-phase frame index for `payload`, or -1. */
@@ -529,7 +574,12 @@ export abstract class BaseTransport implements Ae64Transport {
         if (k !== null && k !== 'commit' && !isAppliedAtOnce(payload)) {
           const addr = writeAddressOf(payload);
           const group = saveGroupOfWrite(payload);
-          if (addr && group !== null) grant.pending.set(addr, { group, readEchoed: false });
+          if (addr && group !== null) {
+            grant.pending.set(addr, { group, readEchoed: false });
+            // DESIGN v6.48n N1 pin (1): a write to an address voids any earlier verify read for that address.
+            const vr = grant.verifyReads?.get(addr);
+            if (vr) vr.readEchoed = false;
+          }
         }
       }
       this.log('out', frame);
@@ -553,8 +603,13 @@ export abstract class BaseTransport implements Ae64Transport {
           grant.ackedGroups.delete(payload[2]);
         } else if (!isWriteCommand(payload)) {
           const readAddr = readAddressOf(payload);
-          if (readAddr && grant.pending.has(readAddr) && readReplyEchoes(payload, reply)) {
-            grant.pending.get(readAddr)!.readEchoed = true;
+          if (readAddr && readReplyEchoes(payload, reply)) {
+            if (grant.pending.has(readAddr)) {
+              grant.pending.get(readAddr)!.readEchoed = true;
+            }
+            if (grant.verifyReads?.has(readAddr)) {
+              grant.verifyReads.get(readAddr)!.readEchoed = true;
+            }
           }
         }
       }

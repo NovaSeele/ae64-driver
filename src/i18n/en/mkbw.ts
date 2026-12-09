@@ -78,6 +78,7 @@ export const mkbwEn: Record<keyof typeof mkbwVi, string> = {
   'mkbw.readWhy.error': 'The app hit an error while reading the keyboard.',
   'mkbw.replug.allMatched': '{n|Read # value again: it is back to its saved value|Read # values again: all are back to their saved values}.',
   'mkbw.replug.stillDiff': '{k|# value still differs from its saved value|# values still differ from the saved values}.',
+  'mkbw.replug.notProven': '{n|# value|# values} will be read again on the next connection.',
   'mkbw.replug.stillDiffTag': 'still different',
   'mkbw.replug.gone': '{k|# LED page no longer exists|# LED pages no longer exist} on this keyboard: it reports fewer LEDs than when {k|it was|they were} written. If the lights look right, choose "Keep the keyboard\'s values" to drop {k|this entry|these entries}.',
   'mkbw.replug.restoreK': 'Restore {k|# value|# values}',
@@ -187,7 +188,9 @@ export const mkbwEn: Record<keyof typeof mkbwVi, string> = {
   'mkbw.restore.limit.profileSelect': 'the keyboard\'s profile count',
   'mkbw.restore.limit.rgbSleep': 'the time range the keyboard allows',
 
-  // §14.14 banner states, locked pages (F10), undo/redo (F15)
+  // §14.14 banner states, locked pages (F10), undo/redo (F15), top bar / data promise (v6.48n N2)
+  'mkbw.sync.saved': 'Written and read back',
+  'mkbw.sync.savedHelp': 'Every change is written, then read back from the keyboard to check it; the app does not write the keyboard\'s other settings.',
   'mkbw.banner.viewTitle': 'View mode',
   'mkbw.banner.offPassBody': '{name} has not been verified with AE64 Control. Writes are off.',
   'mkbw.banner.offFailBody': '{name} has not been verified with AE64 Control. Writes are not available: {reason}',

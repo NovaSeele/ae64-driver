@@ -561,9 +561,9 @@ describe('E3: TopBar save pill during boardStop, sessionStop, and paused', () =>
     const pill = () => tb.get('.pill');
     const bannerTitle = () => banner.get('.vmb__title').text();
 
-    // 1. Writes on, no stop -> pill shows sync.saved with aria-live="polite"
+    // 1. Writes on, no stop -> pill shows mkbw.sync.saved with aria-live="polite"
     expect(banner.get('[data-testid="view-mode-banner"]').attributes('data-banner-state')).toBe('on');
-    expect(pill().text()).toContain(t('sync.saved'));
+    expect(pill().text()).toContain(t('mkbw.sync.saved'));
     expect(pill().attributes('aria-live')).toBe('polite');
     expect(pill().classes()).not.toContain('pill--stop');
 
@@ -579,7 +579,9 @@ describe('E3: TopBar save pill during boardStop, sessionStop, and paused', () =>
       expect(pill().text()).toBe(t('mkbw.banner.sessionStopTitle'));
       expect(pill().text()).toBe(bannerTitle());
       expect(pill().text()).not.toContain(t('sync.saved'));
+      expect(pill().text()).not.toContain(t('mkbw.sync.saved'));
       expect(pill().text()).not.toContain('Saved to keyboard');
+      expect(pill().text()).not.toContain('Written and read back');
       expect(pill().attributes('aria-live')).toBe('off');
       expect(pill().classes()).toContain('pill--stop');
       expect(tb.find('.pill__retry').exists()).toBe(false);
@@ -608,6 +610,7 @@ describe('E3: TopBar save pill during boardStop, sessionStop, and paused', () =>
       expect(pill().text()).toBe(t('mkbw.banner.pausedTitle'));
       expect(pill().text()).toBe(bannerTitle());
       expect(pill().text()).not.toContain(t('sync.saved'));
+      expect(pill().text()).not.toContain(t('mkbw.sync.saved'));
       expect(pill().attributes('aria-live')).toBe('off');
       expect(pill().classes()).toContain('pill--stop');
       expect(tb.find('.pill__retry').exists()).toBe(false);
@@ -630,7 +633,9 @@ describe('E3: TopBar save pill during boardStop, sessionStop, and paused', () =>
       expect(pill().text()).toBe(t('mkbw.banner.boardStopTitle'));
       expect(pill().text()).toBe(bannerTitle());
       expect(pill().text()).not.toContain(t('sync.saved'));
+      expect(pill().text()).not.toContain(t('mkbw.sync.saved'));
       expect(pill().text()).not.toContain('Saved to keyboard');
+      expect(pill().text()).not.toContain('Written and read back');
       expect(pill().attributes('aria-live')).toBe('off');
       expect(pill().classes()).toContain('pill--stop');
       expect(tb.find('.pill__retry').exists()).toBe(false);
