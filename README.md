@@ -94,8 +94,11 @@ updates itself**. The app keeps running the version it has until the user checks
   Every other path refuses family `08` in the transport
   (`src/protocol/client.ts`). The app **never** sends a factory reset; the "Factory reset" keycode is not in the
   key picker either.
-- It writes only when the board is `0030000D` (AE64 Max) or `0030000A` (AE64 Pro); other keyboards open
-  read-only.
+- AE64 Max (board `0030000D`) and AE64 Pro (board `0030000A`) are written as before. Other keyboards on the same
+  platform start in view mode; writes can be turned on for each keyboard in **Device settings** once its checks pass
+  and a backup is saved. Each write is journaled and read back, the save command is sent only when the read-back
+  matches, and the backup saved before writes were turned on can be restored. A keyboard that reports itself as an
+  AE64 with a board not on the verified list only reads.
 - Every travel write keeps the switch/calibrate values read from the keyboard, then reads back to compare.
 - The last line of defence lives in the transport (`src/protocol/safety.ts`): every packet must be in the list of
   allowed commands and pass argument range checks (profile, layer, row/column, save group…). A packet that does

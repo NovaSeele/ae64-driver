@@ -221,7 +221,7 @@ const baseEn: Record<keyof typeof base, string> = {
 
   // help
   'help.title': 'AE64 Control',
-  'help.body': 'Driver for the Everglide AE64 family (AE64 Max, AE64 Pro). Connects via WebHID. Changes are saved automatically to the keyboard and support undo/redo (Ctrl+Z / Ctrl+Y). Other keyboards on the same platform open in view mode: layout, travel, keymap and lighting are read and Key test works, but nothing is written to the keyboard.',
+  'help.body': 'Driver for the Everglide AE64 family (AE64 Max, AE64 Pro). Connects via WebHID. Changes are saved automatically to the keyboard and support undo/redo (Ctrl+Z / Ctrl+Y). Other keyboards on the same platform start in view mode: layout, travel, keymap and lighting are read and Key test works. Writes can be turned on for each keyboard in Device settings once its checks pass and a backup is saved; every write is then read back from the keyboard. A keyboard that reports itself as an AE64 but whose board is not on the verified list stays in view mode.',
   'help.shortcuts': 'Shortcuts',
   'help.shortcutUndo': 'Undo / Redo',
   'help.shortcutSelect': 'Deselect keys',

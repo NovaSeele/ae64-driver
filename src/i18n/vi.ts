@@ -224,7 +224,7 @@ export const base = {
 
   // help
   'help.title': 'AE64 Control',
-  'help.body': 'Driver cho dòng phím Everglide AE64 (AE64 Max, AE64 Pro). Kết nối qua WebHID. Mọi thay đổi được ghi tự động vào phím và có thể hoàn tác (Ctrl+Z / Ctrl+Y). Các bàn phím khác cùng nền tảng mở ở chế độ xem: đọc được sơ đồ phím, hành trình, keymap và đèn, kiểm tra phím, nhưng không ghi gì vào phím.',
+  'help.body': 'Driver cho dòng phím Everglide AE64 (AE64 Max, AE64 Pro). Kết nối qua WebHID. Mọi thay đổi được ghi tự động vào phím và có thể hoàn tác (Ctrl+Z / Ctrl+Y). Các bàn phím khác cùng nền tảng bắt đầu ở chế độ xem: đọc được sơ đồ phím, hành trình, keymap và đèn, kiểm tra phím được. Có thể bật ghi cho từng bàn phím trong Cài đặt thiết bị khi các bước kiểm tra đạt và đã lưu bản sao lưu; sau đó mỗi lần ghi đều được đọc lại từ phím. Bàn phím tự báo là AE64 nhưng có bảng mạch chưa nằm trong danh sách đã kiểm chứng vẫn ở chế độ xem.',
   'help.shortcuts': 'Phím tắt',
   'help.shortcutUndo': 'Hoàn tác / Làm lại',
   'help.shortcutSelect': 'Bỏ chọn phím',
