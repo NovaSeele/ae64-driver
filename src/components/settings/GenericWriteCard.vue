@@ -314,10 +314,16 @@ interface CardStatus {
   canRetry: boolean;
 }
 
-// DESIGN v6.49 P7 / D-1: top status line (nothing when writes are on or journal pause panel owns recovery).
+// DESIGN v6.49 P7 / D-1, F-G-9: top status line (nothing when writes are fully on or journal pause panel owns recovery).
 const cardStatus = computed<CardStatus | null>(() => {
   const s = mkbw.value;
-  if (!s || s.writesActive) return null;
+  if (!s) return null;
+  if (s.writesActive) {
+    if (!s.profileReadFailed) return null;
+    return s.backupReading
+      ? { text: t('mkbw.auto.reading'), warn: false, canRetry: false }
+      : { text: s.factsReadError!, warn: true, canRetry: true };
+  }
   if (!s.allGlobalChecksPass) {
     const reason = s.firstFailedGlobalCheck?.reason ?? '';
     return reason ? { text: reason, warn: true, canRetry: false } : null;
@@ -807,7 +813,7 @@ function onSaveReport() {
         </li>
       </ul>
 
-      <div v-if="mkbw.factsReadError" class="mkbw-facts-err" data-testid="mkbw-facts-error-bar">
+      <div v-if="mkbw.factsReadError && !mkbw.backupReading && cardStatus?.text !== mkbw.factsReadError" class="mkbw-facts-err" data-testid="mkbw-facts-error-bar">
         <p class="mkbw-warn" data-testid="mkbw-facts-error">{{ mkbw.factsReadError }}</p>
         <Button
           size="sm"

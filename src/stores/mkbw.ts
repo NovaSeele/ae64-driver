@@ -1039,7 +1039,14 @@ export const useMkbwStore = defineStore('mkbw', () => {
   });
   const enableErrorMsg = ref<StoredMessage | null>(null);
   const baselineErrorMsg = ref<StoredMessage | null>(null);
-  const factsReadErrorMsg = ref<StoredMessage | null>(null);
+  // F-G-8: scope factsReadError to the profile whose read failed so leaving that profile hides its error.
+  const factsReadErrorEntry = ref<{ profile: number; msg: StoredMessage } | null>(null);
+  function setFactsReadError(profile: number, m: StoredMessage): void {
+    factsReadErrorEntry.value = { profile, msg: m };
+  }
+  function hasFactsReadErrorFor(profile: number): boolean {
+    return factsReadErrorEntry.value !== null && factsReadErrorEntry.value.profile === profile;
+  }
   const backupReplacedNoticeMsg = ref<StoredMessage | null>(null);
   const msgComputed = (src: typeof enableErrorMsg) => computed<string | null>({
     get: () => (src.value ? formatMessage(src.value) : null),
@@ -1047,7 +1054,15 @@ export const useMkbwStore = defineStore('mkbw', () => {
   });
   const enableError = msgComputed(enableErrorMsg);
   const baselineError = msgComputed(baselineErrorMsg);
-  const factsReadError = msgComputed(factsReadErrorMsg);
+  const factsReadError = computed<string | null>({
+    get: () => {
+      const entry = factsReadErrorEntry.value;
+      return entry !== null && entry.profile === device.activeProfile ? formatMessage(entry.msg) : null;
+    },
+    set: (v) => {
+      factsReadErrorEntry.value = v === null ? null : { profile: device.activeProfile, msg: { raw: v } };
+    },
+  });
   const backupReplacedNotice = msgComputed(backupReplacedNoticeMsg);
   const isStopSaveFailedError = (): boolean => {
     const m = enableErrorMsg.value;
@@ -1591,6 +1606,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
   const profileFactsReady = computed<boolean>(() => (
     profileFacts.value !== null && profileFacts.value.profile === device.activeProfile
   ));
+  /** F-G-9: active profile's read failed and its facts are not ready (includes C3-R1 where writesActive stays true for global kinds). */
+  const profileReadFailed = computed<boolean>(() => factsReadError.value !== null && !profileFactsReady.value);
 
   /** §14.15 E3 kill-switch match via the exact same `denylistMatch` function lock 1 uses. */
   const denyEntry = computed<WriteDenyEntry | null>(() => {
@@ -2025,10 +2042,14 @@ export const useMkbwStore = defineStore('mkbw', () => {
     if (journalPaused.value) {
       return tr('mkbw.refusal.journalBlocking', { k: journalPausedCount.value });
     }
-    // 6. The facts read has not ended (§14.3.1, DESIGN v6.49 P3)
+    // 6. The facts read has not ended (§14.3.1, DESIGN v6.49 P3, F-G-9)
     const needsProfileFacts = kind === undefined || PROFILE_KIND_SET.has(kind);
     if (!factsReadDone.value || (needsProfileFacts && !profileFactsReady.value)) {
-      return backupReading.value ? tr('mkbw.auto.reading') : tr('mkbw.feat.notRead');
+      if (backupReading.value) return tr('mkbw.auto.reading');
+      if (needsProfileFacts && !profileFactsReady.value && factsReadError.value) {
+        return factsReadError.value;
+      }
+      return tr('mkbw.feat.notRead');
     }
     // 7. The kind's feature is off
     if (kind !== undefined && !featureChecks.value[kind].ok && featureChecks.value[kind].reason) {
@@ -2394,7 +2415,9 @@ export const useMkbwStore = defineStore('mkbw', () => {
       if (had && had.seq > nextProfile.ledgerSeqAtStart) continue;
       perfLedger.set(key, { seq: ++ledgerSeq, perf: { ...p } });
     }
-    factsReadError.value = null;
+    if (hasFactsReadErrorFor(nextProfile.profile)) {
+      factsReadErrorEntry.value = null;
+    }
     bump();
   }
 
@@ -2528,7 +2551,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
       // F-G-5(b): reject an incomplete or wrong-profile backup before storing or applying facts.
       const checked = validateBackupFile(backup);
       if (!checked.ok || checked.backup.global.activeProfile !== profAtStart) {
-        factsReadErrorMsg.value = msg('mkbw.facts.backupIncomplete');
+        setFactsReadError(profAtStart, msg('mkbw.facts.backupIncomplete'));
         bump();
         return false;
       }
@@ -2540,10 +2563,13 @@ export const useMkbwStore = defineStore('mkbw', () => {
       return true;
     } catch (err) {
       if (device.connection === connAtStart && activeKbKey.value === kbKeyAtStart && mySeq === factsReadSeq) {
-        // F-G-2 / F-G-4: surface MkbwSentenceError (e.g. backupSaveFailed) as its own sentence, never wrapped in facts.readFailed.
-        factsReadErrorMsg.value = err instanceof MkbwSentenceError
-          ? (err.descriptor ?? { raw: err.message })
-          : msg('mkbw.facts.readFailed', { error: readErrorDesc(err) });
+        // F-G-2 / F-G-4 / F-G-8: surface MkbwSentenceError verbatim and tag the error with profAtStart.
+        setFactsReadError(
+          profAtStart,
+          err instanceof MkbwSentenceError
+            ? (err.descriptor ?? { raw: err.message })
+            : msg('mkbw.facts.readFailed', { error: readErrorDesc(err) }),
+        );
         bump();
       }
       return false;
@@ -2716,7 +2742,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
       const loaded = loadValidatedBaseline(kbKey, profAtStart);
       if (!('backup' in loaded)) {
         writesEnabled.value = false;
-        factsReadErrorMsg.value = msg('newer' in loaded ? 'mkbw.e7.newerVersion' : 'mkbw.facts.backupIncomplete');
+        setFactsReadError(profAtStart, msg('newer' in loaded ? 'mkbw.e7.newerVersion' : 'mkbw.facts.backupIncomplete'));
         syncGrant();
         bump();
         return false;
@@ -2755,7 +2781,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     }
     if ('newer' in loadValidatedBaseline(pressKbKey, device.activeProfile)) {
       writesEnabled.value = false;
-      factsReadErrorMsg.value = msg('mkbw.e7.newerVersion');
+      setFactsReadError(device.activeProfile, msg('mkbw.e7.newerVersion'));
       syncGrant();
       bump();
       return false;
@@ -2776,7 +2802,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
         const loadedOnFail = loadValidatedBaseline(pressKbKey, device.activeProfile);
         if (!('backup' in loadedOnFail)) {
           if (writesEnabled.value) writesEnabled.value = false;
-          if ('newer' in loadedOnFail) factsReadErrorMsg.value = msg('mkbw.e7.newerVersion');
+          if ('newer' in loadedOnFail) setFactsReadError(device.activeProfile, msg('mkbw.e7.newerVersion'));
         }
         syncGrant();
         bump();
@@ -2804,7 +2830,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
         const loaded = loadValidatedBaseline(kbKey, device.activeProfile);
         if (!('backup' in loaded)) {
           writesEnabled.value = false;
-          factsReadErrorMsg.value = msg('newer' in loaded ? 'mkbw.e7.newerVersion' : 'mkbw.facts.backupIncomplete');
+          setFactsReadError(device.activeProfile, msg('newer' in loaded ? 'mkbw.e7.newerVersion' : 'mkbw.facts.backupIncomplete'));
           syncGrant();
           bump();
           return false;
@@ -2867,10 +2893,10 @@ export const useMkbwStore = defineStore('mkbw', () => {
       if (!('backup' in loaded)) {
         writesEnabled.value = false;
         if ('newer' in loaded) {
-          factsReadErrorMsg.value = msg('mkbw.e7.newerVersion');
-        } else if (!factsReadErrorMsg.value && kbKey && canAutoStoreBaseline(kbKey)) {
+          setFactsReadError(prof, msg('mkbw.e7.newerVersion'));
+        } else if (!hasFactsReadErrorFor(prof) && kbKey && canAutoStoreBaseline(kbKey)) {
           // F-G-6 item 7 / L1 / D-1: never stamp backupIncomplete when saving was skipped because the store is blocked (dirty map, journal, stop).
-          factsReadErrorMsg.value = msg('mkbw.facts.backupIncomplete');
+          setFactsReadError(prof, msg('mkbw.facts.backupIncomplete'));
         }
       }
       syncGrant();
@@ -5762,6 +5788,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     backupReading,
     factsReadDone,
     profileFactsReady,
+    profileReadFailed,
     factsReadError,
     writeLog,
     lastReplugCheck,

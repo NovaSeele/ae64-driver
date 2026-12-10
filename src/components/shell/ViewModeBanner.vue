@@ -64,7 +64,11 @@ const bannerState = computed<BannerState>(() => {
   if (s.boardStop !== null) return 'boardStop';
   if (s.sessionStop !== null) return 'sessionStop';
   if (s.journalPaused) return 'paused';
-  if (s.writesActive) return 'on';
+  if (s.writesActive) {
+    // F-G-9: under C3-R1 (only global kinds granted after an active-profile read failure), surface reading/readFailed with Read again.
+    if (s.profileReadFailed) return s.backupReading ? 'reading' : 'readFailed';
+    return 'on';
+  }
   if (!s.allGlobalChecksPass) return 'offFail';
   if (s.backupReading) return 'reading';
   if (s.factsReadError) return 'readFailed';

@@ -17,7 +17,7 @@ import { FAMILY, GenericMockTransport, SAVE_GROUP, TransportTimeoutError, create
 import type { GenericMockName } from '../src/protocol';
 import { routes } from '../src/router';
 import { useDeviceStore } from '../src/stores/device';
-import { MKBW_BACKUP_PREFIX, MKBW_RECORD_PREFIX, perfRecordEqual, useMkbwStore } from '../src/stores/mkbw';
+import { ALL_WRITE_KINDS, MKBW_BACKUP_PREFIX, MKBW_RECORD_PREFIX, perfRecordEqual, useMkbwStore } from '../src/stores/mkbw';
 import type { MkbwRecord } from '../src/stores/mkbw';
 import { useSyncStore } from '../src/stores/sync';
 import { installLocks, removeLocks } from './fake-locks';
@@ -63,7 +63,7 @@ function isPerfOrCommitWrite(req: ArrayLike<number>): boolean {
 
 function isAnyWriteFrame(req: ArrayLike<number>): boolean {
   return isPerfOrCommitWrite(req)
-    || (req[0] === FAMILY.GLOBAL && req[1] === 0x0d && req[2] === 0x02)
+    || (req[0] === FAMILY.GLOBAL && req[1] === 0x0d && (req[2] === 0x00 || req[2] === 0x02))
     || (req[0] === FAMILY.GLOBAL && req[1] === 0x03 && (req[2] === 0x02 || req[2] === 0x04));
 }
 
@@ -92,6 +92,7 @@ function enqueueRgbSleepEdit(sync: ReturnType<typeof useSyncStore>, before: numb
   sync.enqueue({
     key: 'rgbSleep',
     kind: 'rgbSleep',
+    atOnce: true,
     label: 'RGB sleep',
     targets: [{ target: 'rgbSleep', before }],
     write: async (t) => { await t.setRgbSleep(next); },
@@ -1300,5 +1301,671 @@ describe('L1–L3 blocked auto-store guard, newer backup schema, and replace ord
     expect(readRecord(kbKey)!.baselines[0]).toBe(oldId);
     expect(localStorage.getItem(first.backupKey!)).toBe(damagedRaw);
     expect(storedBackupKeys()).toEqual([first.backupKey]);
+  });
+});
+
+describe('F-G-8 & F-G-9 profile-scoped factsReadError and C3-R1 status surfaces', () => {
+  it.each(['withBackup', 'withoutBackup'] as const)(
+    '(k/%s) F-G-8: profile 2 read error hides on switching back to profile 1; returning to profile 2 re-reads cleanly; journal refusal is not shadowed',
+    async (mode) => {
+      const device = useDeviceStore();
+      const mkbw = useMkbwStore();
+      const { banner, card } = await mountUi();
+      await device.connectGenericMock('gmax', { latencyMs: 0 });
+      await waitForAutoWrites(mkbw);
+      const mock = device.transport as GenericMockTransport;
+
+      if (mode === 'withBackup') {
+        mock.setHardwareProfile(1);
+        await device.profileChangedOnKeyboard(1);
+        await mkbw.waitForFactsRead();
+        await flushPromises();
+        expect(mkbw.hasBaseline(1)).toBe(true);
+        mock.setHardwareProfile(0);
+        await device.profileChangedOnKeyboard(0);
+        await mkbw.waitForFactsRead();
+        await flushPromises();
+      } else {
+        expect(mkbw.hasBaseline(1)).toBe(false);
+      }
+
+      const origLayout = mock.getLayoutStyle.bind(mock);
+      let failRow2 = true;
+      let row2Attempts = 0;
+      vi.spyOn(mock, 'getLayoutStyle').mockImplementation(async (row) => {
+        if (row === 2) {
+          row2Attempts++;
+          if (failRow2) throw new TransportTimeoutError([FAMILY.LAYOUT, 0x05, 2]);
+        }
+        return origLayout(row);
+      });
+
+      // Switch to profile 2 (index 1): its read fails.
+      mock.setHardwareProfile(1);
+      await device.profileChangedOnKeyboard(1);
+      await mkbw.waitForFactsRead();
+      await flushPromises();
+      await nextTick();
+      expect(mkbw.factsReadError).toBe(tr('mkbw.facts.readFailed', { error: tr('mkbw.readWhy.timeout') }));
+
+      // Clear fault and return to profile 1 (index 0) via the keyboard's own switch.
+      failRow2 = false;
+      mock.setHardwareProfile(0);
+      await device.profileChangedOnKeyboard(0);
+      await mkbw.waitForFactsRead();
+      await flushPromises();
+      await nextTick();
+
+      expect(mkbw.factsReadError).toBeNull();
+      expect(mkbw.writesActive).toBe(true);
+      expect(banner.get('[data-testid="view-mode-banner"]').attributes('data-banner-state')).toBe('on');
+      expect(card.find('[data-testid="mkbw-facts-error-bar"]').exists()).toBe(false);
+      expect(card.get('[data-testid="mkbw-status"]').text().trim()).toBe('');
+
+      // Switch back to profile 2: a fresh read runs and clears the error with writes on.
+      const attemptsBeforeReturn = row2Attempts;
+      mock.setHardwareProfile(1);
+      await device.profileChangedOnKeyboard(1);
+      await mkbw.waitForFactsRead();
+      await flushPromises();
+      await nextTick();
+      expect(row2Attempts).toBeGreaterThan(attemptsBeforeReturn);
+      expect(mkbw.factsReadError).toBeNull();
+      expect(mkbw.profileFactsReady).toBe(true);
+      expect(mkbw.writesActive).toBe(true);
+      expect(banner.get('[data-testid="view-mode-banner"]').attributes('data-banner-state')).toBe('on');
+
+      // With writes off on profile 1 due to a blocking journal entry, profile 2's error must not shadow refusalReason().
+      if (mode === 'withoutBackup') {
+        const kbKey = mkbw.activeKbKey!;
+        const origPerf10 = await mock.getPerformance({ row: 1, col: 0 });
+        await device.disconnect({ flush: false });
+        const rec = readRecord(kbKey)!;
+        rec.journal.push({
+          id: 'other-tab:9',
+          profile: 0,
+          kind: 'perf',
+          applied: 'onCommit',
+          targets: [{ target: 'perf:1,0', before: { ...origPerf10, normalPress: 2.9, normalRelease: 2.9 } }],
+          state: 'differs',
+        });
+        localStorage.setItem(`${MKBW_RECORD_PREFIX}${kbKey}`, JSON.stringify(rec));
+
+        while (mounted.length) mounted.pop()!.unmount();
+        pinias.freshPinia();
+        const d2 = useDeviceStore();
+        const m2 = useMkbwStore();
+        const mock2 = createGenericMock('gmax', { latencyMs: 0 });
+        await d2.adoptFromFirmware(mock2, true);
+        await m2.waitForFactsRead();
+        await flushPromises();
+        expect(m2.hasBlockingJournal).toBe(true);
+        expect(m2.writesEnabled).toBe(false);
+
+        const origLayout2 = mock2.getLayoutStyle.bind(mock2);
+        vi.spyOn(mock2, 'getLayoutStyle').mockImplementation(async (row) => {
+          if (row === 2) throw new TransportTimeoutError([FAMILY.LAYOUT, 0x05, 2]);
+          return origLayout2(row);
+        });
+        mock2.setHardwareProfile(1);
+        await d2.profileChangedOnKeyboard(1);
+        await m2.waitForFactsRead();
+        await flushPromises();
+        expect(m2.factsReadError).toBe(tr('mkbw.facts.readFailed', { error: tr('mkbw.readWhy.timeout') }));
+
+        mock2.setHardwareProfile(0);
+        await d2.profileChangedOnKeyboard(0);
+        await m2.waitForFactsRead();
+        await flushPromises();
+        expect(m2.writesEnabled).toBe(false);
+        expect(m2.factsReadError).toBeNull();
+        expect(m2.refusalReason()).toBe(tr('mkbw.refusal.journalBlocking', { k: m2.journalPausedCount }));
+      }
+    },
+  );
+
+  it.each(['en', 'vi'] as const)(
+    '(l/%s) F-G-9: C3-R1 profile read failure shows unified factsReadError on banner, page lines, card, and perf refusal while rgbSleep writes; banner Read again restores all kinds',
+    async (loc) => {
+      setLocale(loc);
+      const dupPattern = loc === 'en' ? /not available/gi : /chưa ghi được/gi;
+
+      const device = useDeviceStore();
+      const mkbw = useMkbwStore();
+      const sync = useSyncStore();
+      const router = createRouter({ history: createMemoryHistory(), routes });
+      await router.push('/settings');
+      await router.isReady();
+      const banner = mount(ViewModeBanner, { global: { plugins: [router] } });
+      const card = mount(GenericWriteCard, { global: { plugins: [router] } });
+      const perfLine = mount(MkbwPageLine, { props: { kind: 'perf' }, global: { plugins: [router] } });
+      const lightLine = mount(MkbwPageLine, { props: { kind: 'lightBase' }, global: { plugins: [router] } });
+      const keymapLine = mount(MkbwPageLine, { props: { kind: 'keymap' }, global: { plugins: [router] } });
+      mounted.push(banner, card, perfLine, lightLine, keymapLine);
+
+      await device.connectGenericMock('gmax', { latencyMs: 0 });
+      await waitForAutoWrites(mkbw);
+      const mock = device.transport as GenericMockTransport;
+
+      // Capture a usable baseline for profile 2 (index 1), then return to profile 1 (index 0).
+      mock.setHardwareProfile(1);
+      await device.profileChangedOnKeyboard(1);
+      await mkbw.waitForFactsRead();
+      await flushPromises();
+      expect(mkbw.hasBaseline(1)).toBe(true);
+      mock.setHardwareProfile(0);
+      await device.profileChangedOnKeyboard(0);
+      await mkbw.waitForFactsRead();
+      await flushPromises();
+
+      // Switch to profile 2 with its layout read failing -> C3-R1 (only rgbSleep granted, writesActive stays true).
+      const origLayout = mock.getLayoutStyle.bind(mock);
+      let failRow2 = true;
+      vi.spyOn(mock, 'getLayoutStyle').mockImplementation(async (row) => {
+        if (failRow2 && row === 2) throw new TransportTimeoutError([FAMILY.LAYOUT, 0x05, 2]);
+        return origLayout(row);
+      });
+
+      mock.setHardwareProfile(1);
+      await device.profileChangedOnKeyboard(1);
+      await mkbw.waitForFactsRead();
+      await flushPromises();
+      await nextTick();
+
+      const expectedErr = tr('mkbw.facts.readFailed', { error: tr('mkbw.readWhy.timeout') });
+      expect(mkbw.writesActive).toBe(true);
+      expect(mkbw.profileReadFailed).toBe(true);
+      expect(mkbw.enabledWriteKinds).toEqual(['rgbSleep']);
+      expect(mkbw.factsReadError).toBe(expectedErr);
+
+      // Banner renders readFailed with expectedErr (<=1 occurrence of "not available"/"chưa ghi được") and Read again.
+      expect(banner.get('[data-testid="view-mode-banner"]').attributes('data-banner-state')).toBe('readFailed');
+      const bannerBody = banner.get('.vmb__text').text();
+      expect(bannerBody).toContain(expectedErr);
+      expect((bannerBody.match(dupPattern) ?? []).length).toBeLessThanOrEqual(1);
+      expect(banner.find('[data-testid="view-mode-read-again"]').exists()).toBe(true);
+
+      // Page lines (perf, lightBase, keymap) show the unwrapped expectedErr with warn styling.
+      for (const [kind, wrapper] of [['perf', perfLine], ['lightBase', lightLine], ['keymap', keymapLine]] as const) {
+        const el = wrapper.get(`[data-testid="mkbw-page-line-${kind}"]`);
+        expect(el.classes(), kind).toContain('mkbw-line--warn');
+        expect(el.text(), kind).toBe(expectedErr);
+        expect((el.text().match(dupPattern) ?? []).length, kind).toBeLessThanOrEqual(1);
+      }
+
+      // Card shows expectedErr once inside mkbw-status with Read again (no duplicate mkbw-facts-error-bar).
+      const statusText = card.get('[data-testid="mkbw-status"]').text();
+      expect(statusText).toContain(expectedErr);
+      expect(card.find('[data-testid="mkbw-status-retry"]').exists()).toBe(true);
+      expect(card.find('[data-testid="mkbw-facts-error-bar"]').exists()).toBe(false);
+      expect((card.text().match(dupPattern) ?? []).length).toBeLessThanOrEqual(1);
+
+      // Profile edit (perf) is refused with expectedErr and sends 0 write frames.
+      const origPerf = await mock.getPerformance({ row: 1, col: 0 });
+      const idxPerf = mock.frameLog.length;
+      clearToasts();
+      enqueuePerfEdit(sync, 1, origPerf);
+      await expect(sync.flush()).rejects.toThrow(expectedErr);
+      await flushPromises();
+      expect(mock.frameLog.slice(idxPerf).filter((e) => isAnyWriteFrame(e.req))).toEqual([]);
+
+      // Global edit (rgbSleep) is still accepted and written.
+      const origSleep = await mock.getRgbSleep();
+      const expectedSleep = origSleep === 5 ? 10 : 5;
+      const idxSleep = mock.frameLog.length;
+      enqueueRgbSleepEdit(sync, origSleep);
+      await sync.flush();
+      await flushPromises();
+      expect(await mock.getRgbSleep()).toBe(expectedSleep);
+      expect(
+        mock.frameLog.slice(idxSleep).some((e) => e.req[0] === FAMILY.GLOBAL && e.req[1] === 0x0d && e.req[2] === 0x00),
+      ).toBe(true);
+
+      // Clicking Read again on the banner restores writes on for all kinds and returns bannerState to 'on'.
+      failRow2 = false;
+      await banner.get('[data-testid="view-mode-read-again"]').trigger('click');
+      await mkbw.waitForFactsRead();
+      await flushPromises();
+      await nextTick();
+      expect(mkbw.factsReadError).toBeNull();
+      expect(mkbw.profileReadFailed).toBe(false);
+      expect(mkbw.writesActive).toBe(true);
+      expect(mkbw.enabledWriteKinds.length).toBeGreaterThan(1);
+      expect(mkbw.enabledWriteKinds).toEqual(expect.arrayContaining(['perf', 'lightBase', 'keymap', 'rgbSleep']));
+      expect(banner.get('[data-testid="view-mode-banner"]').attributes('data-banner-state')).toBe('on');
+    },
+  );
+});
+
+describe('Guard mutant coverage (S1, S2, S5, S6, S9, S23, S26)', () => {
+  it('(m) S6: a blocking entry appearing in storage mid-read during automatic connect read prevents storing a baseline; clearing it via recheck stores baseline and enables writes', async () => {
+    const d0 = useDeviceStore();
+    const m0 = useMkbwStore();
+    await d0.connectGenericMock('g60', { latencyMs: 0 });
+    const first = await waitForAutoWrites(m0);
+    const kbKey = m0.activeKbKey!;
+    const mock0 = d0.transport as GenericMockTransport;
+    const origPerf11 = await mock0.getPerformance({ row: 1, col: 1 });
+    await d0.disconnect({ flush: false });
+
+    const rec = readRecord(kbKey)!;
+    delete rec.baselines[0];
+    localStorage.removeItem(first.backupKey!);
+    localStorage.setItem(`${MKBW_RECORD_PREFIX}${kbKey}`, JSON.stringify(rec));
+
+    pinias.freshPinia();
+    const device = useDeviceStore();
+    const mkbw = useMkbwStore();
+    const mock = createGenericMock('g60', { latencyMs: 0 });
+    let enteredRead!: () => void;
+    const readEntered = new Promise<void>((r) => { enteredRead = r; });
+    let releaseRead!: () => void;
+    const readGate = new Promise<void>((r) => { releaseRead = r; });
+    const origLayout = mock.getLayoutStyle.bind(mock);
+    let gated = false;
+    vi.spyOn(mock, 'getLayoutStyle').mockImplementation(async (row) => {
+      if (device.status === 'connected' && !gated && row === 0) {
+        gated = true;
+        enteredRead();
+        await readGate;
+      }
+      return origLayout(row);
+    });
+
+    await device.adoptFromFirmware(mock, true);
+    await readEntered;
+
+    const midRec = readRecord(kbKey)!;
+    midRec.journal.push({
+      id: 'other-tab:10',
+      profile: 0,
+      kind: 'perf',
+      applied: 'onCommit',
+      targets: [{ target: 'perf:1,1', before: origPerf11 }],
+      state: 'uncertain',
+    });
+    localStorage.setItem(`${MKBW_RECORD_PREFIX}${kbKey}`, JSON.stringify(midRec));
+
+    releaseRead();
+    await mkbw.waitForFactsRead();
+    await flushPromises();
+
+    expect(mkbw.unreadableRecord).toBeNull();
+    expect(storedBackupKeys()).toEqual([]);
+    expect(backupKeyForProfile(kbKey, 0)).toBeNull();
+    expect(mkbw.writesEnabled).toBe(false);
+    expect(mkbw.writesActive).toBe(false);
+
+    // Clear the uncertain entry via replug check -> fresh valid baseline stored and writes turn on.
+    await mkbw.runReplugCheck();
+    const ready = await waitForAutoWrites(mkbw);
+    expect(mkbw.journal).toEqual([]);
+    expect(ready.backupKey).toBeTruthy();
+    expect(validateBackupFile(JSON.parse(localStorage.getItem(ready.backupKey!)!)).ok).toBe(true);
+    expect(mkbw.writesActive).toBe(true);
+  });
+
+  it('(n) S5: when retryFactsRead starts while blocked (sessionStop) and the blocker clears mid-read, the first read is discarded and the second clean read is stored', async () => {
+    // Note: a blocking journal entry cannot clear mid-read through existing store APIs (pageMap is module-private,
+    // syncUnionFromStorage is union-only, and replug/Keep/restore serialize behind pendingFactsRead), so sessionStop
+    // exercises canStoreAtStart and retryFactsReadBody's clean follow-up read via the public writable computed.
+    const device = useDeviceStore();
+    const mkbw = useMkbwStore();
+    const sync = useSyncStore();
+    await device.connectGenericMock('g60', { latencyMs: 0 });
+    const first = await waitForAutoWrites(mkbw);
+    const kbKey = mkbw.activeKbKey!;
+    const mock = device.transport as GenericMockTransport;
+
+    const capturePerfRaw = async (press: number): Promise<number[]> => {
+      const cur = await mock.getPerformance({ row: 1, col: 0 });
+      const target = { ...cur, normalPress: press, normalRelease: press };
+      sync.enqueue({
+        key: `perf:seed:${press}`,
+        group: SAVE_GROUP.PERFORMANCE,
+        profile: 0,
+        kind: 'perf',
+        label: 'Travel 1,0',
+        targets: [{ target: 'perf:1,0', before: cur }],
+        write: async (t) => { await t.setPerformance({ row: 1, col: 0 }, target); },
+        verify: async (t) => perfRecordEqual(await t.getPerformance({ row: 1, col: 0 }), target),
+      });
+      await sync.flush();
+      let captured: number[] | null = null;
+      const off = mock.onPacketRaw((dir, bytes) => {
+        if (dir === 'in' && bytes[0] === FAMILY.PERFORMANCE && bytes[1] === 0x01 && bytes[2] === 1 && bytes[3] === 0) {
+          captured = Array.from(bytes);
+        }
+      });
+      try {
+        await mock.getPerformance({ row: 1, col: 0 });
+      } finally {
+        off();
+      }
+      return captured!;
+    };
+
+    const strayRaw = await capturePerfRaw(1.6);
+    const cleanRaw = await capturePerfRaw(2.4);
+
+    // Drop the stored baseline and enter a blocked state (sessionStop) with writes off.
+    const rec = readRecord(kbKey)!;
+    delete rec.baselines[0];
+    localStorage.removeItem(first.backupKey!);
+    localStorage.setItem(`${MKBW_RECORD_PREFIX}${kbKey}`, JSON.stringify(rec));
+    mkbw.writesEnabled = false;
+    mkbw.sessionStop = { at: '2026-12-10T00:00:00.000Z', kind: 'timeout', reason: 'test stop' };
+    mkbw.refresh();
+    expect(mkbw.hasBaseline(0)).toBe(false);
+
+    let activeRaw = strayRaw;
+    mock.setReplyOverride((req) => (
+      req[0] === FAMILY.PERFORMANCE && req[1] === 0x01 && req[2] === 1 && req[3] === 0 ? activeRaw : undefined
+    ));
+
+    // Pause read #1 in step 7 (getProfileName), after step 6 already captured strayRaw (1.6) for perf:1,0.
+    let enteredRead1!: () => void;
+    const read1Entered = new Promise<void>((r) => { enteredRead1 = r; });
+    let releaseRead1!: () => void;
+    const read1Gate = new Promise<void>((r) => { releaseRead1 = r; });
+    const origName = mock.getProfileName.bind(mock);
+    let nameCalls = 0;
+    vi.spyOn(mock, 'getProfileName').mockImplementation(async (p) => {
+      nameCalls++;
+      if (nameCalls === 1) {
+        enteredRead1();
+        await read1Gate;
+      }
+      return origName(p);
+    });
+
+    const retryP = mkbw.retryFactsRead();
+    await read1Entered;
+
+    activeRaw = cleanRaw;
+    mkbw.sessionStop = null;
+    mkbw.refresh();
+    releaseRead1();
+
+    expect(await retryP).toBe(true);
+    await flushPromises();
+    expect(nameCalls).toBe(2);
+    const storedKey = backupKeyForProfile(kbKey, 0)!;
+    expect(storedKey).toBeTruthy();
+    const checked = validateBackupFile(JSON.parse(localStorage.getItem(storedKey)!));
+    expect(checked.ok).toBe(true);
+    if (checked.ok) {
+      expect(checked.backup.perf['1,0'].value.normalPress).toBe(2.4);
+      expect(checked.backup.perf['1,0'].value.normalPress).not.toBe(1.6);
+    }
+    expect(mkbw.writesActive).toBe(true);
+  });
+
+  it('(o/sessionStop) S2: retryFactsRead with no baseline and an active sessionStop stores nothing and leaves writes off', async () => {
+    const device = useDeviceStore();
+    const mkbw = useMkbwStore();
+    const mock = createGenericMock('g60', { latencyMs: 0 });
+    const origLayout = mock.getLayoutStyle.bind(mock);
+    let failInitial = true;
+    vi.spyOn(mock, 'getLayoutStyle').mockImplementation(async (row) => {
+      if (device.status === 'connected' && failInitial) throw new TransportTimeoutError([FAMILY.LAYOUT, 0x05, row]);
+      return origLayout(row);
+    });
+
+    await device.adoptFromFirmware(mock, true);
+    await mkbw.waitForFactsRead();
+    await flushPromises();
+    expect(storedBackupKeys()).toEqual([]);
+
+    failInitial = false;
+    mkbw.sessionStop = { at: '2026-12-10T00:00:00.000Z', kind: 'timeout', reason: 'test stop' };
+    mkbw.refresh();
+    await mkbw.retryFactsRead();
+    await flushPromises();
+
+    expect(storedBackupKeys()).toEqual([]);
+    expect(mkbw.writesEnabled).toBe(false);
+    expect(mkbw.writesActive).toBe(false);
+  });
+
+  it('(o/boardStop) S2: retryFactsRead with no baseline and a persisted boardStop (alone, no journal or sessionStop) stores nothing and leaves writes off', async () => {
+    const d0 = useDeviceStore();
+    const m0 = useMkbwStore();
+    const s0 = useSyncStore();
+    const mock0 = createGenericMock('g60', { latencyMs: 0 });
+    await d0.adoptFromFirmware(mock0, true);
+    const first = await waitForAutoWrites(m0);
+    const kbKey = m0.activeKbKey!;
+    const origPerf = await mock0.getPerformance({ row: 1, col: 0 });
+    // Force verify read-back (and settle re-read) to return the unchanged origPerf so sync records a genuine board stop.
+    vi.spyOn(mock0, 'getPerformance').mockResolvedValue(origPerf);
+    enqueuePerfEdit(s0, 0, origPerf);
+    await s0.flush().catch(() => undefined);
+    await flushPromises();
+    await d0.disconnect({ flush: false });
+
+    const rec = readRecord(kbKey)!;
+    expect(rec.stop).not.toBeNull();
+    rec.journal = [];
+    delete rec.baselines[0];
+    localStorage.removeItem(first.backupKey!);
+    localStorage.setItem(`${MKBW_RECORD_PREFIX}${kbKey}`, JSON.stringify(rec));
+
+    pinias.freshPinia();
+    const device = useDeviceStore();
+    const mkbw = useMkbwStore();
+    await device.connectGenericMock('g60', { latencyMs: 0 });
+    await mkbw.waitForFactsRead();
+    await flushPromises();
+    expect(mkbw.boardStop).not.toBeNull();
+    expect(mkbw.sessionStop).toBeNull();
+    expect(mkbw.hasBlockingJournal).toBe(false);
+    expect(storedBackupKeys()).toEqual([]);
+
+    await mkbw.retryFactsRead();
+    await flushPromises();
+    expect(storedBackupKeys()).toEqual([]);
+    expect(mkbw.writesEnabled).toBe(false);
+    expect(mkbw.writesActive).toBe(false);
+  });
+
+  it('(p) S1 / S23: dirty page map blocks storing profile 2 baseline while storage fails; once storage recovers, runCase3FactsRead flushes dirty map, takes a clean baseline, and grants writes', async () => {
+    const zeroSerial = '0000000000000000';
+    const d0 = useDeviceStore();
+    const m0 = useMkbwStore();
+    await d0.connectGenericMock('g60', { latencyMs: 0, quirks: { serial: zeroSerial } });
+    await waitForAutoWrites(m0);
+    const kbKey = m0.activeKbKey!;
+    const recordKey = `${MKBW_RECORD_PREFIX}${kbKey}`;
+    await d0.disconnect({ flush: false });
+
+    const seedUnchecked = () => {
+      localStorage.setItem(recordKey, JSON.stringify({
+        v: 1,
+        rulesVersion: 0,
+        optIn: null,
+        stop: null,
+        journal: [],
+        baselines: {},
+        timeouts: {},
+        noserialUnchecked: { 'c-seed': 1 },
+        noserialOpen: {},
+      }));
+    };
+
+    // Part 1 (kills S1): storage remains failing throughout the switch to profile 2 -> no memory baseline stored.
+    {
+      seedUnchecked();
+      pinias.freshPinia();
+      const device = useDeviceStore();
+      const mkbw = useMkbwStore();
+      await device.connectGenericMock('g60', { latencyMs: 0, quirks: { serial: zeroSerial } });
+      await waitForAutoWrites(mkbw);
+      const mock = device.transport as GenericMockTransport;
+
+      const origSetItem = Storage.prototype.setItem;
+      vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
+        if (k === recordKey) throw new DOMException('QuotaExceededError', 'QuotaExceededError');
+        return origSetItem.call(this, k, v);
+      });
+      mkbw.dismissNoserialNotice(mkbw.noserialUncheckedShown);
+      expect(mkbw.hasBaseline(1)).toBe(false);
+
+      mock.setHardwareProfile(1);
+      device.activeProfile = 1;
+      await nextTick();
+      await mkbw.waitForFactsRead();
+      await flushPromises();
+
+      expect(mkbw.hasBaseline(1)).toBe(false);
+      expect(mkbw.getBaseline(1)).toBeNull();
+      expect(mkbw.writesActive).toBe(false);
+      expect(readRecord(kbKey)!.noserialUnchecked).toEqual({ 'c-seed': 1 });
+      vi.restoreAllMocks();
+      await device.disconnect({ flush: false });
+    }
+
+    // Part 2 (kills S23): storage recovers while profile 2's case-3 read is in flight -> flushes first, re-reads clean baseline, then grants.
+    {
+      seedUnchecked();
+      pinias.freshPinia();
+      const device = useDeviceStore();
+      const mkbw = useMkbwStore();
+      await device.connectGenericMock('g60', { latencyMs: 0, quirks: { serial: zeroSerial } });
+      await waitForAutoWrites(mkbw);
+      const mock = device.transport as GenericMockTransport;
+
+      let blockRecordSave = true;
+      const events: string[] = [];
+      const origSetItem = Storage.prototype.setItem;
+      vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
+        if (k === recordKey) {
+          if (blockRecordSave) throw new DOMException('QuotaExceededError', 'QuotaExceededError');
+          const parsed = JSON.parse(v) as MkbwRecord;
+          const sum = Object.values(parsed.noserialUnchecked).reduce((a, b) => a + b, 0);
+          events.push(`save:noserialUnchecked=${sum}`);
+        }
+        return origSetItem.call(this, k, v);
+      });
+      const origGrant = mock.grantGenericWrites.bind(mock);
+      vi.spyOn(mock, 'grantGenericWrites').mockImplementation((kinds) => {
+        events.push('grant');
+        return origGrant(kinds);
+      });
+
+      mkbw.dismissNoserialNotice(mkbw.noserialUncheckedShown);
+
+      let enteredRead!: () => void;
+      const readEntered = new Promise<void>((r) => { enteredRead = r; });
+      let releaseRead!: () => void;
+      const readGate = new Promise<void>((r) => { releaseRead = r; });
+      const origName = mock.getProfileName.bind(mock);
+      let gated = false;
+      vi.spyOn(mock, 'getProfileName').mockImplementation(async (p) => {
+        if (!gated) {
+          gated = true;
+          enteredRead();
+          await readGate;
+        }
+        return origName(p);
+      });
+
+      mock.setHardwareProfile(1);
+      device.activeProfile = 1;
+      await readEntered;
+      expect(mkbw.hasBaseline(1)).toBe(false);
+
+      events.length = 0;
+      blockRecordSave = false;
+      releaseRead();
+      await mkbw.waitForFactsRead();
+      await flushPromises();
+
+      expect(readRecord(kbKey)!.noserialUnchecked).toEqual({});
+      expect(mkbw.hasBaseline(1)).toBe(true);
+      expect(validateBackupFile(mkbw.getBaseline(1)).ok).toBe(true);
+      expect(mkbw.writesActive).toBe(true);
+      expect(events).toEqual(['save:noserialUnchecked=0', 'grant']);
+    }
+  });
+
+  it('(q) S9: direct runReplugCheck clearing a blocking entry on a profile with writesEnabled and no baseline triggers case-3 read, stores baseline, and grants all write kinds', async () => {
+    const d0 = useDeviceStore();
+    const m0 = useMkbwStore();
+    await d0.connectGenericMock('g60', { latencyMs: 0 });
+    await waitForAutoWrites(m0);
+    const kbKey = m0.activeKbKey!;
+    const mock0 = d0.transport as GenericMockTransport;
+    mock0.setHardwareProfile(1);
+    const origP1Key11 = await mock0.getPerformance({ row: 1, col: 1 });
+    await d0.disconnect({ flush: false });
+
+    const rec = readRecord(kbKey)!;
+    delete rec.baselines[1];
+    rec.journal.push({
+      id: 'other-tab:11',
+      profile: 1,
+      kind: 'perf',
+      applied: 'onCommit',
+      targets: [{ target: 'perf:1,1', before: origP1Key11 }],
+      state: 'uncertain',
+    });
+    localStorage.setItem(`${MKBW_RECORD_PREFIX}${kbKey}`, JSON.stringify(rec));
+
+    pinias.freshPinia();
+    const device = useDeviceStore();
+    const mkbw = useMkbwStore();
+    await device.connectGenericMock('g60', { latencyMs: 0 });
+    await waitForAutoWrites(mkbw);
+    const mock = device.transport as GenericMockTransport;
+    expect(mkbw.writesEnabled).toBe(true);
+    expect(mkbw.hasBaseline(1)).toBe(false);
+
+    // Fail the watcher's automatic replug check on profile 2 so the watcher task ends while writesEnabled stays true.
+    const origGetPerf = mock.getPerformance.bind(mock);
+    let failKey11 = true;
+    vi.spyOn(mock, 'getPerformance').mockImplementation(async (pos) => {
+      if (failKey11 && pos.row === 1 && pos.col === 1) {
+        throw new TransportTimeoutError([FAMILY.PERFORMANCE, 0x01, 1, 1]);
+      }
+      return origGetPerf(pos);
+    });
+    mock.setHardwareProfile(1);
+    await device.profileChangedOnKeyboard(1);
+    await mkbw.waitForFactsRead();
+    await flushPromises();
+    expect(mkbw.writesEnabled).toBe(true);
+    expect(mkbw.hasBlockingJournal).toBe(true);
+    expect(mkbw.hasBaseline(1)).toBe(false);
+
+    // Now key (1, 1) matches RAM; direct "Kiểm tra lại" (runReplugCheck) clears it and triggers case-3 read.
+    failKey11 = false;
+    await mkbw.runReplugCheck();
+    await mkbw.waitForFactsRead();
+    await flushPromises();
+    expect(mkbw.journal).toEqual([]);
+    expect(mkbw.hasBaseline(1)).toBe(true);
+    expect(backupKeyForProfile(kbKey, 1)).toBeTruthy();
+    expect(mkbw.writesActive).toBe(true);
+    expect([...mkbw.enabledWriteKinds].sort()).toEqual([...ALL_WRITE_KINDS].sort());
+  });
+
+  it('(r) S26: backupReplacedNotice resets to null on a new connection (same store instance)', async () => {
+    const device = useDeviceStore();
+    const mkbw = useMkbwStore();
+    await device.connectGenericMock('g60', { latencyMs: 0 });
+    const first = await waitForAutoWrites(mkbw);
+    expect(mkbw.backupReplacedNotice).toBeNull();
+    await device.disconnect({ flush: false });
+
+    corruptBackupWithEmptyRow0(first.backupKey!);
+    await device.connectGenericMock('g60', { latencyMs: 0 });
+    await waitForAutoWrites(mkbw);
+    expect(mkbw.backupReplacedNotice).toBe(tr('mkbw.backup.replacedDamaged', { n: 1 }));
+
+    await device.disconnect({ flush: false });
+    await device.connectGenericMock('g60', { latencyMs: 0 });
+    await waitForAutoWrites(mkbw);
+    expect(mkbw.backupReplacedNotice).toBeNull();
   });
 });

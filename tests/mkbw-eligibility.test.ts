@@ -1122,11 +1122,19 @@ describe('DESIGN v6.14 S2PB-1, D1, S2PB-3 & S2PB-5 (MW9-24..28, MW9-30..32)', ()
         clearToasts();
         s.enqueue({ ...perfJobForElig(1, 0, p0, 1.5), profile: 1 });
         await expect(s.flush()).rejects.toThrow();
-        const exp = loc === 'vi'
-          ? 'Dữ liệu của tính năng này chưa được đọc trong lần kết nối này.'
-          : 'This feature\'s data has not been read on this connection yet.';
+        // F-G-9: under C3-R1 (profile read failed while usable baseline exists), item 6 surfaces factsReadError instead of feat.notRead.
+        const exp = tr('mkbw.facts.readFailed', { error: tr('mkbw.readWhy.timeout') });
         expect(m.refusalReason('perf')).toBe(exp);
         assertToastNotBoardNotAllowed(exp, `item 6 ${loc}`);
+      }
+      // Without factsReadError (e.g. before a profile read fails), item 6 still falls back to mkbw.feat.notRead.
+      m.factsReadError = null;
+      for (const loc of ['vi', 'en'] as const) {
+        setLocale(loc);
+        const notRead = loc === 'vi'
+          ? 'Dữ liệu của tính năng này chưa được đọc trong lần kết nối này.'
+          : 'This feature\'s data has not been read on this connection yet.';
+        expect(m.refusalReason('perf')).toBe(notRead);
       }
       setLocale('vi');
     });
