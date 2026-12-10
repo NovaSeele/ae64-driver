@@ -56,6 +56,14 @@ export const MKBW_RECORD_PREFIX = 'ae64:mkbw:';
 export const MKBW_BACKUP_PREFIX = 'ae64:mkbw-backup:';
 export const MKBW_STORAGE_TEST_KEY = 'ae64:mkbw-storage-test';
 export const MKBW_BACKUP_SCHEMA = 'mkb-backup/1' as const;
+const BACKUP_SCHEMA_VERSION_RE = /^mkb-backup\/(\d+)$/;
+
+/** L2: distinguishes `mkb-backup/<n>` (n !== 1) saved by another schema version from damaged/foreign JSON. */
+function isOtherVersionBackupSchema(rawObj: unknown): boolean {
+  if (!isPlainObject(rawObj) || typeof rawObj.schema !== 'string') return false;
+  const match = BACKUP_SCHEMA_VERSION_RE.exec(rawObj.schema);
+  return match !== null && Number(match[1]) !== 1;
+}
 export const MKBW_BACKUP_FILE_MAX_BYTES = 1_048_576; // 1 MiB (verified >= 4x largest generic mock backup)
 export const MKBW_REPORT_SCHEMA = 'mkb-writelog/1' as const;
 export const MKBW_WRITE_LOG_MAX = 200;
@@ -769,18 +777,6 @@ function writeStoredRecord(kbKey: string, rec: MkbwRecord): boolean {
   }
 }
 
-function readStoredBackup(id: string): MkbwBackup | null {
-  try {
-    const raw = localStorage.getItem(`${MKBW_BACKUP_PREFIX}${id}`);
-    if (!raw) return null;
-    const parsed: unknown = JSON.parse(raw);
-    if (!isPlainObject(parsed) || parsed.schema !== MKBW_BACKUP_SCHEMA) return null;
-    return parsed as unknown as MkbwBackup;
-  } catch {
-    return null;
-  }
-}
-
 function writeStoredBackup(id: string, backup: MkbwBackup): boolean {
   try {
     localStorage.setItem(`${MKBW_BACKUP_PREFIX}${id}`, JSON.stringify(backup));
@@ -1044,6 +1040,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
   const enableErrorMsg = ref<StoredMessage | null>(null);
   const baselineErrorMsg = ref<StoredMessage | null>(null);
   const factsReadErrorMsg = ref<StoredMessage | null>(null);
+  const backupReplacedNoticeMsg = ref<StoredMessage | null>(null);
   const msgComputed = (src: typeof enableErrorMsg) => computed<string | null>({
     get: () => (src.value ? formatMessage(src.value) : null),
     set: (v) => { src.value = v === null ? null : { raw: v }; },
@@ -1051,6 +1048,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
   const enableError = msgComputed(enableErrorMsg);
   const baselineError = msgComputed(baselineErrorMsg);
   const factsReadError = msgComputed(factsReadErrorMsg);
+  const backupReplacedNotice = msgComputed(backupReplacedNoticeMsg);
   const isStopSaveFailedError = (): boolean => {
     const m = enableErrorMsg.value;
     return m !== null && ('raw' in m ? m.raw === tr('mkbw.storage.stopSaveFailed') : m.key === 'mkbw.storage.stopSaveFailed');
@@ -1479,6 +1477,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     enableError.value = null;
     baselineError.value = null;
     factsReadError.value = null;
+    backupReplacedNoticeMsg.value = null;
     if (pendingBackupReads.value.size > 0) pendingBackupReads.value = new Map();
     writeLog.value = [];
     connFacts.value = null;
@@ -1650,10 +1649,14 @@ export const useMkbwStore = defineStore('mkbw', () => {
       && (!(t instanceof HidTransport) || holdsLock(deviceLockName(t.hidDevice.vendorId, t.hidDevice.productId)));
     const e6ReasonMsg: StoredMessage | null = e6Ok ? null : msg('mkbw.e6.noLocks');
 
-    // E7: unreadable record (S2PB-5) or board stop ONLY; a session stop is NOT E7 (§14.3.1 V14-4).
+    // E7: unreadable record (S2PB-5), board stop, or other-version backup schema (L2); session stop is NOT E7 (V14-4).
     const un = unreadableRecord.value;
     const bs = boardStop.value;
-    const e7Ok = un === null && bs === null;
+    const kbKeyE7 = activeKbKey.value;
+    const newerBackup = Boolean(
+      kbKeyE7 && device.connected && device.support === 'generic' && 'newer' in loadValidatedBaseline(kbKeyE7, device.activeProfile),
+    );
+    const e7Ok = un === null && bs === null && !newerBackup;
     let e7ReasonMsg: StoredMessage | null = null;
     if (un !== null) {
       e7ReasonMsg = un.kind === 'newerVersion' ? msg('mkbw.e7.newerVersion') : msg('mkbw.e7.unreadable');
@@ -1661,6 +1664,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
       // v6.37 §14.18: E7's reason for a board stop is the stop record's own reason (already a sentence).
       const rawStop = currentRecord.value?.stop;
       e7ReasonMsg = (rawStop ? boardStopMsgFor(rawStop) : null) ?? { raw: bs.reason };
+    } else if (newerBackup) {
+      e7ReasonMsg = msg('mkbw.e7.newerVersion');
     }
 
     return [
@@ -2404,23 +2409,61 @@ export const useMkbwStore = defineStore('mkbw', () => {
     if (grant && !restoreRunning.value) syncGrant();
   }
 
-  function storeBaselineForProfile(profile: number, backup: MkbwBackup): void {
+  /**
+   * L1: automatic baseline saves are allowed only with no blocking journal entry, dirty map, stop, restore,
+   * or E1–E6 failure. (`unreadableRecord` and other-version backups are still refused without writing inside
+   * `storeBaselineForProfile`, keeping S2PB-5's `backupSaveFailed` and L2's `e7.newerVersion` diagnostics.)
+   */
+  function canAutoStoreBaseline(kbKey: string): boolean {
+    if (restoreRunning.value) return false;
+    syncUnionFromStorage(kbKey, activeNoSerial.value);
+    if (sessionStop.value !== null || boardStop.value !== null || hasBlockingJournal.value || pageMap.get(kbKey)?.dirty) {
+      return false;
+    }
+    return globalChecks.value.every((c) => c.id === 'E7' || c.ok);
+  }
+
+  function recordReplacedDamagedNotice(profile: number): void {
+    const notice = msg('mkbw.backup.replacedDamaged', { n: profile + 1 });
+    backupReplacedNoticeMsg.value = notice;
+    useToast().show(formatMessage(notice), 'info');
+  }
+
+  function storeBaselineForProfile(
+    profile: number,
+    backup: MkbwBackup,
+    opts: { notifyIfDamaged?: boolean } = {},
+  ): void {
     const kbKey = activeKbKey.value;
     if (!kbKey) throw new Error(tr('error.notConnected'));
+    // F-G-6 item 1: single chokepoint validates every baseline before touching localStorage, record, or memory.
+    const checked = validateBackupFile(backup);
+    if (!checked.ok || checked.backup.global.activeProfile !== profile) {
+      throw sentenceError('mkbw.facts.backupIncomplete');
+    }
     if (unreadableRecord.value !== null) {
       // S2PB-5: never store anything under an unreadable record key.
       baselineErrorMsg.value = msg('mkbw.storage.backupSaveFailed');
       throw sentenceError('mkbw.storage.backupSaveFailed');
     }
+    const existing = loadValidatedBaseline(kbKey, profile);
+    // L2: never replace or delete a backup saved under another `mkb-backup/<n>` schema version.
+    if ('newer' in existing) {
+      bump();
+      throw sentenceError('mkbw.e7.newerVersion');
+    }
+    const wasDamaged = Boolean(opts.notifyIfDamaged && 'damaged' in existing);
     if (activeNoSerial.value) {
       // WR5: noserial baselines live in connection memory only, never persisted to localStorage.
-      connNoserialBaselines.set(profile, backup);
+      connNoserialBaselines.set(profile, checked.backup);
+      baselineErrorMsg.value = null;
+      if (wasDamaged) recordReplacedDamagedNotice(profile);
       bump();
       return;
     }
-    const board = backup.identity.boardIdHex;
+    const board = checked.backup.identity.boardIdHex;
     const id = `${board}-p${profile}-${Date.now().toString(36)}-${++backupSeq}`;
-    if (!writeStoredBackup(id, backup)) {
+    if (!writeStoredBackup(id, checked.backup)) {
       baselineErrorMsg.value = msg('mkbw.storage.backupSaveFailed');
       throw sentenceError('mkbw.storage.backupSaveFailed');
     }
@@ -2436,6 +2479,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     }
     if (oldId && oldId !== id) removeStoredBackup(oldId);
     baselineErrorMsg.value = null;
+    if (wasDamaged) recordReplacedDamagedNotice(profile);
     bump();
   }
 
@@ -2443,11 +2487,9 @@ export const useMkbwStore = defineStore('mkbw', () => {
     void rev.value;
     const kbKey = activeKbKey.value;
     if (!kbKey) return null;
-    if (activeNoSerial.value) return connNoserialBaselines.get(profile) ?? null;
-    const eff = readEffectiveRecord(kbKey, false);
-    if (eff.unreadable) return null;
-    const id = eff.record.baselines[profile];
-    return id ? readStoredBackup(id) : null;
+    // F-G-6 item 2: only a validated (usable) baseline counts as present for display, Download, card, banner, and auto-replace.
+    const res = loadValidatedBaseline(kbKey, profile);
+    return 'backup' in res ? res.backup : null;
   }
 
   function hasBaseline(profile = device.activeProfile): boolean {
@@ -2464,6 +2506,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
     const profAtStart = device.activeProfile;
     const kbKeyAtStart = activeKbKey.value;
     if (!device.connected || device.support !== 'generic' || !kbKeyAtStart) return false;
+    // L1: check before reading so stray RAM read while blocked is never persisted if state clears mid-read.
+    const canStoreAtStart = opts.saveBaselineIfMissing && canAutoStoreBaseline(kbKeyAtStart);
     const mySeq = ++factsReadSeq;
     try {
       const { backup, nextConnFacts, nextProfileFacts } = await device.withTransport(
@@ -2488,8 +2532,9 @@ export const useMkbwStore = defineStore('mkbw', () => {
         bump();
         return false;
       }
-      if (opts.saveBaselineIfMissing && !hasBaseline(profAtStart)) {
-        storeBaselineForProfile(profAtStart, checked.backup);
+      // L1: re-sync storage and re-check clear state right before storing (a stop/entry from another tab can appear mid-read).
+      if (canStoreAtStart && canAutoStoreBaseline(kbKeyAtStart) && !hasBaseline(profAtStart)) {
+        storeBaselineForProfile(profAtStart, checked.backup, { notifyIfDamaged: true });
       }
       applyFacts(nextConnFacts, nextProfileFacts);
       return true;
@@ -2512,6 +2557,11 @@ export const useMkbwStore = defineStore('mkbw', () => {
     pressProfile: number,
     opts: { now?: Date } = {},
   ): Promise<MkbwBackupExport> {
+    // L2: refuse manual re-backup immediately when the stored baseline belongs to another schema version.
+    if ('newer' in loadValidatedBaseline(pressKbKey, pressProfile)) {
+      bump();
+      throw sentenceError('mkbw.e7.newerVersion');
+    }
     const { backup, nextConnFacts, nextProfileFacts } = await device.withTransport(
       (t) => readProfileBackupFromTransport(t),
       { exclusive: true, what: tr('mkbw.backup.what') },
@@ -2534,7 +2584,22 @@ export const useMkbwStore = defineStore('mkbw', () => {
     const profile = backup.global.activeProfile;
     storeBaselineForProfile(profile, backup);
     applyFacts(nextConnFacts, nextProfileFacts);
-    syncGrant();
+    if (!writesEnabled.value && !restoreRunning.value) {
+      syncUnionFromStorage(pressKbKey, activeNoSerial.value);
+      if (
+        sessionStop.value === null
+        && allGlobalChecksPass.value
+        && !hasBlockingJournal.value
+        && !pageMap.get(pressKbKey)?.dirty
+      ) {
+        // F-G-6 item 6: already running inside the facts chain, so call the unchained auto-on body directly (never scheduleAutoOn).
+        await tryAutoResume();
+      } else {
+        syncGrant();
+      }
+    } else {
+      syncGrant();
+    }
     bump();
     const fileName = backupFileName(backup.identity.boardIdHex, profile, opts.now);
     const json = `${JSON.stringify(backup, null, 2)}\n`;
@@ -2647,10 +2712,11 @@ export const useMkbwStore = defineStore('mkbw', () => {
         return false;
       }
 
-      // F-G-5(b): never grant writes unless a validated baseline (localStorage or noserial memory) loads for this profile.
-      if (!('backup' in loadValidatedBaseline(kbKey, profAtStart))) {
+      // F-G-5(b) / L2 / L4: never grant writes unless a freshly validated baseline loads for this profile.
+      const loaded = loadValidatedBaseline(kbKey, profAtStart);
+      if (!('backup' in loaded)) {
         writesEnabled.value = false;
-        factsReadErrorMsg.value = msg('mkbw.facts.backupIncomplete');
+        factsReadErrorMsg.value = msg('newer' in loaded ? 'mkbw.e7.newerVersion' : 'mkbw.facts.backupIncomplete');
         syncGrant();
         bump();
         return false;
@@ -2687,8 +2753,16 @@ export const useMkbwStore = defineStore('mkbw', () => {
       bump();
       return false;
     }
+    if ('newer' in loadValidatedBaseline(pressKbKey, device.activeProfile)) {
+      writesEnabled.value = false;
+      factsReadErrorMsg.value = msg('mkbw.e7.newerVersion');
+      syncGrant();
+      bump();
+      return false;
+    }
     return withBackupRead(pressConn, device.activeProfile, async () => {
-      const ok = await runFactsRead({ saveBaselineIfMissing: true });
+      const canStoreBefore = canAutoStoreBaseline(pressKbKey);
+      let ok = await runFactsRead({ saveBaselineIfMissing: true });
       if (
         !device.connected
         || device.support !== 'generic'
@@ -2699,7 +2773,13 @@ export const useMkbwStore = defineStore('mkbw', () => {
         return false;
       }
       if (!ok) {
+        const loadedOnFail = loadValidatedBaseline(pressKbKey, device.activeProfile);
+        if (!('backup' in loadedOnFail)) {
+          if (writesEnabled.value) writesEnabled.value = false;
+          if ('newer' in loadedOnFail) factsReadErrorMsg.value = msg('mkbw.e7.newerVersion');
+        }
         syncGrant();
+        bump();
         return false;
       }
       const kbKey = activeKbKey.value;
@@ -2711,10 +2791,20 @@ export const useMkbwStore = defineStore('mkbw', () => {
         && !pageMap.get(kbKey)?.dirty
         && !restoreRunning.value
       ) {
-        // F-G-5(b): never grant writes unless a validated baseline loads for the active profile.
-        if (!('backup' in loadValidatedBaseline(kbKey, device.activeProfile))) {
+        // L1: if the initial read skipped storing because a blocker cleared mid-read, take a clean read now before granting.
+        if (!canStoreBefore && !hasBaseline(device.activeProfile)) {
+          ok = await runFactsRead({ saveBaselineIfMissing: true });
+          if (!ok || !device.connected || device.support !== 'generic' || device.connection !== pressConn || activeKbKey.value !== pressKbKey) {
+            syncGrant();
+            bump();
+            return false;
+          }
+        }
+        // F-G-5(b) / L2 / L4: never grant writes unless a freshly validated baseline loads for the active profile.
+        const loaded = loadValidatedBaseline(kbKey, device.activeProfile);
+        if (!('backup' in loaded)) {
           writesEnabled.value = false;
-          factsReadErrorMsg.value = msg('mkbw.facts.backupIncomplete');
+          factsReadErrorMsg.value = msg('newer' in loaded ? 'mkbw.e7.newerVersion' : 'mkbw.facts.backupIncomplete');
           syncGrant();
           bump();
           return false;
@@ -2750,15 +2840,39 @@ export const useMkbwStore = defineStore('mkbw', () => {
   }
 
   /**
-   * Case-3 facts read (§14.3.1, C3-R1, DESIGN v6.49 P3): reads the active profile's facts while writes are already on
-   * (after a profile change, clearing replug check, or Keep). On failure or profile change, never turns `writesEnabled`
-   * off; updates Lock 1 via `syncGrant()` while still on `(conn, prof)` so global kinds stay granted when the read fails.
+   * Case-3 facts read (§14.3.1, C3-R1, DESIGN v6.49 P3, F-G-6 item 3): reads the active profile's facts while writes are
+   * already on (after a profile change, clearing replug check, or Keep). Keeps C3-R1 (writes stay on for global kinds on
+   * read failure) ONLY when the active profile already has a usable baseline; otherwise turns `writesEnabled` off so no
+   * profile stays granted without a validated baseline.
    */
   async function runCase3FactsRead(conn: number, prof: number): Promise<void> {
     if (device.connection !== conn || device.activeProfile !== prof || !device.connected) return;
     await withBackupRead(conn, prof, async () => {
-      await runFactsRead({ saveBaselineIfMissing: true });
+      const ok = await runFactsRead({ saveBaselineIfMissing: true });
       if (device.connection !== conn || device.activeProfile !== prof || !device.connected) return;
+      const kbKey = activeKbKey.value;
+      // L1: if a dirty page map prevented storing the baseline during the read and can now flush, flush it and re-read cleanly before granting.
+      if (ok && kbKey && pageMap.get(kbKey)?.dirty && checkStorageAvailable()) {
+        if (flushDirtyPageEntry(kbKey, activeNoSerial.value)) {
+          if (isStopSaveFailedError()) enableErrorMsg.value = null;
+          bump();
+          const postFlush = loadValidatedBaseline(kbKey, prof);
+          if (!('backup' in postFlush) && !('newer' in postFlush)) {
+            await runFactsRead({ saveBaselineIfMissing: true });
+            if (device.connection !== conn || device.activeProfile !== prof || !device.connected) return;
+          }
+        }
+      }
+      const loaded = kbKey ? loadValidatedBaseline(kbKey, prof) : ({ missing: true } as const);
+      if (!('backup' in loaded)) {
+        writesEnabled.value = false;
+        if ('newer' in loaded) {
+          factsReadErrorMsg.value = msg('mkbw.e7.newerVersion');
+        } else if (!factsReadErrorMsg.value && kbKey && canAutoStoreBaseline(kbKey)) {
+          // F-G-6 item 7 / L1 / D-1: never stamp backupIncomplete when saving was skipped because the store is blocked (dirty map, journal, stop).
+          factsReadErrorMsg.value = msg('mkbw.facts.backupIncomplete');
+        }
+      }
       syncGrant();
       bump();
     });
@@ -2919,12 +3033,12 @@ export const useMkbwStore = defineStore('mkbw', () => {
         // v6.44 (R-a): inside a chain task, call the unchained body to avoid deadlock.
         if (hasBlockingJournal.value) await runReplugCheckBody();
         if (device.connection !== conn || device.activeProfile !== prof || !device.connected) return;
-        if (writesEnabled.value && !profileFactsReady.value && sessionStop.value === null && allGlobalChecksPass.value && !hasBlockingJournal.value) {
+        if (writesEnabled.value && (!profileFactsReady.value || !hasBaseline(prof)) && sessionStop.value === null && allGlobalChecksPass.value && !hasBlockingJournal.value) {
           await runCase3FactsRead(conn, prof);
         }
       });
     } else if (writesEnabled.value && sessionStop.value === null && allGlobalChecksPass.value) {
-      if (!profileFactsReady.value) {
+      if (!profileFactsReady.value || !hasBaseline(prof)) {
         scheduleFactsTask(() => runCase3FactsRead(conn, prof), { conn, profile: prof });
       }
     } else if (
@@ -2949,11 +3063,16 @@ export const useMkbwStore = defineStore('mkbw', () => {
       if (nextProf === prevProf || !wasConnectedGeneric || device.status !== 'connected' || device.support !== 'generic') return;
       // §14.12 (v6.44b V44-3, V44-4): phase 1 moves activeProfile on purpose; restore's finally runs this work once.
       if (restoreRunning.value) return;
+      const kbKey = activeKbKey.value;
+      bump();
+      // L2: switching onto a profile whose stored backup has another schema version drops writes immediately without reading/replacing it.
+      if (kbKey && 'newer' in loadValidatedBaseline(kbKey, nextProf)) {
+        writesEnabled.value = false;
+      }
       // profileFactsReady is now false (profile !== nextProf) -> syncGrant immediately narrows Lock 1 without profile-tagged kinds
-      // (or ends the grant synchronously via t.endGenericWrites() when hasBlockingJournal is true).
+      // (or ends the grant synchronously via t.endGenericWrites() when hasBlockingJournal or newer-backup E7 holds).
       syncGrant();
       bump();
-      const kbKey = activeKbKey.value;
       if (!kbKey) return;
       scheduleProfileWatcherWork(device.connection, nextProf, kbKey);
     },
@@ -2998,7 +3117,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
       && retryAfterUpdateReady.value,
     );
     for (const c of checks) {
-      if (c.id === 'E7' && retryUpdate && unreadableRecord.value === null) continue;
+      const hasNewerBackup = 'newer' in loadValidatedBaseline(kbKey, device.activeProfile);
+      if (c.id === 'E7' && retryUpdate && unreadableRecord.value === null && !hasNewerBackup) continue;
       if (!c.ok) {
         if (c.id === 'E7' && opts.tryAgainAfterUpdate && pendingRetryAfterUpdate.value) {
           return { ok: false, reasonMsg: msg('mkbw.stop.retryReplugPrompt') };
@@ -3798,7 +3918,24 @@ export const useMkbwStore = defineStore('mkbw', () => {
         failed: false,
       });
     }
-    return enqueueFactsTask(() => runReplugCheckBody(), {
+    return enqueueFactsTask(async () => {
+      const res = await runReplugCheckBody();
+      const conn = device.connection;
+      const prof = device.activeProfile;
+      // L1: when a direct replug check clears the journal while writesEnabled is already true, take a missing/damaged baseline via case-3.
+      if (
+        device.connected
+        && device.support === 'generic'
+        && writesEnabled.value
+        && (!profileFactsReady.value || !hasBaseline(prof))
+        && !hasBlockingJournal.value
+        && sessionStop.value === null
+        && allGlobalChecksPass.value
+      ) {
+        await runCase3FactsRead(conn, prof);
+      }
+      return res;
+    }, {
       onStale: () => {
         const msg = tr('error.notConnected');
         useToast().show(msg, 'error');
@@ -3870,7 +4007,14 @@ export const useMkbwStore = defineStore('mkbw', () => {
         const profAtStart = device.activeProfile;
         const differingIds = new Set(differing.map((e) => e.id));
 
-        if (!hasBaseline(profAtStart)) {
+        // L1: Keep may store a baseline only when the accepted entries are ALL blocking entries (and no stop/dirty/E-fail holds).
+        const clearsAllBlockingBefore = blockingJournalEntries.value.every((e) => differingIds.has(e.id))
+          && sessionStop.value === null
+          && boardStop.value === null
+          && allGlobalChecksPass.value
+          && !pageMap.get(kbKey)?.dirty;
+
+        if (!hasBaseline(profAtStart) && clearsAllBlockingBefore) {
           let backupRes: { backup: MkbwBackup; nextConnFacts: ConnFacts; nextProfileFacts: ProfileFacts };
           try {
             backupRes = await device.withTransport(
@@ -3896,14 +4040,26 @@ export const useMkbwStore = defineStore('mkbw', () => {
           if (backupRes.backup.global.activeProfile !== profAtStart) {
             return { ok: false, reason: tr('mkbw.backup.profileChanged') };
           }
-          if (!hasBaseline(profAtStart)) {
-            try {
-              storeBaselineForProfile(profAtStart, backupRes.backup);
-            } catch {
-              return { ok: false, reason: tr('mkbw.storage.backupSaveFailed') };
+          // L1: re-sync storage and re-check the remainder right before storing (a new blocking entry may have arrived mid-read).
+          syncUnionFromStorage(kbKey, noSerial);
+          const statusNow = inspectStoredRecord(kbKey).status;
+          const clearsAllBlockingNow = (statusNow === 'ok' || statusNow === 'missing')
+            && blockingJournalEntries.value.every((e) => differingIds.has(e.id))
+            && sessionStop.value === null
+            && boardStop.value === null
+            && allGlobalChecksPass.value
+            && !pageMap.get(kbKey)?.dirty;
+          if (clearsAllBlockingNow) {
+            if (!hasBaseline(profAtStart)) {
+              try {
+                storeBaselineForProfile(profAtStart, backupRes.backup, { notifyIfDamaged: true });
+              } catch (err) {
+                // F-G-6 item 5 / L2: preserve MkbwSentenceError's own sentence (e.g. backupIncomplete, backupSaveFailed, e7.newerVersion).
+                return { ok: false, reason: err instanceof MkbwSentenceError ? err.message : tr('mkbw.storage.backupSaveFailed') };
+              }
             }
+            applyFacts(backupRes.nextConnFacts, backupRes.nextProfileFacts);
           }
-          applyFacts(backupRes.nextConnFacts, backupRes.nextProfileFacts);
         }
 
         // With no await since the guard, remove the 'differs' entries from pageMap and (unless noserial) storage; never touch timeouts[kind].
@@ -3933,13 +4089,13 @@ export const useMkbwStore = defineStore('mkbw', () => {
             await tryAutoResume();
           } else if (
             writesEnabled.value
-            && !profileFactsReady.value
+            && (!profileFactsReady.value || !hasBaseline(profAtStart))
             && sessionStop.value === null
             && boardStop.value === null
             && allGlobalChecksPass.value
             && !pageMap.get(kbKey)?.dirty
           ) {
-            syncGrant();
+            if (hasBaseline(profAtStart)) syncGrant();
             await runCase3FactsRead(connAtStart, profAtStart);
           } else {
             syncGrant();
@@ -4078,13 +4234,14 @@ export const useMkbwStore = defineStore('mkbw', () => {
   }
 
   /**
-   * Loads and strictly validates a stored baseline for `profile` via `validateBackupFile` (v6.44b V44-5).
-   * Distinguishes absent (`missing`: `noBackupYet`) from unreadable/corrupt/mismatched (`damaged`: `noBackup`).
+   * Loads and strictly validates a stored baseline for `profile` via `validateBackupFile` (v6.44b V44-5, L2, L4).
+   * Always reads and validates storage fresh (no cache). Distinguishes absent (`missing`: `noBackupYet`),
+   * another `mkb-backup/<n>` (n !== 1) schema (`newer`: `e7.newerVersion`), and corrupt/foreign JSON (`damaged`: `noBackup`).
    */
   function loadValidatedBaseline(
     kbKey: string,
     profile: number,
-  ): { backup: MkbwBackup } | { missing: true } | { damaged: true } {
+  ): { backup: MkbwBackup } | { missing: true } | { damaged: true } | { newer: true } {
     let rawObj: unknown;
     if (activeNoSerial.value) {
       rawObj = connNoserialBaselines.get(profile);
@@ -4107,6 +4264,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
         return { damaged: true };
       }
     }
+    if (isOtherVersionBackupSchema(rawObj)) return { newer: true };
     const checked = validateBackupFile(rawObj);
     if (!checked.ok || checked.backup.global.activeProfile !== profile) return { damaged: true };
     return { backup: checked.backup };
@@ -4734,6 +4892,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     if (req.kind === 'baseline') {
       const loaded = loadValidatedBaseline(kbKey, req.profile);
       if (!('backup' in loaded)) {
+        if ('newer' in loaded) return { ok: false, message: tr('mkbw.e7.newerVersion') };
         const key = 'missing' in loaded ? 'mkbw.restore.noBackupYet' : 'mkbw.restore.noBackup';
         return { ok: false, message: tr(key, { n: req.profile + 1 }) };
       }
@@ -5222,6 +5381,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     // Step 1: set session-scoped restore flag, suspend history, snapshot noserial notice & start profile.
     const startConn = device.connection;
     const startProfile = device.activeProfile;
+    const hadBlockingAtStart = hasBlockingJournal.value;
     const shownSnapshot = { ...noserialUncheckedShown.value };
     const myToken = ++restoreSeq;
     activeRestore.value = { token: myToken, conn: startConn, transport: startTransport };
@@ -5329,8 +5489,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
           && wasConnectedGeneric
           && device.status === 'connected'
           && device.support === 'generic'
-          // DESIGN v6.49 P1 / D-2: also reach auto-on when writes are off even if profileFactsReady was already true.
-          && (curProf !== startProfile || !profileFactsReady.value || hasBlockingJournal.value || !writesEnabled.value)
+          // DESIGN v6.49 P1 / D-2 / L1: also reach auto-on / case-3 when writes are off or a blocking journal just cleared with no usable baseline.
+          && (curProf !== startProfile || !profileFactsReady.value || hasBlockingJournal.value || !writesEnabled.value || (hadBlockingAtStart && !hasBaseline(curProf)))
         ) {
           scheduleProfileWatcherWork(startConn, curProf, kbKey);
         }
@@ -5422,9 +5582,38 @@ export const useMkbwStore = defineStore('mkbw', () => {
     addressFailureText,
     refusalReason,
     async ensureBaseline(t, profile) {
-      if (hasBaseline(profile)) return;
+      const connAtStart = device.connection;
+      const kbKeyAtStart = activeKbKey.value;
+      if (!kbKeyAtStart || !device.connected || device.support !== 'generic') {
+        throw new Error(tr('error.notConnected'));
+      }
+      // F-G-6 item 4 / L2 / L4: read and validate storage fresh (no cache) before any edit batch writes.
+      const existing = loadValidatedBaseline(kbKeyAtStart, profile);
+      if ('backup' in existing) return;
+      if ('newer' in existing) {
+        bump();
+        throw sentenceError('mkbw.e7.newerVersion');
+      }
+      // L1: refuse to capture a baseline automatically while blocked (blocking journal, dirty map, stop, or E-check failure).
+      if (!canAutoStoreBaseline(kbKeyAtStart)) {
+        throw new MkbwSentenceError(refusalReason());
+      }
       const { backup, nextConnFacts, nextProfileFacts } = await readProfileBackupFromTransport(t);
-      storeBaselineForProfile(profile, backup);
+      if (
+        !device.connected
+        || device.support !== 'generic'
+        || device.connection !== connAtStart
+        || activeKbKey.value !== kbKeyAtStart
+      ) {
+        throw new Error(tr('error.notConnected'));
+      }
+      if (device.activeProfile !== profile) {
+        throw sentenceError('mkbw.backup.profileChanged');
+      }
+      if (!canAutoStoreBaseline(kbKeyAtStart)) {
+        throw new MkbwSentenceError(refusalReason());
+      }
+      storeBaselineForProfile(profile, backup, { notifyIfDamaged: true });
       applyFacts(nextConnFacts, nextProfileFacts);
     },
     journalStart,
@@ -5569,6 +5758,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     noserialUncheckedNotice,
     enableError,
     baselineError,
+    backupReplacedNotice,
     backupReading,
     factsReadDone,
     profileFactsReady,

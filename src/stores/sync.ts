@@ -1113,6 +1113,7 @@ export const useSyncStore = defineStore('sync', () => {
         }
 
         // Step 2 (§14.6, §14.5 item 2, D1): baseline backup before first profile-tagged write.
+        // L1: must stay edit-only; restoreJournal and Restore never call ensureBaseline so recovery cannot deadlock.
         if (mode === 'edit' && runnable.some((v) => v.entry.job.profile !== undefined) && genericHooks.ensureBaseline) {
           try {
             await genericHooks.ensureBaseline(t, device.activeProfile);

@@ -55,6 +55,7 @@ export const mkbwEn: Record<keyof typeof mkbwVi, string> = {
   'mkbw.noserial.unchecked': 'The last connection of a keyboard of this model ended with {k|# value|# values} not yet checked. If it was this keyboard, restore from a backup file if you downloaded one.',
   'mkbw.backup.what': 'keyboard backup',
   'mkbw.backup.profileChanged': 'The keyboard changed profile while the backup was being read. Try again.',
+  'mkbw.backup.replacedDamaged': 'The backup of profile {n} on this computer could not be read; a new backup was taken now.',
 
   // §14.13 generic refusal reasons (S2PB-3, DESIGN v6.49 P3)
   'mkbw.refusal.sessionStopped': 'Writes are stopped for this connection.',

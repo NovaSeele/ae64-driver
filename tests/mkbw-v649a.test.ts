@@ -279,7 +279,8 @@ describe('DESIGN v6.49 gate F-G-5: per-request raw capture & backup validation g
       await device.disconnect({ flush: false });
     }
 
-    // (d) Grant gate: an already-stored damaged baseline blocks both tryAutoResume and retryFactsRead.
+    // (d) Grant gate (updated for F-G-6 item 2/7): a damaged stored baseline that cannot be replaced (setItem fails)
+    // stays off with mkbw.storage.backupSaveFailed on both auto-on and retryFactsRead.
     {
       while (mounted.length) mounted.pop()!.unmount();
       localStorage.clear();
@@ -293,6 +294,12 @@ describe('DESIGN v6.49 gate F-G-5: per-request raw capture & backup validation g
       localStorage.setItem(first.backupKey!, JSON.stringify(damaged));
       await d0.disconnect({ flush: false });
 
+      const origSetItem = Storage.prototype.setItem;
+      vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
+        if (k.startsWith(MKBW_BACKUP_PREFIX)) throw new DOMException('QuotaExceededError', 'QuotaExceededError');
+        return origSetItem.call(this, k, v);
+      });
+
       pinias.freshPinia();
       const device = useDeviceStore();
       const mkbw = useMkbwStore();
@@ -302,12 +309,13 @@ describe('DESIGN v6.49 gate F-G-5: per-request raw capture & backup validation g
       await flushPromises();
 
       expect(mkbw.writesActive).toBe(false);
-      expect(mkbw.factsReadError).toBe(tr('mkbw.facts.backupIncomplete'));
+      expect(mkbw.factsReadError).toBe(tr('mkbw.storage.backupSaveFailed'));
       expect(banner.get('[data-testid="view-mode-banner"]').attributes('data-banner-state')).toBe('readFailed');
 
       expect(await mkbw.retryFactsRead()).toBe(false);
       expect(mkbw.writesActive).toBe(false);
-      expect(mkbw.factsReadError).toBe(tr('mkbw.facts.backupIncomplete'));
+      expect(mkbw.factsReadError).toBe(tr('mkbw.storage.backupSaveFailed'));
+      vi.restoreAllMocks();
     }
   });
 
@@ -506,7 +514,7 @@ describe('DESIGN v6.49 gate F-G-1..F-G-4: banner, error wrapping, refusal text, 
         expect(mkbw.factsReadError, loc).toBe(expectedErr);
         expect(bannerText, loc).toContain(tr('mkbw.banner.readFailedBody', { name: device.displayName, reason: expectedErr }));
         expect(cardText, loc).toContain(expectedErr);
-        expect(lineText, loc).toBe(tr('mkbw.page.unavailable', { reason: expectedErr }));
+        expect(lineText, loc).toBe(expectedErr);
         expect(bannerText, loc).not.toContain(foreignSnippet);
         expect(cardText, loc).not.toContain(foreignSnippet);
         expect(lineText, loc).not.toContain(foreignSnippet);

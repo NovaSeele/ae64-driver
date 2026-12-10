@@ -139,7 +139,8 @@ describe('RG14 (pages): MKB-W page UI shown under production, desktop, test, and
       const env = await loadEnvForMode(mode);
       try {
         expect(env.mkbw.factsReadError).toBeTruthy();
-        const expectedLine = env.t('mkbw.page.unavailable', { reason: env.mkbw.factsReadError! });
+        // F-G-7: factsReadError renders verbatim on MkbwPageLine without mkbw.page.unavailable.
+        const expectedLine = env.mkbw.factsReadError!;
 
         const wTravel = await env.mountPage(env.TravelTab, () => !env.perf.loading && Object.keys(env.perf.values).length > 0);
         expect(wTravel.get('[data-testid="mkbw-page-line-perf"]').text()).toBe(expectedLine);

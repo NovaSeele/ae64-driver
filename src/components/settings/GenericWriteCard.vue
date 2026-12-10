@@ -842,6 +842,9 @@ function onSaveReport() {
       <p v-if="mkbw.activeNoSerial" class="mkbw-note" data-testid="mkbw-noserial-memory-only">
         {{ t('mkbw.noserial.memoryOnly') }}
       </p>
+      <p v-if="mkbw.backupReplacedNotice" class="mkbw-note" role="status" data-testid="mkbw-backup-replaced-notice">
+        {{ mkbw.backupReplacedNotice }}
+      </p>
       <div class="mkbw-actions">
         <Button
           v-for="item in storedBaselines"

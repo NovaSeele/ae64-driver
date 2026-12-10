@@ -112,8 +112,13 @@ const currentBody = computed(() => {
       // DESIGN v6.49 P6: append memory-only backup hint after body while writes are on for noserial keyboards.
       return s.activeNoSerial ? `${base} ${t('mkbw.noserial.memoryOnly')}` : base;
     }
-    case 'offFail':
-      return t('mkbw.banner.offFailBody', { name, reason: s.firstFailedGlobalCheck?.reason ?? '' });
+    case 'offFail': {
+      const reason = s.firstFailedGlobalCheck?.reason ?? '';
+      // F-G-7: e5.noStorage already states writes are not available; avoid repeating the phrase via offFailBody.
+      return reason === t('mkbw.e5.noStorage')
+        ? t('mkbw.banner.readFailedBody', { name, reason })
+        : t('mkbw.banner.offFailBody', { name, reason });
+    }
     case 'reading':
       return t('mkbw.banner.readingBody', { name });
     case 'readFailed':

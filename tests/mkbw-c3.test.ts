@@ -1594,7 +1594,8 @@ describe('C. C3-R1 (case-3 facts read after check/Keep), L1 (facts-task chain), 
 
   it('C3-R1 (2) check + failing case-3 facts read: writesEnabled stays true, factsReadError set, grant excludes profile-tagged kinds; retryFactsRead() restores them', async () => {
     onTestFinished(pauseProfilePoll());
-    const { d2, m2, conn } = await seedWritesOnProfile0WithProfile1Entry({ differsInRam: false });
+    // F-G-6 item 3: C3-R1 (writes stay on for global kinds on failed case-3 read) applies when the target profile has a usable baseline.
+    const { d2, m2, conn } = await seedWritesOnProfile0WithProfile1Entry({ differsInRam: false, withProfile1Baseline: true });
 
     // Inject timeout on the first read of profile 1's facts read (03 05 00); replug check only reads 04 01 so it clears cleanly first.
     conn.setReplyOverride((req) => (req[0] === 0x03 && req[1] === 0x05 && req[2] === 0 ? null : undefined));
@@ -4029,6 +4030,14 @@ describe('G. v6.43b read error text (N-C3FU-1)', () => {
         localStorage.clear();
         const { device, mkbw, mock } = await connectAndEnable('g60');
         expect(mkbw.writesEnabled).toBe(true);
+        // F-G-6 item 3: seed a usable baseline on profile 1 so a failed case-3 read retains C3-R1 (writesEnabled = true).
+        mock.setHardwareProfile(1);
+        device.activeProfile = 1;
+        await settle(mkbw.waitForFactsRead());
+        expect(mkbw.hasBaseline(1)).toBe(true);
+        mock.setHardwareProfile(0);
+        device.activeProfile = 0;
+        await settle(mkbw.waitForFactsRead());
 
         let armed = false;
         let insideBackup = false;
@@ -4567,6 +4576,23 @@ describe('G. v6.43b read error text (N-C3FU-1)', () => {
   it('G11 (G-C3FU-2, kills N4b): a stale profile-2 auto-resume task never runs on profile 3: the failed case-3 read keeps writes on (C3-R1)', async () => {
     onTestFinished(pauseProfilePoll());
     const { mock } = await triggerTwoEntryTimeoutStop();
+
+    // F-G-6 item 3: seed a usable baseline on profile 3 so step 5's failed case-3 read keeps writesEnabled true (C3-R1)
+    // and still distinguishes it from a stale profile-2 auto-resume task (N4b).
+    {
+      const seedConn = mock.reconnect({ quirks: {} });
+      pinias.freshPinia();
+      const ds = useDeviceStore();
+      const ms = useMkbwStore();
+      await settle(ds.adoptFromFirmware(seedConn, true));
+      await settle(ms.waitForFactsRead());
+      seedConn.setHardwareProfile(3);
+      await settle(ds.profileChangedOnKeyboard(3));
+      await settle(ms.waitForFactsRead());
+      expect(ms.hasBaseline(3)).toBe(true);
+      seedConn.setHardwareProfile(0);
+      await ds.disconnect({ flush: false });
+    }
 
     // Reconnect without replug: profile 0's two entries still differ, so writes stay off.
     const conn = mock.reconnect({ quirks: {} });

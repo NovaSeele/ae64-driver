@@ -14,7 +14,7 @@ const device = useDeviceStore();
 
 type LineState =
   | { mode: 'reading' }
-  | { mode: 'unavailable'; reason: string };
+  | { mode: 'unavailable'; reason: string; raw?: boolean };
 
 const show = computed(() => isMkbwUiShown(device) && !device.canWrite(props.kind));
 
@@ -25,7 +25,10 @@ const state = computed<LineState | null>(() => {
   if (mkbw.backupReading && reason === t('mkbw.auto.reading')) {
     return { mode: 'reading' };
   }
-  return { mode: 'unavailable', reason };
+  // F-G-7: render full self-contained refusal sentences (factsReadError, e5.noStorage) verbatim without mkbw.page.unavailable.
+  const raw = (mkbw.factsReadError !== null && reason === mkbw.factsReadError)
+    || reason === t('mkbw.e5.noStorage');
+  return { mode: 'unavailable', reason, raw };
 });
 </script>
 
@@ -37,7 +40,13 @@ const state = computed<LineState | null>(() => {
     role="note"
     :data-testid="`mkbw-page-line-${kind}`"
   >
-    {{ state.mode === 'reading' ? t('mkbw.page.reading') : t('mkbw.page.unavailable', { reason: state.reason }) }}
+    {{
+      state.mode === 'reading'
+        ? t('mkbw.page.reading')
+        : state.raw
+          ? state.reason
+          : t('mkbw.page.unavailable', { reason: state.reason })
+    }}
   </p>
 </template>
 

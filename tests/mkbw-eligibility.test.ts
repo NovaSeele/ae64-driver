@@ -1096,6 +1096,16 @@ describe('DESIGN v6.14 S2PB-1, D1, S2PB-3 & S2PB-5 (MW9-24..28, MW9-30..32)', ()
       const mock = createGenericMock('g60', { latencyMs: 0 });
       await d.adoptFromFirmware(mock, true);
       await waitForAutoWrites(m);
+      // F-G-6 item 3: capture profile 1's baseline so the subsequent case-3 timeout keeps writesEnabled true (C3-R1) and reaches refusal item 6.
+      mock.setHardwareProfile(1);
+      d.activeProfile = 1;
+      await Promise.resolve();
+      await m.waitForFactsRead();
+      expect(m.hasBaseline(1)).toBe(true);
+      mock.setHardwareProfile(0);
+      d.activeProfile = 0;
+      await Promise.resolve();
+      await m.waitForFactsRead();
       mock.setHardwareProfile(1);
       mock.setReplyOverride((req) => (req[0] === 0x04 && req[1] === 0x01 && req[2] === 1 && req[3] === 1 ? null : undefined));
       vi.useFakeTimers();

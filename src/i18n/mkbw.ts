@@ -53,6 +53,7 @@ export const mkbwVi = {
   'mkbw.noserial.unchecked': 'Lần kết nối trước của một bàn phím cùng loại kết thúc khi còn {k} giá trị chưa kiểm tra. Nếu đó là bàn phím này, hãy khôi phục từ tệp sao lưu nếu bạn đã tải về.',
   'mkbw.backup.what': 'sao lưu bàn phím',
   'mkbw.backup.profileChanged': 'Bàn phím đổi profile trong lúc đọc bản sao lưu. Hãy thử lại.',
+  'mkbw.backup.replacedDamaged': 'Bản sao lưu của profile {n} trên máy này không đọc được; ứng dụng đã sao lưu lại.',
 
   // §14.13 generic refusal reasons (S2PB-3, DESIGN v6.49 P3)
   'mkbw.refusal.sessionStopped': 'Đã dừng ghi cho lần kết nối này.',

@@ -308,6 +308,9 @@ describe('C4C-R1 (v6.45, MW7-36) — case (a): profile moves while a page action
     conn.setHardwareProfile(1);
     const sw = d2.profileChangedOnKeyboard(1);
     await flushPromises();
+    // L1: clear the test-only sessionStop after the watcher skipped auto-on so queued retryFactsRead may store profile 1's baseline.
+    m2.sessionStop = null;
+    m2.refresh();
 
     gate.resolve();
     await settle(sw);

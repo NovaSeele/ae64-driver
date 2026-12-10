@@ -851,6 +851,16 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
     await waitForAutoWrites(m);
     expect(mock.hasGenericGrant).toBe(true);
     expect(m.writesEnabled).toBe(true);
+    // F-G-6 item 3: capture profile 1's memory baseline first so step 2's failed case-3 read retains C3-R1 (writesEnabled = true).
+    mock.setHardwareProfile(1);
+    d.activeProfile = 1;
+    await Promise.resolve();
+    await m.waitForFactsRead();
+    expect(m.hasBaseline(1)).toBe(true);
+    mock.setHardwareProfile(0);
+    d.activeProfile = 0;
+    await Promise.resolve();
+    await m.waitForFactsRead();
 
     const origSetItem = Storage.prototype.setItem;
     let blockRecordSave = true;
