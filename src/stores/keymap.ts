@@ -8,6 +8,7 @@ import { BLOCKED_KEYCODES, isWritableKeycode } from '../protocol/safety';
 import { isFnSwitch } from '../protocol/keycodes';
 import type { Ae64Transport, PhysicalKey } from '../protocol';
 import { t as tr } from '../i18n/vi';
+import { formatMessage, msg } from '../lib/readErrorText';
 import { useDeviceStore } from './device';
 import { useHistoryStore } from './history';
 import { useMkbwStore } from './mkbw';
@@ -308,13 +309,15 @@ export const useKeymapStore = defineStore('keymap', () => {
 
   function jobFor(layer: number, id: number, profile: number, keycode: number): SyncJob {
     const key = keyById(id)!;
+    const labelMsg = msg('keymap.keyLabel', { layer: LAYER_NAMES[layer], key: device.legend(key) });
     if (device.support !== 'generic') {
       return {
         key: `keymap:${profile}:${layer}:${id}`,
         group: SAVE_GROUP.LAYOUT,
         keys: [id],
         profile,
-        label: tr('keymap.keyLabel', { layer: LAYER_NAMES[layer], key: device.legend(key) }),
+        labelMsg,
+        get label() { return formatMessage(labelMsg); },
         write: async (t: Ae64Transport) => {
           await t.setKeycode(key, keycode, layer);
         },
@@ -344,7 +347,8 @@ export const useKeymapStore = defineStore('keymap', () => {
       profile,
       kind: 'keymap',
       atOnce: false,
-      label: tr('keymap.keyLabel', { layer: LAYER_NAMES[layer], key: device.legend(key) }),
+      labelMsg,
+      get label() { return formatMessage(labelMsg); },
       targets: () => {
         const prev = fresh.get(token(layer, id));
         return prev !== undefined && key
@@ -514,7 +518,7 @@ export const useKeymapStore = defineStore('keymap', () => {
 
     commit(after);
     history.push({
-      label: tr('keymap.editLabel', { n: ids.length }),
+      labelMsg: msg('keymap.editLabel', { n: ids.length }),
       undo: () => commit(before),
       redo: () => commit(after),
     });
@@ -650,7 +654,7 @@ export const useKeymapStore = defineStore('keymap', () => {
     if (!n) return 0;
     commit(after);
     history.push({
-      label: tr('keymap.restoreDefaultTitle'),
+      labelMsg: msg('keymap.restoreDefaultTitle'),
       undo: () => commit(before),
       redo: () => commit(after),
     });

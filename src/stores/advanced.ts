@@ -18,6 +18,8 @@ import type { AdvancedRecord, Ae64Transport, KeyPos, Performance, PhysicalKey } 
 import { BLOCKED_KEYCODES } from '../protocol/safety';
 import { t as tr } from '../i18n/vi';
 import { advancedRecordEqual, perfRecordEqual, perfTuningEqual } from '../lib/mkbwRestore';
+import { formatMessage, msg } from '../lib/readErrorText';
+import type { MessageDesc, StoredMessage } from '../lib/readErrorText';
 import { useDeviceStore } from './device';
 import { useHistoryStore } from './history';
 import { GenericSideEffectError, MAX_ATTEMPTS, PermanentSyncError, useSyncStore } from './sync';
@@ -157,9 +159,13 @@ export function normalizeDksDbs(dbs: readonly number[], max = DKS_TRAVEL.max): N
   return [s, d];
 }
 
-function blockedCellMessage(code: number): string {
+function blockedCellMsg(code: number): MessageDesc {
   const lbl = keycodeLabel(code);
-  return tr('mkbw.w3.blockedCell', { code: lbl.long ?? lbl.label });
+  return msg('mkbw.w3.blockedCell', { code: lbl.long ?? lbl.label });
+}
+
+function blockedCellMessage(code: number): string {
+  return formatMessage(blockedCellMsg(code));
 }
 
 /** First blocked keycode (BLOCKED_KEYCODES) held by an advanced record's output codes, or null (W3). */
@@ -385,9 +391,12 @@ export function sameSlot(a: Assignment, b: Assignment): boolean {
 }
 
 export class AdvancedConflictError extends Error {
+  readonly descriptor: MessageDesc;
   constructor(readonly conflict: Assignment, keyName: string) {
-    super(tr('advanced.conflict', { key: keyName }));
+    const descriptor = msg('advanced.conflict', { key: keyName });
+    super(formatMessage(descriptor));
     this.name = 'AdvancedConflictError';
+    this.descriptor = descriptor;
   }
 }
 
@@ -633,6 +642,7 @@ export const useAdvancedStore = defineStore('advanced', () => {
     let lastPerfBefore = new Map<number, Performance>();
     let p0: Map<number, Performance> | null = null;
     const names = involved.map((id) => device.legend(keys[id])).join(' + ');
+    const labelMsg = msg('advanced.jobLabel', { keys: names });
 
     return {
       key: `adv:${profile}:${involved.join(',')}`,
@@ -640,7 +650,8 @@ export const useAdvancedStore = defineStore('advanced', () => {
       profile,
       kind: 'advanced',
       atOnce: false,
-      label: tr('advanced.jobLabel', { keys: names }),
+      labelMsg,
+      get label() { return formatMessage(labelMsg); },
       // WR11 (§14.11): two targets per involved key — adv:r,c (06 01) AND perf:r,c (04 01) — evaluated at batch start.
       targets: (): readonly GenericJobTarget[] => {
         const out: GenericJobTarget[] = [];
@@ -708,7 +719,8 @@ export const useAdvancedStore = defineStore('advanced', () => {
           const blocked = blockedCodeInRecord(curAdv.get(id));
           if (blocked !== null) {
             storeStep1Reads();
-            throw new PermanentSyncError(blockedCellMessage(blocked));
+            const d = blockedCellMsg(blocked);
+            throw new PermanentSyncError(formatMessage(d), d);
           }
         }
         // 2. Before check (DESIGN v6.47): every journal before must equal the board before the first write frame.
@@ -719,14 +731,16 @@ export const useAdvancedStore = defineStore('advanced', () => {
           const perfBefore = lastPerfBefore.get(id);
           if (!advBefore || !perfBefore || !advancedRecordEqual(cur, advBefore) || !perfRecordEqual(p, perfBefore)) {
             storeStep1Reads();
-            throw new PermanentSyncError(tr('mkbw.adv.boardChanged', { key: device.legend(keys[id]) }));
+            const d = msg('mkbw.adv.boardChanged', { key: device.legend(keys[id]) });
+            throw new PermanentSyncError(formatMessage(d), d);
           }
         }
         // 3. Conflict check (allowedOnGeneric).
         for (const id of involved) {
           if (!allowedOnGeneric(id, curAdv.get(id)!)) {
             pending.conflictOnDevice = true;
-            throw new PermanentSyncError(tr('advanced.conflictDevice', { key: device.legend(keys[id]) }));
+            const d = msg('advanced.conflictDevice', { key: device.legend(keys[id]) });
+            throw new PermanentSyncError(formatMessage(d), d);
           }
         }
         p0 = snap;
@@ -837,8 +851,11 @@ export const useAdvancedStore = defineStore('advanced', () => {
       key: jobKey,
       group: SAVE_GROUP.ADVANCED,
       profile,
-      get label() {
-        return tr(pending.touched ? 'advanced.jobLabelReset' : 'advanced.jobLabel', { keys: names });
+      get labelMsg(): MessageDesc {
+        return msg(pending.touched ? 'advanced.jobLabelReset' : 'advanced.jobLabel', { keys: names });
+      },
+      get label(): string {
+        return formatMessage(msg(pending.touched ? 'advanced.jobLabelReset' : 'advanced.jobLabel', { keys: names }));
       },
       onDrop: () => {
         pending.dropped = true;
@@ -858,7 +875,10 @@ export const useAdvancedStore = defineStore('advanced', () => {
         if (pending.cancelled) return 'skip';
         for (const id of involved) {
           const cur = await t.getAdvanced(keys[id]);
-          if (!allowedOn(id, cur)) throw new PermanentSyncError(tr('advanced.conflictDevice', { key: device.legend(keys[id]) }));
+          if (!allowedOn(id, cur)) {
+            const d = msg('advanced.conflictDevice', { key: device.legend(keys[id]) });
+            throw new PermanentSyncError(formatMessage(d), d);
+          }
         }
         if (!tuning) {
           const snap = new Map<number, Performance>();
@@ -1008,8 +1028,12 @@ export const useAdvancedStore = defineStore('advanced', () => {
     }
   }
 
+  function typeNameMsg(a: Assignment): StoredMessage {
+    return a.type === 'READONLY' ? { raw: a.record.type } : msg(`advanced.type${a.type}`);
+  }
+
   function typeName(a: Assignment): string {
-    return a.type === 'READONLY' ? a.record.type : tr(`advanced.type${a.type}`);
+    return formatMessage(typeNameMsg(a));
   }
 
   /**
@@ -1078,7 +1102,7 @@ export const useAdvancedStore = defineStore('advanced', () => {
       const saved = next;
       const keysLabel = saved.keys.map((id) => device.legend(device.keys[id])).join(' + ');
       history.push({
-        label: tr('advanced.histSave', { type: typeName(saved), keys: keysLabel }),
+        labelMsg: msg('advanced.histSave', { type: typeNameMsg(saved), keys: keysLabel }),
         undo: () => commit({ before: saved, after: before && before.type !== 'READONLY' ? before : null }),
         redo: () => commit(change),
       });
@@ -1107,7 +1131,7 @@ export const useAdvancedStore = defineStore('advanced', () => {
     if (pending.verified && (!isGeneric || (!pending.dropped && !failure)) && a.type !== 'READONLY') {
       const keysLabel = a.keys.map((id) => device.legend(device.keys[id])).join(' + ');
       history.push({
-        label: tr('advanced.histRemove', { type: typeName(a), keys: keysLabel }),
+        labelMsg: msg('advanced.histRemove', { type: typeNameMsg(a), keys: keysLabel }),
         undo: () => commit({ before: null, after: a }),
         redo: () => commit({ before: a, after: null }),
       });

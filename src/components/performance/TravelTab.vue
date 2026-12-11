@@ -34,6 +34,8 @@ import { onRadioGroupKey, radioTabindex } from '../../composables/radioGroup';
 import AnimatedNumber from '../ui/AnimatedNumber.vue';
 import { useDeviceStore } from '../../stores/device';
 import { isMkbwUiShown } from '../../lib/mkbwUi';
+import { msg } from '../../lib/readErrorText';
+import type { StoredMessage } from '../../lib/readErrorText';
 import { useSelectionStore } from '../../stores/selection';
 import { useHistoryStore } from '../../stores/history';
 import { useCalibrationStore } from '../../stores/calibration';
@@ -438,7 +440,7 @@ function showUndoToast(text: string, kind: 'success' | 'info' = 'success') {
   undoToast = { toastId: toast.show(text, kind, undefined, { label: t('history.undo'), run }), entry };
 }
 /** Every edit of the page: perf.apply, then the all-keys toast. Slider gestures announce when they end. */
-function edit(targets: number[], patch: (p: Performance) => Partial<PerfEdit>, what: string, coalesce?: string, gesture = false) {
+function edit(targets: number[], patch: (p: Performance) => Partial<PerfEdit>, what: string | StoredMessage, coalesce?: string, gesture = false) {
   if (ro.value) return;
   const n = perf.apply(targets, patch, what, coalesce);
   if (!n || scoped.value) return;
@@ -465,11 +467,11 @@ function setMode(m: PerfMode | null) {
       const a = actuationOf(p);
       return { mode, normalPress: a, rtFirstTouch: a };
     },
-    t('perf.mode'),
+    msg('perf.mode'),
   );
 }
 function setContinuous(on: boolean) {
-  edit(ids.value.filter((id) => isRtMode(perf.values[id].mode)), () => ({ mode: on ? 1 : 2 }), t('perf.continuous'));
+  edit(ids.value.filter((id) => isRtMode(perf.values[id].mode)), () => ({ mode: on ? 1 : 2 }), msg('perf.continuous'));
 }
 /** Relative step from a mixed field: each key moves one step from its own value (the store clamps). */
 const add = (v: number, d: number) => Number((v + d).toFixed(3));
@@ -480,7 +482,7 @@ function stepActuation(d: number) {
       const v = add(actuationOf(p), d);
       return { normalPress: v, rtFirstTouch: v };
     },
-    t('perf.actuation'),
+    msg('perf.actuation'),
     'step-act',
   );
 }
@@ -491,22 +493,22 @@ function stepRt(which: 'rtPress' | 'rtRelease', d: number) {
       const v = add(p[which], d);
       return rtLinked.value ? { rtPress: v, rtRelease: v } : { [which]: v };
     },
-    t('perf.rt'),
+    msg('perf.rt'),
     `step-rt-${which}`,
   );
 }
 function stepDead(which: 'pressDeadStroke' | 'releaseDeadStroke', d: number) {
-  edit(ids.value, (p) => ({ [which]: add(p[which], d) }), t('perf.deadzones'), `step-dz-${which}`);
+  edit(ids.value, (p) => ({ [which]: add(p[which], d) }), msg('perf.deadzones'), `step-dz-${which}`);
 }
 function setActuation(v: number, gesture = true) {
-  edit(ids.value, () => ({ normalPress: v, rtFirstTouch: v }), t('perf.actuation'), gesture ? 'act' : 'nf-act', gesture);
+  edit(ids.value, () => ({ normalPress: v, rtFirstTouch: v }), msg('perf.actuation'), gesture ? 'act' : 'nf-act', gesture);
 }
 function setRt(which: 'rtPress' | 'rtRelease', v: number, gesture = true) {
   const patch: Partial<PerfEdit> = rtLinked.value ? { rtPress: v, rtRelease: v } : { [which]: v };
-  edit(ids.value.filter((id) => isRtMode(perf.values[id].mode)), () => patch, t('perf.rt'), gesture ? `rt-${which}` : `nf-rt-${which}`, gesture);
+  edit(ids.value.filter((id) => isRtMode(perf.values[id].mode)), () => patch, msg('perf.rt'), gesture ? `rt-${which}` : `nf-rt-${which}`, gesture);
 }
 function setDead(which: 'pressDeadStroke' | 'releaseDeadStroke', v: number, gesture = true) {
-  edit(ids.value, () => ({ [which]: v }), t('perf.deadzones'), gesture ? `dz-${which}` : `nf-dz-${which}`, gesture);
+  edit(ids.value, () => ({ [which]: v }), msg('perf.deadzones'), gesture ? `dz-${which}` : `nf-dz-${which}`, gesture);
 }
 
 // ----- presets: apply to the current scope (one perf.apply = one history entry)
@@ -518,10 +520,10 @@ function presetApplied(name: string, n: number) {
 function applyPreset(id: (typeof PRESETS)[number]['id']) {
   if (ro.value) return;
   const preset = PRESETS.find((p) => p.id === id)!;
-  const name = t(PRESET_TEXT[id][0]);
+  const nameKey = PRESET_TEXT[id][0];
   // An RT preset keeps a key's Continuous RT setting (mode 2 stays 2).
-  const n = perf.apply(ids.value, (p) => ({ ...preset.values, mode: preset.values.mode !== 0 && p.mode === 2 ? 2 : preset.values.mode }), name);
-  presetApplied(name, n);
+  const n = perf.apply(ids.value, (p) => ({ ...preset.values, mode: preset.values.mode !== 0 && p.mode === 2 ? 2 : preset.values.mode }), msg(nameKey));
+  presetApplied(t(nameKey), n);
 }
 /** A saved preset: its values are already validated; perf.apply clamps them again to each key's own range and the model's precision. */
 function applyUserPreset(p: UserPreset) {

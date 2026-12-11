@@ -57,6 +57,7 @@ export function statusText(status: number): string {
 
 /** The stock firmware answered `10 FF`: no gamepad firmware on this keyboard. */
 export class GamepadUnsupportedError extends Error {
+  readonly descriptor = { key: 'gp.noFirmware' } as const;
   constructor() {
     super(t('gp.noFirmware'));
     this.name = 'GamepadUnsupportedError';

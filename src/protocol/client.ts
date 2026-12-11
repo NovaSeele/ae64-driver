@@ -46,9 +46,12 @@ export const restoreFrames = {
 } as const;
 
 export class TransportTimeoutError extends Error {
+  readonly cmd: string;
   constructor(command: number[]) {
-    super(t('error.transportTimeout', { cmd: command.slice(0, 2).map((b) => b.toString(16).padStart(2, '0')).join(':') }));
+    const cmd = command.slice(0, 2).map((b) => b.toString(16).padStart(2, '0')).join(':');
+    super(t('error.transportTimeout', { cmd }));
     this.name = 'TransportTimeoutError';
+    this.cmd = cmd;
   }
 }
 

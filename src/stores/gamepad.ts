@@ -28,7 +28,9 @@ import { USB_SWITCH_MS } from '../protocol/mockGamepad';
 import { serialReadable } from '../protocol/firmware';
 import type { Ae64Transport } from '../protocol';
 import { t as tr } from '../i18n/vi';
-import { longNameOf } from '../components/gamepad/outputs';
+import { formatMessage, msg, toStoredMessage } from '../lib/readErrorText';
+import type { StoredMessage } from '../lib/readErrorText';
+import { longNameOfDesc } from '../components/gamepad/outputs';
 import { useDeviceStore } from './device';
 import { useHistoryStore } from './history';
 import { usePerformanceStore } from './performance';
@@ -104,7 +106,7 @@ function decodeRead(bytes: number[]): GamepadConfig {
   try {
     return decodeConfig(bytes);
   } catch {
-    throw new PermanentSyncError(tr('gp.damaged'));
+    throw new PermanentSyncError(tr('gp.damaged'), msg('gp.damaged'));
   }
 }
 
@@ -189,7 +191,7 @@ export const useGamepadStore = defineStore('gamepad', () => {
         support.value = 'newer';
         protocolVersion.value = err.version;
         newerProto.value = err.proto;
-        throw new PermanentSyncError(err.message);
+        throw new PermanentSyncError(err.message, msg('gp.newerError', { proto: err.proto }));
       }
       throw err;
     }
@@ -325,9 +327,11 @@ export const useGamepadStore = defineStore('gamepad', () => {
     let written: Uint8Array | null = null;
     let base: number | null = null; // revision the block was written over
     let lostCommit = false;
+    const labelMsg = msg('gp.jobLabel');
     return {
       key: GAMEPAD_JOB_KEY,
-      label: tr('gp.jobLabel'),
+      labelMsg,
+      get label() { return formatMessage(labelMsg); },
       // The block belongs to this profile: sync drops the job if another profile is active by the time it runs.
       profile: device.activeProfile,
       write: (t) => serial(async () => {
@@ -337,10 +341,12 @@ export const useGamepadStore = defineStore('gamepad', () => {
         try {
           block = encodeConfig(draft);
         } catch (err) {
-          throw new PermanentSyncError(err instanceof Error ? err.message : tr('gp.invalid'));
+          throw err instanceof Error
+            ? new PermanentSyncError(err.message)
+            : new PermanentSyncError(tr('gp.invalid'), msg('gp.invalid'));
         }
         const gpInfo = await infoOf(t);
-        if (!gpInfo) throw new PermanentSyncError(tr('gp.noFirmware'));
+        if (!gpInfo) throw new PermanentSyncError(tr('gp.noFirmware'), msg('gp.noFirmware'));
         if (gpInfo.revision !== revision.value) {
           // Another writer (or our own unconfirmed COMMIT) changed the block: the keyboard's block is the truth now.
           const from = revision.value ?? gpInfo.revision;
@@ -351,13 +357,14 @@ export const useGamepadStore = defineStore('gamepad', () => {
           if (sameBytes(encodeConfig(now), block)) return 'skip'; // it already holds this draft
           conflict.value = { from, to: gpInfo.revision, draft: mine };
           notice.value = tr('gp.revisionChanged');
-          throw new PermanentSyncError(tr('gp.revisionChanged'));
+          throw new PermanentSyncError(tr('gp.revisionChanged'), msg('gp.revisionChanged'));
         }
         const bit = requiredTransportBit(draft);
         if (bit !== null && !(gpInfo.caps & bit)) {
-          throw new PermanentSyncError(tr('gp.noTransport', { transport: draft.transport === 'hid' ? 'HID' : 'XInput' }));
+          const transport = draft.transport === 'hid' ? 'HID' : 'XInput';
+          throw new PermanentSyncError(tr('gp.noTransport', { transport }), msg('gp.noTransport', { transport }));
         }
-        if ((await t.getActiveProfile()) !== device.activeProfile) throw new PermanentSyncError(tr('gp.profileChanged'));
+        if ((await t.getActiveProfile()) !== device.activeProfile) throw new PermanentSyncError(tr('gp.profileChanged'), msg('gp.profileChanged'));
         const limits = new Map<number, number>();
         for (const b of draft.bindings) {
           if (b.key === null || limits.has(b.key)) continue;
@@ -401,7 +408,7 @@ export const useGamepadStore = defineStore('gamepad', () => {
       verify: (t) => serial(async () => {
         if (!written || base === null) return false;
         const gpInfo = await infoOf(t);
-        if (!gpInfo) throw new PermanentSyncError(tr('gp.noFirmware'));
+        if (!gpInfo) throw new PermanentSyncError(tr('gp.noFirmware'), msg('gp.noFirmware'));
         const bytes = await readBlock(t, gpInfo);
         if (gpInfo.revision === ((base + 1) >>> 0) && sameBytes(bytes, written)) {
           const now = decodeRead(bytes);
@@ -428,7 +435,7 @@ export const useGamepadStore = defineStore('gamepad', () => {
         if (mine) conflict.value = { from: base, to: gpInfo.revision, draft: mine };
         unconfirmed.value = false;
         notice.value = tr('gp.revisionChanged');
-        throw new PermanentSyncError(tr('gp.revisionChanged'));
+        throw new PermanentSyncError(tr('gp.revisionChanged'), msg('gp.revisionChanged'));
       }),
       // Not saved: show the block the keyboard really has (unless a lost COMMIT leaves it unknown: keep the draft, the page offers a re-read).
       onDrop: () => {
@@ -448,7 +455,7 @@ export const useGamepadStore = defineStore('gamepad', () => {
    * Edit the draft: `mutate` changes a copy. Pushes one history entry (coalesced by `coalesce` for continuous gestures) and
    * queues the write. Returns false when nothing changed or the result would be refused by the keyboard (see lastIssues).
    */
-  function apply(mutate: (draft: GamepadConfig) => void, what: string, coalesce?: string): boolean {
+  function apply(mutate: (draft: GamepadConfig) => void, what: string | StoredMessage, coalesce?: string): boolean {
     if (support.value !== 'ready' || !config.value) return false;
     const before = cloneConfig(config.value);
     const after = cloneConfig(before);
@@ -462,7 +469,7 @@ export const useGamepadStore = defineStore('gamepad', () => {
     if (issues.length || travel.length || sameConfig(before, after)) return false;
     commit(after);
     history.push({
-      label: tr('gp.editLabel', { what }),
+      labelMsg: msg('gp.editLabel', { what: toStoredMessage(what) }),
       undo: () => commit(before),
       redo: () => commit(after),
       coalesce: coalesce ? `gamepad:${coalesce}` : undefined,
@@ -501,7 +508,7 @@ export const useGamepadStore = defineStore('gamepad', () => {
         if (i.code === 'noTravel') b.key = null;
         else fitBinding(b, i.limitUm);
       }
-    }, tr('gp.fitAll'));
+    }, msg('gp.fitAll'));
     return ok ? issues.length : 0;
   }
 
@@ -522,7 +529,7 @@ export const useGamepadStore = defineStore('gamepad', () => {
       const b = d.bindings[index];
       b.key = key;
       if (isAnalogIndex(index)) fitBinding(b, travel);
-    }, longNameOf(index)); // history label: "Gamepad: Back (View)", not the raw id
+    }, longNameOfDesc(index)); // history label: "Gamepad: Back (View)", not the raw id
     if (!ok) return { ok: false, reason: 'refused' };
     if (fromKey !== null) return { ok: true, kind: 'moved', fromKey };
     if (oldIndex >= 0) return { ok: true, kind: 'replaced', oldIndex };
@@ -544,7 +551,7 @@ export const useGamepadStore = defineStore('gamepad', () => {
         b.key = key;
         fitBinding(b, travelUm(key!)!);
       }
-    }, tr('gp.wasd'));
+    }, msg('gp.wasd'));
   }
 
   /** Unassign every output of these keys (all outputs when `keys` is null). One undo step; the number unassigned. */
@@ -555,7 +562,7 @@ export const useGamepadStore = defineStore('gamepad', () => {
     if (!hit) return 0;
     const ok = apply((d) => {
       for (const b of d.bindings) if (b.key !== null && (keys === null || keys.includes(b.key))) b.key = null;
-    }, keys === null ? tr('gp.clearAll') : tr('gp.unassign'));
+    }, keys === null ? msg('gp.clearAll') : msg('gp.unassign'));
     return ok ? hit : 0;
   }
 
@@ -575,7 +582,7 @@ export const useGamepadStore = defineStore('gamepad', () => {
         if (patch.startUm !== undefined) b.startUm = Math.max(0, Math.min(Math.round(patch.startUm), b.endUm - GP_MIN_GAP_UM));
         if (patch.endUm !== undefined) b.endUm = Math.min(limit, Math.max(Math.round(patch.endUm), b.startUm + GP_MIN_GAP_UM));
       }
-    }, tr('gp.curve'), coalesce);
+    }, msg('gp.curve'), coalesce);
   }
 
   /** Change a stick. The square gate needs dead zone 0: the round one's is remembered and restored when it is round again. */
@@ -591,16 +598,16 @@ export const useGamepadStore = defineStore('gamepad', () => {
     }
     if (!next.circular) next.deadzone = 0;
     next.deadzone = Math.max(0, Math.min(GP_DEADZONE_MAX, Math.round(next.deadzone)));
-    return apply((d) => { d.sticks[stick] = next; }, tr('gp.stick'), coalesce);
+    return apply((d) => { d.sticks[stick] = next; }, msg('gp.stick'), coalesce);
   }
 
   function setMode(mode: GpMode): boolean {
-    return apply((d) => { d.mode = mode; }, tr('gp.mode'));
+    return apply((d) => { d.mode = mode; }, msg('gp.mode'));
   }
 
   function setTransport(transport: GpTransport): boolean {
     if (info.value && !info.value.transports[transport]) return false;
-    return apply((d) => { d.transport = transport; }, tr('gp.transport'));
+    return apply((d) => { d.transport = transport; }, msg('gp.transport'));
   }
 
   /** Close the conflict banner: the keyboard's block (already shown) stays. */
@@ -619,7 +626,7 @@ export const useGamepadStore = defineStore('gamepad', () => {
       d.transport = mine.transport;
       d.sticks = mine.sticks;
       d.bindings = mine.bindings;
-    }, tr('gp.writeMine'));
+    }, msg('gp.writeMine'));
     if (ok) keepKeyboard();
     return ok;
   }

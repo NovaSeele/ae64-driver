@@ -19,7 +19,8 @@ import type { GenericVerifyRead } from '../protocol/client';
 import { hex4 } from '../protocol/genericName';
 import { checkGenericWrite, readAddressOf } from '../protocol/genericWrite';
 import type { GenericFacts, RestoreSource, WriteKind } from '../protocol/genericWrite';
-import { t as tr } from '../i18n/vi';
+import { formatMessage, msg } from './readErrorText';
+import type { MessageDesc } from './readErrorText';
 import { settleVerify } from './settleVerify';
 import type { SettleVerifyOptions } from './settleVerify';
 import type {
@@ -84,6 +85,7 @@ export interface RestorePlanOptions {
 interface RestoreJobBase {
   kind: WriteKind;
   label: string;
+  labelMsg: MessageDesc;
   targets: GenericJobTarget[];
   atOnce: boolean;
   /** True for a forced target whose plan read already equalled the source (DESIGN v6.48n N1): verify + commit only, no write frame. */
@@ -130,6 +132,7 @@ export type RestoreLimitKey =
 
 export interface PrecheckRefusal {
   label: string;
+  labelMsg: MessageDesc;
   kind: WriteKind;
   detail: string;
 }
@@ -970,9 +973,11 @@ function encodeMptPayload(rec: Extract<AdvancedRecord, { type: 'MPT' }>): number
 export function buildPhase1(sourceProfile: number | null, activeProfile: number): RestoreJob | null {
   if (sourceProfile === null || sourceProfile === activeProfile) return null;
   const payload = [FAMILY.GLOBAL, 0x03, 0x02, sourceProfile];
+  const labelMsg = msg('mkbw.restore.jobSelect', { n: sourceProfile + 1 });
   return {
     kind: 'profileSelect', atOnce: true, profile: sourceProfile,
-    label: tr('mkbw.restore.jobSelect', { n: sourceProfile + 1 }),
+    labelMsg,
+    get label() { return formatMessage(labelMsg); },
     targets: [{ target: 'profileSelect', before: activeProfile }],
     payload, payloads: [payload],
   };
@@ -997,9 +1002,11 @@ export function buildPlanA(
     const readName = read.profileNames.get(p);
     if (readName !== undefined && storedProfileName(name) === readName) continue;
     const payload = encodeProfileNamePayload(p, name);
+    const labelMsg = msg('mkbw.restore.jobName', { n: p + 1 });
     jobs.push({
       kind: 'profileName', atOnce: true, profile: p, name,
-      label: tr('mkbw.restore.jobName', { n: p + 1 }),
+      labelMsg,
+      get label() { return formatMessage(labelMsg); },
       targets: [{ target: `profileName:${p}`, before: readName ?? '' }],
       payload, payloads: [payload],
     });
@@ -1012,9 +1019,11 @@ export function buildPlanA(
     if (equal && !isForced(`lightBase:${area}`)) continue;
     const value: LightingBase = { ...srcBase };
     const payload = equal ? [] : encodeLightingBase(value);
+    const labelMsg = msg('mkbw.restore.jobLightBase', { area: area + 1 });
     jobs.push({
       kind: 'lightBase', atOnce: false, area, value,
-      label: tr('mkbw.restore.jobLightBase', { area: area + 1 }),
+      labelMsg,
+      get label() { return formatMessage(labelMsg); },
       targets: [{ target: `lightBase:${area}`, before: readBase }],
       ...(equal ? {
         verifyOnly: true as const,
@@ -1032,9 +1041,11 @@ export function buildPlanA(
     // X1: keep the board's latest hue byte so Lock 2 allows the palette write.
     const value: PaletteEntry[] = srcPal.map((e, i) => ({ r: e.r, g: e.g, b: e.b, hue: readPal?.[i]?.hue ?? e.hue }));
     const payload = equal ? [] : encodePalette(area, value);
+    const labelMsg = msg('mkbw.restore.jobPalette', { area: area + 1 });
     jobs.push({
       kind: 'palette', atOnce: false, area, value,
-      label: tr('mkbw.restore.jobPalette', { area: area + 1 }),
+      labelMsg,
+      get label() { return formatMessage(labelMsg); },
       targets: [{ target: `palette:${area}`, before: readPal }],
       ...(equal ? {
         verifyOnly: true as const,
@@ -1052,9 +1063,11 @@ export function buildPlanA(
     if (equal && !isForced(`ledPage:${area},${page}`)) continue;
     const value = srcPage.map((r) => ({ ...r }));
     const payload = equal ? [] : [FAMILY.LIGHTING, 0x04, area, page, ...encodeColors(value)];
+    const labelMsg = msg('mkbw.restore.jobLedPage', { area: area + 1, page: page + 1 });
     jobs.push({
       kind: 'ledPage', atOnce: false, area, page, value,
-      label: tr('mkbw.restore.jobLedPage', { area: area + 1, page: page + 1 }),
+      labelMsg,
+      get label() { return formatMessage(labelMsg); },
       targets: [{ target: `ledPage:${area},${page}`, before: readPage }],
       ...(equal ? {
         verifyOnly: true as const,
@@ -1072,9 +1085,11 @@ export function buildPlanA(
     if (equal && !isForced(`keymap:${layer}:${row},${col}`)) continue;
     const pos: KeyPos = { row, col };
     const payload = equal ? [] : restoreFrames.keycode(pos, keycode, layer);
+    const labelMsg = msg('mkbw.restore.jobKeymap', { layer: LAYER_NAMES[layer] ?? String(layer), key: keyLegend(pos) });
     jobs.push({
       kind: 'keymap', atOnce: false, layer, pos, keycode,
-      label: tr('mkbw.restore.jobKeymap', { layer: LAYER_NAMES[layer] ?? String(layer), key: keyLegend(pos) }),
+      labelMsg,
+      get label() { return formatMessage(labelMsg); },
       targets: [{ target: `keymap:${layer}:${row},${col}`, before: readCode }],
       ...(equal ? {
         verifyOnly: true as const,
@@ -1104,9 +1119,11 @@ export function buildPlanA(
     if (equal && !isForced(`adv:${cell}`)) continue;
     const pos: KeyPos = { row: src.row, col: src.col };
     const payload = equal ? [] : encodeClearAdvanced(pos);
+    const labelMsg = msg('mkbw.restore.jobAdvancedClear', { keys: keyLegend(pos) });
     jobs.push({
       kind: 'advanced', atOnce: false, op: 'clear', pos,
-      label: tr('mkbw.restore.jobAdvancedClear', { keys: keyLegend(pos) }),
+      labelMsg,
+      get label() { return formatMessage(labelMsg); },
       targets: advTargetsFor([cell], equal),
       ...(equal ? { verifyOnly: true as const, verifyReads: advVerifyReadsFor([pos]) } : {}),
       payload, payloads: equal ? [] : [payload],
@@ -1126,9 +1143,11 @@ export function buildPlanA(
       if (equal && !isForced(`adv:${cell}`)) continue;
       const pos: KeyPos = { row: src.row, col: src.col };
       const payload = equal ? [] : encodeDks({ pos, keycodes: [...src.keycodes], travels: [...src.travels], dbs: [...src.deadzones] });
+      const labelMsg = msg('mkbw.restore.jobAdvanced', { keys: keyLegend(pos) });
       jobs.push({
         kind: 'advanced', atOnce: false, op: 'dks', pos, record: structuredClone(src),
-        label: tr('mkbw.restore.jobAdvanced', { keys: keyLegend(pos) }),
+        labelMsg,
+        get label() { return formatMessage(labelMsg); },
         targets: advTargetsFor([cell], equal),
         ...(equal ? { verifyOnly: true as const, verifyReads: advVerifyReadsFor([pos]) } : {}),
         payload, payloads: equal ? [] : [payload],
@@ -1138,9 +1157,11 @@ export function buildPlanA(
       if (equal && !isForced(`adv:${cell}`)) continue;
       const pos: KeyPos = { row: src.row, col: src.col };
       const payload = equal ? [] : encodeMptPayload(src);
+      const labelMsg = msg('mkbw.restore.jobAdvanced', { keys: keyLegend(pos) });
       jobs.push({
         kind: 'advanced', atOnce: false, op: 'mpt', pos, record: structuredClone(src),
-        label: tr('mkbw.restore.jobAdvanced', { keys: keyLegend(pos) }),
+        labelMsg,
+        get label() { return formatMessage(labelMsg); },
         targets: advTargetsFor([cell], equal),
         ...(equal ? { verifyOnly: true as const, verifyReads: advVerifyReadsFor([pos]) } : {}),
         payload, payloads: equal ? [] : [payload],
@@ -1161,7 +1182,7 @@ export function buildPlanA(
       const first: KeyPos = { row: src.row, col: src.col };
       const second: KeyPos = { row: src.pairedRow, col: src.pairedCol };
       const keycodes: [number, number] = [src.keycodes[0], src.keycodes[1]];
-      const label = tr('mkbw.restore.jobAdvanced', { keys: `${keyLegend(first)} + ${keyLegend(second)}` });
+      const labelMsg = msg('mkbw.restore.jobAdvanced', { keys: `${keyLegend(first)} + ${keyLegend(second)}` });
       const targets = advTargetsFor([cell, resolved.partnerCell], equal);
       const verifyProps = equal ? { verifyOnly: true as const, verifyReads: advVerifyReadsFor([first, second]) } : {};
 
@@ -1171,14 +1192,14 @@ export function buildPlanA(
         jobs.push({
           kind: 'advanced', atOnce: false, op: 'socd', first, second, keycodes, delay: src.delay, mode,
           records: [structuredClone(src), structuredClone(resolved.partner as Extract<AdvancedRecord, { type: 'SOCD' }>)],
-          label, targets, ...verifyProps, payload: f1, payloads: equal ? [] : [f1, f2],
+          labelMsg, get label() { return formatMessage(labelMsg); }, targets, ...verifyProps, payload: f1, payloads: equal ? [] : [f1, f2],
         });
       } else {
         const [f1, f2] = equal ? [[], []] : encodeRappySnappyPair({ first, second, keycodes, delay: src.delay });
         jobs.push({
           kind: 'advanced', atOnce: false, op: 'rs', first, second, keycodes, delay: src.delay,
           records: [structuredClone(src), structuredClone(resolved.partner as Extract<AdvancedRecord, { type: 'RS' }>)],
-          label, targets, ...verifyProps, payload: f1, payloads: equal ? [] : [f1, f2],
+          labelMsg, get label() { return formatMessage(labelMsg); }, targets, ...verifyProps, payload: f1, payloads: equal ? [] : [f1, f2],
         });
       }
     }
@@ -1219,9 +1240,11 @@ export function buildPlanB(
       axisV2Id: cur.axisV2Id, axisRangeMax: cur.axisRangeMax, axisCoefficient: cur.axisCoefficient,
     };
     const payload = equal ? [] : restoreFrames.performance(pos, value);
+    const labelMsg = msg('mkbw.restore.jobPerf', { key: keyLegend(pos) });
     jobs.push({
       kind: 'perf', atOnce: false, pos, value,
-      label: tr('mkbw.restore.jobPerf', { key: keyLegend(pos) }),
+      labelMsg,
+      get label() { return formatMessage(labelMsg); },
       targets: [{ target: `perf:${cell}`, before: cur }],
       ...(equal ? {
         verifyOnly: true as const,
@@ -1239,9 +1262,11 @@ export function buildRgbSleep(source: RestoreProfileData, read: RestoreProfileDa
   if (source.rgbSleep === null) return null;
   if (read.rgbSleep !== null && source.rgbSleep === read.rgbSleep) return null;
   const payload = restoreFrames.rgbSleep(source.rgbSleep);
+  const labelMsg = msg('mkbw.restore.phaseRgbSleep');
   return {
     kind: 'rgbSleep', atOnce: true, minutes: source.rgbSleep,
-    label: tr('mkbw.restore.phaseRgbSleep'),
+    labelMsg,
+    get label() { return formatMessage(labelMsg); },
     targets: [{ target: 'rgbSleep', before: read.rgbSleep }],
     payload, payloads: [payload],
   };
@@ -1283,17 +1308,12 @@ export function buildPhaseVerifyReads(jobs: readonly (RestoreJob | null | undefi
 
 // ------------------------------------------------------------------ 4. Pre-checks (v6.44b §14.12, V44-1)
 
-/**
- * Finds the first record of a type the app never writes (§14.13: advanced types 3–5, unknown types,
- * or a SOCD/RS pair the app cannot write, or an undecodable `UNKNOWN` record on the board) that
- * DIFFERS between `source` and `read`, run after phase 1, on plan A's read (v6.44b, V44-1).
- * Returns its job label (for `mkbw.restore.cannotWrite`), or `null`.
- */
-export function findNeverWritten(
+/** Descriptor version of `findNeverWritten` (DESIGN v6.49b F-V649b-2). */
+export function findNeverWrittenDesc(
   source: RestoreProfileData,
   read: RestoreProfileData,
   opts?: RestorePlanOptions,
-): string | null {
+): MessageDesc | null {
   const keyLegend = makeLegendLookup(opts);
 
   for (const cell of [...source.advanced.keys()].sort(compareTupleKeys)) {
@@ -1303,10 +1323,10 @@ export function findNeverWritten(
 
     if (cur?.type === 'UNKNOWN') {
       const key = src.type === 'NONE' ? 'mkbw.restore.jobAdvancedClear' : 'mkbw.restore.jobAdvanced';
-      return tr(key, { keys: keyLegend({ row: src.row, col: src.col }) });
+      return msg(key, { keys: keyLegend({ row: src.row, col: src.col }) });
     }
     if (src.type === 'MT' || src.type === 'TGL' || src.type === 'END' || src.type === 'UNKNOWN') {
-      return tr('mkbw.restore.jobAdvanced', { keys: keyLegend({ row: src.row, col: src.col }) });
+      return msg('mkbw.restore.jobAdvanced', { keys: keyLegend({ row: src.row, col: src.col }) });
     }
     if (src.type === 'SOCD' || src.type === 'RS') {
       if (resolveWritablePair(src, source.advanced) !== null) continue;
@@ -1319,10 +1339,25 @@ export function findNeverWritten(
       const keysText = pointsBack
         ? `${keyLegend(first)} + ${keyLegend({ row: src.pairedRow, col: src.pairedCol })}`
         : keyLegend(first);
-      return tr('mkbw.restore.jobAdvanced', { keys: keysText });
+      return msg('mkbw.restore.jobAdvanced', { keys: keysText });
     }
   }
   return null;
+}
+
+/**
+ * Finds the first record of a type the app never writes (§14.13: advanced types 3–5, unknown types,
+ * or a SOCD/RS pair the app cannot write, or an undecodable `UNKNOWN` record on the board) that
+ * DIFFERS between `source` and `read`, run after phase 1, on plan A's read (v6.44b, V44-1).
+ * Returns its job label (for `mkbw.restore.cannotWrite`), or `null`.
+ */
+export function findNeverWritten(
+  source: RestoreProfileData,
+  read: RestoreProfileData,
+  opts?: RestorePlanOptions,
+): string | null {
+  const m = findNeverWrittenDesc(source, read, opts);
+  return m ? formatMessage(m) : null;
 }
 
 /** Maps a `WriteKind` refused by `precheckFile` to its `mkbw.restore.limit.*` i18n key (v6.44 §14.12, §14.18). */
@@ -1357,7 +1392,10 @@ export function precheckFile(
     for (const job of jobs) {
       for (const payload of job.payloads) {
         const detail = checkGenericWrite(payload, facts, features, 'restoreFile', undefined, addressFailures);
-        if (detail !== null) return { label: job.label, kind: job.kind, detail };
+        if (detail !== null) {
+          const labelMsg = job.labelMsg;
+          return { labelMsg, get label() { return formatMessage(labelMsg); }, kind: job.kind, detail };
+        }
       }
     }
   }

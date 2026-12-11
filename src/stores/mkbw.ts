@@ -23,15 +23,15 @@ import { deviceLockName, holdsLock, locksAvailable } from '../protocol/tabLock';
 import { le16, storedProfileName } from '../protocol/codec';
 import { t as tr, vi as viMessages } from '../i18n/vi';
 import type { MessageKey } from '../i18n/vi';
-import { deniedText } from '../lib/deniedText';
+import { deniedDesc, deniedText } from '../lib/deniedText';
 import { captureRawReply } from '../lib/rawCapture';
 import {
-  MkbwSentenceError, formatMessage, msg, readErrorDesc, readErrorText, sentenceError,
+  MkbwSentenceError, formatMessage, hasRawMessage, labelDescOf, msg, readErrorDesc, sentenceError,
 } from '../lib/readErrorText';
 import type { MessageDesc, StoredMessage } from '../lib/readErrorText';
 import {
   buildPhase1, buildPhaseFrames, buildPhaseVerifyReads, buildPlanA, buildPlanB, buildRestoreSource, buildRgbSleep,
-  compareAfterRestore, findNeverWritten, identityFromBackup, identityMismatch, journalBeforeUsable,
+  compareAfterRestore, findNeverWrittenDesc, identityFromBackup, identityMismatch, journalBeforeUsable,
   normalizeBackupSource, normalizeJournalSource, perfTuningEqual, precheckFile, pruneSourceLedPages, restoreLimitKey,
   settleAfterRestoreLedPages, validateBackupFile,
 } from '../lib/mkbwRestore';
@@ -296,6 +296,34 @@ export interface EnableWritesResult {
 export interface RestoreResult {
   ok: boolean;
   message: string;
+}
+
+/**
+ * Builds a `RestoreResult` whose `message` getter follows locale switches (DESIGN v6.49b F-V649b-2).
+ * If any part recursively contains a frozen `{ raw }` string, freezes the whole message at creation time
+ * so a language switch can never produce a two-language sentence. Keeps only `{ ok, message }` as enumerable keys.
+ */
+export function restoreResultOf(ok: boolean, ...parts: StoredMessage[]): RestoreResult {
+  if (parts.length === 0) return { ok, message: '' };
+  if (parts.some(hasRawMessage)) {
+    return { ok, message: parts.map(formatMessage).filter(Boolean).join(' ') };
+  }
+  return {
+    ok,
+    get message() {
+      return parts.map(formatMessage).filter(Boolean).join(' ');
+    },
+  };
+}
+
+function keepFail(m: StoredMessage): { ok: false; reason: string } {
+  if (hasRawMessage(m)) return { ok: false, reason: formatMessage(m) };
+  return {
+    ok: false,
+    get reason() {
+      return formatMessage(m);
+    },
+  };
 }
 
 // ------------------------------------------------------------------ Pure helpers
@@ -1707,15 +1735,20 @@ export const useMkbwStore = defineStore('mkbw', () => {
    * Shared profile gate for both `featureChecks` and the §14.12 restore start check (DESIGN v6.24 §14.12):
    * checks `02 03 00` / `02 03 01` address failures first, then profile count 1–4 and answered active profile.
    */
-  function profileGateReason(addrFailures?: ReadonlySet<string>): string | null {
+  function profileGateReasonDesc(addrFailures?: ReadonlySet<string>): MessageDesc | null {
     const t = device.transport;
     const failures = addrFailures ?? (t instanceof BaseTransport ? t.addressFailures : EMPTY_ADDRESS_FAILURES);
     const addr = failedAddressFor('profileSelect', failures);
-    if (addr) return tr('mkbw.feat.noEcho', { cmd: formatFailedAddress(addr) });
+    if (addr) return msg('mkbw.feat.noEcho', { cmd: formatFailedAddress(addr) });
     if (device.unknown.profiles || device.profileCount < 1 || device.profileCount > 4) {
-      return tr('mkbw.feat.profiles', { n: reportedProfileCount.value ?? tr('mkb.common.unknown') });
+      return msg('mkbw.feat.profiles', { n: reportedProfileCount.value ?? msg('mkb.common.unknown') });
     }
     return null;
+  }
+
+  function profileGateReason(addrFailures?: ReadonlySet<string>): string | null {
+    const m = profileGateReasonDesc(addrFailures);
+    return m ? formatMessage(m) : null;
   }
 
   /**
@@ -2598,14 +2631,16 @@ export const useMkbwStore = defineStore('mkbw', () => {
       || device.connection !== pressConn
       || activeKbKey.value !== pressKbKey
     ) {
-      const msg = tr('error.notConnected');
-      useToast().show(msg, 'error');
-      throw new ReportedError(msg);
+      const m = msg('error.notConnected');
+      const text = formatMessage(m);
+      useToast().show(text, 'error');
+      throw new ReportedError(text, m);
     }
     if (device.activeProfile !== pressProfile || backup.global.activeProfile !== pressProfile) {
-      const msg = tr('mkbw.backup.profileChanged');
-      useToast().show(msg, 'error');
-      throw new ReportedError(msg);
+      const m = msg('mkbw.backup.profileChanged');
+      const text = formatMessage(m);
+      useToast().show(text, 'error');
+      throw new ReportedError(text, m);
     }
     const profile = backup.global.activeProfile;
     storeBaselineForProfile(profile, backup);
@@ -2635,9 +2670,10 @@ export const useMkbwStore = defineStore('mkbw', () => {
   /** Manual re-backup ("Sao lưu lại", §14.5 item 3, v6.44 (R-a), v6.44b V44-6, v6.45 C4C-R1): replaces the active profile's baseline. */
   function rebackupProfile(opts: { now?: Date } = {}): Promise<MkbwBackupExport> {
     if (restoreRunning.value) {
-      const msg = tr('mkbw.restore.running');
-      useToast().show(msg, 'error');
-      return Promise.reject(new ReportedError(msg));
+      const m = msg('mkbw.restore.running');
+      const text = formatMessage(m);
+      useToast().show(text, 'error');
+      return Promise.reject(new ReportedError(text, m));
     }
     const pressConn = device.connection;
     const pressKbKey = activeKbKey.value;
@@ -2645,14 +2681,16 @@ export const useMkbwStore = defineStore('mkbw', () => {
     return enqueueFactsTask(() => rebackupProfileBody(pressConn, pressKbKey!, pressProfile, opts), {
       expectedProfile: pressProfile,
       onStale: () => {
-        const msg = tr('error.notConnected');
-        useToast().show(msg, 'error');
-        throw new ReportedError(msg);
+        const m = msg('error.notConnected');
+        const text = formatMessage(m);
+        useToast().show(text, 'error');
+        throw new ReportedError(text, m);
       },
       onProfileChanged: () => {
-        const msg = tr('mkbw.backup.profileChanged');
-        useToast().show(msg, 'error');
-        throw new ReportedError(msg);
+        const m = msg('mkbw.backup.profileChanged');
+        const text = formatMessage(m);
+        useToast().show(text, 'error');
+        throw new ReportedError(text, m);
       },
     });
   }
@@ -3512,8 +3550,10 @@ export const useMkbwStore = defineStore('mkbw', () => {
   }
 
   function onBoardStop(t: Ae64Transport, info: GenericBatchFailureInfo): string {
-    // v6.44 / F-G-4: board stop stores and returns the stop toast's descriptor & sentence, never raw info.reason.
-    return setBoardStop(t, info, msg('mkbw.stop.boardToast', { name: device.displayName, what: info.label }));
+    // v6.44 / F-G-4 / v6.49b: board stop stores and returns the stop toast's descriptor & sentence, never raw info.reason.
+    const reasonMsg = msg('mkbw.stop.boardToast', { name: device.displayName, what: labelDescOf(info) });
+    info.reasonMsg = reasonMsg;
+    return setBoardStop(t, info, reasonMsg);
   }
 
   function onTimeoutStop(t: Ae64Transport, info: GenericBatchFailureInfo): string {
@@ -3542,11 +3582,14 @@ export const useMkbwStore = defineStore('mkbw', () => {
 
     if (count >= 2) {
       // WR7: 2nd timeout of the same kind on the same build (with no success of that kind in between) → board stop.
-      return setBoardStop(t, info, msg('mkbw.stop.timeoutAgainToast', { what: info.label }));
+      const reasonMsg = msg('mkbw.stop.timeoutAgainToast', { what: labelDescOf(info) });
+      info.reasonMsg = reasonMsg;
+      return setBoardStop(t, info, reasonMsg);
     }
 
     // WR7: 1st timeout → session stop only (no board stop record).
-    const reasonMsg = msg('mkbw.stop.timeoutSessionToast', { name: device.displayName, what: info.label });
+    const reasonMsg = msg('mkbw.stop.timeoutSessionToast', { name: device.displayName, what: labelDescOf(info) });
+    info.reasonMsg = reasonMsg;
     const reason = formatMessage(reasonMsg);
     if (t instanceof BaseTransport && t.support === 'generic') t.stopGenericWrites(reason);
     writesEnabled.value = false;
@@ -3573,9 +3616,11 @@ export const useMkbwStore = defineStore('mkbw', () => {
   function onRefusalStop(t: Ae64Transport, info: GenericBatchFailureInfo): string {
     // v6.35–v6.36 (V34-R2, V36-1): kind `'unexpected'` comes strictly from `info.cause === 'unexpected'`, never from `stopText`.
     const kind = info.cause === 'unexpected' ? 'unexpected' : 'refused';
-    const reasonMsg: StoredMessage = info.stopText
-      ? { raw: info.stopText }
-      : (kind === 'unexpected' ? msg('sync.unexpected') : msg('mkbw.stop.refusalSessionToast', { what: info.label }));
+    const reasonMsg: StoredMessage = info.stopMsg
+      ?? (info.stopText
+        ? { raw: info.stopText }
+        : (kind === 'unexpected' ? msg('sync.unexpected') : msg('mkbw.stop.refusalSessionToast', { what: labelDescOf(info) })));
+    info.reasonMsg = reasonMsg;
     const reason = formatMessage(reasonMsg);
     if (t instanceof BaseTransport && t.support === 'generic') t.stopGenericWrites(reason);
     writesEnabled.value = false;
@@ -3588,7 +3633,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
 
   /** S2PB-4 (§14.4.3): `journalStart` failed to save before job's first frame → session stop + S2PB-4 toast. */
   function onStorageStop(t: Ae64Transport, info: GenericBatchFailureInfo): string {
-    const reasonMsg = msg('mkbw.storage.journalStartFailed', { what: info.label });
+    const reasonMsg = msg('mkbw.storage.journalStartFailed', { what: labelDescOf(info) });
+    info.reasonMsg = reasonMsg;
     const reason = formatMessage(reasonMsg);
     if (t instanceof BaseTransport && t.support === 'generic') t.stopGenericWrites(reason);
     writesEnabled.value = false;
@@ -3986,14 +4032,14 @@ export const useMkbwStore = defineStore('mkbw', () => {
    */
   function keepCurrentValues(): Promise<{ ok: boolean; reason?: string }> {
     if (restoreRunning.value) {
-      const reason = tr('mkbw.restore.running');
-      useToast().show(reason, 'error');
-      return Promise.resolve({ ok: false, reason });
+      const res = keepFail(msg('mkbw.restore.running'));
+      useToast().show(res.reason, 'error');
+      return Promise.resolve(res);
     }
     const tPress = device.transport;
     const kbKeyPress = activeKbKey.value;
     if (!(tPress instanceof BaseTransport) || tPress.support !== 'generic' || !device.connected || !kbKeyPress) {
-      return Promise.resolve({ ok: false, reason: tr('error.notConnected') });
+      return Promise.resolve(keepFail(msg('error.notConnected')));
     }
     const pressConn = device.connection;
     const pressProf = device.activeProfile;
@@ -4013,10 +4059,10 @@ export const useMkbwStore = defineStore('mkbw', () => {
         || !kbKey
         || kbKey !== kbKeyPress
       ) {
-        return { ok: false, reason: tr('error.notConnected') };
+        return keepFail(msg('error.notConnected'));
       }
       if (device.activeProfile !== pressProf) {
-        return { ok: false, reason: tr('mkbw.keep.profileChanged') };
+        return keepFail(msg('mkbw.keep.profileChanged'));
       }
 
       try {
@@ -4026,7 +4072,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
         );
         if (differing.length === 0) {
           if (!hasBlockingJournal.value) return { ok: true };
-          return { ok: false, reason: tr('mkbw.refusal.journalBlocking', { k: blockingTargetCount.value }) };
+          return keepFail(msg('mkbw.refusal.journalBlocking', { k: blockingTargetCount.value }));
         }
 
         const connAtStart = device.connection;
@@ -4048,7 +4094,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
               { exclusive: true, what: tr('mkbw.backup.what') },
             );
           } catch (err) {
-            return { ok: false, reason: tr('mkbw.facts.readFailed', { error: readErrorText(err) }) };
+            return keepFail(msg('mkbw.facts.readFailed', { error: readErrorDesc(err) }));
           }
           if (
             device.connection !== connAtStart
@@ -4056,15 +4102,14 @@ export const useMkbwStore = defineStore('mkbw', () => {
             || !device.connected
             || activeKbKey.value !== kbKey
           ) {
-            return {
-              ok: false,
-              reason: device.connection !== connAtStart || !device.connected || activeKbKey.value !== kbKey
-                ? tr('error.notConnected')
-                : tr('mkbw.backup.profileChanged'),
-            };
+            return keepFail(msg(
+              device.connection !== connAtStart || !device.connected || activeKbKey.value !== kbKey
+                ? 'error.notConnected'
+                : 'mkbw.backup.profileChanged',
+            ));
           }
           if (backupRes.backup.global.activeProfile !== profAtStart) {
-            return { ok: false, reason: tr('mkbw.backup.profileChanged') };
+            return keepFail(msg('mkbw.backup.profileChanged'));
           }
           // L1: re-sync storage and re-check the remainder right before storing (a new blocking entry may have arrived mid-read).
           syncUnionFromStorage(kbKey, noSerial);
@@ -4081,7 +4126,11 @@ export const useMkbwStore = defineStore('mkbw', () => {
                 storeBaselineForProfile(profAtStart, backupRes.backup, { notifyIfDamaged: true });
               } catch (err) {
                 // F-G-6 item 5 / L2: preserve MkbwSentenceError's own sentence (e.g. backupIncomplete, backupSaveFailed, e7.newerVersion).
-                return { ok: false, reason: err instanceof MkbwSentenceError ? err.message : tr('mkbw.storage.backupSaveFailed') };
+                return keepFail(
+                  err instanceof MkbwSentenceError
+                    ? (err.descriptor ?? { raw: err.message })
+                    : msg('mkbw.storage.backupSaveFailed'),
+                );
               }
             }
             applyFacts(backupRes.nextConnFacts, backupRes.nextProfileFacts);
@@ -4132,7 +4181,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
         // DESIGN v6.48m M1(a): clear stale replug check result when Keep ends, success or not.
         if (device.connection === pressConn) clearLastReplugCheckForProfile(pressProf);
       }
-    }, { onStale: () => ({ ok: false, reason: tr('error.notConnected') }) });
+    }, { onStale: () => keepFail(msg('error.notConnected')) });
   }
 
   // ------------------------------------------------------------------ Restore driver (§14.12, §14.13, RG7, v6.44b)
@@ -4148,11 +4197,11 @@ export const useMkbwStore = defineStore('mkbw', () => {
    * 2. Check the shared `profileGateReason()` when the plan holds any profile-tagged kind (phase 1 select included).
    * RGB sleep alone has no profile-tagged kind, so it is never blocked by the profile gate.
    */
-  function checkRestoreStart(
+  function checkRestoreStartDesc(
     source: RestoreProfileData,
     currentProfile: number,
     addrFailures: ReadonlySet<string>,
-  ): string | null {
+  ): MessageDesc | null {
     // v6.45 (C4B-R1): count profileSelect whenever Phase 1 select OR trailing journal `source.select` is set.
     const needsSelect = (source.profile !== null && source.profile !== currentProfile)
       || source.select !== null;
@@ -4165,9 +4214,9 @@ export const useMkbwStore = defineStore('mkbw', () => {
       || source.perf.size > 0
       || source.advanced.size > 0;
 
-    const checkKind = (kind: WriteKind, nameProfile?: number): string | null => {
+    const checkKind = (kind: WriteKind, nameProfile?: number): MessageDesc | null => {
       const addr = failedAddressFor(kind, addrFailures, nameProfile);
-      return addr ? tr('mkbw.feat.noEcho', { cmd: formatFailedAddress(addr) }) : null;
+      return addr ? msg('mkbw.feat.noEcho', { cmd: formatFailedAddress(addr) }) : null;
     };
 
     if (needsSelect) {
@@ -4208,10 +4257,19 @@ export const useMkbwStore = defineStore('mkbw', () => {
     }
 
     if (hasProfileTagged) {
-      const profErr = profileGateReason(addrFailures);
+      const profErr = profileGateReasonDesc(addrFailures);
       if (profErr) return profErr;
     }
     return null;
+  }
+
+  function checkRestoreStart(
+    source: RestoreProfileData,
+    currentProfile: number,
+    addrFailures: ReadonlySet<string>,
+  ): string | null {
+    const m = checkRestoreStartDesc(source, currentProfile, addrFailures);
+    return m ? formatMessage(m) : null;
   }
 
   /** Builds the connected keyboard's `RestoreIdentity` (VID:PID, board, 4-part protocol, six `03 05` rows, profile count). */
@@ -4518,17 +4576,17 @@ export const useMkbwStore = defineStore('mkbw', () => {
     }, { exclusive: true });
   }
 
-  /** Step 13 source-to-sentence mapping (§14.12 v6.38–v6.39, kills MW7-33). Never tests text shape. */
-  function mapRestoreReason(text: string, source: DropSource): string {
-    if (!text) return tr('mkbw.restore.whyError');
+  /** Step 13 source-to-sentence descriptor mapping (§14.12 v6.38–v6.39, DESIGN v6.49b F-V649b-2). Never tests text shape. */
+  function mapRestoreReasonDesc(text: string, source: DropSource, textMsg?: StoredMessage): StoredMessage {
+    if (!text) return msg('mkbw.restore.whyError');
     switch (source) {
-      case 'lost': return tr('mkbw.restore.whyLost');
-      case 'otherProfile': return tr('mkbw.restore.whyOtherProfile');
-      case 'timeout': return tr('mkbw.restore.whyTimeout');
-      case 'own': return text;
+      case 'lost': return msg('mkbw.restore.whyLost');
+      case 'otherProfile': return msg('mkbw.restore.whyOtherProfile');
+      case 'timeout': return msg('mkbw.restore.whyTimeout');
+      case 'own': return textMsg ?? { raw: text };
       case 'other':
         sync.lastErrorDetail = text;
-        return tr('mkbw.restore.whyError');
+        return msg('mkbw.restore.whyError');
     }
   }
 
@@ -4538,13 +4596,15 @@ export const useMkbwStore = defineStore('mkbw', () => {
     targetProfile: number,
     readBefore: RestoreProfileData | null,
   ): SyncJob {
+    const labelMsg = labelDescOf(job);
     switch (job.kind) {
       case 'profileSelect':
         return {
           key: 'restore:profileSelect',
           kind: 'profileSelect',
           atOnce: true,
-          label: job.label,
+          labelMsg,
+          get label() { return formatMessage(labelMsg); },
           targets: job.targets,
           write: async (t) => { await t.setActiveProfile(job.profile); },
           verify: async (t) => (await t.getActiveProfile()) === job.profile,
@@ -4557,7 +4617,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
           kind: 'profileName',
           atOnce: true,
           profile: targetProfile,
-          label: job.label,
+          labelMsg,
+          get label() { return formatMessage(labelMsg); },
           targets: job.targets,
           write: async (t) => { await t.setProfileName(job.profile, job.name); },
           verify: async (t) => (await t.getProfileName(job.profile)) === expected,
@@ -4570,7 +4631,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
           profile: targetProfile,
           kind: 'lightBase',
           atOnce: false,
-          label: job.label,
+          labelMsg,
+          get label() { return formatMessage(labelMsg); },
           targets: job.targets,
           verifyReads: job.verifyOnly ? job.verifyReads : undefined,
           write: job.verifyOnly ? async () => undefined : async (t) => { await t.setLightingBase(job.value); },
@@ -4583,7 +4645,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
           profile: targetProfile,
           kind: 'palette',
           atOnce: false,
-          label: job.label,
+          labelMsg,
+          get label() { return formatMessage(labelMsg); },
           targets: job.targets,
           verifyReads: job.verifyOnly ? job.verifyReads : undefined,
           write: job.verifyOnly ? async () => undefined : async (t) => { await t.setPalette(job.area, job.value); },
@@ -4597,7 +4660,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
           kind: 'ledPage',
           atOnce: false,
           settle: !job.verifyOnly,
-          label: job.label,
+          labelMsg,
+          get label() { return formatMessage(labelMsg); },
           targets: job.targets,
           verifyReads: job.verifyOnly ? job.verifyReads : undefined,
           write: job.verifyOnly
@@ -4619,7 +4683,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
           profile: targetProfile,
           kind: 'keymap',
           atOnce: false,
-          label: job.label,
+          labelMsg,
+          get label() { return formatMessage(labelMsg); },
           targets: job.targets,
           verifyReads: job.verifyOnly ? job.verifyReads : undefined,
           write: job.verifyOnly ? async () => undefined : async (t) => { await t.setKeycode(job.pos, job.keycode, job.layer); },
@@ -4640,7 +4705,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
           profile: targetProfile,
           kind: 'advanced',
           atOnce: false,
-          label: job.label,
+          labelMsg,
+          get label() { return formatMessage(labelMsg); },
           targets: job.targets,
           verifyReads: job.verifyOnly ? job.verifyReads : undefined,
           write: job.verifyOnly
@@ -4717,7 +4783,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
           profile: targetProfile,
           kind: 'perf',
           atOnce: false,
-          label: job.label,
+          labelMsg,
+          get label() { return formatMessage(labelMsg); },
           targets: job.targets,
           verifyReads: job.verifyOnly ? job.verifyReads : undefined,
           write: job.verifyOnly ? async () => undefined : async (t) => { await t.setPerformance(job.pos, job.value); },
@@ -4732,7 +4799,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
           key: 'restore:rgbSleep',
           kind: 'rgbSleep',
           atOnce: true,
-          label: job.label,
+          labelMsg,
+          get label() { return formatMessage(labelMsg); },
           targets: job.targets,
           write: async (t) => { await t.setRgbSleep(job.minutes); },
           verify: async (t) => (await t.getRgbSleep()) === job.minutes,
@@ -4743,7 +4811,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
   /** Runs one restore phase under its own Lock-1 restore grant; continues ONLY when `runGenericBatch` resolves `true`. */
   async function runRestorePhase(
     t: BaseTransport,
-    phaseLabel: string,
+    phaseMsg: MessageDesc,
     jobs: readonly RestoreJob[],
     mode: 'restoreLocal' | 'restoreFile',
     restoreSource: RestoreSource | undefined,
@@ -4763,26 +4831,19 @@ export const useMkbwStore = defineStore('mkbw', () => {
       );
     } catch (err) {
       if (err instanceof WritesDeniedError) {
-        return {
-          ok: false,
-          message: tr('mkbw.restore.stopped', { what: phaseLabel, reason: deniedText(err.entry) }),
-        };
+        return restoreResultOf(false, msg('mkbw.restore.stopped', { what: phaseMsg, reason: deniedDesc(err.entry) }));
       }
       if (err instanceof GenericIdentityChangedError) {
-        return {
-          ok: false,
-          message: tr('mkbw.restore.stopped', { what: phaseLabel, reason: tr('mkbw.restore.whyLost') }),
-        };
+        return restoreResultOf(false, msg('mkbw.restore.stopped', { what: phaseMsg, reason: msg('mkbw.restore.whyLost') }));
       }
       const raw = err instanceof Error ? err.message : String(err);
       if (raw) sync.lastErrorDetail = raw;
-      return {
-        ok: false,
-        message: tr('mkbw.restore.stopped', { what: phaseLabel, reason: tr('mkbw.restore.whyError') }),
-      };
+      return restoreResultOf(false, msg('mkbw.restore.stopped', { what: phaseMsg, reason: msg('mkbw.restore.whyError') }));
     }
 
-    const firstDrop: { value: { label: string; reason: string; source: DropSource } | null } = { value: null };
+    const firstDrop: {
+      value: { label: string; labelMsg: StoredMessage; reason: string; reasonMsg?: StoredMessage; source: DropSource } | null;
+    } = { value: null };
     const outcome: BatchOutcome = { reported: false, text: '', source: 'other' };
     const syncJobs = jobs.map((j) => toRestoreSyncJob(j, targetProfile, readBefore));
     try {
@@ -4790,28 +4851,42 @@ export const useMkbwStore = defineStore('mkbw', () => {
         mode: 'restore',
         outcome,
         onJobDrop: (label, reason, source) => {
-          if (firstDrop.value === null) firstDrop.value = { label, reason, source };
+          if (firstDrop.value === null) {
+            firstDrop.value = { label, labelMsg: { raw: label }, reason, source };
+          }
+        },
+        onJobDropDesc: (labelMsg, reasonMsg, source) => {
+          const label = formatMessage(labelMsg);
+          const reason = formatMessage(reasonMsg);
+          if (firstDrop.value === null) {
+            firstDrop.value = { label, labelMsg, reason, reasonMsg, source };
+          } else if (
+            firstDrop.value.reasonMsg === undefined
+            && firstDrop.value.label === label
+            && firstDrop.value.reason === reason
+            && firstDrop.value.source === source
+          ) {
+            firstDrop.value.labelMsg = labelMsg;
+            firstDrop.value.reasonMsg = reasonMsg;
+          }
         },
       });
-      if (ok) return { ok: true, message: '' };
-      // v6.24 / v6.25 / v6.38 / v6.39: stop on any non-true end; firstDrop names the job, else phaseLabel + outcome.
+      if (ok) return restoreResultOf(true);
+      // v6.24 / v6.25 / v6.38 / v6.39: stop on any non-true end; firstDrop names the job, else phaseMsg + outcome.
       const dropped = firstDrop.value;
-      const what = dropped ? dropped.label : phaseLabel;
-      const reason = dropped
-        ? mapRestoreReason(dropped.reason, dropped.source)
-        : mapRestoreReason(outcome.text, outcome.source);
-      return { ok: false, message: tr('mkbw.restore.stopped', { what, reason }) };
+      const whatMsg: StoredMessage = dropped ? dropped.labelMsg : phaseMsg;
+      const reasonMsg: StoredMessage = dropped
+        ? mapRestoreReasonDesc(dropped.reason, dropped.source, dropped.reasonMsg)
+        : mapRestoreReasonDesc(outcome.text, outcome.source, outcome.textMsg);
+      return restoreResultOf(false, msg('mkbw.restore.stopped', { what: whatMsg, reason: reasonMsg }));
     } catch (err) {
       if (err instanceof WritesDeniedError) {
-        return {
-          ok: false,
-          message: tr('mkbw.restore.stopped', { what: phaseLabel, reason: deniedText(err.entry) }),
-        };
+        return restoreResultOf(false, msg('mkbw.restore.stopped', { what: phaseMsg, reason: deniedDesc(err.entry) }));
       }
       const raw = err instanceof Error ? err.message : String(err);
       if (raw) sync.lastErrorDetail = raw;
-      const what = firstDrop.value ? firstDrop.value.label : phaseLabel;
-      return { ok: false, message: tr('mkbw.restore.stopped', { what, reason: tr('mkbw.restore.whyError') }) };
+      const whatMsg: StoredMessage = firstDrop.value ? firstDrop.value.labelMsg : phaseMsg;
+      return restoreResultOf(false, msg('mkbw.restore.stopped', { what: whatMsg, reason: msg('mkbw.restore.whyError') }));
     } finally {
       if (t.support === 'generic' && t.hasGenericGrant) t.endGenericWrites();
     }
@@ -4913,14 +4988,18 @@ export const useMkbwStore = defineStore('mkbw', () => {
     kbKey: string,
     journalCtx: JournalSourceContext,
   ):
-    | { ok: false; message: string }
+    | { ok: false; message: string; messageMsg: MessageDesc }
     | { ok: true; mode: 'restoreLocal' | 'restoreFile'; fullProfile: boolean; sourceBackup: MkbwBackup | null; source: RestoreProfileData } {
     if (req.kind === 'baseline') {
       const loaded = loadValidatedBaseline(kbKey, req.profile);
       if (!('backup' in loaded)) {
-        if ('newer' in loaded) return { ok: false, message: tr('mkbw.e7.newerVersion') };
+        if ('newer' in loaded) {
+          const m = msg('mkbw.e7.newerVersion');
+          return { ok: false, message: formatMessage(m), messageMsg: m };
+        }
         const key = 'missing' in loaded ? 'mkbw.restore.noBackupYet' : 'mkbw.restore.noBackup';
-        return { ok: false, message: tr(key, { n: req.profile + 1 }) };
+        const m = msg(key, { n: req.profile + 1 });
+        return { ok: false, message: formatMessage(m), messageMsg: m };
       }
       return {
         ok: true,
@@ -4933,7 +5012,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
     if (req.kind === 'file') {
       const checked = validateBackupFile(req.json);
       if (!checked.ok) {
-        return { ok: false, message: tr('mkbw.restore.invalidFile', { field: checked.field }) };
+        const m = msg('mkbw.restore.invalidFile', { field: checked.field });
+        return { ok: false, message: formatMessage(m), messageMsg: m };
       }
       return { ok: true, mode: 'restoreFile', fullProfile: true, sourceBackup: checked.backup, source: normalizeBackupSource(checked.backup) };
     }
@@ -4983,27 +5063,24 @@ export const useMkbwStore = defineStore('mkbw', () => {
     // S2PB-5: never write under an unreadable stored record.
     const un = unreadableRecord.value;
     if (un !== null) {
-      return {
-        ok: false,
-        message: un.kind === 'newerVersion' ? tr('mkbw.e7.newerVersion') : tr('mkbw.e7.unreadable'),
-      };
+      return restoreResultOf(false, msg(un.kind === 'newerVersion' ? 'mkbw.e7.newerVersion' : 'mkbw.e7.unreadable'));
     }
     // KS1: a denylisted board cannot run a restore.
     if (denyEntry.value !== null) {
-      return { ok: false, message: deniedText(denyEntry.value) };
+      return restoreResultOf(false, deniedDesc(denyEntry.value));
     }
 
     const journalCtx = restoreJournalCtx(t);
 
     // Step 6 (part 1): resolve & validate source.
     const resolved = resolveRestoreSource(req, kbKey, journalCtx);
-    if (!resolved.ok) return { ok: false, message: resolved.message };
+    if (!resolved.ok) return restoreResultOf(false, resolved.messageMsg);
     const { mode, fullProfile, sourceBackup } = resolved;
     let source = resolved.source;
 
     // Step 5: start check (addressFailures, then shared profileGateReason() for any profile-tagged kind).
-    const startRefusal = checkRestoreStart(source, device.activeProfile, t.addressFailures);
-    if (startRefusal !== null) return { ok: false, message: startRefusal };
+    const startRefusalMsg = checkRestoreStartDesc(source, device.activeProfile, t.addressFailures);
+    if (startRefusalMsg !== null) return restoreResultOf(false, startRefusalMsg);
 
     // Step 6 (part 2): identity check (baseline & file only; journal was read from this keyboard).
     if (sourceBackup !== null) {
@@ -5011,14 +5088,11 @@ export const useMkbwStore = defineStore('mkbw', () => {
       try {
         kbIdentity = await buildKeyboardRestoreIdentity(t);
       } catch (err) {
-        return {
-          ok: false,
-          message: tr('mkbw.restore.stopped', { what: tr('mkbw.restore.phasePlanA'), reason: readErrorText(err) }),
-        };
+        return restoreResultOf(false, msg('mkbw.restore.stopped', { what: msg('mkbw.restore.phasePlanA'), reason: readErrorDesc(err) }));
       }
       const mismatch = identityMismatch(identityFromBackup(sourceBackup), kbIdentity);
       if (mismatch !== null) {
-        return { ok: false, message: tr(mismatch.key, mismatch.params) };
+        return restoreResultOf(false, msg(mismatch.key, mismatch.params));
       }
     }
 
@@ -5062,7 +5136,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
       step.key = 'mkbw.restore.phaseProfile';
       const res1 = await runRestorePhase(
         t,
-        tr('mkbw.restore.phaseProfile'),
+        msg('mkbw.restore.phaseProfile'),
         [phase1Job],
         mode,
         restoreSource,
@@ -5074,10 +5148,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
       // Pin (b): device.activeProfile follows INSIDE the slot and pages reload before Plan A's read.
       await device.followRestoredProfile(phase1Job.profile);
       if (!isSessionLive()) {
-        return {
-          ok: false,
-          message: tr('mkbw.restore.stopped', { what: tr('mkbw.restore.phaseProfile'), reason: tr('mkbw.restore.whyLost') }),
-        };
+        return restoreResultOf(false, msg('mkbw.restore.stopped', { what: msg('mkbw.restore.phaseProfile'), reason: msg('mkbw.restore.whyLost') }));
       }
     }
 
@@ -5099,11 +5170,11 @@ export const useMkbwStore = defineStore('mkbw', () => {
 
     // Step 8: Plan A's read + findNeverWritten + WR4 file precheckFile (v6.44b V44-1).
     step.key = 'mkbw.restore.phasePlanA';
-    const lostResult = (what: string): RestoreResult => ({
-      ok: false,
-      message: tr('mkbw.restore.stopped', { what, reason: tr('mkbw.restore.whyLost') }),
-    });
-    if (!isSessionLive()) return lostResult(tr('mkbw.restore.phasePlanA'));
+    const lostResult = (what: MessageDesc): RestoreResult => restoreResultOf(
+      false,
+      msg('mkbw.restore.stopped', { what, reason: msg('mkbw.restore.whyLost') }),
+    );
+    if (!isSessionLive()) return lostResult(msg('mkbw.restore.phasePlanA'));
     let planARead: RestoreProfileData;
     let planAFacts: GenericFacts;
     if (needsProfileOrRgbRead) {
@@ -5118,13 +5189,10 @@ export const useMkbwStore = defineStore('mkbw', () => {
         planARead = r.data;
         planAFacts = r.facts;
       } catch (err) {
-        if (!isSessionLive()) return lostResult(tr('mkbw.restore.phasePlanA'));
-        return {
-          ok: false,
-          message: tr('mkbw.restore.stopped', { what: tr('mkbw.restore.phasePlanA'), reason: readErrorText(err) }),
-        };
+        if (!isSessionLive()) return lostResult(msg('mkbw.restore.phasePlanA'));
+        return restoreResultOf(false, msg('mkbw.restore.stopped', { what: msg('mkbw.restore.phasePlanA'), reason: readErrorDesc(err) }));
       }
-      if (!isSessionLive()) return lostResult(tr('mkbw.restore.phasePlanA'));
+      if (!isSessionLive()) return lostResult(msg('mkbw.restore.phasePlanA'));
     } else {
       planARead = emptyReadData();
       planAFacts = createGenericFacts();
@@ -5158,9 +5226,9 @@ export const useMkbwStore = defineStore('mkbw', () => {
       forceTargets,
     };
 
-    const neverLabel = findNeverWritten(source, planARead, planOpts);
-    if (neverLabel !== null) {
-      return { ok: false, message: tr('mkbw.restore.cannotWrite', { what: neverLabel }) };
+    const neverMsg = findNeverWrittenDesc(source, planARead, planOpts);
+    if (neverMsg !== null) {
+      return restoreResultOf(false, msg('mkbw.restore.cannotWrite', { what: neverMsg }));
     }
 
     const planAJobs = buildPlanA(source, planARead, planOpts);
@@ -5171,22 +5239,19 @@ export const useMkbwStore = defineStore('mkbw', () => {
       const refusal = precheckFile([planAJobs, planBPreview, rgbJob], planAFacts, ALL_WRITE_KIND_SET, t.addressFailures);
       if (refusal !== null) {
         sync.lastErrorDetail = refusal.detail;
-        return {
-          ok: false,
-          message: tr('mkbw.restore.outOfLimit', {
-            what: refusal.label,
-            limit: tr(restoreLimitKey(refusal.kind)),
-          }),
-        };
+        return restoreResultOf(false, msg('mkbw.restore.outOfLimit', {
+          what: refusal.labelMsg,
+          limit: msg(restoreLimitKey(refusal.kind)),
+        }));
       }
     }
 
     // Step 9: Plan A batch (name -> lighting -> keymap -> advanced clears -> advanced records; commits groups 3/4/5).
     if (planAJobs.length > 0) {
-      if (!isSessionLive()) return lostResult(tr('mkbw.restore.phasePlanA'));
+      if (!isSessionLive()) return lostResult(msg('mkbw.restore.phasePlanA'));
       const resA = await runRestorePhase(
         t,
-        tr('mkbw.restore.phasePlanA'),
+        msg('mkbw.restore.phasePlanA'),
         planAJobs,
         mode,
         restoreSource,
@@ -5194,31 +5259,28 @@ export const useMkbwStore = defineStore('mkbw', () => {
         planARead,
       );
       if (!resA.ok) return resA;
-      if (!isSessionLive()) return lostResult(tr('mkbw.restore.phasePlanA'));
+      if (!isSessionLive()) return lostResult(msg('mkbw.restore.phasePlanA'));
       recordRestoredTargets(planAJobs);
     }
 
     // Step 10: Re-read 04 01 of every key (exclusive), build Plan B with latest sensor block, batch + commit group 2.
     if (source.perf.size > 0) {
       step.key = 'mkbw.restore.phasePlanB';
-      if (!isSessionLive()) return lostResult(tr('mkbw.restore.phasePlanB'));
+      if (!isSessionLive()) return lostResult(msg('mkbw.restore.phasePlanB'));
       let rereadPerf: Map<string, Performance>;
       try {
         rereadPerf = await rereadAllPerformance(source, fullProfile, t, isSessionLive);
       } catch (err) {
-        if (!isSessionLive()) return lostResult(tr('mkbw.restore.phasePlanB'));
-        return {
-          ok: false,
-          message: tr('mkbw.restore.stopped', { what: tr('mkbw.restore.phasePlanB'), reason: readErrorText(err) }),
-        };
+        if (!isSessionLive()) return lostResult(msg('mkbw.restore.phasePlanB'));
+        return restoreResultOf(false, msg('mkbw.restore.stopped', { what: msg('mkbw.restore.phasePlanB'), reason: readErrorDesc(err) }));
       }
-      if (!isSessionLive()) return lostResult(tr('mkbw.restore.phasePlanB'));
+      if (!isSessionLive()) return lostResult(msg('mkbw.restore.phasePlanB'));
       const rereadData: RestoreProfileData = { ...planARead, perf: rereadPerf };
       const planBJobs = buildPlanB(source, rereadData, planOpts);
       if (planBJobs.length > 0) {
         const resB = await runRestorePhase(
           t,
-          tr('mkbw.restore.phasePlanB'),
+          msg('mkbw.restore.phasePlanB'),
           planBJobs,
           mode,
           restoreSource,
@@ -5226,7 +5288,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
           rereadData,
         );
         if (!resB.ok) return resB;
-        if (!isSessionLive()) return lostResult(tr('mkbw.restore.phasePlanB'));
+        if (!isSessionLive()) return lostResult(msg('mkbw.restore.phasePlanB'));
         recordRestoredTargets(planBJobs);
       }
     }
@@ -5234,10 +5296,10 @@ export const useMkbwStore = defineStore('mkbw', () => {
     // Step 11: RGB sleep (one-job batch, applied at once).
     if (rgbJob !== null) {
       step.key = 'mkbw.restore.phaseRgbSleep';
-      if (!isSessionLive()) return lostResult(tr('mkbw.restore.phaseRgbSleep'));
+      if (!isSessionLive()) return lostResult(msg('mkbw.restore.phaseRgbSleep'));
       const resRgb = await runRestorePhase(
         t,
-        tr('mkbw.restore.phaseRgbSleep'),
+        msg('mkbw.restore.phaseRgbSleep'),
         [rgbJob],
         mode,
         restoreSource,
@@ -5245,13 +5307,13 @@ export const useMkbwStore = defineStore('mkbw', () => {
         planARead,
       );
       if (!resRgb.ok) return resRgb;
-      if (!isSessionLive()) return lostResult(tr('mkbw.restore.phaseRgbSleep'));
+      if (!isSessionLive()) return lostResult(msg('mkbw.restore.phaseRgbSleep'));
       recordRestoredTargets([rgbJob]);
     }
 
     // Step 12: Post-restore full read and compareAfterRestore.
     step.key = 'mkbw.restore.phaseVerify';
-    if (!isSessionLive()) return lostResult(tr('mkbw.restore.phaseVerify'));
+    if (!isSessionLive()) return lostResult(msg('mkbw.restore.phaseVerify'));
     let afterData: RestoreProfileData;
     if (needsProfileOrRgbRead) {
       try {
@@ -5273,26 +5335,20 @@ export const useMkbwStore = defineStore('mkbw', () => {
           { stillCurrent: () => isSessionLive() && t.connected },
         );
       } catch (err) {
-        if (!isSessionLive()) return lostResult(tr('mkbw.restore.phaseVerify'));
-        return {
-          ok: false,
-          message: tr('mkbw.restore.stopped', { what: tr('mkbw.restore.phaseVerify'), reason: readErrorText(err) }),
-        };
+        if (!isSessionLive()) return lostResult(msg('mkbw.restore.phaseVerify'));
+        return restoreResultOf(false, msg('mkbw.restore.stopped', { what: msg('mkbw.restore.phaseVerify'), reason: readErrorDesc(err) }));
       }
-      if (!isSessionLive()) return lostResult(tr('mkbw.restore.phaseVerify'));
+      if (!isSessionLive()) return lostResult(msg('mkbw.restore.phaseVerify'));
     } else {
       afterData = emptyReadData();
     }
 
     const cmp = compareAfterRestore(source, planARead, afterData);
     if (cmp.differs > 0) {
-      return {
-        ok: false,
-        message: tr('mkbw.restore.stopped', {
-          what: tr('mkbw.restore.phaseVerify'),
-          reason: tr('mkbw.restore.verifyMismatch', { n: cmp.differs }),
-        }),
-      };
+      return restoreResultOf(false, msg('mkbw.restore.stopped', {
+        what: msg('mkbw.restore.phaseVerify'),
+        reason: msg('mkbw.restore.verifyMismatch', { n: cmp.differs }),
+      }));
     }
 
     // Step 13 (v6.45 C4B-R1): trailing journal profileSelect phase — restored LAST, after Plan B, RGB sleep, and compare.
@@ -5300,10 +5356,10 @@ export const useMkbwStore = defineStore('mkbw', () => {
     let ranTrailingSelect = false;
     if (trailingSelectJob !== null && trailingSelectJob.kind === 'profileSelect') {
       step.key = 'mkbw.restore.phaseProfile';
-      if (!isSessionLive()) return lostResult(tr('mkbw.restore.phaseProfile'));
+      if (!isSessionLive()) return lostResult(msg('mkbw.restore.phaseProfile'));
       const resSel = await runRestorePhase(
         t,
-        tr('mkbw.restore.phaseProfile'),
+        msg('mkbw.restore.phaseProfile'),
         [trailingSelectJob],
         mode,
         restoreSource,
@@ -5317,7 +5373,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
       moveRestoreEpoch();
       // Pin (b): device.activeProfile follows inside the slot.
       await device.followRestoredProfile(trailingSelectJob.profile);
-      if (!isSessionLive()) return lostResult(tr('mkbw.restore.phaseProfile'));
+      if (!isSessionLive()) return lostResult(msg('mkbw.restore.phaseProfile'));
     }
 
     // Step 14 (v6.45c/v6.45d/v6.45e C4D-R1, MW7-39, MW7-43): On success only — settle only entries whose every target
@@ -5378,11 +5434,11 @@ export const useMkbwStore = defineStore('mkbw', () => {
       }
     }
 
-    const parts = [tr('mkbw.restore.done', { n: restoredTargets.size })];
-    if (cmp.axisDiffers) parts.push(tr('mkbw.restore.axisDiffers'));
-    if (cmp.sensorDiffers) parts.push(tr('mkbw.restore.sensorDiffers'));
-    if (unusableTargets.size > 0) parts.push(tr('mkbw.restore.journalUnusable', { m: unusableTargets.size }));
-    return { ok: true, message: parts.join(' ') };
+    const parts: StoredMessage[] = [msg('mkbw.restore.done', { n: restoredTargets.size })];
+    if (cmp.axisDiffers) parts.push(msg('mkbw.restore.axisDiffers'));
+    if (cmp.sensorDiffers) parts.push(msg('mkbw.restore.sensorDiffers'));
+    if (unusableTargets.size > 0) parts.push(msg('mkbw.restore.journalUnusable', { m: unusableTargets.size }));
+    return restoreResultOf(true, ...parts);
   }
 
   /**
@@ -5392,16 +5448,16 @@ export const useMkbwStore = defineStore('mkbw', () => {
   async function runRestore(req: RestoreRequest): Promise<RestoreResult> {
     // Step 0: refuse a second restore of the current session with 0 frames and no state change (kills MW7-21).
     if (restoreRunning.value) {
-      const msg = tr('mkbw.restore.running');
-      useToast().show(msg, 'error');
-      return { ok: false, message: msg };
+      const res = restoreResultOf(false, msg('mkbw.restore.running'));
+      useToast().show(res.message, 'error');
+      return res;
     }
     const startTransport = device.transport;
     const startKbKey = activeKbKey.value;
     if (!device.connected || device.support !== 'generic' || !(startTransport instanceof BaseTransport) || !startKbKey) {
-      const msg = tr('error.notConnected');
-      useToast().show(msg, 'error');
-      return { ok: false, message: msg };
+      const res = restoreResultOf(false, msg('error.notConnected'));
+      useToast().show(res.message, 'error');
+      return res;
     }
 
     // Step 1: set session-scoped restore flag, suspend history, snapshot noserial notice & start profile.
@@ -5425,11 +5481,11 @@ export const useMkbwStore = defineStore('mkbw', () => {
     try {
       // Step 2: wait for any in-flight facts-chain task, then verify session (R-b, pin (e)).
       await waitForFactsRead();
-      if (!isSessionLive()) throw new ReportedError(tr('mkbw.restore.whyLost'));
+      if (!isSessionLive()) throw new ReportedError(tr('mkbw.restore.whyLost'), msg('mkbw.restore.whyLost'));
 
       // Step 3: flush pending pre-click edits (ignoring rejection), then hold with NO await in between.
       await sync.flush().catch(() => undefined);
-      if (!isSessionLive()) throw new ReportedError(tr('mkbw.restore.whyLost'));
+      if (!isSessionLive()) throw new ReportedError(tr('mkbw.restore.whyLost'), msg('mkbw.restore.whyLost'));
       holdRelease = sync.hold();
 
       // Step 4: take sync's exclusive slot; gate checks ONLY session liveness (pin (a), pin (e)).
@@ -5453,11 +5509,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
               // v6.45d (C4D-R3): never reject from inside the slot; map to mkbw.restore.stopped + lastErrorDetail.
               const raw = err instanceof Error ? err.message : String(err);
               if (raw) sync.lastErrorDetail = raw;
-              const reason = isSessionLive() ? tr('mkbw.restore.whyError') : tr('mkbw.restore.whyLost');
-              return {
-                ok: false,
-                message: tr('mkbw.restore.stopped', { what: tr(step.key), reason }),
-              };
+              const reasonMsg = isSessionLive() ? msg('mkbw.restore.whyError') : msg('mkbw.restore.whyLost');
+              return restoreResultOf(false, msg('mkbw.restore.stopped', { what: msg(step.key), reason: reasonMsg }));
             } finally {
               offFrames();
               // v6.47d/v6.47e: once per restore, and only after a write frame. A restore that reached its final page
@@ -5475,7 +5528,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
         );
       } catch (err) {
         if (err instanceof Error && err.message === PIN_E) {
-          throw new ReportedError(tr('mkbw.restore.whyLost'));
+          throw new ReportedError(tr('mkbw.restore.whyLost'), msg('mkbw.restore.whyLost'));
         }
         throw err;
       }

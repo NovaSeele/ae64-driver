@@ -6,9 +6,13 @@ import { useCalibrationStore } from './calibration';
 import { useMkbwStore } from './mkbw';
 import { useToast } from '../components/ui/toast';
 import { t as tr } from '../i18n/vi';
+import { formatLabel } from '../lib/readErrorText';
+import type { StoredMessage } from '../lib/readErrorText';
 
 export interface HistoryEntry {
-  label: string;
+  label?: string;
+  /** Translatable label descriptor; preferred over plain `label` when rendering (DESIGN v6.49b). */
+  labelMsg?: StoredMessage;
   undo: () => void;
   redo: () => void;
   /** Consecutive pushes with the same key within COALESCE_MS merge into one entry (slider drags, typing). */
@@ -47,10 +51,16 @@ export const useHistoryStore = defineStore('history', () => {
   }
   const canUndo = computed(() => !suspended.value && !genericStopped() && undoStack.value.length > 0);
   const canRedo = computed(() => !suspended.value && !genericStopped() && redoStack.value.length > 0);
-  const undoLabel = computed(() => undoStack.value.at(-1)?.label ?? null);
+  const undoLabel = computed(() => {
+    const e = undoStack.value.at(-1);
+    return e ? formatLabel(e) : null;
+  });
   /** Identity of the top entry (kept through coalescing, undo and redo): lets a toast undo only the entry it named. */
   const undoId = computed(() => undoStack.value.at(-1)?.id ?? null);
-  const redoLabel = computed(() => redoStack.value.at(-1)?.label ?? null);
+  const redoLabel = computed(() => {
+    const e = redoStack.value.at(-1);
+    return e ? formatLabel(e) : null;
+  });
 
   function push(entry: HistoryEntry): void {
     const now = Date.now();

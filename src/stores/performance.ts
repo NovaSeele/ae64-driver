@@ -19,6 +19,8 @@ import { READY_BOUNDS, READY_SWITCHES } from '../data/readySwitches';
 import { switchName } from '../data/switchDisplay';
 import { t as tr } from '../i18n/vi';
 import { perfRecordEqual } from '../lib/mkbwRestore';
+import { formatMessage, msg, toStoredMessage } from '../lib/readErrorText';
+import type { StoredMessage } from '../lib/readErrorText';
 import { useDeviceStore } from './device';
 import { useHistoryStore } from './history';
 import type { HistoryEntry } from './history';
@@ -750,6 +752,7 @@ export const usePerformanceStore = defineStore('performance', () => {
   function genericJobFor(id: number, profile: number): SyncJob {
     const key = keyById(id);
     let writtenRecord: Performance | null = null;
+    const labelMsg = msg('perf.keyLabel', { key: device.legend(key) });
     return {
       key: `perf:${profile}:${id}`,
       group: SAVE_GROUP.PERFORMANCE,
@@ -757,7 +760,8 @@ export const usePerformanceStore = defineStore('performance', () => {
       profile,
       kind: 'perf',
       atOnce: false,
-      label: tr('perf.keyLabel', { key: device.legend(key) }),
+      labelMsg,
+      get label() { return formatMessage(labelMsg); },
       targets: (): readonly GenericJobTarget[] => {
         const b = key ? fresh.get(id) : undefined;
         return b ? [{ target: `perf:${key.row},${key.col}`, before: { ...b } }] : [];
@@ -804,12 +808,14 @@ export const usePerformanceStore = defineStore('performance', () => {
     let writtenBase: PerfEdit | null = null;
     let writtenTriple: SwitchTriple | null = null;
     let pending: PendingSwitch | undefined;
+    const labelMsg = msg('perf.keyLabel', { key: device.legend(key) });
     return {
       key: `perf:${profile}:${id}`,
       group: SAVE_GROUP.PERFORMANCE,
       keys: [id],
       profile,
-      label: tr('perf.keyLabel', { key: device.legend(key) }),
+      labelMsg,
+      get label() { return formatMessage(labelMsg); },
       write: async (t: Ae64Transport) => {
         const current = values.value[id];
         const base = fresh.get(id) ?? current;
@@ -974,7 +980,7 @@ export const usePerformanceStore = defineStore('performance', () => {
    * Pushes one history entry (coalesced by `coalesce` for continuous gestures) and enqueues sync jobs.
    * Returns how many keys changed (0: nothing was written and no history entry was pushed).
    */
-  function apply(ids: number[], patch: (p: Performance) => Partial<PerfEdit>, what: string, coalesce?: string): number {
+  function apply(ids: number[], patch: (p: Performance) => Partial<PerfEdit>, what: string | StoredMessage, coalesce?: string): number {
     if (loadedProfile.value !== device.activeProfile) return 0;
     const isGeneric = device.support === 'generic';
     const stepUm = isGeneric ? genericStepUm() : null;
@@ -1010,9 +1016,9 @@ export const usePerformanceStore = defineStore('performance', () => {
    * alone (a mixed field clamped at a bound, a drag that starts on one key's value): one undo puts every key back.
    */
   type EditMaps = { before: Record<number, PerfEdit>; after: Record<number, PerfEdit> };
-  function editEntry(before: Record<number, PerfEdit>, after: Record<number, PerfEdit>, what: string, coalesce?: string): HistoryEntry & { edit: EditMaps } {
+  function editEntry(before: Record<number, PerfEdit>, after: Record<number, PerfEdit>, what: string | StoredMessage, coalesce?: string): HistoryEntry & { edit: EditMaps } {
     return {
-      label: tr('perf.editLabel', { what, n: Object.keys(after).length }),
+      labelMsg: msg('perf.editLabel', { what: toStoredMessage(what), n: Object.keys(after).length }),
       undo: () => commit(before),
       redo: () => commit(after),
       coalesce,
@@ -1151,7 +1157,7 @@ export const usePerformanceStore = defineStore('performance', () => {
     const n = Object.keys(after).length;
     if (!n) return 0;
     commit(after);
-    history.push(editEntry(before, after, tr('perf.deepFix')));
+    history.push(editEntry(before, after, msg('perf.deepFix')));
     return n;
   }
 
@@ -1327,6 +1333,9 @@ export const usePerformanceStore = defineStore('performance', () => {
     if (plan.idKept > 0 && answer === undefined) return { status: 'question', plan };
 
     const name = choice.kind === 'catalog' ? switchName(choice.entry) : customSwitchName(choice.custom);
+    const nameMsg: StoredMessage = choice.kind === 'custom' && choice.custom.uid === GENERIC_UID
+      ? msg('csw.genericLabel', { mm: formatUmMm(choice.custom.rangeUm) })
+      : { raw: name };
 
     // Rename only: 0 HID, one history entry swapping assignments, does not set perf.verify (listed Apply clears it).
     if (!plan.write) {
@@ -1336,7 +1345,7 @@ export const usePerformanceStore = defineStore('performance', () => {
       updateBoardAssignments(afterAssign);
       const snapshot = plan.entries;
       history.push({
-        label: tr('perf.switchLabel', { name, n: plan.rename }),
+        labelMsg: msg('perf.switchLabel', { name: nameMsg, n: plan.rename }),
         undo: () => {
           const map: Record<number, string | null> = {};
           for (const e of snapshot) map[e.id] = e.assignBefore;
@@ -1385,7 +1394,7 @@ export const usePerformanceStore = defineStore('performance', () => {
 
     const snapshot = plan.entries;
     history.push({
-      label: tr('perf.switchLabel', { name, n: plan.write + plan.rename }),
+      labelMsg: msg('perf.switchLabel', { name: nameMsg, n: plan.write + plan.rename }),
       undo: () => replaySwitchEntries(snapshot, 'undo'),
       redo: () => replaySwitchEntries(snapshot, 'redo'),
     });

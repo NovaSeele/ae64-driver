@@ -18,6 +18,7 @@ import { t as tr } from '../i18n/vi';
 import { locale } from '../i18n/locale';
 import { useToast } from '../components/ui/toast';
 import { recoveryToastAction } from '../lib/mkbwRoute';
+import { formatMessage, msg } from '../lib/readErrorText';
 import { useCalibrationStore } from './calibration';
 import { useHistoryStore } from './history';
 import { useSettingsStore } from './settings';
@@ -1117,11 +1118,13 @@ export const useDeviceStore = defineStore('device', () => {
       },
       async () => {
         const before = activeProfile.value;
+        const labelMsg = msg('device.profile');
         const job: SyncJob = {
           key: 'device:profileSelect',
           kind: 'profileSelect',
           atOnce: true,
-          label: tr('device.profile'),
+          labelMsg,
+          get label() { return formatMessage(labelMsg); },
           targets: [{ target: 'profileSelect', before }],
           write: async (t) => { await t.setActiveProfile(i); },
           // S1-2 / WR8b (§14.13): verify reads 02 03 01 through t.getActiveProfile(), restoring transport activeProfile before readLayer0.
@@ -1338,11 +1341,13 @@ export const useDeviceStore = defineStore('device', () => {
       async () => {
         const before = profileNames.value[i] ?? '';
         let readBack = '';
+        const labelMsg = msg('device.rename');
         const job: SyncJob = {
           key: `device:profileName:${i}`,
           kind: 'profileName',
           atOnce: true,
-          label: tr('device.rename'),
+          labelMsg,
+          get label() { return formatMessage(labelMsg); },
           targets: [{ target: `profileName:${i}`, before }],
           write: async (t) => { await t.setProfileName(i, trimmed); },
           verify: async (t) => {

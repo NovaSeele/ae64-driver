@@ -9,6 +9,8 @@ import type {
   Ae64Transport, LedRecord, LightingAreaShape, LightingAreas, LightingBase, PaletteEntry, PhysicalKey,
 } from '../protocol';
 import { t as tr } from '../i18n/vi';
+import { formatMessage, msg, toStoredMessage } from '../lib/readErrorText';
+import type { MessageDesc, StoredMessage } from '../lib/readErrorText';
 import { useDeviceStore } from './device';
 import { useHistoryStore } from './history';
 import { ledPageEqual, lightBaseEqual, paletteEqual, useMkbwStore } from './mkbw';
@@ -399,14 +401,18 @@ export const useLightingStore = defineStore('lighting', () => {
     { flush: 'sync' },
   );
 
+  const areaMsg = (area: number): MessageDesc => msg(area === 0 ? 'lighting.tabKeys' : 'lighting.tabStrip');
+
   function baseJob(area: number, profile: number, base: LightingBase): SyncJob {
+    const labelMsg = msg('lighting.syncBase', { area: areaMsg(area) });
     if (device.support !== 'generic') {
       const written = { ...base };
       return {
         key: `light:base:${profile}:${area}`,
         group: SAVE_GROUP.LIGHTING,
         profile,
-        label: tr('lighting.syncBase', { area: area === 0 ? tr('lighting.tabKeys') : tr('lighting.tabStrip') }),
+        labelMsg,
+        get label() { return formatMessage(labelMsg); },
         onDrop: markStale,
         write: async (t: Ae64Transport) => {
           await t.setLightingBase(written);
@@ -431,7 +437,8 @@ export const useLightingStore = defineStore('lighting', () => {
       profile,
       kind: 'lightBase',
       atOnce: false,
-      label: tr('lighting.syncBase', { area: area === 0 ? tr('lighting.tabKeys') : tr('lighting.tabStrip') }),
+      labelMsg,
+      get label() { return formatMessage(labelMsg); },
       targets: () => {
         const prev = freshBase.get(area);
         return prev ? [{ target: `lightBase:${area}`, before: { ...prev } }] : [];
@@ -463,12 +470,14 @@ export const useLightingStore = defineStore('lighting', () => {
 
   function paletteJob(area: number, profile: number, palette: PaletteEntry[]): SyncJob {
     const written = palette.map((e) => ({ ...e }));
+    const labelMsg = msg('lighting.syncPalette', { area: areaMsg(area) });
     if (device.support !== 'generic') {
       return {
         key: `light:palette:${profile}:${area}`,
         group: SAVE_GROUP.LIGHTING,
         profile,
-        label: tr('lighting.syncPalette', { area: area === 0 ? tr('lighting.tabKeys') : tr('lighting.tabStrip') }),
+        labelMsg,
+        get label() { return formatMessage(labelMsg); },
         onDrop: markStale,
         write: async (t: Ae64Transport) => {
           await t.setPalette(area, written);
@@ -488,7 +497,8 @@ export const useLightingStore = defineStore('lighting', () => {
       profile,
       kind: 'palette',
       atOnce: false,
-      label: tr('lighting.syncPalette', { area: area === 0 ? tr('lighting.tabKeys') : tr('lighting.tabStrip') }),
+      labelMsg,
+      get label() { return formatMessage(labelMsg); },
       targets: () => {
         const prev = freshPalette.get(area);
         return prev && prev.length === PALETTE_SIZE
@@ -533,13 +543,15 @@ export const useLightingStore = defineStore('lighting', () => {
 
   function matrixJob(area: number, profile: number, matrix: LedRecord[]): SyncJob {
     const written = matrix.map((e) => ({ ...e }));
+    const labelMsg = msg('lighting.syncMatrix', { area: areaMsg(area) });
     if (device.support !== 'generic') {
       return {
         key: `light:matrix:${profile}:${area}`,
         group: SAVE_GROUP.LIGHTING,
         profile,
         settle: true,
-        label: tr('lighting.syncMatrix', { area: area === 0 ? tr('lighting.tabKeys') : tr('lighting.tabStrip') }),
+        labelMsg,
+        get label() { return formatMessage(labelMsg); },
         onDrop: markStale,
         write: async (t: Ae64Transport) => {
           await t.writeLedMatrix(area, written);
@@ -565,7 +577,8 @@ export const useLightingStore = defineStore('lighting', () => {
       kind: 'ledPage',
       atOnce: false,
       settle: true,
-      label: tr('lighting.syncMatrix', { area: area === 0 ? tr('lighting.tabKeys') : tr('lighting.tabStrip') }),
+      labelMsg,
+      get label() { return formatMessage(labelMsg); },
       targets: () => {
         const prev = freshMatrix.get(area);
         const n = device.transport?.ledCount(area) ?? 0;
@@ -607,7 +620,7 @@ export const useLightingStore = defineStore('lighting', () => {
   }
 
   // ------------------------------------------------------------------ Edits & History
-  function applyBase(area: number, patch: Partial<LightingBase>, label: string, coalesce?: string): void {
+  function applyBase(area: number, patch: Partial<LightingBase>, label: string | StoredMessage, coalesce?: string): void {
     const profile = device.activeProfile;
     if (loadedProfile.value !== profile) return;
     const isGeneric = device.support === 'generic';
@@ -702,7 +715,7 @@ export const useLightingStore = defineStore('lighting', () => {
 
     commit(next);
     history.push({
-      label,
+      labelMsg: toStoredMessage(label),
       undo: () => commit(before),
       redo: () => commit(next),
       coalesce: coalesce ? `light:base:${area}:${coalesce}` : undefined,
@@ -713,7 +726,7 @@ export const useLightingStore = defineStore('lighting', () => {
     area: number,
     index: number,
     color: { r: number; g: number; b: number },
-    label: string,
+    label: string | StoredMessage,
     coalesce?: string,
   ): void {
     const profile = device.activeProfile;
@@ -746,14 +759,14 @@ export const useLightingStore = defineStore('lighting', () => {
 
     commit(after);
     history.push({
-      label,
+      labelMsg: toStoredMessage(label),
       undo: () => commit(before),
       redo: () => commit(after),
       coalesce: coalesce ? `light:pal:${area}:${index}:${coalesce}` : undefined,
     });
   }
 
-  function applyKeyColors(keyIds: number[], color: { r: number; g: number; b: number }, label: string): void {
+  function applyKeyColors(keyIds: number[], color: { r: number; g: number; b: number }, label: string | StoredMessage): void {
     const profile = device.activeProfile;
     if (loadedProfile.value !== profile || !keyIds.length) return;
     const isGeneric = device.support === 'generic';
@@ -792,13 +805,13 @@ export const useLightingStore = defineStore('lighting', () => {
 
     commit(after);
     history.push({
-      label,
+      labelMsg: toStoredMessage(label),
       undo: () => commit(before),
       redo: () => commit(after),
     });
   }
 
-  function clearKeyColors(keyIds: number[], label: string): void {
+  function clearKeyColors(keyIds: number[], label: string | StoredMessage): void {
     const profile = device.activeProfile;
     if (loadedProfile.value !== profile || !keyIds.length) return;
     const isGeneric = device.support === 'generic';
@@ -832,17 +845,17 @@ export const useLightingStore = defineStore('lighting', () => {
 
     commit(after);
     history.push({
-      label,
+      labelMsg: toStoredMessage(label),
       undo: () => commit(before),
       redo: () => commit(after),
     });
   }
 
-  function clearAllKeyColors(label: string): void {
+  function clearAllKeyColors(label: string | StoredMessage): void {
     clearKeyColors(device.keys.map((k) => k.id), label);
   }
 
-  function applyStripColors(ledIndices: number[], color: { r: number; g: number; b: number }, label: string): void {
+  function applyStripColors(ledIndices: number[], color: { r: number; g: number; b: number }, label: string | StoredMessage): void {
     if (device.support === 'generic') return;
     const profile = device.activeProfile;
     if (loadedProfile.value !== profile || !ledIndices.length) return;
@@ -872,13 +885,13 @@ export const useLightingStore = defineStore('lighting', () => {
 
     commit(after);
     history.push({
-      label,
+      labelMsg: toStoredMessage(label),
       undo: () => commit(before),
       redo: () => commit(after),
     });
   }
 
-  function clearStripColors(ledIndices: number[], label: string): void {
+  function clearStripColors(ledIndices: number[], label: string | StoredMessage): void {
     if (device.support === 'generic') return;
     const profile = device.activeProfile;
     if (loadedProfile.value !== profile || !ledIndices.length) return;
@@ -903,13 +916,13 @@ export const useLightingStore = defineStore('lighting', () => {
 
     commit(after);
     history.push({
-      label,
+      labelMsg: toStoredMessage(label),
       undo: () => commit(before),
       redo: () => commit(after),
     });
   }
 
-  function clearAllStripColors(label: string): void {
+  function clearAllStripColors(label: string | StoredMessage): void {
     if (device.support === 'generic') return;
     const all = Array.from({ length: LED_STRIP_COUNT }, (_, i) => i);
     clearStripColors(all, label);

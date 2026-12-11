@@ -4,6 +4,22 @@ import { t as tr, vi as viMessages } from '../i18n/vi';
 import type { MessageKey } from '../i18n/vi';
 import { en as enMessages } from '../i18n/en';
 import { locale } from '../i18n/locale';
+import { msg } from './readErrorText';
+import type { MessageDesc } from './readErrorText';
+
+/** Descriptor version of `deniedText` so live UI strings re-translate on locale switches (DESIGN v6.49b). */
+export function deniedDesc(entry: WriteDenyEntry): MessageDesc {
+  const key = `mkbw.e3.why.${entry.reason}`;
+  const viTable = viMessages as unknown as Record<string, string>;
+  const enTable = enMessages as unknown as Record<string, string>;
+  if (
+    !Object.prototype.hasOwnProperty.call(viTable, key) || !viTable[key]
+    || !Object.prototype.hasOwnProperty.call(enTable, key) || !enTable[key]
+  ) {
+    return msg('mkbw.e3.deniedNoReason', { since: entry.since });
+  }
+  return msg('mkbw.e3.denied', { since: entry.since, reason: msg(key as MessageKey) });
+}
 
 /** Look up `mkbw.e3.why.<reason>` in the active locale; fall back to `mkbw.e3.deniedNoReason` when absent. */
 export function deniedText(entry: WriteDenyEntry): string {

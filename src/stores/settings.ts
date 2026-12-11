@@ -10,6 +10,8 @@ import { ref, watch } from 'vue';
 import { UnsafeCommandError, WriteNotAllowedError } from '../protocol';
 import type { Ae64Transport, LightingAreas } from '../protocol';
 import { t as tr } from '../i18n/vi';
+import { formatMessage, msg } from '../lib/readErrorText';
+import type { MessageDesc } from '../lib/readErrorText';
 import { useDeviceStore } from './device';
 import { useHistoryStore } from './history';
 import { useSyncStore } from './sync';
@@ -186,7 +188,7 @@ export const useSettingsStore = defineStore('settings', () => {
   /** One undoable global setting: optimistic state, a sync job without commit, read-back verify. */
   function setting<T>(
     key: string,
-    label: () => string,
+    labelMsg: MessageDesc,
     state: { value: T },
     write: (t: Ae64Transport, v: T) => Promise<void>,
     read: (t: Ae64Transport) => Promise<T>,
@@ -207,7 +209,8 @@ export const useSettingsStore = defineStore('settings', () => {
         : {};
       sync.enqueue({
         key: `settings:${key}`,
-        label: label(),
+        labelMsg,
+        get label() { return formatMessage(labelMsg); },
         ...genericFields,
         write: (t) => write(t, v),
         verify: async (t) => {
@@ -228,15 +231,15 @@ export const useSettingsStore = defineStore('settings', () => {
       const prev = state.value;
       if (prev === v) return;
       apply(v);
-      history.push({ label: label(), undo: () => apply(prev), redo: () => apply(v) });
+      history.push({ labelMsg, undo: () => apply(prev), redo: () => apply(v) });
     };
   }
 
-  const setSystemMode = setting('systemMode', () => tr('settings.systemMode'), systemMode,
+  const setSystemMode = setting('systemMode', msg('settings.systemMode'), systemMode,
     (t, v) => t.setSystemMode(v), (t) => t.getSystemMode());
-  const setRgbSleep = setting('rgbSleep', () => tr('settings.rgbSleep'), rgbSleep,
+  const setRgbSleep = setting('rgbSleep', msg('settings.rgbSleep'), rgbSleep,
     (t, v) => t.setRgbSleep(v), (t) => t.getRgbSleep(), { kind: 'rgbSleep', target: 'rgbSleep' });
-  const setShakeOptimization = setting('shakeOptimization', () => tr('settings.shakeOptimization'), shakeOptimization,
+  const setShakeOptimization = setting('shakeOptimization', msg('settings.shakeOptimization'), shakeOptimization,
     (t, v) => t.setShakeOptimization(v), (t) => t.getShakeOptimization());
 
   /**

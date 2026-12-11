@@ -9,6 +9,8 @@ import { MACRO_ACTIONS_PER_PAGE, MACRO_MAX_DELAY_MS, MACRO_SLOTS, SAVE_GROUP, Un
 import type { Ae64Transport, DeviceInfo, MacroAction, MacroMeta } from '../protocol';
 import { serialReadable } from '../protocol/firmware';
 import { t as tr } from '../i18n/vi';
+import { formatMessage, msg } from '../lib/readErrorText';
+import type { MessageDesc } from '../lib/readErrorText';
 import { useDeviceStore } from './device';
 import { useHistoryStore } from './history';
 import { useSyncStore } from './sync';
@@ -179,10 +181,12 @@ export const useMacroStore = defineStore('macro', () => {
     const meta: MacroMeta = { id, valid: true, actionCount: actions.length, repeatCount: storedRepeat(d), mode: d.mode };
     const st = { sent: false, settled: false, verified: false };
     jobs.set(id, st);
+    const labelMsg = msg('macro.slotName', { n: id });
     return {
       key: `macro:${id}`,
       group: SAVE_GROUP.MACRO,
-      label: tr('macro.slotName', { n: id }),
+      labelMsg,
+      get label() { return formatMessage(labelMsg); },
       write: async (t: Ae64Transport) => {
         const wasSent = st.sent;
         st.sent = true;
@@ -220,9 +224,9 @@ export const useMacroStore = defineStore('macro', () => {
     return { valid: s.valid, mode: s.mode, repeatCount: s.repeatCount, actions: s.actions.map((a) => ({ ...a })) };
   }
 
-  function push(id: number, before: MacroDraft, after: MacroDraft, label: string): void {
+  function push(id: number, before: MacroDraft, after: MacroDraft, labelMsg: MessageDesc): void {
     commit(id, after);
-    history.push({ label, undo: () => commit(id, before), redo: () => commit(id, after) });
+    history.push({ labelMsg, undo: () => commit(id, before), redo: () => commit(id, after) });
   }
 
   /**
@@ -242,7 +246,8 @@ export const useMacroStore = defineStore('macro', () => {
       } else {
         if (st && !st.settled) {
           st.settled = true;
-          sync.enqueue({ key: `macro:${id}`, label: tr('macro.slotName', { n: id }), write: async () => 'skip' as const });
+          const labelMsg = msg('macro.slotName', { n: id });
+          sync.enqueue({ key: `macro:${id}`, labelMsg, get label() { return formatMessage(labelMsg); }, write: async () => 'skip' as const });
         }
         restore(id);
       }
@@ -263,14 +268,14 @@ export const useMacroStore = defineStore('macro', () => {
     const err = validateDraft(d, limit.value);
     if (err) throw new Error(err);
     const slot = slots.value.find((s) => s.id === id)!;
-    push(id, snapshot(slot), { valid: true, mode: d.mode, repeatCount: d.repeatCount, actions: d.actions }, tr('macro.histSave', { n: id }));
+    push(id, snapshot(slot), { valid: true, mode: d.mode, repeatCount: d.repeatCount, actions: d.actions }, msg('macro.histSave', { n: id }));
     await flushOrRestore(id);
   }
 
   /** "Xoá dữ liệu": slot stays valid, actNum = 0, no data pages; key mappings to the slot are untouched. */
   async function clearData(id: number): Promise<void> {
     const slot = slots.value.find((s) => s.id === id)!;
-    push(id, snapshot(slot), { valid: true, mode: slot.mode, repeatCount: slot.repeatCount, actions: [] }, tr('macro.histClear', { n: id }));
+    push(id, snapshot(slot), { valid: true, mode: slot.mode, repeatCount: slot.repeatCount, actions: [] }, msg('macro.histClear', { n: id }));
     await flushOrRestore(id);
   }
 

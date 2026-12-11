@@ -14,17 +14,19 @@
 // - Dropped jobs call `onDrop` so their store can put back the value the keyboard really has.
 // - flush() rejects unless everything that was pending has been written and verified.
 import { defineStore } from 'pinia';
-import { ref } from 'vue';
+import { computed, ref, shallowRef } from 'vue';
 import { BaseTransport, FAMILY, TransportTimeoutError, UnsafeCommandError, WriteNotAllowedError } from '../protocol';
 import type { Ae64Transport, SaveGroup } from '../protocol';
-import { GenericIdentityChangedError, NoEchoError, WritesDeniedError } from '../protocol/client';
+import { GenericIdentityChangedError, GenericWriteOutsideJobError, NoEchoError, WritesDeniedError } from '../protocol/client';
 import type { GenericVerifyRead } from '../protocol/client';
+import { GamepadUnsupportedError } from '../protocol/gamepad';
 import { isAppliedAtOnce, kindOf, readAddressOf, readReplyEchoes, saveGroupOfWrite, writeAddressOf } from '../protocol/genericWrite';
 import type { WriteKind } from '../protocol/genericWrite';
 import { isWriteCommand } from '../protocol/safety';
 import { t as tr } from '../i18n/vi';
-import { deniedText } from '../lib/deniedText';
-import { MkbwSentenceError } from '../lib/readErrorText';
+import { deniedDesc, deniedText } from '../lib/deniedText';
+import { MkbwSentenceError, formatLabel, formatMessage, hasRawMessage, labelDescOf, lostConnectionKey, msg } from '../lib/readErrorText';
+import type { StoredMessage } from '../lib/readErrorText';
 import { settleVerify } from '../lib/settleVerify';
 import { useToast } from '../components/ui/toast';
 import { useDeviceStore } from './device';
@@ -47,6 +49,8 @@ export interface SyncJob {
   write: (t: Ae64Transport) => Promise<void | 'skip'>;
   verify?: (t: Ae64Transport) => Promise<boolean>;
   label: string;
+  /** Translatable label descriptor; preferred over plain `label` when rendering (DESIGN v6.49b). */
+  labelMsg?: StoredMessage;
   /** The job was given up without being saved; restore the state the keyboard really has. */
   onDrop?: (reason: string) => void;
   /** PhysicalKey ids this job writes (per-key data only): flashed on the keyboard view when the job is dropped. */
@@ -72,16 +76,18 @@ export interface SyncJob {
 
 /** An error that retrying cannot fix (the job is dropped at once). */
 export class PermanentSyncError extends Error {
-  constructor(message: string) {
+  readonly descriptor?: StoredMessage;
+  constructor(message: string, descriptor?: StoredMessage) {
     super(message);
     this.name = 'PermanentSyncError';
+    if (descriptor) this.descriptor = descriptor;
   }
 }
 
 /** Internal generic job-contract refusal: carries plain user toast message and technical detail for write log / report only (DESIGN §14.6 S2F-2, S2F-3). */
 class ContractRefusalError extends PermanentSyncError {
   constructor(readonly detail: string) {
-    super(tr('mkbw.contract.refused'));
+    super(tr('mkbw.contract.refused'), msg('mkbw.contract.refused'));
     this.name = 'ContractRefusalError';
   }
 }
@@ -105,9 +111,11 @@ export class JournalSaveError extends Error {
 /** Error whose failure has already been reported to the user (stop/drop/disconnect toast or error screen; DESIGN v6.31 §14.6 V30-3). */
 export class ReportedError extends Error {
   readonly reported = true;
-  constructor(message: string) {
+  readonly descriptor?: StoredMessage;
+  constructor(message: string, descriptor?: StoredMessage) {
     super(message);
     this.name = 'ReportedError';
+    if (descriptor) this.descriptor = descriptor;
   }
 }
 
@@ -140,12 +148,18 @@ export interface GenericWriteLogRecord {
 export interface GenericBatchFailureInfo {
   kind: WriteKind;
   label: string;
+  /** Translatable label descriptor for the failing job (DESIGN v6.49b). */
+  labelMsg?: StoredMessage;
   targets: readonly GenericJobTarget[];
   reason: string;
   error: unknown;
   log: GenericWriteLogRecord;
   /** v6.35 (V34-R2): the stop's own text instead of the hook's default (an error from the runner's own code). */
   stopText?: string;
+  /** v6.49b: translatable descriptor for `stopText`. */
+  stopMsg?: StoredMessage;
+  /** v6.49b: populated by stop hooks with the stop sentence descriptor so sync's lastError/lastProblem re-translate too. */
+  reasonMsg?: StoredMessage;
   /** v6.36 (V36-1): set only by `endOnOwnError` so `onRefusalStop` records sessionStop kind `'unexpected'`. */
   cause?: 'unexpected';
 }
@@ -212,6 +226,8 @@ export interface GenericBatchOptions {
    * source tag. Never called for F2 queued/failed drops, `reset()` or `runBatch`.
    */
   onJobDrop?: (label: string, reason: string, source: DropSource) => void;
+  /** DESIGN v6.49b F-V649b-2: descriptor counterpart of `onJobDrop` for locale-reactive restore stop sentences. */
+  onJobDropDesc?: (labelMsg: StoredMessage, reasonMsg: StoredMessage, source: DropSource) => void;
 }
 
 /**
@@ -224,6 +240,8 @@ export interface BatchOutcome {
   reported: boolean;
   text: string;
   source: DropSource;
+  /** DESIGN v6.49b F-V649b-2: translatable descriptor corresponding to `text` when available. */
+  textMsg?: StoredMessage;
 }
 
 /** What a batch started by `flush()` ended with (§14.6 v6.32–v6.33, V32-2): read by every `flush()` that waited for it. */
@@ -263,17 +281,34 @@ function consumeDevVerifyFail(mode: 'edit' | 'restore', conn: number): boolean {
 
 interface Entry { job: SyncJob; attempts: number }
 /** A job given up on, with the bare reason (no label) the drop toast summarizes. */
-interface Dropped { entry: Entry; reason: string }
+interface Dropped { entry: Entry; reason: StoredMessage }
 
 function messageOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
+}
+
+function errorReasonDesc(err: unknown): StoredMessage {
+  if (err instanceof MkbwSentenceError && err.descriptor) return err.descriptor;
+  if (err instanceof PermanentSyncError && err.descriptor) return err.descriptor;
+  if (err instanceof TransportTimeoutError) return msg('error.transportTimeout', { cmd: err.cmd });
+  if (err instanceof WriteNotAllowedError) return msg('error.boardNotAllowed');
+  if (err instanceof GenericWriteOutsideJobError) return msg('mkbw.contract.refused');
+  if (err instanceof GamepadUnsupportedError) return msg('gp.noFirmware');
+  if (err instanceof Error && 'descriptor' in err) {
+    const d = (err as { descriptor?: unknown }).descriptor;
+    if (d && typeof d === 'object' && ('key' in d || 'raw' in d)) return d as StoredMessage;
+  }
+  const lost = lostConnectionKey(err);
+  if (lost) return msg(lost);
+  return { raw: messageOf(err) };
 }
 
 function isPermanent(err: unknown): boolean {
   return err instanceof UnsafeCommandError || err instanceof WriteNotAllowedError || err instanceof PermanentSyncError;
 }
 
-interface Problem { label: string; reason: string }
+interface Problem { label: StoredMessage; reason: StoredMessage }
+interface FormattedProblem { label: string; reason: string }
 
 /** Problems shown in full up to this many; beyond it the message shows a group or the first few and a count. */
 const MAX_LISTED = 3;
@@ -296,7 +331,7 @@ function inlineReason(reason: string): string {
 }
 
 /** Distinct reasons with counts (most frequent first, ties in first-seen order), at most MAX_LISTED, then "+k other errors". */
-function reasonList(problems: Problem[]): string {
+function reasonList(problems: FormattedProblem[]): string {
   const counts = new Map<string, number>();
   for (const p of problems) {
     const r = inlineReason(p.reason);
@@ -310,12 +345,41 @@ function reasonList(problems: Problem[]): string {
 }
 
 /** A short "Not saved" message: all of them when few, else "N items (group): reasons" or the first few + a count. */
-function summarize(problems: Problem[]): string {
-  if (problems.length <= MAX_LISTED) return tr('sync.failed', { labels: problems.map((p) => `${p.label}: ${p.reason}`).join('; ') });
-  const group = commonPrefix(problems.map((p) => p.label));
-  if (group) return tr('sync.failedSame', { n: problems.length, group, reasons: reasonList(problems) });
-  const first = problems.slice(0, MAX_LISTED).map((p) => `${p.label}: ${p.reason}`).join('; ');
-  return tr('sync.failedMore', { labels: first, n: problems.length - MAX_LISTED });
+function summarize(problems: readonly Problem[]): string {
+  const formatted = problems.map((p) => ({ label: formatMessage(p.label), reason: formatMessage(p.reason) }));
+  if (formatted.length <= MAX_LISTED) return tr('sync.failed', { labels: formatted.map((p) => `${p.label}: ${p.reason}`).join('; ') });
+  const group = commonPrefix(formatted.map((p) => p.label));
+  if (group) return tr('sync.failedSame', { n: formatted.length, group, reasons: reasonList(formatted) });
+  const first = formatted.slice(0, MAX_LISTED).map((p) => `${p.label}: ${p.reason}`).join('; ');
+  return tr('sync.failedMore', { labels: first, n: formatted.length - MAX_LISTED });
+}
+
+function formatDetail(problems: readonly Problem[]): string {
+  return problems.map((p) => `${formatMessage(p.label)}: ${formatMessage(p.reason)}`).join('; ');
+}
+
+type SyncTextSource =
+  | { kind: 'msg'; msg: StoredMessage }
+  | { kind: 'summary'; problems: readonly Problem[] }
+  | { kind: 'detail'; problems: readonly Problem[] };
+
+function formatSyncText(src: SyncTextSource | null): string | null {
+  if (src === null) return null;
+  if (src.kind === 'msg') return formatMessage(src.msg);
+  if (src.kind === 'summary') return summarize(src.problems);
+  return formatDetail(src.problems);
+}
+
+/**
+ * Safety net (DESIGN v6.49b F-V649b-1): if any problem's label or reason contains a frozen `{ raw }` part anywhere
+ * (recursively through params), freeze the whole formatted sentence now so a language switch can never produce a
+ * mixed-language summary or detail. Summary and detail use the exact same check so they freeze together.
+ */
+function problemsSource(kind: 'summary' | 'detail', problems: readonly Problem[]): SyncTextSource {
+  if (problems.some((p) => hasRawMessage(p.label) || hasRawMessage(p.reason))) {
+    return { kind: 'msg', msg: { raw: kind === 'summary' ? summarize(problems) : formatDetail(problems) } };
+  }
+  return { kind, problems };
 }
 
 /** Sanitizes a frame for the §14.16 write log: excludes `01 02` and `07 xx`; strips profile-name bytes of `02 03 03/04` (MW12-1). */
@@ -380,11 +444,18 @@ export function writeTargetOf(payload: readonly number[]): string | null {
 
 export const useSyncStore = defineStore('sync', () => {
   const state = ref<SyncState>('saved');
-  const lastError = ref<string | null>(null);
+  const lastErrorRaw = shallowRef<SyncTextSource | null>(null);
   /** Every problem of the last failed batch, in full (lastError is the short form shown to the user). */
-  const lastErrorDetail = ref<string | null>(null);
+  const lastErrorDetailRaw = shallowRef<SyncTextSource | null>(null);
   /** Problem of the last batch whose failed jobs were all dropped (nothing to retry); cleared by a successful batch. */
-  const lastProblem = ref<string | null>(null);
+  const lastProblemRaw = shallowRef<SyncTextSource | null>(null);
+  const syncTextComputed = (src: typeof lastErrorRaw) => computed<string | null>({
+    get: () => formatSyncText(src.value),
+    set: (v) => { src.value = v === null ? null : { kind: 'msg', msg: { raw: v } }; },
+  });
+  const lastError = syncTextComputed(lastErrorRaw);
+  const lastErrorDetail = syncTextComputed(lastErrorDetailRaw);
+  const lastProblem = syncTextComputed(lastProblemRaw);
 
   let queued = new Map<string, Entry>();
   /** Jobs from a failed batch; retried with the next flush unless a newer job with the same key replaced them. */
@@ -441,7 +512,7 @@ export const useSyncStore = defineStore('sync', () => {
       const refusal = enqueueRefusal(job.kind);
       if (refusal !== null) {
         try {
-          job.onDrop?.(`${job.label}: ${refusal}`);
+          job.onDrop?.(`${formatLabel(job)}: ${refusal}`);
         } catch {
           // a store callback must never break the queue
         }
@@ -456,7 +527,7 @@ export const useSyncStore = defineStore('sync', () => {
   }
 
   /** Dropped jobs are collected per batch and reported once (toast + flashing keys) by reportDropped. */
-  function drop(e: Entry, reason: string, dropped: Dropped[], bareReason = reason): void {
+  function drop(e: Entry, reason: string, dropped: Dropped[], bareReason: StoredMessage = { raw: reason }): void {
     dropped.push({ entry: e, reason: bareReason });
     inFlightSettled.add(e);
     try {
@@ -469,7 +540,7 @@ export const useSyncStore = defineStore('sync', () => {
   /** One error toast per batch that gave up on jobs, and the keys they write flash on the keyboard view. */
   function reportDropped(dropped: Dropped[]): void {
     if (!dropped.length) return;
-    const summary = summarize(dropped.map((d) => ({ label: d.entry.job.label, reason: d.reason })));
+    const summary = summarize(dropped.map((d) => ({ label: labelDescOf(d.entry.job), reason: d.reason })));
     const restored = dropped.every((d) => d.entry.job.onDrop);
     useToast().show(tr('sync.dropped', { summary: summary.replace(/\.+$/, '') }) + (restored ? ` ${tr('sync.restored')}` : ''), 'error');
     useFlashStore().flash([...new Set(dropped.flatMap((d) => d.entry.job.keys ?? []))]);
@@ -489,11 +560,12 @@ export const useSyncStore = defineStore('sync', () => {
       }
       return false;
     };
-    const fail = (e: Entry, err: unknown) => {
-      const msg = `${e.job.label}: ${messageOf(err)}`;
-      problems.push({ label: e.job.label, reason: messageOf(err) });
+    const fail = (e: Entry, err: unknown, reasonMsg: StoredMessage = errorReasonDesc(err)) => {
+      const labelMsg = labelDescOf(e.job);
+      const text = `${formatMessage(labelMsg)}: ${formatMessage(reasonMsg)}`;
+      problems.push({ label: labelMsg, reason: reasonMsg });
       e.attempts++;
-      if (isPermanent(err) || e.attempts >= MAX_ATTEMPTS) drop(e, msg, dropped, messageOf(err));
+      if (isPermanent(err) || e.attempts >= MAX_ATTEMPTS) drop(e, text, dropped, reasonMsg);
       else retry.push(e);
     };
     const mine = gen;
@@ -504,8 +576,11 @@ export const useSyncStore = defineStore('sync', () => {
      * The keyboard's own active profile, read once before the first profile-tagged job (`moved`: it differs from the app's),
      * and once more after the batch wrote profile-tagged jobs (`after`: it switched while they were written; `wrote`: how many).
      */
-    const guard: { read: boolean; error: unknown; moved: number | null; from: number; count: number; after: number | null; wrote: number } = {
-      read: false, error: null, moved: null, from: device.activeProfile, count: 0, after: null, wrote: 0,
+    const guard: {
+      read: boolean; error: unknown; errorMsg: StoredMessage | null;
+      moved: number | null; from: number; count: number; after: number | null; wrote: number;
+    } = {
+      read: false, error: null, errorMsg: null, moved: null, from: device.activeProfile, count: 0, after: null, wrote: 0,
     };
     try {
       await device.withTransport(async (t) => {
@@ -519,26 +594,31 @@ export const useSyncStore = defineStore('sync', () => {
               if (real !== device.activeProfile) guard.moved = real;
             } catch (err) {
               guard.error = err ?? new Error(tr('sync.error'));
+              guard.errorMsg = err != null ? errorReasonDesc(err) : msg('sync.error');
             }
           }
           if (e.job.profile !== undefined && guard.error !== null) {
             // Unknown which profile the keyboard is on: write none of them (a failed attempt, retried like any other).
-            fail(e, guard.error);
+            fail(e, guard.error, guard.errorMsg ?? errorReasonDesc(guard.error));
             continue;
           }
           if (e.job.profile !== undefined && guard.moved !== null) {
             // The keyboard switched by itself: this edit belongs to the profile it left. Dropped unwritten, no drop toast
             // (the device store shows one toast for the whole switch).
-            const reason = tr('sync.keyboardChangedProfile');
-            problems.push({ label: e.job.label, reason });
-            drop(e, `${e.job.label}: ${reason}`, [], reason);
+            const reasonMsg = msg('sync.keyboardChangedProfile');
+            const reason = formatMessage(reasonMsg);
+            const labelMsg = labelDescOf(e.job);
+            problems.push({ label: labelMsg, reason: reasonMsg });
+            drop(e, `${formatMessage(labelMsg)}: ${reason}`, [], reasonMsg);
             guard.count++;
             continue;
           }
           if (e.job.profile !== undefined && e.job.profile !== device.activeProfile) {
-            const msg = `${e.job.label}: ${tr('sync.otherProfile')}`;
-            problems.push({ label: e.job.label, reason: tr('sync.otherProfile') });
-            drop(e, msg, dropped, tr('sync.otherProfile'));
+            const reasonMsg = msg('sync.otherProfile');
+            const reason = formatMessage(reasonMsg);
+            const labelMsg = labelDescOf(e.job);
+            problems.push({ label: labelMsg, reason: reasonMsg });
+            drop(e, `${formatMessage(labelMsg)}: ${reason}`, dropped, reasonMsg);
             continue;
           }
           try {
@@ -567,7 +647,7 @@ export const useSyncStore = defineStore('sync', () => {
               })).ok
               : await e.job.verify(t);
             if (ok) settled.add(e);
-            else fail(e, new Error(tr('sync.verifyMismatch')));
+            else fail(e, new Error(tr('sync.verifyMismatch')), msg('sync.verifyMismatch'));
           } catch (err) {
             fail(e, err);
           }
@@ -614,33 +694,36 @@ export const useSyncStore = defineStore('sync', () => {
       if (gen !== mine) return end(true, tr('sync.lost'));
       // A job of the profile left whose read-back failed (it read the new profile) is never retried into the new one.
       if (device.activeProfile !== guard.from) {
-        const reason = tr('sync.keyboardChangedProfile');
+        const reasonMsg = msg('sync.keyboardChangedProfile');
+        const reason = formatMessage(reasonMsg);
         for (const e of retry.filter((r) => r.job.profile === guard.from)) {
           retry.splice(retry.indexOf(e), 1);
-          drop(e, `${e.job.label}: ${reason}`, [], reason);
+          drop(e, `${formatLabel(e.job)}: ${reason}`, [], reasonMsg);
         }
       }
     }
     reportDropped(dropped);
     for (const e of retry) if (!queued.has(e.job.key)) failed.set(e.job.key, e);
     if (problems.length) {
-      const summary = summarize(problems);
-      lastErrorDetail.value = problems.map((p) => `${p.label}: ${p.reason}`).join('; ');
-      lastError.value = summary;
+      const snapshot = [...problems];
+      const summary = summarize(snapshot);
+      const summarySrc = problemsSource('summary', snapshot);
+      lastErrorDetailRaw.value = problemsSource('detail', snapshot);
+      lastErrorRaw.value = summarySrc;
       if (failed.size) {
         state.value = 'error';
       } else {
         // Everything that failed was dropped and restored (the drop toast said so): nothing to retry.
-        lastProblem.value = summary;
+        lastProblemRaw.value = summarySrc;
         state.value = queued.size ? 'pending' : 'saved';
       }
       // v6.32–v6.33 (V32-4, V32-R1): reported iff this batch kept nothing to retry (never from failed.size: a retry
       // superseded by a newer queued edit of the same key is omitted from `failed`, yet its failure was never told).
       return end(retry.length === 0, summary);
     }
-    lastError.value = null;
-    lastErrorDetail.value = null;
-    lastProblem.value = null;
+    lastErrorRaw.value = null;
+    lastErrorDetailRaw.value = null;
+    lastProblemRaw.value = null;
     state.value = queued.size ? 'pending' : 'saved';
     return true;
   }
@@ -657,7 +740,7 @@ export const useSyncStore = defineStore('sync', () => {
       const reason = tr('mkbw.contract.refused');
       for (const job of jobs) {
         try {
-          job.onDrop?.(`${job.label}: ${reason}`);
+          job.onDrop?.(`${formatLabel(job)}: ${reason}`);
         } catch {
           // a store callback must never break the queue
         }
@@ -680,31 +763,48 @@ export const useSyncStore = defineStore('sync', () => {
     const settled = inFlightSettled;
     lastRejectReason.value = null;
     /** §14.6 v6.32 (V32-3) / §14.12 v6.39: fill the caller's own outcome on a `false` end, then return false. */
-    const fail = (wasReported: boolean, text: string, source: DropSource = 'other'): false => {
+    const fail = (wasReported: boolean, text: string, source: DropSource = 'other', textMsg?: StoredMessage): false => {
       if (opts.outcome) {
         opts.outcome.reported = wasReported;
         opts.outcome.text = text;
         opts.outcome.source = text ? source : 'other';
+        if (textMsg !== undefined) opts.outcome.textMsg = textMsg;
       }
       return false;
     };
     /** §14.12 v6.25 / v6.26 (V25-2) / v6.39: notify per-batch `onJobDrop` for this batch's own jobs only (never in `drop()`). */
-    const notifyJobDrop = (label: string, reason: string, source: DropSource = 'other'): void => {
+    const notifyJobDrop = (labelMsg: StoredMessage, reasonMsg: StoredMessage, source: DropSource = 'other'): void => {
+      const label = formatMessage(labelMsg);
+      const reason = formatMessage(reasonMsg);
+      const tagged: DropSource = reason ? source : 'other';
       try {
-        opts.onJobDrop?.(label, reason, reason ? source : 'other');
+        opts.onJobDrop?.(label, reason, tagged);
+      } catch {
+        // a callback must never break the batch
+      }
+      try {
+        opts.onJobDropDesc?.(labelMsg, reasonMsg, tagged);
       } catch {
         // a callback must never break the batch
       }
     };
-    const dropOwn = (e: Entry, reason: string, list: Dropped[], bareReason = reason, source: DropSource = 'other'): void => {
+    const dropOwn = (
+      e: Entry,
+      reason: string,
+      list: Dropped[],
+      bareReason: StoredMessage = { raw: reason },
+      source: DropSource = 'other',
+    ): void => {
       drop(e, reason, list, bareReason);
-      notifyJobDrop(e.job.label, bareReason, source);
+      notifyJobDrop(labelDescOf(e.job), bareReason, source);
     };
 
     let silentFailure = false;
     let lock1Reason: string | null = null;
+    let lock1ReasonMsg: StoredMessage | null = null;
     let boardOrSessionStop = false;
     let stopReason: string | null = null;
+    let stopReasonMsg: StoredMessage | null = null;
     let stopSource: DropSource = 'other';
     let identityDrifted = false;
     let transportClosed = false;
@@ -727,23 +827,28 @@ export const useSyncStore = defineStore('sync', () => {
       }
     };
     /**
-     * v6.35 (V35-2) / v6.44: a stop hook (onRefusalStop, onTimeoutStop, onBoardStop) that throws still ends in a stop:
-     * its default text, and the stop toast the hook would have shown. Returns `{ text, source }`: `'own'` only when the
+     * v6.35 (V35-2) / v6.44 / v6.49b: a stop hook (onRefusalStop, onTimeoutStop, onBoardStop) that throws still ends in a stop:
+     * its default text, and the stop toast the hook would have shown. Returns `{ text, msg, source }`: `'own'` only when the
      * hook returns a non-empty string or `fallbackSource` is `'own'`, otherwise `'other'`.
      */
     const stopHook = (
       fn: () => string | void | undefined,
-      fallback: string,
+      fallbackMsg: StoredMessage,
       fallbackSource: DropSource = 'other',
-    ): { text: string; source: DropSource } => {
+      info?: GenericBatchFailureInfo,
+    ): { text: string; msg: StoredMessage; source: DropSource } => {
       let threw = false;
       const r = guarded(fn, () => { threw = true; });
       if (threw) {
-        useToast().show(fallback, 'error', 10000);
-        return { text: fallback, source: fallbackSource };
+        const fb = formatMessage(fallbackMsg);
+        useToast().show(fb, 'error', 10000);
+        return { text: fb, msg: fallbackMsg, source: fallbackSource };
       }
-      if (typeof r === 'string' && r.length > 0) return { text: r, source: 'own' };
-      return { text: fallback, source: fallbackSource };
+      if (typeof r === 'string' && r.length > 0) {
+        const desc = info?.reasonMsg && formatMessage(info.reasonMsg) === r ? info.reasonMsg : { raw: r };
+        return { text: r, msg: desc, source: 'own' };
+      }
+      return { text: formatMessage(fallbackMsg), msg: fallbackMsg, source: fallbackSource };
     };
 
     const guard = {
@@ -789,13 +894,13 @@ export const useSyncStore = defineStore('sync', () => {
     const stopBatchOnRefusal = (
       t: Ae64Transport,
       kind: WriteKind,
-      label: string,
+      labelMsg: StoredMessage,
       targets: readonly GenericJobTarget[],
       targetLabel: string,
       err: unknown,
       writtenHex: string[],
       readBackHex: string[],
-    ): { text: string; source: DropSource } => {
+    ): { text: string; msg: StoredMessage; source: DropSource } => {
       markAllOnCommit('stray');
       const reason = messageOf(err);
       const detail = err instanceof ContractRefusalError
@@ -813,26 +918,30 @@ export const useSyncStore = defineStore('sync', () => {
         ...(detail !== undefined ? { detail } : {}),
       };
       guarded(() => genericHooks.recordWriteLog?.(log));
-      const info: GenericBatchFailureInfo = { kind, label, targets, reason, error: err, log };
-      const { text: finalReason, source: finalSource } = stopHook(
+      const info: GenericBatchFailureInfo = {
+        kind, label: formatMessage(labelMsg), labelMsg, targets, reason, error: err, log,
+      };
+      const { text: finalReason, msg: finalReasonMsg, source: finalSource } = stopHook(
         () => genericHooks.onRefusalStop?.(t, info),
-        tr('mkbw.stop.refusalSessionToast', { what: label }),
+        msg('mkbw.stop.refusalSessionToast', { what: labelMsg }),
         'own',
+        info,
       );
       ensureTransportStopped(t, finalReason);
       boardOrSessionStop = true;
       stopReason = finalReason;
+      stopReasonMsg = finalReasonMsg;
       stopSource = finalSource;
-      problems.push({ label, reason: finalReason, source: finalSource });
+      problems.push({ label: labelMsg, reason: finalReasonMsg, source: finalSource });
       batchEnded = true;
-      return { text: finalReason, source: finalSource };
+      return { text: finalReason, msg: finalReasonMsg, source: finalSource };
     };
 
     const stopBatchOnError = (
       t: Ae64Transport,
       err: unknown,
       kind: WriteKind,
-      label: string,
+      labelMsg: StoredMessage,
       target: string,
       onCommitState: 'stray' | 'uncertain' | null,
     ): void => {
@@ -846,7 +955,8 @@ export const useSyncStore = defineStore('sync', () => {
         return;
       }
       if (onCommitState) markAllOnCommit(onCommitState);
-      const reason = messageOf(err);
+      const reasonMsg = errorReasonDesc(err);
+      const reason = formatMessage(reasonMsg);
       const isTimeout = err instanceof TransportTimeoutError;
       const log: GenericWriteLogRecord = {
         t: Date.now(),
@@ -857,16 +967,19 @@ export const useSyncStore = defineStore('sync', () => {
         result: isTimeout ? 'timeout' : err instanceof NoEchoError ? 'noEcho' : 'mismatch',
       };
       guarded(() => genericHooks.recordWriteLog?.(log));
-      const info: GenericBatchFailureInfo = { kind, label, targets: [], reason, error: err, log };
+      const info: GenericBatchFailureInfo = {
+        kind, label: formatMessage(labelMsg), labelMsg, targets: [], reason, error: err, log,
+      };
       // v6.44: onBoardStop returns the board stop sentence ('own'); throw/non-string falls back to raw ('other').
-      const { text: finalReason, source: finalSource } = isTimeout
-        ? stopHook(() => genericHooks.onTimeoutStop?.(t, info), reason)
-        : stopHook(() => genericHooks.onBoardStop?.(t, info), reason);
+      const { text: finalReason, msg: finalReasonMsg, source: finalSource } = isTimeout
+        ? stopHook(() => genericHooks.onTimeoutStop?.(t, info), reasonMsg, 'other', info)
+        : stopHook(() => genericHooks.onBoardStop?.(t, info), reasonMsg, 'other', info);
       ensureTransportStopped(t, finalReason);
       boardOrSessionStop = true;
       stopReason = finalReason;
+      stopReasonMsg = finalReasonMsg;
       stopSource = finalSource;
-      problems.push({ label, reason: finalReason, source: finalSource });
+      problems.push({ label: labelMsg, reason: finalReasonMsg, source: finalSource });
       batchEnded = true;
     };
 
@@ -877,26 +990,33 @@ export const useSyncStore = defineStore('sync', () => {
         if (real === guard.from) return true;
         markAllOnCommit(stateOnFail);
         guard.f4Profile = real;
-        const f4Reason = genericHooks.onF4Stop?.(t, real, phase)
-          ?? tr('sync.switchedWhileSaving', { n: real + 1, k: wroteProfileCount });
+        const hookReason = genericHooks.onF4Stop?.(t, real, phase);
+        const f4FallbackMsg = msg('sync.switchedWhileSaving', { n: real + 1, k: wroteProfileCount });
+        const f4ToastMsg = msg('mkbw.stop.f4Toast', { n: real + 1 });
+        const f4ReasonMsg: StoredMessage = hookReason !== undefined
+          ? (hookReason === formatMessage(f4ToastMsg) ? f4ToastMsg : { raw: hookReason })
+          : f4FallbackMsg;
+        const f4Reason = hookReason ?? formatMessage(f4FallbackMsg);
         ensureTransportStopped(t, f4Reason);
         boardOrSessionStop = true;
         stopReason = f4Reason;
+        stopReasonMsg = f4ReasonMsg;
         stopSource = f4Reason ? 'own' : 'other';
         batchEnded = true;
         return false;
       } catch (err) {
-        stopBatchOnError(t, err, lastProfileKind, tr('device.profile'), 'activeProfile', stateOnFail);
+        stopBatchOnError(t, err, lastProfileKind, msg('device.profile'), 'activeProfile', stateOnFail);
         return false;
       }
     };
 
-    const genericRefusalMessage = (err: unknown, kind?: WriteKind): string => {
+    const genericRefusalMessage = (err: unknown, kind?: WriteKind): StoredMessage => {
       if (err instanceof WriteNotAllowedError) {
-        if (mode === 'restore') return tr('mkbw.refusal.blocked');
-        return genericHooks.refusalReason?.(kind) ?? tr('mkbw.refusal.blocked');
+        if (mode === 'restore') return msg('mkbw.refusal.blocked');
+        const reason = genericHooks.refusalReason?.(kind);
+        return reason !== undefined ? { raw: reason } : msg('mkbw.refusal.blocked');
       }
-      return messageOf(err);
+      return errorReasonDesc(err);
     };
 
     /**
@@ -907,7 +1027,8 @@ export const useSyncStore = defineStore('sync', () => {
      */
     const endOnOwnError = (t: Ae64Transport, err: unknown): void => {
       const raw = messageOf(err);
-      const text = tr('sync.unexpected');
+      const textMsg = msg('sync.unexpected');
+      const text = formatMessage(textMsg);
       unexpectedDetail = raw;
       const unsettled = entries.filter((e) => !settled.has(e));
       const kind: WriteKind = unsettled.find((e) => e.job.kind !== undefined)?.job.kind ?? lastProfileKind;
@@ -919,23 +1040,29 @@ export const useSyncStore = defineStore('sync', () => {
       if (batchWroteAny) {
         markAllOnCommit(commitSent ? 'uncertain' : 'stray');
         const info: GenericBatchFailureInfo = {
-          kind, label: text, targets: [], reason: text, error: err, log, stopText: text, cause: 'unexpected',
+          kind, label: text, labelMsg: textMsg, targets: [], reason: text, error: err, log, stopText: text, stopMsg: textMsg, cause: 'unexpected',
         };
-        const { text: finalReason, source: finalSource } = stopHook(() => genericHooks.onRefusalStop?.(t, info), text, 'own');
+        const { text: finalReason, msg: finalReasonMsg, source: finalSource } = stopHook(
+          () => genericHooks.onRefusalStop?.(t, info), textMsg, 'own', info,
+        );
         ensureTransportStopped(t, finalReason);
         boardOrSessionStop = true;
         stopReason = finalReason;
+        stopReasonMsg = finalReasonMsg;
         stopSource = finalSource;
         for (const e of unsettled) {
-          problems.push({ label: e.job.label, reason: finalReason, source: finalSource });
-          dropOwn(e, `${e.job.label}: ${finalReason}`, [], finalReason, finalSource);
+          const lMsg = labelDescOf(e.job);
+          problems.push({ label: lMsg, reason: finalReasonMsg, source: finalSource });
+          dropOwn(e, `${formatMessage(lMsg)}: ${finalReason}`, [], finalReasonMsg, finalSource);
         }
       } else {
         stopReason = text;
+        stopReasonMsg = textMsg;
         stopSource = 'own';
         for (const e of unsettled) {
-          problems.push({ label: e.job.label, reason: text, source: 'own' });
-          dropOwn(e, `${e.job.label}: ${text}`, dropped, text, 'own');
+          const lMsg = labelDescOf(e.job);
+          problems.push({ label: lMsg, reason: textMsg, source: 'own' });
+          dropOwn(e, `${formatMessage(lMsg)}: ${text}`, dropped, textMsg, 'own');
         }
       }
       batchEnded = true;
@@ -949,9 +1076,11 @@ export const useSyncStore = defineStore('sync', () => {
         if (!(t instanceof BaseTransport && t.identityChanged)) {
           for (const e of entries) {
             if (e.job.profile !== undefined && e.job.profile !== device.activeProfile) {
-              const reason = tr('sync.otherProfile');
-              problems.push({ label: e.job.label, reason, source: 'otherProfile' });
-              dropOwn(e, `${e.job.label}: ${reason}`, dropped, reason, 'otherProfile');
+              const reasonMsg = msg('sync.otherProfile');
+              const reason = formatMessage(reasonMsg);
+              const lMsg = labelDescOf(e.job);
+              problems.push({ label: lMsg, reason: reasonMsg, source: 'otherProfile' });
+              dropOwn(e, `${formatMessage(lMsg)}: ${reason}`, dropped, reasonMsg, 'otherProfile');
               continue;
             }
             currentProfileEntries.push(e);
@@ -973,24 +1102,27 @@ export const useSyncStore = defineStore('sync', () => {
             silentFailure = true;
             // v6.40 (V39-R1): localized E3 sentence, never the English client error with raw reason word.
             lock1Reason = deniedText(err.entry);
+            lock1ReasonMsg = deniedDesc(err.entry);
             lastRejectReason.value = lock1Reason;
             batchEnded = true;
             return;
           }
           const firstKind = currentProfileEntries.find((x) => x.job.kind !== undefined)?.job.kind;
-          const msg = genericRefusalMessage(err, firstKind);
+          const firstMsg = genericRefusalMessage(err, firstKind);
           // v6.39: lock-1/store refusal sentences are 'own'; any other error defaults to 'other'.
           const src: DropSource = (
             err instanceof WriteNotAllowedError
             || err instanceof PermanentSyncError
             || err instanceof MkbwSentenceError
           ) ? 'own' : 'other';
-          stopReason = msg;
+          stopReason = formatMessage(firstMsg);
+          stopReasonMsg = firstMsg;
           stopSource = src;
           for (const e of currentProfileEntries) {
             const perMsg = genericRefusalMessage(err, e.job.kind);
-            problems.push({ label: e.job.label, reason: perMsg, source: src });
-            dropOwn(e, `${e.job.label}: ${perMsg}`, isPermanent(err) ? dropped : [], perMsg, src);
+            const lMsg = labelDescOf(e.job);
+            problems.push({ label: lMsg, reason: perMsg, source: src });
+            dropOwn(e, `${formatMessage(lMsg)}: ${formatMessage(perMsg)}`, isPermanent(err) ? dropped : [], perMsg, src);
           }
           batchEnded = true;
           return;
@@ -1007,7 +1139,9 @@ export const useSyncStore = defineStore('sync', () => {
           if (!Array.isArray(rawTargets) || rawTargets.length === 0) missing.push('targets');
           if (typeof e.job.verify !== 'function') missing.push('verify');
           if (missing.length > 0) {
-            const reason = tr('mkbw.contract.refused');
+            const reasonMsg = msg('mkbw.contract.refused');
+            const reason = formatMessage(reasonMsg);
+            const lMsg = labelDescOf(e.job);
             genericHooks.recordWriteLog?.({
               t: Date.now(),
               kind: kind && VALID_WRITE_KINDS.has(kind) ? kind : 'unknown',
@@ -1017,13 +1151,15 @@ export const useSyncStore = defineStore('sync', () => {
               result: 'refused',
               detail: `missing required fields: ${missing.join(', ')}`,
             });
-            problems.push({ label: e.job.label, reason, source: 'own' });
-            dropOwn(e, `${e.job.label}: ${reason}`, dropped, reason, 'own');
+            problems.push({ label: lMsg, reason: reasonMsg, source: 'own' });
+            dropOwn(e, `${formatMessage(lMsg)}: ${reason}`, dropped, reasonMsg, 'own');
             continue;
           }
           const declaredAtOnce = Boolean(e.job.atOnce);
           if (declaredAtOnce !== isAtOnceKind(kind!)) {
-            const reason = tr('mkbw.contract.refused');
+            const reasonMsg = msg('mkbw.contract.refused');
+            const reason = formatMessage(reasonMsg);
+            const lMsg = labelDescOf(e.job);
             genericHooks.recordWriteLog?.({
               t: Date.now(),
               kind: kind!,
@@ -1033,8 +1169,8 @@ export const useSyncStore = defineStore('sync', () => {
               result: 'refused',
               detail: `declared atOnce=${declaredAtOnce} does not match kind ${kind!}`,
             });
-            problems.push({ label: e.job.label, reason, source: 'own' });
-            dropOwn(e, `${e.job.label}: ${reason}`, dropped, reason, 'own');
+            problems.push({ label: lMsg, reason: reasonMsg, source: 'own' });
+            dropOwn(e, `${formatMessage(lMsg)}: ${reason}`, dropped, reasonMsg, 'own');
             continue;
           }
           validEntries.push({ entry: e, kind: kind!, targets: rawTargets!, isAtOnce: declaredAtOnce });
@@ -1065,14 +1201,17 @@ export const useSyncStore = defineStore('sync', () => {
               genericHooks.onStep1NoEcho?.();
               step1NoEcho = true;
             } else {
-              const reason = messageOf(err);
+              const reasonMsg = errorReasonDesc(err);
+              const reason = formatMessage(reasonMsg);
               // v6.39: step-1 timeout (no stop) -> 'timeout', any other error -> 'other'.
               const src: DropSource = err instanceof TransportTimeoutError ? 'timeout' : 'other';
               stopReason = reason;
+              stopReasonMsg = reasonMsg;
               stopSource = src;
               for (const v of validEntries) {
-                problems.push({ label: v.entry.job.label, reason, source: src });
-                dropOwn(v.entry, `${v.entry.job.label}: ${reason}`, dropped, reason, src);
+                const lMsg = labelDescOf(v.entry.job);
+                problems.push({ label: lMsg, reason: reasonMsg, source: src });
+                dropOwn(v.entry, `${formatMessage(lMsg)}: ${reason}`, dropped, reasonMsg, src);
               }
               batchEnded = true;
               return;
@@ -1084,22 +1223,28 @@ export const useSyncStore = defineStore('sync', () => {
         for (const v of validEntries) {
           const e = v.entry;
           if (e.job.profile !== undefined && step1NoEcho) {
-            const reason = tr('mkbw.feat.noEcho', { cmd: '02 03 01' });
-            problems.push({ label: e.job.label, reason, source: 'own' });
-            dropOwn(e, `${e.job.label}: ${reason}`, dropped, reason, 'own');
+            const reasonMsg = msg('mkbw.feat.noEcho', { cmd: '02 03 01' });
+            const reason = formatMessage(reasonMsg);
+            const lMsg = labelDescOf(e.job);
+            problems.push({ label: lMsg, reason: reasonMsg, source: 'own' });
+            dropOwn(e, `${formatMessage(lMsg)}: ${reason}`, dropped, reasonMsg, 'own');
             continue;
           }
           if (e.job.profile !== undefined && guard.moved !== null) {
-            const reason = tr('sync.keyboardChangedProfile');
-            problems.push({ label: e.job.label, reason, source: 'otherProfile' });
-            dropOwn(e, `${e.job.label}: ${reason}`, [], reason, 'otherProfile');
+            const reasonMsg = msg('sync.keyboardChangedProfile');
+            const reason = formatMessage(reasonMsg);
+            const lMsg = labelDescOf(e.job);
+            problems.push({ label: lMsg, reason: reasonMsg, source: 'otherProfile' });
+            dropOwn(e, `${formatMessage(lMsg)}: ${reason}`, [], reasonMsg, 'otherProfile');
             guard.count++;
             continue;
           }
           if (e.job.profile !== undefined && e.job.profile !== device.activeProfile) {
-            const reason = tr('sync.otherProfile');
-            problems.push({ label: e.job.label, reason, source: 'otherProfile' });
-            dropOwn(e, `${e.job.label}: ${reason}`, dropped, reason, 'otherProfile');
+            const reasonMsg = msg('sync.otherProfile');
+            const reason = formatMessage(reasonMsg);
+            const lMsg = labelDescOf(e.job);
+            problems.push({ label: lMsg, reason: reasonMsg, source: 'otherProfile' });
+            dropOwn(e, `${formatMessage(lMsg)}: ${reason}`, dropped, reasonMsg, 'otherProfile');
             continue;
           }
           runnable.push(v);
@@ -1127,15 +1272,18 @@ export const useSyncStore = defineStore('sync', () => {
               batchEnded = true;
               return;
             }
-            const reason = messageOf(err);
+            const reasonMsg = errorReasonDesc(err);
+            const reason = formatMessage(reasonMsg);
             const src: DropSource = err instanceof MkbwSentenceError
               ? 'own'
               : err instanceof TransportTimeoutError ? 'timeout' : 'other';
             stopReason = reason;
+            stopReasonMsg = reasonMsg;
             stopSource = src;
             for (const v of runnable) {
-              problems.push({ label: v.entry.job.label, reason, source: src });
-              dropOwn(v.entry, `${v.entry.job.label}: ${reason}`, dropped, reason, src);
+              const lMsg = labelDescOf(v.entry.job);
+              problems.push({ label: lMsg, reason: reasonMsg, source: src });
+              dropOwn(v.entry, `${formatMessage(lMsg)}: ${reason}`, dropped, reasonMsg, src);
             }
             batchEnded = true;
             return;
@@ -1219,8 +1367,10 @@ export const useSyncStore = defineStore('sync', () => {
                   written: [], readBack: [], result: 'refused',
                 });
                 const src: DropSource = rowReason ? 'own' : 'other';
-                problems.push({ label: e.job.label, reason: rowReason, source: src });
-                dropOwn(e, `${e.job.label}: ${rowReason}`, dropped, rowReason, src);
+                const rowMsg: StoredMessage = { raw: rowReason };
+                const lMsg = labelDescOf(e.job);
+                problems.push({ label: lMsg, reason: rowMsg, source: src });
+                dropOwn(e, `${formatMessage(lMsg)}: ${rowReason}`, dropped, rowMsg, src);
                 continue;
               }
             }
@@ -1240,21 +1390,27 @@ export const useSyncStore = defineStore('sync', () => {
               } catch (err) {
                 if (err instanceof JournalSaveError) {
                   markAllOnCommit('stray');
+                  const lMsg = labelDescOf(e.job);
+                  const lText = formatMessage(lMsg);
                   const log: GenericWriteLogRecord = {
                     t: Date.now(), kind: jobKind, target: targetLabel, written: [], readBack: [], result: 'refused',
                   };
-                  const info: GenericBatchFailureInfo = { kind: jobKind, label: e.job.label, targets, reason: messageOf(err), error: err, log };
-                  const { text: finalReason, source: finalSource } = stopHook(
+                  const info: GenericBatchFailureInfo = {
+                    kind: jobKind, label: lText, labelMsg: lMsg, targets, reason: messageOf(err), error: err, log,
+                  };
+                  const { text: finalReason, msg: finalReasonMsg, source: finalSource } = stopHook(
                     () => genericHooks.onStorageStop?.(t, info),
-                    tr('mkbw.storage.journalStartFailed', { what: e.job.label }),
+                    msg('mkbw.storage.journalStartFailed', { what: lMsg }),
                     'own',
+                    info,
                   );
                   ensureTransportStopped(t, finalReason);
                   boardOrSessionStop = true;
                   stopReason = finalReason;
+                  stopReasonMsg = finalReasonMsg;
                   stopSource = finalSource;
-                  problems.push({ label: e.job.label, reason: finalReason, source: finalSource });
-                  dropOwn(e, `${e.job.label}: ${finalReason}`, [], finalReason, finalSource);
+                  problems.push({ label: lMsg, reason: finalReasonMsg, source: finalSource });
+                  dropOwn(e, `${lText}: ${finalReason}`, [], finalReasonMsg, finalSource);
                   batchEnded = true;
                   return;
                 }
@@ -1280,11 +1436,15 @@ export const useSyncStore = defineStore('sync', () => {
               duringVerify: boolean,
               logOverride?: GenericWriteLogRecord['result'],
               settleReads = 0,
+              reasonOverride?: StoredMessage,
             ): boolean => {
               const cap = activeCapture!;
               activeCapture = null;
               const kind = jobKind;
-              const reason = messageOf(err);
+              const lMsg = labelDescOf(e.job);
+              const lText = formatMessage(lMsg);
+              const reasonMsg = reasonOverride ?? errorReasonDesc(err);
+              const reason = formatMessage(reasonMsg);
 
               if (err instanceof GenericIdentityChangedError) {
                 // KS3f b (MW9-20): keep 'writing' entry; no stop, no timeout count, no retry, no report; never remove entry.
@@ -1305,8 +1465,8 @@ export const useSyncStore = defineStore('sync', () => {
                   if (cap.writeCount === 0) genericHooks.journalRemove?.(journalId);
                   else genericHooks.journalUpdate?.(journalId, isAtOnce ? 'differs' : 'stray');
                 }
-                const { text: finalReason, source: finalSource } = stopBatchOnRefusal(t, kind, e.job.label, targets, targetLabel, err, cap.writtenHex, cap.readBackHex);
-                dropOwn(e, `${e.job.label}: ${finalReason}`, [], finalReason, finalSource);
+                const { text: finalReason, msg: finalReasonMsg, source: finalSource } = stopBatchOnRefusal(t, kind, lMsg, targets, targetLabel, err, cap.writtenHex, cap.readBackHex);
+                dropOwn(e, `${lText}: ${finalReason}`, [], finalReasonMsg, finalSource);
                 return true;
               }
 
@@ -1318,19 +1478,21 @@ export const useSyncStore = defineStore('sync', () => {
                     if (cap.writeCount === 0) genericHooks.journalRemove?.(journalId);
                     else genericHooks.journalUpdate?.(journalId, isAtOnce ? 'differs' : 'stray');
                   }
-                  const { text: finalReason, source: finalSource } = stopBatchOnRefusal(t, kind, e.job.label, targets, targetLabel, err, cap.writtenHex, cap.readBackHex);
-                  dropOwn(e, `${e.job.label}: ${finalReason}`, [], finalReason, finalSource);
+                  const { text: finalReason, msg: finalReasonMsg, source: finalSource } = stopBatchOnRefusal(t, kind, lMsg, targets, targetLabel, err, cap.writtenHex, cap.readBackHex);
+                  dropOwn(e, `${lText}: ${finalReason}`, [], finalReasonMsg, finalSource);
                   return true;
                 }
                 if (journalId !== null) genericHooks.journalRemove?.(journalId);
-                const msg = genericRefusalMessage(err, kind);
+                const refMsg = genericRefusalMessage(err, kind);
+                const refText = formatMessage(refMsg);
                 genericHooks.recordWriteLog?.({
                   t: Date.now(), kind, target: targetLabel,
                   written: cap.writtenHex, readBack: cap.readBackHex, result: 'refused',
                 });
-                problems.push({ label: e.job.label, reason: msg, source: 'own' });
-                dropOwn(e, `${e.job.label}: ${msg}`, dropped, msg, 'own');
-                stopReason = msg;
+                problems.push({ label: lMsg, reason: refMsg, source: 'own' });
+                dropOwn(e, `${lText}: ${refText}`, dropped, refMsg, 'own');
+                stopReason = refText;
+                stopReasonMsg = refMsg;
                 stopSource = 'own';
                 batchEnded = true;
                 return true;
@@ -1341,34 +1503,36 @@ export const useSyncStore = defineStore('sync', () => {
                 if (!duringVerify && cap.writeCount === 0) {
                   // Rule (a): nothing of this job was sent -> drop ONLY this job, remove its journal entry, batch continues!
                   // S2F-R5 (§14.6): Lock 2 refusal never puts raw `err.message` ("Blocked unsafe command ...") in toast/problems/lastError.
-                  let dropReason: string;
+                  let dropReasonMsg: StoredMessage;
                   let dropSource: DropSource = 'other';
                   let detail: string | undefined;
                   if (err instanceof UnsafeCommandError) {
-                    dropReason = genericHooks.addressFailureText?.(err.payload) ?? tr('mkbw.contract.refused');
+                    const addr = genericHooks.addressFailureText?.(err.payload);
+                    dropReasonMsg = addr !== null && addr !== undefined ? { raw: addr } : msg('mkbw.contract.refused');
                     dropSource = 'own';
                     detail = unsafeDetail(err);
                   } else {
-                    dropReason = reason;
+                    dropReasonMsg = reasonMsg;
                     if (err instanceof ContractRefusalError) {
                       dropSource = 'own';
                       detail = err.detail;
                     }
                   }
+                  const dropReason = formatMessage(dropReasonMsg);
                   if (journalId !== null) genericHooks.journalRemove?.(journalId);
                   genericHooks.recordWriteLog?.({
                     t: Date.now(), kind, target: targetLabel,
                     written: [], readBack: [], result: 'refused',
                     ...(detail !== undefined ? { detail } : {}),
                   });
-                  problems.push({ label: e.job.label, reason: dropReason, source: dropSource });
-                  dropOwn(e, `${e.job.label}: ${dropReason}`, dropped, dropReason, dropSource);
+                  problems.push({ label: lMsg, reason: dropReasonMsg, source: dropSource });
+                  dropOwn(e, `${lText}: ${dropReason}`, dropped, dropReasonMsg, dropSource);
                   return false;
                 }
                 // Rule (b): part of its job was sent -> session stop, entries stay stray, no WR7 count.
                 if (journalId !== null) genericHooks.journalUpdate?.(journalId, isAtOnce ? 'differs' : 'stray');
-                const { text: finalReason, source: finalSource } = stopBatchOnRefusal(t, kind, e.job.label, targets, targetLabel, err, cap.writtenHex, cap.readBackHex);
-                dropOwn(e, `${e.job.label}: ${finalReason}`, [], finalReason, finalSource);
+                const { text: finalReason, msg: finalReasonMsg, source: finalSource } = stopBatchOnRefusal(t, kind, lMsg, targets, targetLabel, err, cap.writtenHex, cap.readBackHex);
+                dropOwn(e, `${lText}: ${finalReason}`, [], finalReasonMsg, finalSource);
                 return true;
               }
 
@@ -1379,8 +1543,8 @@ export const useSyncStore = defineStore('sync', () => {
               // The runner cannot know whether its frame went out, so keep its journal entry.
               if (!duringVerify && !isTimeout && !isBoardError) {
                 if (journalId !== null) genericHooks.journalUpdate?.(journalId, isAtOnce ? 'differs' : 'stray');
-                const { text: finalReason, source: finalSource } = stopBatchOnRefusal(t, kind, e.job.label, targets, targetLabel, err, cap.writtenHex, cap.readBackHex);
-                dropOwn(e, `${e.job.label}: ${finalReason}`, [], finalReason, finalSource);
+                const { text: finalReason, msg: finalReasonMsg, source: finalSource } = stopBatchOnRefusal(t, kind, lMsg, targets, targetLabel, err, cap.writtenHex, cap.readBackHex);
+                dropOwn(e, `${lText}: ${finalReason}`, [], finalReasonMsg, finalSource);
                 return true;
               }
 
@@ -1399,17 +1563,20 @@ export const useSyncStore = defineStore('sync', () => {
               markAllOnCommit('stray');
               guarded(() => genericHooks.recordWriteLog?.(log));
 
-              const info: GenericBatchFailureInfo = { kind, label: e.job.label, targets, reason, error: err, log };
+              const info: GenericBatchFailureInfo = {
+                kind, label: lText, labelMsg: lMsg, targets, reason, error: err, log,
+              };
               // v6.44: onBoardStop returns the board stop sentence ('own'); throw/non-string falls back to raw ('other').
-              const { text: finalReason, source: finalSource } = isTimeout
-                ? stopHook(() => genericHooks.onTimeoutStop?.(t, info), reason)
-                : stopHook(() => genericHooks.onBoardStop?.(t, info), reason);
+              const { text: finalReason, msg: finalReasonMsg, source: finalSource } = isTimeout
+                ? stopHook(() => genericHooks.onTimeoutStop?.(t, info), reasonMsg, 'other', info)
+                : stopHook(() => genericHooks.onBoardStop?.(t, info), reasonMsg, 'other', info);
               ensureTransportStopped(t, finalReason);
               boardOrSessionStop = true;
               stopReason = finalReason;
+              stopReasonMsg = finalReasonMsg;
               stopSource = finalSource;
-              problems.push({ label: e.job.label, reason: finalReason, source: finalSource });
-              dropOwn(e, `${e.job.label}: ${finalReason}`, [], finalReason, finalSource);
+              problems.push({ label: lMsg, reason: finalReasonMsg, source: finalSource });
+              dropOwn(e, `${lText}: ${finalReason}`, [], finalReasonMsg, finalSource);
               batchEnded = true;
               return true;
             };
@@ -1420,7 +1587,7 @@ export const useSyncStore = defineStore('sync', () => {
             let jobOutcome:
               | { kind: 'ok'; cap: NonNullable<typeof activeCapture>; settleReads: number }
               | { kind: 'skip'; cap: NonNullable<typeof activeCapture> }
-              | { kind: 'fail'; err: unknown; duringVerify: boolean; logOverride?: GenericWriteLogRecord['result']; settleReads?: number };
+              | { kind: 'fail'; err: unknown; duringVerify: boolean; logOverride?: GenericWriteLogRecord['result']; settleReads?: number; reasonMsg?: StoredMessage };
             if (t instanceof BaseTransport) {
               t.setGenericBeforeSend((payload) => {
                 const frameKind = kindOf(payload);
@@ -1495,7 +1662,7 @@ export const useSyncStore = defineStore('sync', () => {
                 if (verifyFailed) {
                   jobOutcome = { kind: 'fail', err: verifyErr, duringVerify: true };
                 } else if (!verified) {
-                  jobOutcome = { kind: 'fail', err: new Error(tr('sync.verifyMismatch')), duringVerify: true, logOverride: 'mismatch', settleReads };
+                  jobOutcome = { kind: 'fail', err: new Error(tr('sync.verifyMismatch')), duringVerify: true, logOverride: 'mismatch', settleReads, reasonMsg: msg('sync.verifyMismatch') };
                 } else {
                   // 3c. Acknowledge every non-at-once write address (or pre-declared verify read) in Lock 2's commit gate (WR2 / v6.48n N1).
                   const doneCap = activeCapture;
@@ -1527,7 +1694,7 @@ export const useSyncStore = defineStore('sync', () => {
             }
 
             if (jobOutcome.kind === 'fail') {
-              if (failJob(jobOutcome.err, jobOutcome.duringVerify, jobOutcome.logOverride, jobOutcome.settleReads)) return;
+              if (failJob(jobOutcome.err, jobOutcome.duringVerify, jobOutcome.logOverride, jobOutcome.settleReads, jobOutcome.reasonMsg)) return;
               continue;
             }
             if (jobOutcome.kind === 'skip') {
@@ -1596,17 +1763,18 @@ export const useSyncStore = defineStore('sync', () => {
               }
               const groupEntry = writtenOnCommit.find((w) => w.groups.includes(group)) ?? writtenOnCommit[0];
               const kind = groupEntry?.kind ?? lastProfileKind;
-              const label = groupEntry?.entry.job.label ?? `commit:${group}`;
+              const labelMsg: StoredMessage = groupEntry ? labelDescOf(groupEntry.entry.job) : { raw: `commit:${group}` };
+              const label = formatMessage(labelMsg);
               if (isPermanent(err) || err instanceof WritesDeniedError) {
                 // S2A-1 (b): refused commit -> session stop, written jobs stay stray, no WR7 count.
-                const { text: finalReason, source: finalSource } = stopBatchOnRefusal(t, kind, label, [], `commit:${group}`, err, [], []);
-                if (groupEntry) dropOwn(groupEntry.entry, `${label}: ${finalReason}`, [], finalReason, finalSource);
+                const { text: finalReason, msg: finalReasonMsg, source: finalSource } = stopBatchOnRefusal(t, kind, labelMsg, [], `commit:${group}`, err, [], []);
+                if (groupEntry) dropOwn(groupEntry.entry, `${label}: ${finalReason}`, [], finalReasonMsg, finalSource);
                 return;
               }
-              stopBatchOnError(t, err, kind, label, `commit:${group}`, 'uncertain');
+              stopBatchOnError(t, err, kind, labelMsg, `commit:${group}`, 'uncertain');
               // v6.26 (V25-1) / v6.27: drop groupEntry first with the stop's own text, pass [], push no extra problem.
-              if (groupEntry && stopReason !== null) {
-                dropOwn(groupEntry.entry, `${label}: ${stopReason}`, [], stopReason, stopSource);
+              if (groupEntry && stopReason !== null && stopReasonMsg !== null) {
+                dropOwn(groupEntry.entry, `${label}: ${stopReason}`, [], stopReasonMsg, stopSource);
               }
               return;
             }
@@ -1650,19 +1818,23 @@ export const useSyncStore = defineStore('sync', () => {
           silentFailure = true;
           // v6.40 (V39-R1): localized E3 sentence, never the English client error with raw reason word.
           lock1Reason = deniedText(err.entry);
+          lock1ReasonMsg = deniedDesc(err.entry);
           lastRejectReason.value = lock1Reason;
         } else {
           // withTransport's own refusal before the function ran (notConnected, the exclusive lock) keeps its text;
           // anything thrown after it started is ours (v6.35, V34-R2).
-          const msg = runStarted ? tr('sync.unexpected') : messageOf(err);
+          const errMsg: StoredMessage = runStarted ? msg('sync.unexpected') : errorReasonDesc(err);
+          const errText = formatMessage(errMsg);
           const src: DropSource = runStarted ? 'own' : 'other';
           if (runStarted) unexpectedDetail = messageOf(err);
-          stopReason = msg;
+          stopReason = errText;
+          stopReasonMsg = errMsg;
           stopSource = src;
           for (const e of entries) {
             if (settled.has(e)) continue;
-            problems.push({ label: e.job.label, reason: msg, source: src });
-            dropOwn(e, `${e.job.label}: ${msg}`, dropped, msg, src);
+            const lMsg = labelDescOf(e.job);
+            problems.push({ label: lMsg, reason: errMsg, source: src });
+            dropOwn(e, `${formatMessage(lMsg)}: ${errText}`, dropped, errMsg, src);
           }
         }
         batchEnded = true;
@@ -1673,44 +1845,46 @@ export const useSyncStore = defineStore('sync', () => {
     if (gen !== mine || identityDrifted) {
       // Connection was reset (disconnect toast in device.ts:876, or closeAfterTimeouts protocolUnknown error screen, V31-1):
       // keep 'writing' entries untouched, settle nothing, and mark the batch as reported.
-      const lostText = tr('sync.lost');
+      const lostMsg = msg('sync.lost');
+      const lostText = formatMessage(lostMsg);
       for (const e of entries) {
         if (settled.has(e)) continue;
         settled.add(e);
         try { e.job.onDrop?.(lostText); } catch { /* ignore */ }
         // v6.26 (V25-2) / v6.39: direct sync.lost loop bypasses drop(), so notify onJobDrop here.
-        notifyJobDrop(e.job.label, lostText, 'lost');
+        notifyJobDrop(labelDescOf(e.job), lostMsg, 'lost');
       }
-      return fail(true, lostText, 'lost');
+      return fail(true, lostText, 'lost', lostMsg);
     }
 
     if (guard.moved !== null) {
       await device.profileChangedOnKeyboard(guard.moved, guard.count, guard.from);
       reported = true;
-      if (gen !== mine) return fail(true, tr('sync.lost'), 'lost');
+      if (gen !== mine) return fail(true, tr('sync.lost'), 'lost', msg('sync.lost'));
     } else if (guard.f4Profile !== null) {
       await device.profileChangedOnKeyboard(guard.f4Profile, 0, guard.from, stopReason ?? undefined);
       reported = true;
-      if (gen !== mine) return fail(true, tr('sync.lost'), 'lost');
+      if (gen !== mine) return fail(true, tr('sync.lost'), 'lost', msg('sync.lost'));
     }
 
     if (batchEnded) {
       const closedWithoutStop = transportClosed && stopReason === null;
-      const dropReason = closedWithoutStop
-        ? tr('sync.lost')
-        : (stopReason ?? lock1Reason ?? (problems[0]?.reason ?? tr('sync.error')));
+      const dropReasonMsg: StoredMessage = closedWithoutStop
+        ? msg('sync.lost')
+        : (stopReasonMsg ?? (lock1ReasonMsg ?? (lock1Reason !== null ? { raw: lock1Reason } : (problems[0]?.reason ?? msg('sync.error')))));
+      const dropReason = formatMessage(dropReasonMsg);
       // C4A-R2 (v6.45b): a lock-1 refusal drops the unsettled jobs with its own E3 sentence, tagged 'own'.
       const dropSource: DropSource = closedWithoutStop
         ? 'lost'
         : (stopReason !== null ? stopSource : (lock1Reason !== null ? 'own' : (problems[0]?.source ?? 'other')));
       for (const e of entries) {
         if (settled.has(e)) continue;
-        dropOwn(e, `${e.job.label}: ${dropReason}`, [], dropReason, dropSource);
+        dropOwn(e, `${formatLabel(e.job)}: ${dropReason}`, [], dropReasonMsg, dropSource);
       }
       // F2 (§14.6): no retry, ever; drop any jobs queued while this batch ran (never onJobDrop — V25-2).
       if (timer) { clearTimeout(timer); timer = null; }
       for (const e of [...queued.values(), ...failed.values()]) {
-        drop(e, `${e.job.label}: ${dropReason}`, [], dropReason);
+        drop(e, `${formatLabel(e.job)}: ${dropReason}`, [], dropReasonMsg);
       }
       queued = new Map();
       failed = new Map();
@@ -1719,19 +1893,26 @@ export const useSyncStore = defineStore('sync', () => {
           reportDropped(dropped);
           reported = true;
         }
-        lastErrorDetail.value = unexpectedDetail
-          ?? (problems.length ? problems.map((p) => `${p.label}: ${p.reason}`).join('; ') : dropReason);
-        lastError.value = stopReason ?? (problems.length ? summarize(problems) : dropReason);
-        lastProblem.value = lastError.value;
+        const snapshot = [...problems];
+        lastErrorDetailRaw.value = unexpectedDetail !== null
+          ? { kind: 'msg', msg: { raw: unexpectedDetail } }
+          : (snapshot.length ? problemsSource('detail', snapshot) : { kind: 'msg', msg: dropReasonMsg });
+        lastErrorRaw.value = stopReasonMsg !== null
+          ? { kind: 'msg', msg: stopReasonMsg }
+          : (snapshot.length ? problemsSource('summary', snapshot) : { kind: 'msg', msg: dropReasonMsg });
+        lastProblemRaw.value = lastErrorRaw.value;
       }
       state.value = 'saved';
       // v6.31–v6.32 (V30-3, V32-3): lock 1's refusal shows nothing, so it is reported only when the batch's own F4 / profile
       // toast fired; any other end is reported by its stop toast, drop toast or the disconnect toast.
-      if (silentFailure) return fail(reported, lock1Reason ?? tr('sync.error'), lock1Reason ? 'own' : 'other');
+      if (silentFailure) {
+        return fail(reported, lock1Reason ?? tr('sync.error'), lock1Reason ? 'own' : 'other', lock1ReasonMsg ?? msg('sync.error'));
+      }
       const endText = closedWithoutStop ? tr('sync.lost') : (lastError.value ?? dropReason);
+      const endMsg: StoredMessage = closedWithoutStop ? msg('sync.lost') : (stopReasonMsg ?? dropReasonMsg);
       // C4A-R1 (v6.39): with no stop the end text is summarize(problems) (sync.failed, a shared phrase) or sync.error: 'other'.
       const endSource: DropSource = closedWithoutStop ? 'lost' : (stopReason !== null ? stopSource : 'other');
-      return fail(reported || boardOrSessionStop || transportClosed, endText, endSource);
+      return fail(reported || boardOrSessionStop || transportClosed, endText, endSource, endMsg);
     }
 
     if (dropped.length > 0) {
@@ -1739,17 +1920,19 @@ export const useSyncStore = defineStore('sync', () => {
       reported = true;
     }
     if (problems.length) {
-      lastErrorDetail.value = problems.map((p) => `${p.label}: ${p.reason}`).join('; ');
-      lastError.value = summarize(problems);
-      lastProblem.value = lastError.value;
+      const snapshot = [...problems];
+      const summarySrc = problemsSource('summary', snapshot);
+      lastErrorDetailRaw.value = problemsSource('detail', snapshot);
+      lastErrorRaw.value = summarySrc;
+      lastProblemRaw.value = summarySrc;
       state.value = queued.size ? 'pending' : 'saved';
       // C4A-R1 (v6.39): the end text is summarize(problems), a shared AE64 phrase, never an MKB-W sentence: 'other'.
-      return fail(reported, lastError.value, 'other');
+      return fail(reported, lastError.value ?? summarize(snapshot), 'other');
     }
 
-    lastError.value = null;
-    lastErrorDetail.value = null;
-    lastProblem.value = null;
+    lastErrorRaw.value = null;
+    lastErrorDetailRaw.value = null;
+    lastProblemRaw.value = null;
     state.value = queued.size ? 'pending' : 'saved';
     return true;
     } finally {
@@ -1878,11 +2061,12 @@ export const useSyncStore = defineStore('sync', () => {
           return false;
         }
         const raw = messageOf(err);
-        const text = raw === tr('mkbw.contract.refused') ? raw : tr('sync.unexpected');
+        const textMsg = raw === tr('mkbw.contract.refused') ? msg('mkbw.contract.refused') : msg('sync.unexpected');
+        const text = formatMessage(textMsg);
         rec.text = text;
-        lastError.value = text;
-        lastProblem.value = text;
-        lastErrorDetail.value = raw;
+        lastErrorRaw.value = { kind: 'msg', msg: textMsg };
+        lastProblemRaw.value = lastErrorRaw.value;
+        lastErrorDetailRaw.value = { kind: 'msg', msg: { raw } };
         // v6.35 nit: as runBatch's end, a retry left means 'error'.
         state.value = failed.size ? 'error' : queued.size ? 'pending' : 'saved';
         useToast().show(text, 'error');
@@ -1970,7 +2154,7 @@ export const useSyncStore = defineStore('sync', () => {
       }
     }
     const reason = tr('sync.keyboardChangedProfile');
-    for (const e of gone) drop(e, `${e.job.label}: ${reason}`, []);
+    for (const e of gone) drop(e, `${formatLabel(e.job)}: ${reason}`, []);
     if (!queued.size && !failed.size) {
       if (timer) { clearTimeout(timer); timer = null; }
       if (state.value !== 'writing') state.value = 'saved';
@@ -1987,7 +2171,7 @@ export const useSyncStore = defineStore('sync', () => {
     const gone = [...queued.values(), ...failed.values()];
     queued = new Map();
     failed = new Map();
-    for (const e of gone) drop(e, `${e.job.label}: ${reason}`, []);
+    for (const e of gone) drop(e, `${formatLabel(e.job)}: ${reason}`, []);
     if (!running) state.value = 'saved';
     return gone.length;
   }

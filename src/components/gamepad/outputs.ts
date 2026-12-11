@@ -2,8 +2,10 @@
 import { GP_CONTROLS, controlIndex, keyIndexOf, keyPosOf } from '../../protocol/gamepad';
 import type { PhysicalKey } from '../../protocol';
 import type { GpControl } from '../../protocol/gamepad';
-import { t } from '../../i18n/vi';
+import { t, vi } from '../../i18n/vi';
 import type { MessageKey } from '../../i18n/vi';
+import { formatMessage, msg } from '../../lib/readErrorText';
+import type { StoredMessage } from '../../lib/readErrorText';
 
 export type GpGroup = 'lstick' | 'rstick' | 'trigger' | 'button' | 'dpad';
 
@@ -37,13 +39,18 @@ const GROUP_TITLE: Record<GpGroup, MessageKey> = {
 };
 export const groupTitle = (g: GpGroup): string => t(GROUP_TITLE[g]);
 
+/** Full name descriptor ("Cần trái · lên", "Cò trái (LT)", "A") for locale-reactive history labels (DESIGN v6.49b). */
+export function longNameDesc(id: GpControl): StoredMessage {
+  const dir = DIR[id];
+  if (dir) return msg('gp.dir', { group: msg(GROUP_TITLE[groupOf(id)]), dir: msg(`gp.${dir}`) });
+  const own = `gp.out.${id}` as MessageKey;
+  return Object.prototype.hasOwnProperty.call(vi, own) ? msg(own) : { raw: id };
+}
+export const longNameOfDesc = (index: number): StoredMessage => longNameDesc(GP_CONTROLS[index].id);
+
 /** Full name ("Cần trái · lên", "Cò trái (LT)", "A"). */
 export function longName(id: GpControl): string {
-  const own = `gp.out.${id}` as MessageKey;
-  const dir = DIR[id];
-  if (dir) return t('gp.dir', { group: groupTitle(groupOf(id)), dir: t(`gp.${dir}`) });
-  const v = t(own);
-  return v === own ? id : v;
+  return formatMessage(longNameDesc(id));
 }
 export const longNameOf = (index: number): string => longName(GP_CONTROLS[index].id);
 

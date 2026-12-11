@@ -32,6 +32,7 @@ import { useSyncStore } from '../stores/sync';
 import { LED_MATRIX_TOTAL, hexToRgb, rgbToHex, useLightingStore } from '../stores/lighting';
 import type { LiveLedFrame } from '../stores/lighting';
 import { isMkbwUiShown } from '../lib/mkbwUi';
+import { msg } from '../lib/readErrorText';
 import { inkFor } from '../colorInk';
 import { bandGradient, ledGlow } from '../ledGlow';
 import type { LedGlow, RingSide } from '../ledGlow';
@@ -176,9 +177,10 @@ const powered = computed(() => base.value.open);
 const tuneLocked = computed(() => baseLocked.value || !powered.value);
 
 const areaName = () => t(area.value === 0 ? 'lighting.tabKeys' : 'lighting.tabStrip');
-const baseLabel = () => t('lighting.syncBase', { area: areaName() });
-const paletteLabel = () => t('lighting.syncPalette', { area: areaName() });
-const matrixLabel = () => t('lighting.syncMatrix', { area: areaName() });
+const areaMsg = () => msg(area.value === 0 ? 'lighting.tabKeys' : 'lighting.tabStrip');
+const baseLabel = () => msg('lighting.syncBase', { area: areaMsg() });
+const paletteLabel = () => msg('lighting.syncPalette', { area: areaMsg() });
+const matrixLabel = () => msg('lighting.syncMatrix', { area: areaMsg() });
 
 const stripSelection = ref<Set<number>>(new Set());
 

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Generic keyboard write card (DESIGN MKB §14.3.3, §14.4.1–§14.4.3, §14.5, §14.11, §14.12, §14.15, §14.16, v6.47e, v6.48).
 // Lazily accesses `useMkbwStore()` only when `isMkbwUiShown(device)` is true (RG6(u)).
-import { computed, nextTick, ref, watch } from 'vue';
+import { computed, nextTick, ref, shallowRef, watch } from 'vue';
 import { RouterLink } from 'vue-router';
 import { IconExternalLink } from '@tabler/icons-vue';
 import Card from '../ui/Card.vue';
@@ -13,6 +13,7 @@ import {
   MKBW_BACKUP_FILE_MAX_BYTES,
   appBuildVersion,
   backupFileName,
+  restoreResultOf,
   useMkbwStore,
 } from '../../stores/mkbw';
 import type {
@@ -21,7 +22,7 @@ import type {
   MkbwJournalEntry,
   RestoreResult,
 } from '../../stores/mkbw';
-import { isReported } from '../../stores/sync';
+import { ReportedError, isReported } from '../../stores/sync';
 import type { WriteKind } from '../../protocol/genericWrite';
 import {
   downloadJsonFile,
@@ -30,7 +31,8 @@ import {
   isMkbwUnlistedCardShown,
 } from '../../lib/mkbwUi';
 import { deniedText } from '../../lib/deniedText';
-import { readErrorText } from '../../lib/readErrorText';
+import { MkbwSentenceError, formatMessage, msg, readErrorDesc } from '../../lib/readErrorText';
+import type { StoredMessage } from '../../lib/readErrorText';
 import { t } from '../../i18n/vi';
 import type { MessageKey } from '../../i18n/vi';
 
@@ -94,11 +96,13 @@ async function refocusIfLost(pick: () => HTMLElement | null | undefined) {
 
 // Local card state (reset on reconnect)
 const backupBusy = ref(false);
-const backupError = ref<string | null>(null);
+const backupErrorMsg = ref<StoredMessage | null>(null);
+const backupError = computed(() => (backupErrorMsg.value ? formatMessage(backupErrorMsg.value) : null));
 const factsBusy = ref(false);
 const keepBusy = ref(false);
-const keepError = ref<string | null>(null);
-const restoreResult = ref<RestoreResult | null>(null);
+const keepFailResult = shallowRef<{ ok: boolean; reason?: string } | null>(null);
+const keepError = computed(() => (keepFailResult.value && !keepFailResult.value.ok ? (keepFailResult.value.reason ?? null) : null));
+const restoreResult = shallowRef<RestoreResult | null>(null);
 const reportFileName = ref('');
 
 // In-page dialogs (never native alert/confirm/prompt)
@@ -129,8 +133,8 @@ const noserialCount = computed(() =>
 watch(
   () => device.connection,
   () => {
-    backupError.value = null;
-    keepError.value = null;
+    backupErrorMsg.value = null;
+    keepFailResult.value = null;
     restoreResult.value = null;
     discardOpen.value = false;
     keepOpen.value = false;
@@ -407,11 +411,11 @@ async function onConfirmKeep() {
   keepOpen.value = false;
   if (!s || keepBusy.value) return;
   keepBusy.value = true;
-  keepError.value = null;
+  keepFailResult.value = null;
   const connAtClick = device.connection;
   try {
     const res = await s.keepCurrentValues();
-    if (!res.ok) keepError.value = res.reason ?? null;
+    if (!res.ok) keepFailResult.value = res;
   } finally {
     keepBusy.value = false;
     if (device.connection === connAtClick) {
@@ -420,12 +424,19 @@ async function onConfirmKeep() {
   }
 }
 
+function cardErrorDesc(err: unknown): StoredMessage {
+  if (err instanceof ReportedError && err.descriptor) return err.descriptor;
+  if (err instanceof MkbwSentenceError && err.descriptor) return err.descriptor;
+  if (isReported(err) && err instanceof Error) return { raw: err.message };
+  return readErrorDesc(err);
+}
+
 async function onConfirmRebackup() {
   const s = mkbw.value;
   rebackupOpen.value = false;
   if (!s || backupBusy.value) return;
   backupBusy.value = true;
-  backupError.value = null;
+  backupErrorMsg.value = null;
   const connAtClick = device.connection;
   const targetId = rebackupReturnId.value;
   try {
@@ -434,7 +445,7 @@ async function onConfirmRebackup() {
     downloadJsonFile(exp.fileName, exp.json);
   } catch (err) {
     if (device.connection !== connAtClick) return;
-    backupError.value = isReported(err) && err instanceof Error ? err.message : readErrorText(err);
+    backupErrorMsg.value = cardErrorDesc(err);
   } finally {
     backupBusy.value = false;
     if (device.connection === connAtClick) {
@@ -458,10 +469,7 @@ async function runRestoreAction(fn: () => Promise<RestoreResult>, returnTestId: 
     if (device.connection === connAtClick) restoreResult.value = res;
   } catch (err) {
     if (device.connection !== connAtClick) return;
-    restoreResult.value = {
-      ok: false,
-      message: isReported(err) && err instanceof Error ? err.message : readErrorText(err),
-    };
+    restoreResult.value = restoreResultOf(false, cardErrorDesc(err));
   } finally {
     if (device.connection === connAtClick) {
       await refocusIfLost(() => queryEnabled(returnTestId) ?? headingEl.value);
@@ -504,7 +512,7 @@ async function onBackupFilePicked(ev: Event) {
   if (!file || !s) return;
 
   if (file.size > MKBW_BACKUP_FILE_MAX_BYTES) {
-    restoreResult.value = { ok: false, message: t('mkbw.restore.fileTooLarge') };
+    restoreResult.value = restoreResultOf(false, msg('mkbw.restore.fileTooLarge'));
     await refocusIfLost(() => queryEnabled('mkbw-restore-file') ?? headingEl.value);
     return;
   }
@@ -513,7 +521,7 @@ async function onBackupFilePicked(ev: Event) {
   try {
     text = await readFileText(file);
   } catch {
-    restoreResult.value = { ok: false, message: t('mkbw.restore.invalidFile', { field: 'json' }) };
+    restoreResult.value = restoreResultOf(false, msg('mkbw.restore.invalidFile', { field: 'json' }));
     await refocusIfLost(() => queryEnabled('mkbw-restore-file') ?? headingEl.value);
     return;
   }
@@ -522,7 +530,7 @@ async function onBackupFilePicked(ev: Event) {
   try {
     parsed = JSON.parse(text);
   } catch {
-    restoreResult.value = { ok: false, message: t('mkbw.restore.invalidFile', { field: 'json' }) };
+    restoreResult.value = restoreResultOf(false, msg('mkbw.restore.invalidFile', { field: 'json' }));
     await refocusIfLost(() => queryEnabled('mkbw-restore-file') ?? headingEl.value);
     return;
   }
