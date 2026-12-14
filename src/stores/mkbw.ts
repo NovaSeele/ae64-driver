@@ -4406,7 +4406,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
         facts.activeProfile = startProf;
         readProfile = startProf;
         if (opts.expectedProfile !== undefined && startProf !== opts.expectedProfile) {
-          throw new MkbwSentenceError(tr('mkbw.restore.whyOtherProfile'));
+          throw sentenceError('mkbw.restore.whyOtherProfile');
         }
       }
 
@@ -4536,7 +4536,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
         // 5. Confirm active profile stayed unchanged across the read
         if (startProf !== null) {
           const endProf = await t.getActiveProfile();
-          if (endProf !== startProf) throw new MkbwSentenceError(tr('mkbw.backup.profileChanged'));
+          if (endProf !== startProf) throw sentenceError('mkbw.backup.profileChanged');
         }
       }
 
