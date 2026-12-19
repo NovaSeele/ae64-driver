@@ -6,17 +6,23 @@ import { nextTick } from 'vue';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { createMemoryHistory, createRouter } from 'vue-router';
 import { routes } from '../src/router';
-import { GenericMockTransport } from '../src/protocol';
 import { locale, setLocale } from '../src/i18n/locale';
 import { t, vi as viDict, type MessageKey } from '../src/i18n/vi';
 import { en as enDict } from '../src/i18n/en';
 import { validateAssignment, type WritableAssignment } from '../src/stores/advanced';
 import { useCalibrationStore } from '../src/stores/calibration';
 import { useDeviceStore } from '../src/stores/device';
+import { useHistoryStore } from '../src/stores/history';
 import { useLightingStore } from '../src/stores/lighting';
+import { useMkbwStore } from '../src/stores/mkbw';
+import { useSyncStore } from '../src/stores/sync';
 import { useToast } from '../src/components/ui/toast';
+import InfoTip from '../src/components/ui/InfoTip.vue';
+import Popover from '../src/components/ui/Popover.vue';
 import DataLocation from '../src/components/settings/DataLocation.vue';
 import LightingPage from '../src/pages/LightingPage.vue';
+import { installLocks, removeLocks } from './fake-locks';
+import { waitForAutoWrites } from './helpers/mkbwAuto';
 import { createPiniaTracker, fakeProfilePollInterval } from './helpers/stopProfilePoll';
 
 // ----------------------------------------------------------------- Scan src/ once (outside src/i18n/)
@@ -90,6 +96,7 @@ afterEach(async () => {
   await pinias.disconnectAll();
   await flushPromises();
   document.body.innerHTML = '';
+  removeLocks();
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -140,6 +147,24 @@ describe('2. Forbidden "(s)" and "..." in i18n values', () => {
   });
 });
 
+describe('2b. One word for one thing (keys outside the parked fw. and gp.)', () => {
+  const VI_REFUSED = /bảng mạch|(?<!\p{L})(tệp|lớp|app)(?!\p{L})|sidebar|tần số quét|vùng chết/iu;
+  const EN_REFUSED = /colour|\bgrey|\bcentre|millimetre|dead zone|allow-list/i;
+  // A dash between spaces and straight double quotes, in both languages.
+  const BOTH_REFUSED = / — |"/;
+  it.each([['vi', viDict, VI_REFUSED], ['en', enDict, EN_REFUSED]] as const)('%s uses none of the replaced words', (_loc, table, refused) => {
+    const hits = Object.entries(table)
+      .filter(([k, v]) => !/^(fw|gp)\./.test(k) && (refused.test(v) || BOTH_REFUSED.test(v)))
+      .map(([k, v]) => `${k}: ${v}`);
+    expect(hits).toEqual([]);
+  });
+  it('the patterns find the words they refuse, and leave longer words alone', () => {
+    for (const w of ['Bảng mạch', 'Tệp này', 'ở lớp 1', 'Sidebar', 'tần số quét', 'vùng chết', 'App dùng']) expect(VI_REFUSED.test(w), w).toBe(true);
+    for (const w of ['Mapping', 'tệpx', 'Happy']) expect(VI_REFUSED.test(w), w).toBe(false);
+    for (const w of ['Colours', 'blue-grey', 'Centre', 'millimetres', 'dead zones', 'allow-list']) expect(EN_REFUSED.test(w), w).toBe(true);
+  });
+});
+
 // ----------------------------------------------------------------- 3. T-1 DKS range error
 
 describe('3. T-1: advanced.errDksDbs reports the real dksMax limit', () => {
@@ -157,15 +182,13 @@ describe('3. T-1: advanced.errDksDbs reports the real dksMax limit', () => {
     const ae64Ctx = { layer0: () => 0x04 };
 
     const errGeneric = validateAssignment(makeDks([1.5, 3.1]), genericCtx);
-    expect(errGeneric).not.toBeNull();
-    expect(errGeneric).toContain('3.0');
-    expect(errGeneric).not.toContain('3.3');
-    expect(errGeneric).not.toContain('{');
+    const text = (max: string) => (loc === 'vi'
+      ? `Điểm nông phải nhỏ hơn điểm sâu (0.1–${max} mm).`
+      : `Shallow point must be less than deep point (0.1–${max} mm).`);
+    expect(errGeneric).toBe(text('3.0'));
 
     const errAe64 = validateAssignment(makeDks([1.5, 3.4]), ae64Ctx);
-    expect(errAe64).not.toBeNull();
-    expect(errAe64).toContain('3.3');
-    expect(errAe64).not.toContain('{');
+    expect(errAe64).toBe(text('3.3'));
 
     expect(validateAssignment(makeDks([1.5, 3.0]), genericCtx)).toBeNull();
   });
@@ -206,72 +229,103 @@ describe('5. T-3: LightingPage strip tab subtitle reflects the keyboard LED coun
     return { device, lighting };
   }
 
-  it('AE64 shows 38 LEDs on the strip tab subtitle', async () => {
+  const stripTab = () => wrapper!.get('[role="tab"][data-id="strip"]');
+  const powerHint = () => wrapper!.findAllComponents(InfoTip)[0].props('text') as string;
+
+  /** The area list (02 08 00) answers with one strip area of this shape. */
+  function reportStrip(device: ReturnType<typeof useDeviceStore>, rows: number, cols: number): void {
+    const target = device.transport as unknown as { exchange: (f: Uint8Array, timeoutMs?: number) => Promise<Uint8Array> };
+    const orig = target.exchange.bind(device.transport);
+    vi.spyOn(target, 'exchange').mockImplementation((f: Uint8Array, timeoutMs?: number) => {
+      if (f[0] === 0x02 && f[1] === 0x08 && f[2] === 0x00) {
+        const out = new Uint8Array(64);
+        out.set([0x02, 0x08, 0x00, 1, 1, 5, rows, cols]);
+        return Promise.resolve(out);
+      }
+      return orig(f, timeoutMs);
+    });
+  }
+
+  it('AE64 keeps its own texts: the edge strip with 38 LEDs', async () => {
     fakeProfilePollInterval();
     pinias.freshPinia();
     const device = useDeviceStore();
     await device.connectDemo('max');
     await mountLightingAndWait();
-
+    const keysHint = { vi: 'Mỗi phím có LED phía dưới và phía trên; chọn phía nào sáng.', en: 'Each key has LEDs below and above it; choose which light up.' };
+    const stripHint = { vi: 'Bật hoặc tắt dải đèn viền.', en: 'Turn the edge strip on or off.' };
     for (const loc of ['vi', 'en'] as const) {
       setLocale(loc);
       await nextTick();
-      const expected = t('lighting.tabStripSub', { n: 38 });
-      expect(wrapper!.get('#lighting-tab-sub-strip').text()).toBe(expected);
-      expect(wrapper!.get('[role="tab"][data-id="strip"]').attributes('title')).toBe(expected);
-      expect(expected).toContain('38');
+      expect(powerHint()).toBe(keysHint[loc]);
+    }
+    await stripTab().trigger('click');
+    await flushPromises();
+    for (const [loc, title, sub] of [
+      ['vi', 'Dải đèn viền', '38 LED quanh viền bàn phím'],
+      ['en', 'Edge strip', '38 LEDs around the case edge'],
+    ] as const) {
+      setLocale(loc);
+      await nextTick();
+      expect(stripTab().text()).toBe(title);
+      expect(wrapper!.get('#lighting-tab-sub-strip').text()).toBe(sub);
+      expect(stripTab().attributes('title')).toBe(sub);
+      expect(powerHint()).toBe(stripHint[loc]);
     }
   });
 
-  it('another keyboard (g75, 20-LED strip) shows its own LED count and not 38', async () => {
+  it.each([
+    ['one row of 20', 1, 20, '20 LED, vị trí chưa rõ', '20 LEDs, positions unknown'],
+    ['one row of 1', 1, 1, '1 LED, vị trí chưa rõ', '1 LED, positions unknown'],
+    ['two rows of 16: an address grid, no number', 2, 16, 'Vị trí LED chưa rõ', 'LED positions unknown'],
+    ['one row of 0', 1, 0, 'Vị trí LED chưa rõ', 'LED positions unknown'],
+  ])('another keyboard, %s: no case edge, and a number only when the count is known', async (_name, rows, cols, subVi, subEn) => {
     fakeProfilePollInterval();
     pinias.freshPinia();
     const device = useDeviceStore();
     await device.connectGenericMock('g75', { latencyMs: 0 });
+    reportStrip(device, rows, cols);
     await mountLightingAndWait();
-
-    expect(wrapper!.find('[role="tab"][data-id="strip"]').exists()).toBe(true);
-    for (const loc of ['vi', 'en'] as const) {
+    for (const [loc, title, sub] of [['vi', 'Dải đèn', subVi], ['en', 'Light strip', subEn]] as const) {
       setLocale(loc);
       await nextTick();
-      const expected = t('lighting.tabStripSub', { n: 20 });
-      const sub = wrapper!.get('#lighting-tab-sub-strip').text();
-      expect(sub).toBe(expected);
-      expect(wrapper!.get('[role="tab"][data-id="strip"]').attributes('title')).toBe(expected);
-      expect(sub).toContain('20');
-      expect(sub).not.toContain('38');
+      expect(stripTab().text()).toBe(title);
+      expect(wrapper!.get('#lighting-tab-sub-strip').text()).toBe(sub);
+      expect(stripTab().attributes('title')).toBe(sub);
     }
   });
 
-  it('unknown / 0 strip LED count falls back to lighting.tabStripSubUnknown', async () => {
+  it('another keyboard: power hints, undo label, color title and job label do not mention an edge', async () => {
     fakeProfilePollInterval();
     pinias.freshPinia();
     const device = useDeviceStore();
     await device.connectGenericMock('g75', { latencyMs: 0 });
-    const transport = device.transport as GenericMockTransport;
-    const target = transport as unknown as { exchange: (f: Uint8Array, timeoutMs?: number) => Promise<Uint8Array> };
-    const orig = target.exchange.bind(transport);
-    vi.spyOn(target, 'exchange').mockImplementation((f: Uint8Array, timeoutMs?: number) => {
-      if (f[0] === 0x02 && f[1] === 0x08 && f[2] === 0x00) {
-        const out = new Uint8Array(64);
-        out.set([0x02, 0x08, 0x00, 1, 1, 5, 1, 0]); // area 1 strip reporting 0 LEDs
-        return Promise.resolve(out);
+    installLocks();
+    await waitForAutoWrites(useMkbwStore());
+    const { lighting } = await mountLightingAndWait();
+    setLocale('en');
+    await nextTick();
+    expect(powerHint()).toBe('Turn the key lights on or off.');
+    await stripTab().trigger('click');
+    await flushPromises();
+    expect(powerHint()).toBe('Turn the light strip on or off.');
+
+    const enqueue = vi.spyOn(useSyncStore(), 'enqueue');
+    await wrapper!.findAll('.effect-btn')[lighting.area1Base.mode === 0 ? 1 : 0].trigger('click');
+    await flushPromises();
+    const job = enqueue.mock.calls[0][0] as { label: string };
+    const history = useHistoryStore();
+    const titles = () => wrapper!.findAllComponents(Popover).map((p) => String(p.props('title') ?? ''));
+    for (const [loc, area, edge] of [['vi', 'Dải đèn', 'viền'], ['en', 'Light strip', 'dge']] as const) {
+      setLocale(loc);
+      await nextTick();
+      for (const text of [job.label, history.undoLabel!]) {
+        expect(text).toContain(area);
+        expect(text).not.toContain(edge);
       }
-      return orig(f, timeoutMs);
-    });
-
-    await mountLightingAndWait();
-
-    expect(wrapper!.find('[role="tab"][data-id="strip"]').exists()).toBe(true);
-    for (const loc of ['vi', 'en'] as const) {
-      setLocale(loc);
-      await nextTick();
-      const expected = t('lighting.tabStripSubUnknown');
-      const sub = wrapper!.get('#lighting-tab-sub-strip').text();
-      expect(sub).toBe(expected);
-      expect(wrapper!.get('[role="tab"][data-id="strip"]').attributes('title')).toBe(expected);
-      expect(sub).not.toContain('38');
-      expect(sub).not.toContain('0');
+      expect(titles().some((x) => x.includes(area))).toBe(true);
+      expect(titles().some((x) => x.includes(edge))).toBe(false);
+      expect(powerHint()).not.toContain(edge);
     }
   });
 });

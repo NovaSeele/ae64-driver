@@ -59,7 +59,7 @@ export const macroEn: Record<keyof typeof macroVi, string> = {
   'macro.openKeymap': 'Open Keymap',
 
   'macro.capacityNote': 'The {total} actions of macro memory are shared by {slots} slots and each slot reserves 1, so up to {n} actions per macro.',
-  'macro.readOnly': 'Board is not in write allowlist: view only, macros cannot be edited.',
+  'macro.readOnly': 'This board is not in the write allowlist: view only, macros cannot be edited.',
   'macro.leaveTitle': 'Discard unsaved changes?',
   'macro.leaveBody': 'You edited {names} but did not save to the keyboard. Leaving now loses these changes.',
   'macro.leaveKeep': 'Keep editing',

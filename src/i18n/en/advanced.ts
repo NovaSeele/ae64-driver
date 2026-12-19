@@ -42,7 +42,7 @@ export const advancedEn: Record<keyof typeof advancedVi, string> = {
   'advanced.removed': 'Deleted {type} from {keys}.',
   'advanced.loading': 'Loading advanced keys… {n}/{total}',
   'advanced.loadFailed': 'Failed to load advanced keys',
-  'advanced.boardReadOnly': 'Board is not in write allowlist: view only, advanced keys cannot be changed.',
+  'advanced.boardReadOnly': 'This board is not in the write allowlist: view only, advanced keys cannot be changed.',
   'advanced.reload': 'Reload',
   'advanced.notLoaded': 'Advanced key data not loaded for this profile.',
   'advanced.changedMeanwhile': 'This advanced key changed meanwhile (another profile, or read again): nothing was deleted.',
@@ -150,7 +150,7 @@ export const advancedEn: Record<keyof typeof advancedVi, string> = {
   'advanced.socdADesc': 'Key A always wins.',
   'advanced.socdBDesc': 'Key B always wins.',
   'advanced.socdNeutralDesc': 'Neither key is sent.',
-  'advanced.rsPrinciple1': 'Continuous travel comparison: deeper pressed key takes priority.',
+  'advanced.rsPrinciple1': 'Compares travel all the time: the key pressed deeper takes priority.',
   'advanced.rsPrinciple2': 'When both bottom out, both outputs are sent.',
   'advanced.swap': 'Swap A ↔ B',
 

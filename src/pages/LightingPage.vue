@@ -72,17 +72,25 @@ const hasArea1 = computed(() => {
   return Boolean(showMkbw.value && mkbw.value?.writesActive && lighting.area1Shape !== null);
 });
 
+const stripKey = () => (isGeneric.value ? 'lighting.tabStripGeneric' : 'lighting.tabStrip');
 const stripTabSub = computed(() => {
   if (!isGeneric.value) return t('lighting.tabStripSub', { n: LED_STRIP_COUNT });
+  // Only a one-row area says how many LEDs it has; more rows are an address grid.
   const shape = lighting.area1Shape;
-  const n = shape?.rows === 1 ? shape.cols : (device.transport?.ledCount(1) ?? 0);
-  return n > 0 ? t('lighting.tabStripSub', { n }) : t('lighting.tabStripSubUnknown');
+  return shape?.rows === 1 && shape.cols > 0
+    ? t('lighting.tabStripSubGeneric', { n: shape.cols })
+    : t('lighting.tabStripSubUnknown');
 });
+
+/** Another keyboard only has on and off here, and its strip's place is not known. */
+const powerHint = computed(() => (isGeneric.value
+  ? t(area.value === 0 ? 'lighting.powerHintKeysGeneric' : 'lighting.powerHintStripGeneric')
+  : t(area.value === 0 ? 'lighting.powerHintKeys' : 'lighting.powerHintStrip')));
 
 const tabItems = computed(() => {
   const all = [
     { id: 'keys' as const, title: t('lighting.tabKeys'), sub: t('lighting.tabKeysSub'), icon: IconKeyboard },
-    { id: 'strip' as const, title: t('lighting.tabStrip'), sub: stripTabSub.value, icon: IconBorderOuter },
+    { id: 'strip' as const, title: t(stripKey()), sub: stripTabSub.value, icon: IconBorderOuter },
   ];
   if (!isGeneric.value) return all;
   return all.filter((it) => (it.id === 'keys' ? hasArea0.value : hasArea1.value));
@@ -183,8 +191,8 @@ const powered = computed(() => base.value.open);
 /** Effect, tuning and palette do nothing while the area is off. */
 const tuneLocked = computed(() => baseLocked.value || !powered.value);
 
-const areaName = () => t(area.value === 0 ? 'lighting.tabKeys' : 'lighting.tabStrip');
-const areaMsg = () => msg(area.value === 0 ? 'lighting.tabKeys' : 'lighting.tabStrip');
+const areaName = () => t(area.value === 0 ? 'lighting.tabKeys' : stripKey());
+const areaMsg = () => msg(area.value === 0 ? 'lighting.tabKeys' : stripKey());
 const baseLabel = () => msg('lighting.syncBase', { area: areaMsg() });
 const paletteLabel = () => msg('lighting.syncPalette', { area: areaMsg() });
 const matrixLabel = () => msg('lighting.syncMatrix', { area: areaMsg() });
@@ -920,7 +928,7 @@ const showsAlt = computed(() => (['lighting.showsLive', 'lighting.showsSim', 'li
         <div v-if="!isGeneric || (activeAreaAvailable && !activeAreaUnsupported)" class="wb__group">
           <span class="wb__label">{{ t('lighting.powerTitle') }}</span>
           <Segmented v-model="openModel" :options="openOptions" :label="t('lighting.powerTitle')" :disabled="baseLocked" />
-          <InfoTip :text="t(area === 0 ? 'lighting.powerHintKeys' : 'lighting.powerHintStrip')" />
+          <InfoTip :text="powerHint" />
         </div>
         <div v-if="!isGeneric" class="wb__group wb__live">
           <span class="lighting-live-badge" :class="playing ? 'lighting-live-badge--try' : `lighting-live-badge--${liveState}`" data-testid="live-chip">

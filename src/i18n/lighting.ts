@@ -5,7 +5,10 @@ export const lightingVi = {
   'lighting.tabStrip': 'Dải đèn viền',
   'lighting.tabKeysSub': 'LED trên và dưới mỗi phím',
   'lighting.tabStripSub': '{n} LED quanh viền bàn phím',
-  'lighting.tabStripSubUnknown': 'LED quanh viền bàn phím',
+  // Another keyboard: where its strip sits is not known (the AE64's is on the case edge).
+  'lighting.tabStripGeneric': 'Dải đèn',
+  'lighting.tabStripSubGeneric': '{n} LED, vị trí chưa rõ',
+  'lighting.tabStripSubUnknown': 'Vị trí LED chưa rõ',
   'lighting.tabsLabel': 'Chọn vùng điều khiển đèn',
   'lighting.ringLabel': 'Dải đèn viền, 38 LED',
   'lighting.ledLabel': 'LED {n}, {side}',
@@ -32,6 +35,8 @@ export const lightingVi = {
   'lighting.readOnly': 'Bo mạch không nằm trong danh sách được phép ghi: chỉ xem, không thể chỉnh đèn.',
   'lighting.powerHintKeys': 'Mỗi phím có LED phía dưới và phía trên; chọn phía nào sáng.',
   'lighting.powerHintStrip': 'Bật hoặc tắt dải đèn viền.',
+  'lighting.powerHintKeysGeneric': 'Bật hoặc tắt đèn phím.',
+  'lighting.powerHintStripGeneric': 'Bật hoặc tắt dải đèn.',
   'lighting.powerOffHint': 'Đèn đang tắt. Bật lại ở “Chế độ bật đèn” để chỉnh hiệu ứng, độ sáng và màu.',
 
   // Effects

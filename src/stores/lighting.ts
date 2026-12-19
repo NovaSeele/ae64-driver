@@ -401,7 +401,9 @@ export const useLightingStore = defineStore('lighting', () => {
     { flush: 'sync' },
   );
 
-  const areaMsg = (area: number): MessageDesc => msg(area === 0 ? 'lighting.tabKeys' : 'lighting.tabStrip');
+  const areaMsg = (area: number): MessageDesc => msg(
+    area === 0 ? 'lighting.tabKeys' : device.support === 'generic' ? 'lighting.tabStripGeneric' : 'lighting.tabStrip',
+  );
 
   function baseJob(area: number, profile: number, base: LightingBase): SyncJob {
     const labelMsg = msg('lighting.syncBase', { area: areaMsg(area) });

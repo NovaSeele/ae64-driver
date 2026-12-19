@@ -7,7 +7,9 @@ export const lightingEn: Record<keyof typeof lightingVi, string> = {
   'lighting.tabStrip': 'Edge strip',
   'lighting.tabKeysSub': 'LEDs above and below each key',
   'lighting.tabStripSub': '{n|# LED|# LEDs} around the case edge',
-  'lighting.tabStripSubUnknown': 'LEDs around the case edge',
+  'lighting.tabStripGeneric': 'Light strip',
+  'lighting.tabStripSubGeneric': '{n|# LED|# LEDs}, positions unknown',
+  'lighting.tabStripSubUnknown': 'LED positions unknown',
   'lighting.tabsLabel': 'Select lighting zone',
   'lighting.ringLabel': 'Edge strip, 38 LEDs',
   'lighting.ledLabel': 'LED {n}, {side}',
@@ -31,9 +33,11 @@ export const lightingEn: Record<keyof typeof lightingVi, string> = {
   'lighting.modeTop': 'Top',
   'lighting.modeBoth': 'Both',
   'lighting.modeOn': 'On',
-  'lighting.readOnly': 'Board is not in write allowlist: view only, lighting cannot be changed.',
+  'lighting.readOnly': 'This board is not in the write allowlist: view only, lighting cannot be changed.',
   'lighting.powerHintKeys': 'Each key has LEDs below and above it; choose which light up.',
   'lighting.powerHintStrip': 'Turn the edge strip on or off.',
+  'lighting.powerHintKeysGeneric': 'Turn the key lights on or off.',
+  'lighting.powerHintStripGeneric': 'Turn the light strip on or off.',
   'lighting.powerOffHint': 'Lighting is off. Turn it on in “Lighting power” to change effect, brightness and colors.',
 
   // Effects

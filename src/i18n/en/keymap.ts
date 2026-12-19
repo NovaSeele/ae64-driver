@@ -23,7 +23,7 @@ export const keymapEn: Record<keyof typeof keymapVi, string> = {
   'keymap.loadFailed': 'Could not read the keymap from the keyboard',
   'keymap.reload': 'Try again',
   'keymap.notLoaded': 'The keymap has not been read from the keyboard yet.',
-  'keymap.readOnly': 'This board is not in the write allow-list: view only, the keymap cannot be edited.',
+  'keymap.readOnly': 'This board is not in the write allowlist: view only, the keymap cannot be edited.',
   'keymap.editing': 'Editing: {layer} · {keys}',
   'keymap.keysCount': '{n|# key|# keys}',
   'keymap.currentValue': 'Current: {value}',
