@@ -14,6 +14,7 @@ import { overviewEn } from './en/overview';
 import { profilesEn } from './en/profiles';
 import { typingEn } from './en/typing';
 import { mkbwEn } from './en/mkbw';
+import { proPresetsEn } from './en/proPresets';
 
 const baseEn: Record<keyof typeof base, string> = {
   'app.name': 'EverDriver',
@@ -328,4 +329,5 @@ export const en = {
   ...profilesEn,
   ...typingEn,
   ...mkbwEn,
+  ...proPresetsEn,
 } as const;

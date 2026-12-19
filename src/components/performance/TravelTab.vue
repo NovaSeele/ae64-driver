@@ -21,6 +21,7 @@ import MkbwPageLine from '../shell/MkbwPageLine.vue';
 import type { LegendItem } from '../keyboard/SelectionBar.vue';
 import TravelEditor from './TravelEditor.vue';
 import StdCycleCard from './StdCycleCard.vue';
+import ProPresetsDialog from './ProPresetsDialog.vue';
 import InfoTip from '../ui/InfoTip.vue';
 import Card from '../ui/Card.vue';
 import Button from '../ui/Button.vue';
@@ -52,6 +53,8 @@ import type { MessageKey } from '../../i18n/vi';
 import type { SubLine } from '../keyboard/Keycap.vue';
 import { PTAB_TOOLS } from './tabTools';
 import { actBadge, actBadgeIcon, actBadgeTitle, actFill, actSublabel, actuationLegend, capDecimals, fmtMm, uncalFlagFor } from '../../data/keycapActuation';
+import { isLayer0Ready, planProPreset } from '../../data/proPresets';
+import type { ProPreset } from '../../data/proPresets';
 
 type Metric = 'actuation' | 'rt' | 'deadzone';
 
@@ -512,10 +515,38 @@ function setDead(which: 'pressDeadStroke' | 'releaseDeadStroke', v: number, gest
 }
 
 // ----- presets: apply to the current scope (one perf.apply = one history entry)
-function presetApplied(name: string, n: number) {
-  const text = t('perf.presetApplied', { name, n: ids.value.length });
+function presetApplied(name: string, n: number, total = ids.value.length) {
+  const text = t('perf.presetApplied', { name, n: total });
   if (n) showUndoToast(text);
   else toast.show(text, 'success');
+}
+const proOpen = ref(false);
+const layer0Ready = computed(() => isLayer0Ready(device.keys, device.layer0));
+const proNoKeymap = computed(() => !ro.value && !layer0Ready.value);
+function openProPresets() {
+  if (ro.value || !layer0Ready.value) return;
+  proOpen.value = true;
+}
+/** Pro presets always target every editable key of the active profile, planned against live values at click time. */
+function applyProPreset(preset: ProPreset) {
+  if (ro.value || !device.connected || !layer0Ready.value || perf.loadedProfile !== device.activeProfile) return;
+  const plan = planProPreset(preset, {
+    keys: device.keys,
+    layer0: device.layer0,
+    values: perf.values,
+    minMm: perfMinMm(device.rtPrecision, isGeneric.value),
+    version: device.version,
+  });
+  if (!plan.ids.length) return;
+  // Map each key's record to its planned edit (perf.apply passes `cur`, not `id`; every key holds its own record).
+  const byRec = new Map<Performance, Partial<PerfEdit>>();
+  for (const id of plan.ids) {
+    const rec = perf.values[id];
+    const edit = plan.edits[id];
+    if (rec && edit) byRec.set(rec, edit);
+  }
+  const n = perf.apply(plan.ids, (cur) => byRec.get(cur) ?? {}, preset.player);
+  presetApplied(preset.player, n, plan.editable);
 }
 function applyPreset(id: (typeof PRESETS)[number]['id']) {
   if (ro.value) return;
@@ -997,6 +1028,19 @@ const modeOptions = computed(() => [
               <span class="preset__desc num">{{ t(PRESET_TEXT[p.id][1]) }}</span>
             </button>
           </div>
+          <div class="presets__pro">
+            <Button
+              variant="secondary"
+              size="sm"
+              :disabled="ro || !layer0Ready"
+              :aria-describedby="proNoKeymap ? 'perf-pro-why' : undefined"
+              data-testid="pro-presets-open"
+              @click="openProPresets"
+            >
+              {{ t('pro.button') }}
+            </Button>
+            <p v-if="proNoKeymap" id="perf-pro-why" class="hint">{{ t('pro.noKeymap') }}</p>
+          </div>
         </Card>
         </template>
         </div>
@@ -1038,6 +1082,8 @@ const modeOptions = computed(() => [
         <Button variant="primary" :disabled="!saveName.trim()" @click="confirmSave">{{ t('perf.presetSaveBtn') }}</Button>
       </template>
     </Dialog>
+
+    <ProPresetsDialog v-model:open="proOpen" @apply="applyProPreset" />
   </div>
 </template>
 
@@ -1199,6 +1245,8 @@ const modeOptions = computed(() => [
 .preset-x:hover { color: var(--danger); background: var(--bg-4); }
 .presets__save { display: flex; flex-direction: column; align-items: flex-start; gap: var(--s-1); }
 .presets__save .hint { margin: 0; font-size: var(--fs-caption); }
+.presets__pro { display: flex; flex-direction: column; align-items: flex-start; gap: var(--s-1); }
+.presets__pro .hint { margin: 0; font-size: var(--fs-caption); }
 
 .save { display: grid; gap: var(--s-3); }
 .save__label { display: grid; gap: var(--s-2); color: var(--fg-2); }

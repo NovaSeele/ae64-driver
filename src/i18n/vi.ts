@@ -15,6 +15,7 @@ import { overviewVi } from './overview';
 import { profilesVi } from './profiles';
 import { typingVi } from './typing';
 import { mkbwVi } from './mkbw';
+import { proPresetsVi } from './proPresets';
 import { applyPlurals, locale } from './locale';
 import { en } from './en';
 
@@ -331,6 +332,7 @@ export const vi = {
   ...profilesVi,
   ...typingVi,
   ...mkbwVi,
+  ...proPresetsVi,
 } as const;
 
 export type MessageKey = keyof typeof vi;
