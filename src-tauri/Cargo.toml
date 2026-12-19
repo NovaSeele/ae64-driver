@@ -1,7 +1,7 @@
 [package]
 name = "ae64-control"
 version = "0.1.0"
-description = "EverDriver - local WebHID driver for the Everglide AE64 family (Max, Pro)"
+description = "EverDriver: set up magnetic (Hall) keyboards from Everglide and others on the same platform"
 authors = ["NovaSeele"]
 edition = "2021"
 rust-version = "1.77"

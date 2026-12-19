@@ -661,7 +661,7 @@ describe('RG6 store parts: stops, WR7 + WR15/C1 timeouts, journal, X1/X2, WR6 at
 
     const report = mkbw.buildWriteReport();
     expect(report.payload.schema).toBe(MKBW_REPORT_SCHEMA);
-    expect(report.fileName).toMatch(/^ae64control-write-report-00f00001-\d{8}-\d{4}\.json$/);
+    expect(report.fileName).toMatch(/^everdriver-write-report-00f00001-\d{8}-\d{4}\.json$/);
     expect(report.payload.writeLog.length).toBeGreaterThan(0);
     expect(report.payload.backup).not.toBeNull();
     expect('name' in (report.payload.backup as Record<string, unknown>)).toBe(false);

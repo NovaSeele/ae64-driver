@@ -1223,7 +1223,7 @@ describe('GenericWriteCard: recovery (MW6-14), replug + gone Keep, restore progr
 
     expect(dlSpy).toHaveBeenCalledTimes(1);
     const [fileName, jsonText] = dlSpy.mock.calls[0];
-    expect(fileName).toMatch(/^ae64control-write-report-00f00001-\d{8}-\d{4}\.json$/);
+    expect(fileName).toMatch(/^everdriver-write-report-00f00001-\d{8}-\d{4}\.json$/);
 
     const parsed = JSON.parse(jsonText) as Record<string, unknown>;
     expect(parsed.schema).toBe(MKBW_REPORT_SCHEMA);

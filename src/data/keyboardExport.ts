@@ -172,12 +172,12 @@ function serializeIdentity(id: TransportIdentity): SerializedIdentity {
   };
 }
 
-/** `ae64control-keyboard-<board>-<YYYYMMDD-HHMM>.json` (DESIGN §13). */
+/** `everdriver-keyboard-<board>-<YYYYMMDD-HHMM>.json` (DESIGN §13). */
 export function keyboardExportFileName(boardIdHex: string | null | undefined, now = new Date()): string {
   const board = (boardIdHex || 'unknown').toLowerCase().replace(/[^0-9a-z_-]/g, '') || 'unknown';
   const date = `${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}`;
   const time = `${pad2(now.getHours())}${pad2(now.getMinutes())}`;
-  return `ae64control-keyboard-${board}-${date}-${time}.json`;
+  return `everdriver-keyboard-${board}-${date}-${time}.json`;
 }
 
 /** Saves the exported JSON as a local browser download (no network call). */

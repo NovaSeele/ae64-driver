@@ -25,8 +25,8 @@ body:
     id: export-file
     attributes:
       label: Exported keyboard info file / File thông tin bàn phím đã xuất
-      description: Drag and drop the `ae64control-keyboard-*.json` file exported from Diagnostics here (or paste the copied device info if connection was refused).
-      placeholder: Drag and drop ae64control-keyboard-<board>-<date>.json here...
+      description: Drag and drop the `everdriver-keyboard-*.json` file exported from Diagnostics here (`ae64control-keyboard-*.json` from older versions), or paste the copied device info if connection was refused.
+      placeholder: Drag and drop everdriver-keyboard-<board>-<date>.json here...
     validations:
       required: true
 

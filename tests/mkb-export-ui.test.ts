@@ -187,7 +187,7 @@ describe('DiagnosticsPage (DESIGN §9.2, §13)', () => {
     // Saved dialog appears with public notice and exact GitHub Issues link (no data in URL).
     const notice = document.body.querySelector('[data-test="export-saved-notice"]');
     expect(notice).toBeTruthy();
-    const expectedFile = 'ae64control-keyboard-00f00002-20261127-1420.json';
+    const expectedFile = 'everdriver-keyboard-00f00002-20261127-1420.json';
     expect(notice!.textContent?.trim()).toBe(t('mkb.export.savedDialog', { file: expectedFile }));
     expect(notice!.textContent).toContain('công khai');
 
@@ -231,7 +231,7 @@ describe('DiagnosticsPage (DESIGN §9.2, §13)', () => {
     const notice = document.body.querySelector('[data-test="export-saved-notice"]');
     expect(notice).toBeTruthy();
     expect(notice!.textContent?.trim()).toBe(
-      t('mkb.export.savedDialog', { file: 'ae64control-keyboard-0030000d-20261127-1425.json' }),
+      t('mkb.export.savedDialog', { file: 'everdriver-keyboard-0030000d-20261127-1425.json' }),
     );
   });
 });

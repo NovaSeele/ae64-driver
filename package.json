@@ -1,6 +1,6 @@
 {
   "name": "ae64-control",
-  "description": "Local-first WebHID driver for the Everglide AE64 family (Max, Pro)",
+  "description": "EverDriver: set up magnetic (Hall) keyboards from Everglide and others on the same platform, in the browser.",
   "private": true,
   "version": "0.3.1",
   "type": "module",

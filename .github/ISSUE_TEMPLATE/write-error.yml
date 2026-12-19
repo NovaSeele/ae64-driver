@@ -1,5 +1,5 @@
 name: Lỗi khi ghi vào bàn phím / Error while writing to a keyboard
-description: Share an ae64control-write-report-*.json file when writing to a non-AE64 keyboard fails or stops.
+description: Share an everdriver-write-report-*.json file when writing to a non-AE64 keyboard fails or stops.
 title: "[Write error] "
 labels: ["write-error"]
 body:
@@ -7,10 +7,10 @@ body:
     attributes:
       value: |
         **Public notice:** This GitHub issue and any attached file are **public**.
-        **Do not attach the backup file** (`ae64control-backup-*.json`), because it holds your profile names. Attach only the error report file (`ae64control-write-report-*.json`), which omits your keyboard serial number, profile names, and macros.
+        **Do not attach the backup file** (`everdriver-backup-*.json`; older versions: `ae64control-backup-*.json`, `ae64-backup-*.json`), because it holds your profile names. Attach only the error report file (`everdriver-write-report-*.json`; older versions: `ae64control-write-report-*.json`), which omits your keyboard serial number, profile names, and macros.
 
         **Lưu ý công khai:** Issue này và mọi tệp đính kèm đều sẽ **công khai**.
-        **Không đính kèm tệp sao lưu** (`ae64control-backup-*.json`) vì nó chứa tên profile của bạn. Chỉ đính kèm tệp báo lỗi (`ae64control-write-report-*.json`), tệp này đã bỏ số serial, tên profile và macro.
+        **Không đính kèm tệp sao lưu** (`everdriver-backup-*.json`; bản cũ: `ae64control-backup-*.json`, `ae64-backup-*.json`) vì nó chứa tên profile của bạn. Chỉ đính kèm tệp báo lỗi (`everdriver-write-report-*.json`; bản cũ: `ae64control-write-report-*.json`), tệp này đã bỏ số serial, tên profile và macro.
 
   - type: input
     id: brand-model
@@ -34,8 +34,8 @@ body:
     id: report-file
     attributes:
       label: Error report file / Tệp báo lỗi
-      description: Drag and drop the `ae64control-write-report-<board>-<YYYYMMDD-HHMM>.json` file saved from Settings. Do NOT attach the backup file (`ae64control-backup-*.json`).
-      placeholder: Drag and drop ae64control-write-report-<board>-<YYYYMMDD-HHMM>.json here...
+      description: Drag and drop the `everdriver-write-report-<board>-<YYYYMMDD-HHMM>.json` file saved from Settings (`ae64control-write-report-*.json` from older versions). Do NOT attach the backup file (`everdriver-backup-*.json`; `ae64control-backup-*.json`, `ae64-backup-*.json` from older versions).
+      placeholder: Drag and drop everdriver-write-report-<board>-<YYYYMMDD-HHMM>.json here...
     validations:
       required: true
 
@@ -43,7 +43,7 @@ body:
     id: export-file
     attributes:
       label: Exported keyboard info file (optional) / Tệp thông tin bàn phím (không bắt buộc)
-      description: Optional `ae64control-keyboard-*.json` file exported from the Diagnostics page. Remember this issue and any attached file are public.
-      placeholder: Drag and drop ae64control-keyboard-<board>-<date>.json here (optional)...
+      description: Optional `everdriver-keyboard-*.json` file exported from the Diagnostics page (`ae64control-keyboard-*.json` from older versions). Remember this issue and any attached file are public.
+      placeholder: Drag and drop everdriver-keyboard-<board>-<date>.json here (optional)...
     validations:
       required: false

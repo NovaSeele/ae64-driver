@@ -376,14 +376,14 @@ export function backupFileName(boardIdHex: string | null | undefined, profileInd
   const board = (boardIdHex || 'unknown').toLowerCase().replace(/[^0-9a-z_-]/g, '') || 'unknown';
   const date = `${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}`;
   const time = `${pad2(now.getHours())}${pad2(now.getMinutes())}`;
-  return `ae64control-backup-${board}-p${profileIndex + 1}-${date}-${time}.json`;
+  return `everdriver-backup-${board}-p${profileIndex + 1}-${date}-${time}.json`;
 }
 
 export function writeReportFileName(boardIdHex: string | null | undefined, now = new Date()): string {
   const board = (boardIdHex || 'unknown').toLowerCase().replace(/[^0-9a-z_-]/g, '') || 'unknown';
   const date = `${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}`;
   const time = `${pad2(now.getHours())}${pad2(now.getMinutes())}`;
-  return `ae64control-write-report-${board}-${date}-${time}.json`;
+  return `everdriver-write-report-${board}-${date}-${time}.json`;
 }
 
 function emptyRecord(): MkbwRecord {

@@ -171,7 +171,7 @@ describe('keyboard info export (DESIGN §13, §16.2)', () => {
     expect(out.frames.some((f) => f[0] === 0x10)).toBe(false);
 
     // Payload shape and file name.
-    expect(result.fileName).toBe('ae64control-keyboard-00f00002-20261127-1605.json');
+    expect(result.fileName).toBe('everdriver-keyboard-00f00002-20261127-1605.json');
     expect(result.payload.schema).toBe(KEYBOARD_EXPORT_SCHEMA);
     expect(result.payload.name).toBe('Mock 75');
     expect(result.payload.support).toBe('generic');
@@ -261,7 +261,7 @@ describe('keyboard info export (DESIGN §13, §16.2)', () => {
     expect(result.payload.reads.features).toBeDefined();
     expect(result.payload.reads.profileStart).toBeUndefined();
     expect(result.payload.profileChanged).toBe(false);
-    expect(result.fileName).toMatch(/^ae64control-keyboard-00f00004-\d{8}-\d{4}\.json$/);
+    expect(result.fileName).toMatch(/^everdriver-keyboard-00f00004-\d{8}-\d{4}\.json$/);
   });
 
   it('disconnect mid-export stops cleanly with stoppedAt and preserves metadata and prior reads', async () => {
@@ -355,7 +355,7 @@ describe('keyboard info export (DESIGN §13, §16.2)', () => {
     expect(result.payload.support).toBe('ae64');
     expect(result.payload.name).toBe('AE64 Max');
     expect(result.payload.rows).toEqual([1, 2, 3, 4, 5]);
-    expect(result.fileName).toBe('ae64control-keyboard-0030000d-20261127-0930.json');
+    expect(result.fileName).toBe('everdriver-keyboard-0030000d-20261127-0930.json');
 
     const expected = expectedExportTags({
       generic: false,
@@ -386,9 +386,9 @@ describe('keyboard info export (DESIGN §13, §16.2)', () => {
 
   it('filename formatter, refusal formatter (§5.4), GitHub link, and issue template match §13', () => {
     expect(keyboardExportFileName('0030000D', new Date(2026, 0, 5, 7, 8)))
-      .toBe('ae64control-keyboard-0030000d-20260105-0708.json');
+      .toBe('everdriver-keyboard-0030000d-20260105-0708.json');
     expect(keyboardExportFileName(undefined, new Date(2026, 0, 5, 7, 8)))
-      .toBe('ae64control-keyboard-unknown-20260105-0708.json');
+      .toBe('everdriver-keyboard-unknown-20260105-0708.json');
 
     expect(GITHUB_KEYBOARD_INFO_ISSUE_URL)
       .toBe('https://github.com/NovaSeele/ae64-driver/issues/new?template=keyboard-info.yml');
