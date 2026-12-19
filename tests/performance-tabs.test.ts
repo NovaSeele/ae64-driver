@@ -517,11 +517,11 @@ describe('Performance tabs: sidebar, titles, the tab row', () => {
     s.unmount();
   });
 
-  it('12. document.title is "{tab} · Hiệu năng · AE64 Control" and the h1 is "Hiệu năng"', async () => {
+  it('12. document.title is "{tab} · Hiệu năng · EverDriver" and the h1 is "Hiệu năng"', async () => {
     await at('/performance?tab=travel');
     for (const tab of ['travel', 'advanced', 'switch', 'calibration', 'test', 'travel'] as const) {
       if (tab !== selected()[0]) await click(tab);
-      expect(document.title).toBe(`${t(TITLE[tab])} · Hiệu năng · AE64 Control`);
+      expect(document.title).toBe(`${t(TITLE[tab])} · Hiệu năng · EverDriver`);
       expect(w!.find('h1').text()).toBe('Hiệu năng');
     }
   });

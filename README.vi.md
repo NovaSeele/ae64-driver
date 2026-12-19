@@ -1,9 +1,9 @@
-# AE64 Control
+# EverDriver
 
 [English](README.md) · **Tiếng Việt**
 
-Driver cục bộ cho dòng phím Everglide AE64: chỉnh hành trình (Actuation, Rapid Trigger, Deadzone),
-keymap, đèn, macro… trực tiếp qua WebHID.
+Driver cục bộ cho các bàn phím nam châm (Hall) của Everglide và bàn phím cùng nền tảng: chỉnh hành trình
+(Actuation, Rapid Trigger, Deadzone), keymap, đèn, macro… trực tiếp qua WebHID.
 
 Bàn phím được hỗ trợ: **AE64 Max** (board `0030000D`, USB PID `0x300D`) và **AE64 Pro** (board `0030000A`, USB PID `0x300A`).
 
@@ -70,7 +70,7 @@ với bàn phím qua WebHID; vỏ không thêm mã thiết bị nào.
 
 ## Cập nhật ứng dụng
 
-Khác với driver của nhà sản xuất vốn tự động tải phiên bản mới trong nền, AE64 Control **không bao giờ tự động cập nhật**. Ứng dụng tiếp tục chạy phiên bản đang có cho tới khi người dùng chủ động bấm kiểm tra và cập nhật.
+Khác với driver của nhà sản xuất vốn tự động tải phiên bản mới trong nền, EverDriver **không bao giờ tự động cập nhật**. Ứng dụng tiếp tục chạy phiên bản đang có cho tới khi người dùng chủ động bấm kiểm tra và cập nhật.
 
 - Service worker (`sw.js`) là tệp tĩnh không đổi giữa các bản build, tránh việc trình duyệt tự động nạp phiên bản mới.
 - Quá trình build sinh ra `release.json` (chứa mã phiên bản, ngày giờ build và danh sách tệp của bản phát hành).

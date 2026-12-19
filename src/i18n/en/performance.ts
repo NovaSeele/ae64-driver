@@ -271,7 +271,7 @@ export const performanceEn: Record<keyof typeof performanceVi, string> = {
   'csw.pkAdded': 'Added {n|# custom switch|# custom switches}.',
   'csw.pkExported': 'Exported {n|# custom switch|# custom switches}.',
   'csw.pkTooBig': 'The file is over 64 KB; it is not a switch pack.',
-  'csw.pkBadFile': '{file} cannot be read as an AE64 switch pack: {why}.',
+  'csw.pkBadFile': '{file} cannot be read as a switch pack: {why}.',
   'csw.pkBack': 'Back',
   'csw.pkWhy.field': 'unknown field “{f}”',
   'csw.pkWhy.type': 'wrong type in “{f}”',

@@ -46,7 +46,7 @@ export function browserLabel(nav: { userAgentData?: UaData } | undefined): strin
 }
 
 export function buildSupportInfo(i: SupportInfoInput): string {
-  const lines = [`AE64 Control ${i.version} (web)`];
+  const lines = [`EverDriver ${i.version} (web)`];
   const k = i.keyboard;
   if (!k) {
     lines.push('Keyboard: not connected');

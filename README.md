@@ -1,9 +1,9 @@
-# AE64 Control
+# EverDriver
 
 **English** · [Tiếng Việt](README.vi.md)
 
-Local-first driver for the Everglide AE64 keyboard family: tune travel (Actuation, Rapid Trigger, dead zones),
-keymap, lighting, macros and more, directly over WebHID.
+Local-first driver for magnetic (Hall) keyboards from Everglide and others on the same platform: tune travel
+(Actuation, Rapid Trigger, dead zones), keymap, lighting, macros and more, directly over WebHID.
 
 Supported keyboards: **AE64 Max** (board `0030000D`, USB PID `0x300D`) and **AE64 Pro** (board `0030000A`, USB PID `0x300A`).
 
@@ -73,7 +73,7 @@ keyboard itself (WebHID); the shell adds no device code.
 
 ## App updates
 
-Unlike the manufacturer's driver, which downloads new versions in the background, AE64 Control **never
+Unlike the manufacturer's driver, which downloads new versions in the background, EverDriver **never
 updates itself**. The app keeps running the version it has until the user checks for and applies an update.
 
 - The service worker (`sw.js`) is a static file that does not change between builds, so the browser never picks

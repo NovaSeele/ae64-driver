@@ -46,5 +46,5 @@ fn main() {
             }
         })
         .run(tauri::generate_context!())
-        .expect("error while running AE64 Control");
+        .expect("error while running EverDriver");
 }

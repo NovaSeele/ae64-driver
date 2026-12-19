@@ -73,7 +73,7 @@ export const diagnosticsEn: Record<keyof typeof diagnosticsVi, string> = {
   'diagnostics.whatRestore': 'a backup restore',
   'diagnostics.importSkipped': 'Skipped {n|# key|# keys}: {n|its|their} current travel settings could not be read or {n|it uses|they use} an unsupported mode.',
   'diagnostics.importRestoring': 'Restoring…',
-  'diagnostics.noTabLock': 'This browser has no Web Locks: the app cannot check whether the keyboard is also open in another tab. Keep AE64 Control open in one tab only.',
+  'diagnostics.noTabLock': 'This browser has no Web Locks: the app cannot check whether the keyboard is also open in another tab. Keep EverDriver open in one tab only.',
   'diagnostics.importScope': 'Keymap and key travel go to the active profile. The device settings (system mode, RGB sleep timeout, shake optimization) apply to the whole keyboard, every profile.',
   'diagnostics.importUnrestorable': '{n|# key|# keys} cannot be restored by this app ({n|a factory key|factory keys} in the file) and {n|stays as it is|stay as they are} on the keyboard:',
   'diagnostics.importFactoryConfirm': 'I understand: overwrite these factory keys',

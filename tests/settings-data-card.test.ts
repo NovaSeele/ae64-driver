@@ -162,11 +162,11 @@ describe('Export', () => {
     let name = '';
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) { name = this.download; });
     await p.exportBtn().trigger('click');
-    expect(name).toBe('ae64-control-settings-20300102.json');
+    expect(name).toBe('everdriver-settings-20300102.json');
     expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
     const blob = (URL.createObjectURL as ReturnType<typeof vi.fn>).mock.calls[0][0] as Blob;
     expect(JSON.parse(await blob.text()).data).toEqual({ 'ae64.theme': 'ember', 'ae64.perfTab': 'switch' });
-    expect(useToast().items.value.map((x) => x.text)).toContain(t('appcfg.exported', { n: 2, file: 'ae64-control-settings-20300102.json' }));
+    expect(useToast().items.value.map((x) => x.text)).toContain(t('appcfg.exported', { n: 2, file: 'everdriver-settings-20300102.json' }));
     expect(p.out).toEqual([]);
   });
 

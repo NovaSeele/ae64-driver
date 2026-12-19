@@ -1,5 +1,5 @@
 name: Keyboard info (view mode / support request)
-description: Share a keyboard info JSON exported from AE64 Control to help add support for a keyboard.
+description: Share a keyboard info JSON exported from EverDriver to help add support for a keyboard.
 title: "[Keyboard] "
 labels: ["keyboard-info"]
 body:

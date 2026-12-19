@@ -270,7 +270,7 @@ export const performanceVi = {
   'csw.pkAdded': 'Đã thêm {n} switch riêng.',
   'csw.pkExported': 'Đã xuất {n} switch riêng.',
   'csw.pkTooBig': 'File lớn hơn 64 KB, không phải gói switch.',
-  'csw.pkBadFile': 'Không đọc được {file} như một gói switch AE64: {why}.',
+  'csw.pkBadFile': 'Không đọc được {file} như một gói switch: {why}.',
   'csw.pkBack': 'Quay lại',
   'csw.pkWhy.field': 'trường lạ “{f}”',
   'csw.pkWhy.type': 'sai kiểu dữ liệu ở “{f}”',

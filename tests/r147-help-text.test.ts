@@ -48,31 +48,27 @@ const FORBIDDEN = [
 const NO_THIS_BROWSER = [/this browser/i, /trình duyệt này/i];
 
 describe('v6.49 help, README Safety, mkbw texts, and removed UI controls (P8, D-3)', () => {
-  it('en help.body describes auto-on backup on this computer with no forbidden phrases', () => {
+  it('en help.body names EverDriver, view mode and Device settings with no forbidden phrases', () => {
     const body = en['help.body'];
-    expect(body).toContain('saves a backup of the profile in use on this computer');
-    expect(body).toContain('turns writes on by itself');
-    expect(body).toContain('read back from the keyboard');
-    expect(body).toContain('not uploaded anywhere');
-    expect(body).toContain(`stays in view mode and ${en['page.settings']} says why`);
-    expect(body).toContain('not on the verified list stays in view mode');
+    expect(body).toContain('EverDriver');
+    expect(body).toContain('written straight to the keyboard');
+    expect(body).toContain('Ctrl+Z');
+    expect(body).toContain(`stays in view mode; ${en['page.settings']} says why`);
     for (const re of [...FORBIDDEN, ...NO_THIS_BROWSER]) expect(body).not.toMatch(re);
   });
 
-  it('vi help.body describes auto-on backup on this computer with no forbidden phrases', () => {
+  it('vi help.body names EverDriver, view mode and Device settings with no forbidden phrases', () => {
     const body = vi['help.body'];
-    expect(body).toContain('lưu bản sao lưu của profile đang dùng trên máy này');
-    expect(body).toContain('tự bật ghi');
-    expect(body).toContain('đọc lại từ phím');
-    expect(body).toContain('không được tải lên đâu cả');
-    expect(body).toContain(`ở chế độ xem và ${vi['page.settings']} cho biết lý do`);
-    expect(body).toContain('chưa nằm trong danh sách đã kiểm chứng vẫn ở chế độ xem');
+    expect(body).toContain('EverDriver');
+    expect(body).toContain('ghi thẳng vào bàn phím');
+    expect(body).toContain('Ctrl+Z');
+    expect(body).toContain(`ở chế độ xem; lý do nằm trong ${vi['page.settings']}`);
     for (const re of [...FORBIDDEN, ...NO_THIS_BROWSER]) expect(body).not.toMatch(re);
   });
 
-  it('mkb.banner.body (R148-1) remains unchanged in en and vi', () => {
-    expect(en['mkb.banner.body']).toBe('{name} has not been verified with AE64 Control. Writes are off.');
-    expect(vi['mkb.banner.body']).toBe('{name} chưa được kiểm chứng với AE64 Control. Ghi đang tắt.');
+  it('mkb.banner.body (R148-1) uses EverDriver in en and vi', () => {
+    expect(en['mkb.banner.body']).toBe('{name} has not been verified with EverDriver. Writes are off.');
+    expect(vi['mkb.banner.body']).toBe('{name} chưa được kiểm chứng với EverDriver. Ghi đang tắt.');
   });
 
   it('every mkbw.* string in vi and en avoids forbidden phrases, and readingBody avoids this browser', () => {

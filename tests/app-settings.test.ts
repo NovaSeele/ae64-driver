@@ -271,8 +271,8 @@ describe('items 4, 5: export → import, reset (PLAN)', () => {
     localStorage.setItem('ae64.switchTab', 'calibration');
     localStorage.setItem('ae64.oldThing', '1');
     const { json, file, n } = buildExport();
-    expect(file).toBe('ae64-control-settings-20261113.json');
-    expect(exportFileName(new Date(2026, 0, 5))).toBe('ae64-control-settings-20260105.json');
+    expect(file).toBe('everdriver-settings-20261113.json');
+    expect(exportFileName(new Date(2026, 0, 5))).toBe('everdriver-settings-20260105.json');
     expect(n).toBe(11);
     const body = JSON.parse(json);
     expect(body.app).toBe('ae64-control');

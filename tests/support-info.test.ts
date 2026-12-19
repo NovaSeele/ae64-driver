@@ -51,7 +51,7 @@ describe('item 9: the text block', () => {
     const now = new Date(2026, 10, 13, 4, 35);
     const text = buildSupportInfo({ version: '0.1.0+20261112210111', keyboard: DEMO_MAX, browser: 'unknown', locale: 'vi', theme: 'graphite', now });
     expect(text.split('\n')).toEqual([
-      'AE64 Control 0.1.0+20261112210111 (web)',
+      'EverDriver 0.1.0+20261112210111 (web)',
       'Keyboard: AE64 Max (demo)',
       'Board ID: 0x0030000D',
       'Firmware: 0.0.4.0',
@@ -152,7 +152,7 @@ describe('item 10: Copy info on the Settings hardware card', () => {
       'Polling rate: 8000 Hz', 'Macro memory: 960 actions, 16 slots', 'Browser: Chromium 147 · Windows', 'App: vi, graphite',
       `Copied: ${localStamp(new Date(2030, 0, 2, 4, 35))}`,
     ]);
-    expect(lines[0]).toMatch(/^AE64 Control \S+ \(web\)$/);
+    expect(lines[0]).toMatch(/^EverDriver \S+ \(web\)$/);
     expect(device.info?.serial).toBeTruthy();
     expect(text).not.toContain(device.info!.serial);
     expect(useToast().items.value.map((x) => x.text)).toContain(t('info.copiedToast'));

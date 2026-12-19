@@ -71,7 +71,7 @@ export const diagnosticsVi = {
   'diagnostics.whatRestore': 'khôi phục bản sao lưu',
   'diagnostics.importSkipped': 'Đã bỏ qua {n} phím vì không đọc được hành trình hiện tại hoặc phím ở chế độ chưa hỗ trợ.',
   'diagnostics.importRestoring': 'Đang khôi phục…',
-  'diagnostics.noTabLock': 'Trình duyệt này không có Web Locks: ứng dụng không kiểm tra được bàn phím có đang mở ở một tab khác không. Chỉ mở AE64 Control ở một tab.',
+  'diagnostics.noTabLock': 'Trình duyệt này không có Web Locks: ứng dụng không kiểm tra được bàn phím có đang mở ở một tab khác không. Chỉ mở EverDriver ở một tab.',
   'diagnostics.importScope': 'Keymap và hành trình được ghi vào profile đang dùng. Cài đặt thiết bị (chế độ hệ thống, thời gian tắt đèn RGB khi rảnh, chống rung) áp dụng cho cả bàn phím, mọi profile.',
   'diagnostics.importUnrestorable': '{n} phím không khôi phục được bằng ứng dụng này (phím nhà máy trong file) và được giữ nguyên như trên bàn phím:',
   'diagnostics.importFactoryConfirm': 'Tôi hiểu: ghi đè các phím nhà máy này',

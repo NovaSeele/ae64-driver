@@ -1,7 +1,7 @@
 {
-  "name": "AE64 Control",
-  "description": "Local-first driver for the Everglide AE64 family (Max, Pro); also views other keyboards on the same platform",
-  "short_name": "AE64",
+  "name": "EverDriver",
+  "description": "EverDriver: set up magnetic (Hall) keyboards from Everglide and others on the same platform, in the browser.",
+  "short_name": "EverDriver",
   "start_url": "/",
   "display": "standalone",
   "theme_color": "#111213",

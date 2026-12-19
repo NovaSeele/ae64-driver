@@ -506,10 +506,10 @@ describe('update quiet checks', () => {
 
     it('(g) nav.updateFoundSr exists in vi and en with the exact strings', () => {
       expect(viDict['nav.updateFoundSr']).toBe(
-        'Có bản mới của AE64 Control. Bấm nút “{label}” ở cuối thanh bên để xem và cài.',
+        'Có bản mới của EverDriver. Bấm nút “{label}” ở cuối thanh bên để xem và cài.',
       );
       expect(enDict['nav.updateFoundSr']).toBe(
-        'A new version of AE64 Control is available. Use the “{label}” button at the bottom of the sidebar to see and install it.',
+        'A new version of EverDriver is available. Use the “{label}” button at the bottom of the sidebar to see and install it.',
       );
     });
   });

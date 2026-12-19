@@ -314,7 +314,7 @@ describe('OFU §3.3: the download in the store', () => {
     const web = keep(mount(FwFileStep, { attachTo: document.body }));
     await flushPromises();
     expect(web.find('[data-test="ofu-list"]').text()).toContain(tr('fw.on.recheck'));
-    expect(web.find('[data-test="ofu-list"]').text()).toContain('Danh sách của AE64 Control');
+    expect(web.find('[data-test="ofu-list"]').text()).toContain('Danh sách của EverDriver');
     flags.desktop = true;
     const desk = keep(mount(FwFileStep, { attachTo: document.body }));
     await flushPromises();

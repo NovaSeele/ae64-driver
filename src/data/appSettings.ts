@@ -119,7 +119,7 @@ export function storedSettings(): Record<string, string> {
 const pad2 = (n: number) => String(n).padStart(2, '0');
 
 export function exportFileName(now: Date): string {
-  return `ae64-control-settings-${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}.json`;
+  return `everdriver-settings-${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}.json`;
 }
 
 /** The export file: JSON (indent 2), its name and how many settings it holds. */

@@ -171,13 +171,14 @@ export const useDeviceStore = defineStore('device', () => {
     return null;
   });
   const modelName = computed(() => (model.value ? modelLabel(model.value) : null));
-  /** Shown name (DESIGN MKB §7): AE64 kinds keep DeviceCard's expression; generic uses the public name table / raw productName / VID:PID. */
+  /** Shown name (DESIGN MKB §7): app name when disconnected; AE64 kinds keep DeviceCard's expression; generic uses the public name table / raw productName / VID:PID. */
   const displayName = computed(() => {
     const t = transport.value;
-    if (support.value === 'generic' || (t && !isAe64(t.identity))) {
-      return t ? genericDisplayName(t.identity, info.value?.boardIdHex, locale.value) : 'AE64';
+    if (!t) return tr('app.name');
+    if (support.value === 'generic' || !isAe64(t.identity)) {
+      return genericDisplayName(t.identity, info.value?.boardIdHex, locale.value);
     }
-    return modelName.value ?? t?.productName ?? 'AE64';
+    return modelName.value ?? (t.productName || 'AE64');
   });
   const hidAvailable = webHidAvailable();
 
