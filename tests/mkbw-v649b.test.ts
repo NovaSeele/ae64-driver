@@ -1566,7 +1566,7 @@ describe('DESIGN v6.49b: locale-reactive job & history labels', () => {
           } else if (id === 'g-whyOtherProfile') {
             vi.spyOn(mock, 'getActiveProfile').mockResolvedValueOnce(1);
             await card.get('[data-testid="mkbw-restore-baseline"]').trigger('click');
-            await vi.waitFor(() => expect(card.find('[data-testid="mkbw-restore-result"]').exists()).toBe(true), { timeout: 10000 });
+            await vi.waitFor(() => expect(card.find('[data-testid="mkbw-restore-result"]').exists()).toBe(true), { timeout: 10000, interval: 1 });
             await flushPromises();
             await nextTick();
             readActual = () => card.get('[data-testid="mkbw-restore-result"]').text();
@@ -1578,7 +1578,7 @@ describe('DESIGN v6.49b: locale-reactive job & history labels', () => {
             // h-profileChanged
             vi.spyOn(mock, 'getActiveProfile').mockResolvedValueOnce(0).mockResolvedValueOnce(1);
             await card.get('[data-testid="mkbw-restore-baseline"]').trigger('click');
-            await vi.waitFor(() => expect(card.find('[data-testid="mkbw-restore-result"]').exists()).toBe(true), { timeout: 10000 });
+            await vi.waitFor(() => expect(card.find('[data-testid="mkbw-restore-result"]').exists()).toBe(true), { timeout: 10000, interval: 1 });
             await flushPromises();
             await nextTick();
             readActual = () => card.get('[data-testid="mkbw-restore-result"]').text();
