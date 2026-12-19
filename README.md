@@ -8,7 +8,8 @@ Local-first driver for magnetic (Hall) keyboards from Everglide and others on th
 Supported keyboards: **AE64 Max** (board `0030000D`, USB PID `0x300D`) and **AE64 Pro** (board `0030000A`, USB PID `0x300A`).
 
 **Download for Windows:** [latest release](https://github.com/NovaSeele/ae64-driver/releases/latest):
-`AE64-Control_<version>_x64-setup.exe` (installer) or `AE64-Control_<version>_x64-portable.zip` (just the exe).
+`EverDriver_<version>_x64-setup.exe` (installer) or `EverDriver_<version>_x64-portable.zip` (just the exe).
+Versions up to 0.3.1 are named `AE64-Control_…`.
 See [Desktop app](#desktop-app-windows) for SmartScreen, WebView2 and where the app keeps its data.
 
 ## Use it online
@@ -57,9 +58,10 @@ keyboard itself (WebHID); the shell adds no device code.
 
 - Build: `npm run desktop:build` (needs Rust and the WebView2 runtime). It builds the frontend with
   `vite build --mode desktop`, then runs `tauri build`. Develop with `npm run desktop:dev`.
-- Output, in `src-tauri/target/release/bundle/nsis/`: `AE64 Control_<version>_x64-setup.exe` and
-  `AE64-Control_<version>_x64-portable.zip` (just the exe). On GitHub Releases the setup is uploaded as
-  `AE64-Control_<version>_x64-setup.exe` (GitHub would turn the space into a dot), with a `SHA256SUMS.txt`.
+- Output, in `src-tauri/target/release/bundle/nsis/`: `EverDriver_<version>_x64-setup.exe` and
+  `EverDriver_<version>_x64-portable.zip` (just the exe). On GitHub Releases they come with a `SHA256SUMS.txt`.
+- Up to 0.3.1 the app was called AE64 Control. The installer removes that version first (its own uninstaller, silent;
+  `src-tauri/windows/installer-hooks.nsh`) and keeps its data.
 - The installer is per-user: no administrator rights. WebView2 is downloaded and installed automatically if it is
   missing (Windows 10/11 normally have it).
 - The app is unsigned, so SmartScreen may say "Windows protected your PC": click "More info", then "Run anyway".
