@@ -173,7 +173,9 @@ export const useCalibrationStore = defineStore('calibration', () => {
 
   /** The desktop shell refused a window close while calibrating: say why (the firmware page asks for its own session). */
   function onCloseBlocked(): void {
-    if (holdsWindow.value && !useFirmwareStore().active) useToast().show(tr('calibration.closeBlocked'), 'warn');
+    if (holdsWindow.value && !useFirmwareStore().active) {
+      useToast().show(tr('calibration.closeBlocked', { finish: tr('calibration.finish'), cancel: tr('calibration.cancel') }), 'warn');
+    }
   }
 
   /**

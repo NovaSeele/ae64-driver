@@ -1,7 +1,7 @@
 // Profiles page strings (Vietnamese, DESIGN G §14). Merged into the dictionary in ./vi.ts.
 export const profilesVi = {
   'pf.cardsTitle': 'Profile trên bàn phím',
-  'pf.cardsSub': 'Bàn phím lưu 4 profile trong bộ nhớ trên phím. Chuyển profile ở đây hoặc ở sidebar.',
+  'pf.cardsSub': 'Bàn phím lưu 4 profile trong bộ nhớ trên phím. Chuyển profile ở đây hoặc ở thanh bên.',
   'pf.active': 'Đang dùng',
   'pf.use': 'Dùng profile này',
   'pf.renameName': 'Đổi tên {name}',
@@ -29,13 +29,11 @@ export const profilesVi = {
   'cmp.caption': 'Khác biệt giữa A ({a}) và B ({b})',
   'cmp.on': 'Bật',
   'cmp.off': 'Tắt',
-  'cmp.fSwitch': 'Switch',
   'cmp.rtNote': 'Độ nhạy nhấn, độ nhạy nhả và Rapid Trigger liên tục chỉ được so khi cả hai profile đều dùng Rapid Trigger cho phím đó.',
   'cmp.notCompared': 'Không so: phím nâng cao, keymap, đèn, macro.',
-  'cmp.switchId': 'Switch lạ (ID {id})',
   'cmp.same': 'Hai profile giống nhau ở mọi thiết lập được so.',
   'cmp.needTwo': 'Cần ít nhất 2 profile đã mở để so sánh.',
-  'cmp.needTwoSub': 'Mới mở: {name}. Bấm “Dùng profile này” trên một thẻ phía trên: app đọc profile đó, rồi bạn so được.',
+  'cmp.needTwoSub': 'Mới mở: {name}. Bấm “Dùng profile này” trên một thẻ phía trên: ứng dụng đọc profile đó, rồi bạn so được.',
   'cmp.noMatch': 'Không có phím nào khớp “{q}”.',
   'cmp.shown': 'Đang hiện {n}/{total} dòng',
 } as const;

@@ -72,10 +72,17 @@ const hasArea1 = computed(() => {
   return Boolean(showMkbw.value && mkbw.value?.writesActive && lighting.area1Shape !== null);
 });
 
+const stripTabSub = computed(() => {
+  if (!isGeneric.value) return t('lighting.tabStripSub', { n: LED_STRIP_COUNT });
+  const shape = lighting.area1Shape;
+  const n = shape?.rows === 1 ? shape.cols : (device.transport?.ledCount(1) ?? 0);
+  return n > 0 ? t('lighting.tabStripSub', { n }) : t('lighting.tabStripSubUnknown');
+});
+
 const tabItems = computed(() => {
   const all = [
     { id: 'keys' as const, title: t('lighting.tabKeys'), sub: t('lighting.tabKeysSub'), icon: IconKeyboard },
-    { id: 'strip' as const, title: t('lighting.tabStrip'), sub: t('lighting.tabStripSub'), icon: IconBorderOuter },
+    { id: 'strip' as const, title: t('lighting.tabStrip'), sub: stripTabSub.value, icon: IconBorderOuter },
   ];
   if (!isGeneric.value) return all;
   return all.filter((it) => (it.id === 'keys' ? hasArea0.value : hasArea1.value));

@@ -138,7 +138,7 @@ describe('Profiles: cards (DESIGN G §3.3, §4)', () => {
     }
     expect(pencil(w, 0).attributes('title')).toBe('Đổi tên profile');
     expect(w.find('.cmp__pick').exists()).toBe(false);
-    expect(w.find('.cmp .cmp__empty').text()).toBe('Cần ít nhất 2 profile đã mở để so sánh.Mới mở: 1 · Default. Bấm “Dùng profile này” trên một thẻ phía trên: app đọc profile đó, rồi bạn so được.');
+    expect(w.find('.cmp .cmp__empty').text()).toBe('Cần ít nhất 2 profile đã mở để so sánh.Mới mở: 1 · Default. Bấm “Dùng profile này” trên một thẻ phía trên: ứng dụng đọc profile đó, rồi bạn so được.');
   });
 
   it('another opened profile shows its snapshot figures and the time the app left it (24 h)', async () => {
@@ -770,9 +770,9 @@ describe('Router, sidebar, Settings, strings (items 10, 11, 12)', () => {
     expect(w.findAll('input[type="text"]')).toHaveLength(0);
   });
 
-  it('item 12: every pf.* and cmp.* key in vi and en (40 new keys with the 2 of Settings); the 3 old Settings keys are gone', () => {
+  it('item 12: every pf.* and cmp.* key in vi and en (38 keys with the 2 of Settings); the 3 old Settings keys are gone', () => {
     const keys = Object.keys(profilesVi);
-    expect(keys).toHaveLength(38);
+    expect(keys).toHaveLength(36);
     expect(Object.keys(profilesEn).sort()).toEqual([...keys].sort());
     for (const k of [...keys, 'settings.manageProfiles', 'settings.profilesMoved']) {
       expect((viDict as Record<string, string>)[k], k).toBeTruthy();

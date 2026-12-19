@@ -688,8 +688,8 @@ describe('plan builders: Phase 1, Plan A, Plan B, RGB sleep, RestoreSource & pha
     expect(plan[2].label).toBe('bảng màu vùng đèn 1');
     expect(plan[3].label).toBe('màu từng phím vùng đèn 1, trang 1');
     expect(plan[4].label).toBe('màu từng phím vùng đèn 1, trang 9');
-    expect(plan[5].label).toBe(`keymap lớp Fn1, phím K${k0.id}`);
-    expect(plan[6].label).toBe(`xóa phím nâng cao K${k6.id}`);
+    expect(plan[5].label).toBe(`keymap layer Fn1, phím K${k0.id}`);
+    expect(plan[6].label).toBe(`xoá phím nâng cao K${k6.id}`);
     expect(plan[7].label).toBe(`phím nâng cao K${k0.id} + K${k5.id}`);
     expect(plan[8].label).toBe(`phím nâng cao K${k1.id}`);
     expect(plan[9].label).toBe(`phím nâng cao K${k2.id}`);
@@ -733,7 +733,7 @@ describe('plan builders: Phase 1, Plan A, Plan B, RGB sleep, RestoreSource & pha
     expect(planEn[0].label).toBe('the name of profile 1');
     expect(planEn[1].label).toBe('lighting area 1 settings');
     expect(planEn[2].label).toBe('lighting area 1 palette');
-    expect(planEn[3].label).toBe('lighting area 1 key colours, page 1');
+    expect(planEn[3].label).toBe('lighting area 1 key colors, page 1');
     expect(planEn[5].label).toBe(`keymap of layer Fn1, key K${k0.id}`);
     expect(planEn[6].label).toBe(`clearing advanced key K${k6.id}`);
     expect(planEn[10].label).toBe(`advanced key K${k3.id} + K${k4.id}`);
@@ -903,10 +903,10 @@ describe('plan builders: Phase 1, Plan A, Plan B, RGB sleep, RestoreSource & pha
     expect(jobVi!.atOnce).toBe(true);
     expect(jobVi!.payload).toEqual([FAMILY.GLOBAL, 0x0d, 0x00, 15, 0]);
     expect(jobVi!.targets).toEqual([{ target: 'rgbSleep', before: 30 }]);
-    expect(jobVi!.label).toBe('thời gian tắt đèn RGB');
+    expect(jobVi!.label).toBe('thời gian tắt đèn RGB khi rảnh');
 
     setLocale('en');
-    expect(buildRgbSleep(src15, read30)!.label).toBe('RGB sleep time');
+    expect(buildRgbSleep(src15, read30)!.label).toBe('RGB sleep timeout');
   });
 
   it('buildRgbSleep returns job with before: null when source.rgbSleep = 15 and read.rgbSleep = null', () => {
@@ -992,7 +992,7 @@ describe('pre-checks: findNeverWritten and precheckFile (DESIGN v6.44 §14.12, �
       const readUnknown = normalizeBackupSource(backup);
       (srcClear.advanced as Map<string, AdvancedRecord>).set(c0, { mode: 0, row: k0.row, col: k0.col, type: 'NONE' });
       (readUnknown.advanced as Map<string, AdvancedRecord>).set(c0, { mode: 9, row: k0.row, col: k0.col, type: 'UNKNOWN', raw: [1, 2] });
-      expect(findNeverWritten(srcClear, readUnknown, opts)).toBe(`xóa phím nâng cao L${k0.id}`);
+      expect(findNeverWritten(srcClear, readUnknown, opts)).toBe(`xoá phím nâng cao L${k0.id}`);
 
       const srcDks = normalizeBackupSource(backup);
       (srcDks.advanced as Map<string, AdvancedRecord>).set(c0, {

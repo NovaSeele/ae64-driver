@@ -4,7 +4,7 @@ import { en } from '../src/i18n/en';
 import { setLocale } from '../src/i18n/locale';
 
 const MKB_KEYS: MessageKey[] = [
-  'app.tagline',
+  'app.name',
   'connect.subtitle',
   'help.body',
   'error.noAe64Selected',
@@ -13,7 +13,7 @@ const MKB_KEYS: MessageKey[] = [
   'error.bootOther',
   'error.receiver',
   'mkb.refuse.copy',
-  'mkb.name.fallback',
+  'mkb.name.cardSubOn',
   'mkb.name.cardSub',
   'mkb.layout.unknownSize',
   'mkb.layout.overlap',
@@ -48,11 +48,11 @@ describe('mkb-i18n', () => {
 
   it('formats key placeholders cleanly in both locales', () => {
     setLocale('vi');
-    expect(t('mkb.name.fallback', { vid: '1CA6', pid: 'F004' })).toBe('Bàn phím 1CA6:F004');
+    expect(t('mkb.name.cardSub', { board: '1CA6', fw: 'F004' })).toBe('Chế độ xem · bo mạch 1CA6 · firmware F004');
     expect(t('mkb.light.extraArea', { n: 2, m: 5 })).toBe('Vùng 2: 5 chế độ');
 
     setLocale('en');
-    expect(t('mkb.name.fallback', { vid: '1CA6', pid: 'F004' })).toBe('Keyboard 1CA6:F004');
+    expect(t('mkb.name.cardSub', { board: '1CA6', fw: 'F004' })).toBe('View mode · board 1CA6 · firmware F004');
     expect(t('mkb.light.extraArea', { n: 2, m: 1 })).toBe('Area 2: 1 mode');
     expect(t('mkb.light.extraArea', { n: 2, m: 5 })).toBe('Area 2: 5 modes');
 

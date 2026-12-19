@@ -727,13 +727,13 @@ describe('FST test 13: i18n keys and removal of perf.fineHint', () => {
       'perf.fineStep': 'Bước 0.001 mm',
       'perf.fineStepOn': '− / +, phím mũi tên và các thanh kéo bên dưới chỉnh từng 0.001 mm.',
       'perf.fineStepOff': '− / +, phím mũi tên và các thanh kéo bên dưới chỉnh từng 0.01 mm.',
-      'perf.fineStepTip': 'Shift không còn đổi bước. Trên thanh kéo, PageUp / PageDown luôn chỉnh 0.1 mm. Gõ thẳng vào ô để đặt giá trị bất kỳ.',
+      'perf.fineStepTip': 'Trên thanh kéo, PageUp / PageDown luôn chỉnh 0.1 mm. Gõ thẳng vào ô để đặt giá trị bất kỳ.',
     };
     const expectedEn = {
       'perf.fineStep': '0.001 mm steps',
       'perf.fineStepOn': '− / +, the arrow keys and the sliders below move 0.001 mm at a time.',
       'perf.fineStepOff': '− / +, the arrow keys and the sliders below move 0.01 mm at a time.',
-      'perf.fineStepTip': 'Shift no longer changes the step. On a slider, PageUp / PageDown always move 0.1 mm. Type in a box to set any value.',
+      'perf.fineStepTip': 'On a slider, PageUp / PageDown always move 0.1 mm. Type in a box to set any value.',
     };
 
     for (const [k, v] of Object.entries(expectedVi)) expect((viDict as Record<string, string>)[k], `vi ${k}`).toBe(v);

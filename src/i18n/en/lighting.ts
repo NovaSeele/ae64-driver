@@ -6,7 +6,8 @@ export const lightingEn: Record<keyof typeof lightingVi, string> = {
   'lighting.tabKeys': 'Keyboard',
   'lighting.tabStrip': 'Edge strip',
   'lighting.tabKeysSub': 'LEDs above and below each key',
-  'lighting.tabStripSub': '38 LEDs around the case edge',
+  'lighting.tabStripSub': '{n|# LED|# LEDs} around the case edge',
+  'lighting.tabStripSubUnknown': 'LEDs around the case edge',
   'lighting.tabsLabel': 'Select lighting zone',
   'lighting.ringLabel': 'Edge strip, 38 LEDs',
   'lighting.ledLabel': 'LED {n}, {side}',
@@ -24,24 +25,23 @@ export const lightingEn: Record<keyof typeof lightingVi, string> = {
   'lighting.liveError': 'Read error',
 
   // Power / Open mode
-  'lighting.powerTitle': 'Lighting Power',
+  'lighting.powerTitle': 'Lighting power',
   'lighting.modeOff': 'Off',
   'lighting.modeBottom': 'Bottom',
   'lighting.modeTop': 'Top',
   'lighting.modeBoth': 'Both',
   'lighting.modeOn': 'On',
-  'lighting.readOnly': 'Board is not in write allowlist — view only, lighting cannot be changed.',
+  'lighting.readOnly': 'Board is not in write allowlist: view only, lighting cannot be changed.',
   'lighting.powerHintKeys': 'Each key has LEDs below and above it; choose which light up.',
   'lighting.powerHintStrip': 'Turn the edge strip on or off.',
-  'lighting.powerOffHint': 'Lighting is off. Turn it on in "Lighting Power" to change effect, brightness and colors.',
+  'lighting.powerOffHint': 'Lighting is off. Turn it on in “Lighting power” to change effect, brightness and colors.',
 
   // Effects
-  'lighting.effectsTitle': 'Lighting Effects',
+  'lighting.effectsTitle': 'Lighting effects',
   'lighting.effectsShort': 'Effects',
   'lighting.effectsDesc': 'Select an effect pattern for the active lighting zone.',
   'lighting.demoSimNote': 'Demo: the preview only simulates motion so you can see how effect, brightness, speed, direction and color change it. On a real keyboard it reads the LEDs straight from the keyboard, so effects may look different.',
   'lighting.effectN': 'Effect {n}',
-  'lighting.experimentalEffect': 'Experimental',
 
   // Effect previews (FXP)
   'lighting.fx.view': 'Previews',
@@ -58,9 +58,7 @@ export const lightingEn: Record<keyof typeof lightingVi, string> = {
   'lighting.liveBadge.try': 'Preview',
 
   // Tuning (Brightness, Speed, Direction)
-  'lighting.tuningTitle': 'Effect Tuning',
   'lighting.tuningShort': 'Adjust',
-  'lighting.tuningDesc': 'Adjust brightness, animation speed, and direction.',
   'lighting.brightness': 'Brightness',
   'lighting.speed': 'Speed',
   'lighting.direction': 'Direction',
@@ -72,19 +70,16 @@ export const lightingEn: Record<keyof typeof lightingVi, string> = {
   'lighting.paletteTitle': 'Palette',
   'lighting.paletteDesc': 'Eight firmware colors. Slot 0 is Rainbow; slots 1–7 are customizable RGB colors.',
   'lighting.rainbow': 'Rainbow',
-  'lighting.rainbowSlot': 'RGB Rainbow',
+  'lighting.rainbowSlot': 'RGB rainbow',
   'lighting.paletteSlot': 'Color {n}',
   'lighting.rainbowHint': 'Rainbow mode spectrum is computed automatically by firmware.',
   'lighting.editColorBtn': 'Edit…',
   'lighting.editColorAria': 'Edit color {n}',
   'lighting.editColorTitle': 'Edit color {n} · {area} palette',
-  'lighting.activeSlot': 'Selected: {name}',
 
   // Per-key custom colors
-  'lighting.perKeyTitle': 'Per-Key Custom Colors',
+  'lighting.perKeyTitle': 'Per-key custom colors',
   'lighting.perKeyDesc': 'Select keys on the keyboard to apply a static color override on top of the effect.',
-  'lighting.selectedKeyOne': '1 key selected',
-  'lighting.selectedKeys': '{count} keys selected',
   'lighting.pickColor': 'Pick a color',
   'lighting.applyKeysN': 'Apply to {count|# key|# keys}',
   'lighting.applyLedsN': 'Apply to {count|# LED|# LEDs}',
@@ -100,11 +95,11 @@ export const lightingEn: Record<keyof typeof lightingVi, string> = {
 
   // Strip custom colors
   'lighting.stripHint': 'Click an LED on the edge to select or deselect it',
-  'lighting.stripCustomTitle': 'Per-LED Colors',
+  'lighting.stripCustomTitle': 'Per-LED colors',
   'lighting.stripCustomDesc': 'Assign static colors to individual LEDs on the 38-LED edge strip.',
   'lighting.selectedLedNone': 'No LEDs selected',
   'lighting.selectedLedOne': '1 LED selected',
-  'lighting.selectedLeds': '{count} LEDs selected',
+  'lighting.selectedLeds': '{count|# LED|# LEDs} selected',
   'lighting.selectTop': 'Top',
   'lighting.selectBottom': 'Bottom',
   'lighting.selectLeft': 'Left',

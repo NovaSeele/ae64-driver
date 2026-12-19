@@ -221,7 +221,7 @@ describe('v6.48i (d): exact texts for the 5 changed keys and forbidden-promise s
     );
 
     expect(diagnosticsVi['diagnostics.restoreFailedMayReturn']).toBe(
-      'Phần {section} bị lỗi ({msg}); những gì phần đó đã ghi được trả lại như cũ, nhưng lưu lại lỗi: bàn phím có thể giữ giá trị cũ hoặc giá trị của tệp, kể cả sau khi rút cáp. Hãy kiểm tra lại phần này.',
+      'Phần {section} bị lỗi ({msg}); những gì phần đó đã ghi được trả lại như cũ, nhưng lưu lại lỗi: bàn phím có thể giữ giá trị cũ hoặc giá trị của file, kể cả sau khi rút cáp. Hãy kiểm tra lại phần này.',
     );
     expect(diagnosticsEn['diagnostics.restoreFailedMayReturn']).toBe(
       '{section} failed ({msg}); what it had written was put back as it was, but saving that failed: the keyboard may keep either its old values or the file’s, even after you unplug it. Check this section again.',

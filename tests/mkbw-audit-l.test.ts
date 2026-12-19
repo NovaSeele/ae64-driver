@@ -64,10 +64,10 @@ describe('v6.48l L1: exact strings in vi and en, and forbidden-claim scan', () =
 
   it('pins every v6.48l L1 string character-for-character in vi and en (kills ML-4)', () => {
     expect(mkbwVi['mkbw.card.body']).toBe(
-      '{name} chưa được kiểm chứng với AE64 Control. Ứng dụng ghi theo cùng cách như với AE64 và đọc lại từng giá trị vừa ghi. Ứng dụng chỉ gửi lệnh lưu khi giá trị đọc lại khớp; chọn profile, tên profile và thời gian tắt đèn không có lệnh lưu riêng. Bàn phím có thể giữ một giá trị ngay khi ghi, trước lệnh lưu. Nếu bàn phím trả về giá trị khác, ứng dụng dừng ghi ngay. Màu từng phím có thể rơi vào phím khác, vì sơ đồ đèn của bàn phím này chưa được kiểm chứng. Với bàn phím hai chip (TwinStar), công cụ của hãng dùng một driver khác, nên cách ghi này chưa có tiền lệ ở đó: hãy giữ tệp sao lưu.',
+      '{name} chưa được kiểm chứng với AE64 Control. Ứng dụng ghi theo cùng cách như với AE64 và đọc lại từng giá trị vừa ghi. Ứng dụng chỉ gửi lệnh lưu khi giá trị đọc lại khớp; chọn profile, tên profile và thời gian tắt đèn RGB khi rảnh không có lệnh lưu riêng. Bàn phím có thể giữ một giá trị ngay khi ghi, trước lệnh lưu. Nếu bàn phím trả về giá trị khác, ứng dụng dừng ghi ngay. Màu từng phím có thể rơi vào phím khác, vì sơ đồ đèn của bàn phím này chưa được kiểm chứng. Với bàn phím hai chip (TwinStar), công cụ của hãng dùng một driver khác, nên cách ghi này chưa có tiền lệ ở đó: hãy giữ file sao lưu.',
     );
     expect(mkbwEn['mkbw.card.body']).toBe(
-      '{name} has not been verified with AE64 Control. The app writes the same way it does to an AE64 and reads back every value it writes. The app sends the save command only when the read-back matches; the profile select, profile names and the light-off time have no save command of their own. A keyboard may keep a value as soon as it is written, before the save command. If the keyboard returns a different value, the app stops writing at once. Per-key colours may land on other keys, because this keyboard\'s LED map is not verified. On dual-chip (TwinStar) keyboards the maker\'s tool uses a different driver, so this way of writing has no precedent there: keep the backup file.',
+      '{name} has not been verified with AE64 Control. The app writes the same way it does to an AE64 and reads back every value it writes. The app sends the save command only when the read-back matches; the profile select, profile names and the RGB sleep timeout have no save command of their own. A keyboard may keep a value as soon as it is written, before the save command. If the keyboard returns a different value, the app stops writing at once. Per-key colors may land on other keys, because this keyboard\'s LED map is not verified. On dual-chip (TwinStar) keyboards the maker\'s tool uses a different driver, so this way of writing has no precedent there: keep the backup file.',
     );
 
     expect(mkbwVi['mkbw.stop.stepAtOnce']).toBe(
@@ -92,14 +92,14 @@ describe('v6.48l L1: exact strings in vi and en, and forbidden-claim scan', () =
     );
     // S8: AE64 hallNote stays unchanged
     expect(advancedVi['advanced.hallNote']).toBe(
-      'Firmware đặt lại hành trình Hall của phím khi đổi advanced key; ứng dụng tự đọc trước và khôi phục sau khi ghi.',
+      'Firmware đặt lại hành trình Hall của phím khi đổi phím nâng cao; ứng dụng tự đọc trước và khôi phục sau khi ghi.',
     );
     expect(advancedEn['advanced.hallNote']).toBe(
       'Firmware resets Hall travel when updating advanced keys; the app preserves and restores it automatically.',
     );
 
     expect(mkbwVi['mkbw.pf.cardsSubGeneric']).toBe(
-      'Bàn phím báo {n} profile. Chuyển profile ở đây hoặc ở sidebar.',
+      'Bàn phím báo {n} profile. Chuyển profile ở đây hoặc ở thanh bên.',
     );
     expect(mkbwEn['mkbw.pf.cardsSubGeneric']).toBe(
       'The keyboard reports {n|# profile|# profiles}. Switch here or from the sidebar.',
@@ -108,7 +108,7 @@ describe('v6.48l L1: exact strings in vi and en, and forbidden-claim scan', () =
     expect(mkbwEn['mkbw.pf.cardsSubUnknown']).toBe('The keyboard does not report how many profiles it has.');
     // S8: AE64 cardsSub stays unchanged
     expect(profilesVi['pf.cardsSub']).toBe(
-      'Bàn phím lưu 4 profile trong bộ nhớ trên phím. Chuyển profile ở đây hoặc ở sidebar.',
+      'Bàn phím lưu 4 profile trong bộ nhớ trên phím. Chuyển profile ở đây hoặc ở thanh bên.',
     );
     expect(profilesEn['pf.cardsSub']).toBe(
       'The keyboard keeps 4 profiles in its onboard memory. Switch here or from the sidebar.',
@@ -119,8 +119,8 @@ describe('v6.48l L1: exact strings in vi and en, and forbidden-claim scan', () =
     expect(t('mkbw.pf.cardsSubGeneric', { n: 1 })).toBe('The keyboard reports 1 profile. Switch here or from the sidebar.');
     expect(t('mkbw.pf.cardsSubGeneric', { n: 4 })).toBe('The keyboard reports 4 profiles. Switch here or from the sidebar.');
     setLocale('vi');
-    expect(t('mkbw.pf.cardsSubGeneric', { n: 1 })).toBe('Bàn phím báo 1 profile. Chuyển profile ở đây hoặc ở sidebar.');
-    expect(t('mkbw.pf.cardsSubGeneric', { n: 4 })).toBe('Bàn phím báo 4 profile. Chuyển profile ở đây hoặc ở sidebar.');
+    expect(t('mkbw.pf.cardsSubGeneric', { n: 1 })).toBe('Bàn phím báo 1 profile. Chuyển profile ở đây hoặc ở thanh bên.');
+    expect(t('mkbw.pf.cardsSubGeneric', { n: 4 })).toBe('Bàn phím báo 4 profile. Chuyển profile ở đây hoặc ở thanh bên.');
   });
 
   it('scans mkbw.* (including mkbw.sync.saved / mkbw.sync.savedHelp) and advanced.hallNoteGeneric for forbidden firmware-behaviour claims', () => {

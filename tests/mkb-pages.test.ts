@@ -555,7 +555,7 @@ describe('S9 Per-page rules (DESIGN MKB §9.2, §7, §8, §11)', () => {
     expect(s.answered.shakeOptimization).toBe(true);
     expect(w.text()).toContain(t('settings.systemMode'));
     expect(w.text()).not.toContain(t('settings.pollingRate'));
-    expect(w.text()).not.toContain(t('settings.rgbSleep'));
+    expect(w.text()).not.toContain(t('settings.rgbSleepDesc'));
     expect(w.text()).toContain(t('settings.shakeOptimization'));
     expect(w.text()).toContain(t('mkb.common.unknown'));
   });

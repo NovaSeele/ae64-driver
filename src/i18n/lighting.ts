@@ -4,7 +4,8 @@ export const lightingVi = {
   'lighting.tabKeys': 'Bàn phím',
   'lighting.tabStrip': 'Dải đèn viền',
   'lighting.tabKeysSub': 'LED trên và dưới mỗi phím',
-  'lighting.tabStripSub': '38 LED quanh viền bàn phím',
+  'lighting.tabStripSub': '{n} LED quanh viền bàn phím',
+  'lighting.tabStripSubUnknown': 'LED quanh viền bàn phím',
   'lighting.tabsLabel': 'Chọn vùng điều khiển đèn',
   'lighting.ringLabel': 'Dải đèn viền, 38 LED',
   'lighting.ledLabel': 'LED {n}, {side}',
@@ -28,10 +29,10 @@ export const lightingVi = {
   'lighting.modeTop': 'Phía trên',
   'lighting.modeBoth': 'Cả hai',
   'lighting.modeOn': 'Bật',
-  'lighting.readOnly': 'Bảng mạch không nằm trong danh sách được phép ghi — chỉ xem, không thể chỉnh đèn.',
+  'lighting.readOnly': 'Bo mạch không nằm trong danh sách được phép ghi: chỉ xem, không thể chỉnh đèn.',
   'lighting.powerHintKeys': 'Mỗi phím có LED phía dưới và phía trên; chọn phía nào sáng.',
   'lighting.powerHintStrip': 'Bật hoặc tắt dải đèn viền.',
-  'lighting.powerOffHint': 'Đèn đang tắt. Bật lại ở "Chế độ bật đèn" để chỉnh hiệu ứng, độ sáng và màu.',
+  'lighting.powerOffHint': 'Đèn đang tắt. Bật lại ở “Chế độ bật đèn” để chỉnh hiệu ứng, độ sáng và màu.',
 
   // Effects
   'lighting.effectsTitle': 'Hiệu ứng ánh sáng',
@@ -39,7 +40,6 @@ export const lightingVi = {
   'lighting.effectsDesc': 'Chọn kiểu chiếu sáng cho vùng đang chọn.',
   'lighting.demoSimNote': 'Demo: khung xem trước chỉ mô phỏng chuyển động để bạn thấy hiệu ứng, độ sáng, tốc độ, hướng và màu thay đổi thế nào. Trên bàn phím thật, khung này đọc đèn trực tiếp từ phím nên hiệu ứng có thể trông khác.',
   'lighting.effectN': 'Hiệu ứng {n}',
-  'lighting.experimentalEffect': 'Thử nghiệm',
 
   // Effect previews (FXP): the buttons' view, the "Xem thử" preview on the big keyboard
   'lighting.fx.view': 'Hình minh hoạ',
@@ -56,9 +56,7 @@ export const lightingVi = {
   'lighting.liveBadge.try': 'Xem thử',
 
   // Tuning (Brightness, Speed, Direction)
-  'lighting.tuningTitle': 'Điều chỉnh hiệu ứng',
   'lighting.tuningShort': 'Điều chỉnh',
-  'lighting.tuningDesc': 'Tuỳ chỉnh độ sáng, tốc độ và chiều chuyển động.',
   'lighting.brightness': 'Độ sáng',
   'lighting.speed': 'Tốc độ',
   'lighting.direction': 'Hướng chuyển động',
@@ -76,13 +74,10 @@ export const lightingVi = {
   'lighting.editColorBtn': 'Sửa màu…',
   'lighting.editColorAria': 'Sửa màu {n}',
   'lighting.editColorTitle': 'Sửa màu {n} · Bảng màu {area}',
-  'lighting.activeSlot': 'Đang chọn: {name}',
 
   // Per-key custom colors
   'lighting.perKeyTitle': 'Màu riêng từng phím',
   'lighting.perKeyDesc': 'Chọn phím trên bàn phím để gán màu tĩnh ghi đè lên hiệu ứng nền.',
-  'lighting.selectedKeyOne': 'Đã chọn 1 phím',
-  'lighting.selectedKeys': 'Đã chọn {count} phím',
   'lighting.pickColor': 'Chọn màu',
   'lighting.applyKeysN': 'Áp dụng cho {count} phím',
   'lighting.applyLedsN': 'Áp dụng cho {count} LED',

@@ -4200,7 +4200,7 @@ describe('Reviewer G4 (S2F-R3 per-target rules)', () => {
     expect(mkbw.checkJobRow('lightBase', [{ target: 'lightBase:2', before: base0 }]))
       .toBe('This light area is read-only here: its lighting settings or lighting palette could not be read.');
     expect(mkbw.checkJobRow('ledPage', [{ target: 'ledPage:1,0', before: [] }]))
-      .toBe('Per-key colours of this area are read-only here: it is a light strip with unknown positions, or not all its per-key colours could be read.');
+      .toBe('Per-key colors of this area are read-only here: it is a light strip with unknown positions, or not all its per-key colors could be read.');
   });
 
   it.each([

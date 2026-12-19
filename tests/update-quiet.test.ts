@@ -1079,7 +1079,7 @@ describe('update quiet checks', () => {
     });
 
     it('(u7) i18n has nav.updateShort, removes nav.updatePill, and updates en nav.updateAvailableSuffix', () => {
-      expect(viDict['nav.updateShort']).toBe('Cập Nhật');
+      expect(viDict['nav.updateShort']).toBe('Cập nhật');
       expect(enDict['nav.updateShort']).toBe('Update');
       expect(viDict['nav.update']).toBe('Cập nhật & phiên bản');
       expect(viDict['update.apply']).toBe('Cập nhật');

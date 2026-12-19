@@ -325,9 +325,9 @@ describe('Diagnostics texts', () => {
   });
 
   it('the "not restored" note names the polling rate and why; refusal texts in vi and en', async () => {
-    expect(t('diagnostics.importUnsupportedNotice')).toMatch(/polling rate.*restarts the keyboard.s USB.*Settings/);
+    expect(t('diagnostics.importUnsupportedNotice')).toMatch(/polling rate.*restarts the keyboard.s USB.*Device settings/);
     setLocale('vi');
-    expect(t('diagnostics.importUnsupportedNotice')).toMatch(/tần số quét.*khởi động lại.*Cài đặt/);
+    expect(t('diagnostics.importUnsupportedNotice')).toMatch(/polling rate.*khởi động lại.*Cài đặt thiết bị/);
     expect(t('diagnostics.vRefused', { msg: 'x' })).toBe('Từ chối khôi phục, chưa ghi gì: x');
   });
 });

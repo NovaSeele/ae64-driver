@@ -196,6 +196,7 @@ async function run(kind: 'import' | 'reset'): Promise<void> {
         <ul class="dl__list">
           <li v-for="g in APP_SETTING_GROUPS" :key="g">{{ groupLabel(g) }}</li>
         </ul>
+        <p class="dl__sub">{{ t('data.autoBackup') }}</p>
         <div class="dl__foot">
           <div class="dl__actions">
             <Button

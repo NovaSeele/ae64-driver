@@ -20,15 +20,13 @@ import { en } from './en';
 
 export const base = {
   'app.name': 'AE64 Control',
-  'app.tagline': 'Driver cục bộ cho dòng phím Everglide AE64 (Max, Pro); xem được cả các bàn phím cùng nền tảng',
 
   // navigation
   'nav.configure': 'Cấu hình',
-  'nav.live': 'Đo hành trình',
   'nav.update': 'Cập nhật & phiên bản',
   'nav.version': 'Phiên bản',
   'nav.updateAvailableSuffix': ', có bản mới',
-  'nav.updateShort': 'Cập Nhật',
+  'nav.updateShort': 'Cập nhật',
   'nav.updateFoundSr': 'Có bản mới của AE64 Control. Bấm nút “{label}” ở cuối thanh bên để xem và cài.',
   'nav.collapse': 'Thu gọn thanh bên',
   'nav.expand': 'Mở thanh bên',
@@ -47,8 +45,6 @@ export const base = {
   'page.diagnostics': 'Chẩn đoán',
   'page.firmware': 'Firmware',
   'page.typing': 'Tốc độ gõ',
-  'page.wip': 'Đang phát triển',
-  'page.wipBody': 'Trang này sẽ có trong bản cập nhật tới. Các trang khác vẫn dùng bình thường.',
 
   // device card / connect
   'device.disconnected': 'Chưa kết nối',
@@ -57,13 +53,12 @@ export const base = {
   'device.demo': 'Demo',
   'device.firmware': 'Firmware',
   'device.board': 'Bo mạch',
-  'device.latency': 'Độ trễ',
   'device.disconnect': 'Ngắt kết nối',
-  'device.notAllowed': 'Bảng mạch {board} không nằm trong danh sách được phép ghi — chế độ chỉ đọc.',
+  'device.notAllowed': 'Bo mạch {board} không nằm trong danh sách được phép ghi: chế độ chỉ đọc.',
   'device.changeKeyboard': 'Đổi bàn phím',
   'device.changeBlocked': 'Chưa đổi bàn phím: còn thay đổi chưa lưu được vào phím. Hãy thử lại hoặc xem trạng thái lưu.',
   'device.lost': 'Mất kết nối với bàn phím.',
-  'device.otherTab': 'Bàn phím đang mở ở một tab hoặc cửa sổ AE64 Control khác. Đóng nó ở đó, rồi bấm "Thử lại". (Hai bàn phím cùng mẫu cũng không mở được ở hai tab cùng lúc.)',
+  'device.otherTab': 'Bàn phím đang mở ở một tab hoặc cửa sổ AE64 Control khác. Đóng nó ở đó, rồi bấm “Thử lại”. (Hai bàn phím cùng mẫu cũng không mở được ở hai tab cùng lúc.)',
   'device.otherTabRetry': 'Thử lại',
   'device.unsavedLost': 'Mất kết nối: {n} thay đổi chưa lưu vào phím.',
   'device.demoModel': 'Mẫu demo',
@@ -83,14 +78,13 @@ export const base = {
   'connect.demo': 'Chế độ demo',
   'connect.demoHint': 'Dùng thử với bàn phím giả lập, không cần thiết bị.',
   'connect.noHid': 'Trình duyệt này không hỗ trợ WebHID. Hãy mở bằng Chrome hoặc Edge bản desktop.',
-  'connect.reconnecting': 'Đang tự kết nối lại…',
   'connect.failed': 'Kết nối thất bại',
 
   // sync / history
   'sync.saved': 'Đã lưu vào phím',
   'sync.savedHelp': 'Mỗi thay đổi được ghi rồi đọc lại từ phím để kiểm tra; các cài đặt khác của phím được giữ nguyên.',
   'sync.writing': 'Đang ghi…',
-  'sync.error': 'Lỗi — thử lại',
+  'sync.error': 'Lỗi: thử lại',
   'sync.retry': 'Thử lại',
   'sync.lastProblem': 'Lần lưu trước: {msg}',
   'sync.verifyFailed': 'Đọc lại không khớp: {labels}',
@@ -169,7 +163,6 @@ export const base = {
   'perf.rt': 'Rapid Trigger',
   'perf.rtPress': 'Độ nhạy nhấn',
   'perf.rtRelease': 'Độ nhạy nhả',
-  'perf.rtLink': 'Liên kết nhấn & nhả',
   'perf.deadzones': 'Deadzone',
   'perf.deadTop': 'Deadzone trên',
   'perf.deadBottom': 'Deadzone dưới',
@@ -188,7 +181,7 @@ export const base = {
   'perf.loading': 'Đang đọc cài đặt từ {n}/{total} phím…',
   'perf.loadFailed': 'Không đọc được cài đặt hành trình.',
   'perf.reload': 'Đọc lại',
-  'perf.readOnly': 'Bảng mạch không nằm trong danh sách được phép ghi — chỉ xem, không thể sửa hành trình.',
+  'perf.readOnly': 'Bo mạch không nằm trong danh sách được phép ghi: chỉ xem, không thể sửa hành trình.',
   'perf.editLabel': 'Hành trình · {what} ({n} phím)',
   'perf.switchLabel': 'Đổi switch · {name} ({n} phím)',
   'perf.travel': 'Hành trình phím',
@@ -196,7 +189,7 @@ export const base = {
   'perf.fineStep': 'Bước 0.001 mm',
   'perf.fineStepOn': '− / +, phím mũi tên và các thanh kéo bên dưới chỉnh từng 0.001 mm.',
   'perf.fineStepOff': '− / +, phím mũi tên và các thanh kéo bên dưới chỉnh từng 0.01 mm.',
-  'perf.fineStepTip': 'Shift không còn đổi bước. Trên thanh kéo, PageUp / PageDown luôn chỉnh 0.1 mm. Gõ thẳng vào ô để đặt giá trị bất kỳ.',
+  'perf.fineStepTip': 'Trên thanh kéo, PageUp / PageDown luôn chỉnh 0.1 mm. Gõ thẳng vào ô để đặt giá trị bất kỳ.',
   'perf.lowAct': 'Dưới 0.05 mm, phím có thể tự kích hoạt khi bàn rung hay chạm nhẹ.',
   'perf.lowRt': 'Dưới 0.05 mm, Rapid Trigger có thể tự nhấn / nhả vì rung nhẹ.',
   'perf.kept': '{field}: bàn phím lưu {got} mm thay vì {wanted} mm trên {n} phím. Có lẽ đó là mức nhỏ nhất nó nhận.',
@@ -205,9 +198,8 @@ export const base = {
 
   // ui kit
   'ui.close': 'Đóng',
-  'ui.search': 'Tìm kiếm',
   'ui.increase': 'Tăng',
-  'ui.numberInvalid': 'Số không hợp lệ: phần lẻ dùng một dấu "." hoặc ",", không dùng dấu phân cách hàng nghìn hay khoảng trắng.',
+  'ui.numberInvalid': 'Số không hợp lệ: phần lẻ dùng một dấu “.” hoặc “,”, không dùng dấu phân cách hàng nghìn hay khoảng trắng.',
   'ui.numberRange': 'Ngoài khoảng {min}–{max}: giá trị này được để nguyên, chưa ghi gì.',
   'ui.decrease': 'Giảm',
   'ui.hue': 'Sắc độ',
@@ -224,7 +216,7 @@ export const base = {
 
   // help
   'help.title': 'AE64 Control',
-  'help.body': 'Driver cho dòng phím Everglide AE64 (AE64 Max, AE64 Pro). Kết nối qua WebHID. Mọi thay đổi được ghi tự động vào phím và có thể hoàn tác (Ctrl+Z / Ctrl+Y). Các bàn phím khác cùng nền tảng cũng ghi được: khi kết nối, ứng dụng kiểm tra bàn phím, lưu bản sao lưu của profile đang dùng trên máy này rồi tự bật ghi, và mỗi lần ghi đều được đọc lại từ phím. Bản sao lưu không được tải lên đâu cả. Nếu một bước kiểm tra không đạt, bàn phím ở chế độ xem và Cài đặt thiết bị cho biết lý do. Bàn phím tự báo là AE64 nhưng có bảng mạch chưa nằm trong danh sách đã kiểm chứng vẫn ở chế độ xem.',
+  'help.body': 'Driver cho dòng phím Everglide AE64 (AE64 Max, AE64 Pro). Kết nối qua WebHID. Mọi thay đổi được ghi tự động vào phím và có thể hoàn tác (Ctrl+Z / Ctrl+Y). Các bàn phím khác cùng nền tảng cũng ghi được: khi kết nối, ứng dụng kiểm tra bàn phím, lưu bản sao lưu của profile đang dùng trên máy này rồi tự bật ghi, và mỗi lần ghi đều được đọc lại từ phím. Bản sao lưu không được tải lên đâu cả. Nếu một bước kiểm tra không đạt, bàn phím ở chế độ xem và Cài đặt thiết bị cho biết lý do. Bàn phím tự báo là AE64 nhưng có bo mạch chưa nằm trong danh sách đã kiểm chứng vẫn ở chế độ xem.',
   'help.shortcuts': 'Phím tắt',
   'help.shortcutUndo': 'Hoàn tác / Làm lại',
   'help.shortcutSelect': 'Bỏ chọn phím',
@@ -266,7 +258,7 @@ export const base = {
   'error.macroKeycode': 'Macro cần keycode 16-bit.',
   'error.macroActionsPerPage': 'Mỗi trang macro tối đa 15 thao tác.',
   'error.transportTimeout': 'Bàn phím không phản hồi lệnh {cmd}.',
-  'error.boardNotAllowed': 'Bảng mạch này không nằm trong danh sách được phép ghi (chỉ dòng AE64: Max 0030000D / Pro 0030000A).',
+  'error.boardNotAllowed': 'Bo mạch này không nằm trong danh sách được phép ghi (chỉ dòng AE64: Max 0030000D / Pro 0030000A).',
   'error.firmwareBlocked': 'Lệnh firmware (family 08) bị chặn trong ứng dụng này.',
   'error.hidLength': 'Gói HID vượt quá {max} byte.',
   'error.noAe64Selected': 'Chưa chọn bàn phím nào.',
@@ -284,7 +276,7 @@ export const base = {
 
   // keycodes
   'key.emptyDesc': 'Empty (không gán)',
-  'key.transDesc': 'Transparent (dùng phím lớp dưới)',
+  'key.transDesc': 'Transparent (dùng phím layer dưới)',
   'key.groupBasic': 'Cơ bản',
   'key.groupNavigation': 'Điều hướng',
   'key.groupMouse': 'Chuột',
@@ -293,9 +285,8 @@ export const base = {
 
   // multi-keyboard view mode (MKB-V)
   'mkb.refuse.copy': 'Sao chép thông tin thiết bị',
-  'mkb.name.fallback': 'Bàn phím {vid}:{pid}',
-  'mkb.name.cardSub': 'Chế độ xem · bảng mạch {board} · firmware {fw}',
-  'mkb.name.cardSubOn': 'Đang ghi · bảng mạch {board} · firmware {fw}',
+  'mkb.name.cardSub': 'Chế độ xem · bo mạch {board} · firmware {fw}',
+  'mkb.name.cardSubOn': 'Ghi được · bo mạch {board} · firmware {fw}',
   'mkb.layout.unknownSize': 'Kích thước chưa rõ (mã {code})',
   'mkb.layout.overlap': 'Sơ đồ phím có chỗ chồng nhau, có thể chưa đúng',
   'mkb.layout.empty': 'Không đọc được sơ đồ phím của bàn phím này.',

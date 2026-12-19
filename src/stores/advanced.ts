@@ -268,10 +268,10 @@ export function validateAssignment(
           !isTenthMm(a.dbs[0]) || !isTenthMm(a.dbs[1])
           || !(a.dbs[0] >= DKS_TRAVEL.min - 1e-9 && a.dbs[0] < a.dbs[1] - 1e-9 && a.dbs[1] <= dksMax + 1e-9)
         ) {
-          return tr('advanced.errDksDbs');
+          return tr('advanced.errDksDbs', { min: DKS_TRAVEL.min.toFixed(1), max: dksMax.toFixed(1) });
         }
       } else if (!(a.dbs[0] >= DKS_TRAVEL.min && a.dbs[0] < a.dbs[1] && a.dbs[1] <= DKS_TRAVEL.max + 1e-9)) {
-        return tr('advanced.errDksDbs');
+        return tr('advanced.errDksDbs', { min: DKS_TRAVEL.min.toFixed(1), max: DKS_TRAVEL.max.toFixed(1) });
       }
       return null;
     }

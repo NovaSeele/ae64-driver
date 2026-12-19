@@ -1528,8 +1528,8 @@ describe('T16: RG3 Store — DKS range & step, MPT step/range, SOCD/RS delay/pai
 
     // Invalid cases send 0 frames
     const start = mock.frameLog.length;
-    await expect(adv.save(makeDks(k0, { dbs: [1.5, 3.4] }))).rejects.toThrow(tr('advanced.errDksDbs'));
-    await expect(adv.save(makeDks(k0, { dbs: [1.55, 2.5] }))).rejects.toThrow(tr('advanced.errDksDbs')); // M3A-8
+    await expect(adv.save(makeDks(k0, { dbs: [1.5, 3.4] }))).rejects.toThrow(tr('advanced.errDksDbs', { min: '0.1', max: '3.3' }));
+    await expect(adv.save(makeDks(k0, { dbs: [1.55, 2.5] }))).rejects.toThrow(tr('advanced.errDksDbs', { min: '0.1', max: '3.3' })); // M3A-8
     await expect(adv.save(makeMpt(k0, { depths: [0.55, 1.0, 1.5] }))).rejects.toThrow(tr('advanced.errMptDepths')); // M3A-8
     await expect(adv.save(makeSocd(k0, k1, { delay: 51 }))).rejects.toThrow(tr('advanced.errDelay'));
     await expect(adv.save(makeSocd(k0, k0))).rejects.toThrow(tr('advanced.errPairSame'));
@@ -1556,7 +1556,7 @@ describe('T16: RG3 Store — DKS range & step, MPT step/range, SOCD/RS delay/pai
     expect(normalizeDksDbs([1.5, 3.3], 3.0)).toEqual([1.5, 3.0]);
 
     const start = mock.frameLog.length;
-    await expect(adv.save(makeDks(kA, { dbs: [1.5, 3.1] }))).rejects.toThrow(tr('advanced.errDksDbs')); // M3A-7
+    await expect(adv.save(makeDks(kA, { dbs: [1.5, 3.1] }))).rejects.toThrow(tr('advanced.errDksDbs', { min: '0.1', max: '3.0' })); // M3A-7
     await expect(adv.save(makeMpt(kA, { depths: [0.5, 1.5, 3.1] }))).rejects.toThrow(tr('advanced.errMptDepths'));
     expect(mock.frameLog.length).toBe(start);
 

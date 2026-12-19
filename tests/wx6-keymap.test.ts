@@ -115,7 +115,7 @@ describe('WX6 U-08: the pick', () => {
     expect(writes.filter((x) => x.startsWith('ff 03 02') || x.startsWith('03 02')).length).toBeLessThanOrEqual(1);
     const note = w.find('[data-test="fn-rule-refused"]');
     expect(note.text()).toBe(t('keymap.fnRuleRefused', { key: fnKey.name, fn: 'Fn1', layer: 'Main' }));
-    expect(note.text()).toBe(`Phím ${fnKey.name} đang giữ Fn1 ở lớp Main. Ở lớp này nó phải để Transparent để nhả được Fn.`);
+    expect(note.text()).toBe(`Phím ${fnKey.name} đang giữ Fn1 ở layer Main. Ở layer này nó phải để Transparent để nhả được Fn.`);
     // another selection: the note goes
     sel.select(other.id);
     await flushPromises();

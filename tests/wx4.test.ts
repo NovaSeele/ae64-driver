@@ -408,7 +408,7 @@ describe('W-12: calibration left running by an earlier page', () => {
     window.addEventListener(CLOSE_BLOCKED_EVENT, onBlocked);
     window.dispatchEvent(new Event(CLOSE_BLOCKED_EVENT));
     expect(invoke.mock.calls.some((c) => c[0] === 'force_close')).toBe(false);
-    expect(toasts().some((x) => x.text === tr('calibration.closeBlocked'))).toBe(true);
+    expect(toasts().some((x) => x.text === tr('calibration.closeBlocked', { finish: tr('calibration.finish'), cancel: tr('calibration.cancel') }))).toBe(true);
     await cal.cancel();
     await flushPromises();
     expect(holds()).toEqual([false, true, false]);

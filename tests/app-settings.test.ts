@@ -552,14 +552,14 @@ describe('item 12: the toast flag after a reload', () => {
 
 describe('item 14: strings', () => {
   const H_KEY = /^(info|data|appcfg)\.|^sync\.savedHelp$/;
-  const vars = (s: string) => [...s.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
+  const vars = (s: string) => [...s.matchAll(/\{(\w+)(?:\|[^}]*)?\}/g)].map((m) => m[1]).sort();
 
   it('every info.*, data.*, appcfg.* and sync.savedHelp key is in vi and en with the same {variables}', () => {
     const viKeys = Object.keys(viDict).filter((k) => H_KEY.test(k));
     const enKeys = Object.keys(en).filter((k) => H_KEY.test(k));
     expect(viKeys.sort()).toEqual(enKeys.sort());
-    // 63 of H + data.c.accent, data.c.wallpaper and appcfg.errWallpaper of J + appcfg.resetWallpaper (WX3) + data.c.typing (TT) + data.c.switches (CSW)
-    expect(viKeys.length).toBe(69);
+    // 63 of H + data.c.accent, data.c.wallpaper and appcfg.errWallpaper of J + appcfg.resetWallpaper (WX3) + data.c.typing (TT) + data.c.switches (CSW) + data.autoBackup (text audit r150)
+    expect(viKeys.length).toBe(70);
     for (const k of viKeys) {
       const v = (viDict as Record<string, string>)[k];
       const e = (en as Record<string, string>)[k];
