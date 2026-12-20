@@ -14,6 +14,7 @@ import { useSyncStore } from '../src/stores/sync';
 import { useCalibrationStore } from '../src/stores/calibration';
 import { usePerformanceStore } from '../src/stores/performance';
 import { locale } from '../src/i18n/locale';
+import { fastShortTimers } from './helpers/fastShortTimers';
 
 const key = (name: string) => PHYSICAL_KEYS.find((k) => k.name === name)!;
 const W = key('W');
@@ -64,6 +65,9 @@ async function setup() {
   await perf.load();
   return { device, mock, perf };
 }
+
+beforeEach(() => { fastShortTimers(); });
+afterEach(() => { vi.unstubAllGlobals(); });
 
 beforeEach(() => {
   localStorage.clear();

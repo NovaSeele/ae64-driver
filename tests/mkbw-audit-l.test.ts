@@ -42,6 +42,7 @@ import { PRESETS, genericReleaseFor, usePerformanceStore } from '../src/stores/p
 import { useSyncStore } from '../src/stores/sync';
 import { installLocks, removeLocks } from './fake-locks';
 import { waitForAutoWrites } from './helpers/mkbwAuto';
+import { fastShortTimers } from './helpers/fastShortTimers';
 
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -56,6 +57,9 @@ function clearToasts(): void {
 }
 
 // ------------------------------------------------------------------ L1: Exact texts & scan
+
+beforeEach(() => { fastShortTimers(); });
+afterEach(() => { vi.unstubAllGlobals(); });
 
 describe('v6.48l L1: exact strings in vi and en, and forbidden-claim scan', () => {
   afterEach(() => {

@@ -18,6 +18,7 @@ import { diagnosticsVi } from '../src/i18n/diagnostics';
 import { diagnosticsEn } from '../src/i18n/en/diagnostics';
 import { t } from '../src/i18n/vi';
 import { setLocale } from '../src/i18n/locale';
+import { fastShortTimers } from './helpers/fastShortTimers';
 
 const keyByName = (name: string) => PHYSICAL_KEYS.find((k) => k.name === name)!;
 const Q = keyByName('Q');
@@ -25,6 +26,9 @@ const W = keyByName('W');
 
 let w: VueWrapper | null = null;
 const origRO = globalThis.ResizeObserver;
+
+beforeEach(() => { fastShortTimers(); });
+afterEach(() => { vi.unstubAllGlobals(); });
 
 beforeEach(() => {
   localStorage.clear();

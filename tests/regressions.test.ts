@@ -10,6 +10,7 @@ import { useKeymapStore } from '../src/stores/keymap';
 import { usePerformanceStore } from '../src/stores/performance';
 import { useCalibrationStore } from '../src/stores/calibration';
 import { useDiagnosticsStore } from '../src/stores/diagnostics';
+import { fastShortTimers } from './helpers/fastShortTimers';
 
 const ESC = PHYSICAL_KEYS.find((k) => k.name === 'Esc')!;
 const Q = PHYSICAL_KEYS.find((k) => k.name === 'Q')!;
@@ -30,6 +31,9 @@ function perfIn(mock: MockTransport, profile: number) {
   const pos = `${Q.row}:${Q.col}`;
   return m.decodePerfRecord(m.profiles[profile].perf.get(pos)!, pos);
 }
+
+beforeEach(() => { fastShortTimers(); });
+afterEach(() => { vi.unstubAllGlobals(); });
 
 beforeEach(() => setActivePinia(createPinia()));
 afterEach(() => {

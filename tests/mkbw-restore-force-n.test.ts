@@ -42,6 +42,7 @@ import { useSyncStore } from '../src/stores/sync';
 import { installLocks, removeLocks } from './fake-locks';
 import { waitForAutoWrites } from './helpers/mkbwAuto';
 import { createPiniaTracker } from './helpers/stopProfilePoll';
+import { fastShortTimers } from './helpers/fastShortTimers';
 
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -125,6 +126,9 @@ function samplePerf(press = 2.0): Performance {
 }
 
 // ------------------------------------------------------------------ N1: Plan builder unit tests (MN-1, MN-2, b2)
+
+beforeEach(() => { fastShortTimers(); });
+afterEach(() => { vi.unstubAllGlobals(); });
 
 describe('v6.48n N1: buildPlanA and buildPlanB verify-only vs write jobs (kills MN-1, MN-2)', () => {
   it('emits read-only verify jobs for equal forced Plan A targets, write jobs when differing (b2), and keeps atOnce profileName skipped', () => {

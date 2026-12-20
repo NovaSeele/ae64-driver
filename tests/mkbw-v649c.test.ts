@@ -23,6 +23,7 @@ import { useSyncStore } from '../src/stores/sync';
 import { installLocks, removeLocks } from './fake-locks';
 import { waitForAutoWrites } from './helpers/mkbwAuto';
 import { createPiniaTracker, fakeProfilePollInterval } from './helpers/stopProfilePoll';
+import { fastShortTimers } from './helpers/fastShortTimers';
 
 vi.setConfig({ testTimeout: 30000 });
 
@@ -163,6 +164,9 @@ async function seedDamagedProfile2(model: GenericMockName) {
   await d0.disconnect({ flush: false });
   return { kbKey, p0Key: p0.backupKey!, p1Key, damagedRaw };
 }
+
+beforeEach(() => { fastShortTimers(); });
+afterEach(() => { vi.unstubAllGlobals(); });
 
 beforeEach(() => {
   localStorage.clear();

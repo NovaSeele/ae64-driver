@@ -34,6 +34,7 @@ import { useSyncStore } from '../src/stores/sync';
 import { installLocks, removeLocks } from './fake-locks';
 import { waitForAutoWrites } from './helpers/mkbwAuto';
 import { createPiniaTracker, fakeProfilePollInterval } from './helpers/stopProfilePoll';
+import { fastShortTimers } from './helpers/fastShortTimers';
 
 vi.setConfig({ testTimeout: 30000 });
 
@@ -118,6 +119,9 @@ async function settleTimers<T>(promise: Promise<T>, stepMs = 50, maxSteps = 400)
   if (failed) throw err;
   return val;
 }
+
+beforeEach(() => { fastShortTimers(); });
+afterEach(() => { vi.unstubAllGlobals(); });
 
 beforeEach(() => {
   installLocks();

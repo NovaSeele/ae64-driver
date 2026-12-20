@@ -20,6 +20,7 @@ import { installLocks, removeLocks } from './fake-locks';
 import { advanceUntilSettled } from './helpers/advanceUntil';
 import { createPiniaTracker } from './helpers/stopProfilePoll';
 import { waitForAutoWrites } from './helpers/mkbwAuto';
+import { fastShortTimers } from './helpers/fastShortTimers';
 
 const pinias = createPiniaTracker();
 
@@ -27,6 +28,9 @@ function clearToasts(): void {
   const toast = useToast();
   for (const item of [...toast.items.value]) toast.dismiss(item.id);
 }
+
+beforeEach(() => { fastShortTimers(); });
+afterEach(() => { vi.unstubAllGlobals(); });
 
 beforeEach(() => {
   installLocks();

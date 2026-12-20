@@ -197,6 +197,29 @@ describe('ProfileSelect double-click on another profile', () => {
     link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
     expect(onLink).toHaveBeenCalledTimes(1); // the next real press goes through
   });
+
+  it('a swallowed press that never clicks (dragged away) does not hold back a new press after the window', async () => {
+    const { spy, w } = await setup();
+    vi.useFakeTimers({ toFake: [...CLOCK] });
+    const link = document.createElement('a');
+    link.href = '#/lighting';
+    const seen: string[] = [];
+    for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+      link.addEventListener(type, (e) => { e.preventDefault(); seen.push(type); });
+    }
+    document.body.appendChild(link);
+    const send = (type: string) => link.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true }));
+    await w.get('.ps__trigger').trigger('click');
+    await w.findAll('[role="option"]')[2].trigger('click');
+    expect(spy).toHaveBeenCalledWith(2);
+    vi.advanceTimersByTime(300);
+    send('pointerdown');
+    send('mousedown'); // released elsewhere: no release and no click reach the page
+    expect(seen).toEqual([]);
+    vi.advanceTimersByTime(300); // 600 ms: after the window, before the 1 s cap
+    for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) send(type);
+    expect(seen).toEqual(['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']);
+  });
 });
 
 describe('G-1: a rename that changes nothing writes nothing (AE64 Pro names end with a space)', () => {

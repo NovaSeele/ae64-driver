@@ -7,6 +7,7 @@ import type { MkbwH4Seam } from '../src/stores/mkbwH4';
 import type { SyncJob } from '../src/stores/sync';
 import { installLocks, removeLocks } from './fake-locks';
 import { advanceUntilSettled } from './helpers/advanceUntil';
+import { fastShortTimers } from './helpers/fastShortTimers';
 
 vi.mock('../src/protocol/constants', async (importOriginal) => {
   const orig = await importOriginal<typeof import('../src/protocol/constants')>();
@@ -121,6 +122,9 @@ async function loadEnv(mode: 'development' | 'production' | 'desktop' | 'test') 
     makePerfEditJob,
   };
 }
+
+beforeEach(() => { fastShortTimers(); });
+afterEach(() => { vi.unstubAllGlobals(); });
 
 beforeEach(() => {
   installLocks();

@@ -26,6 +26,7 @@ import { installLocks, removeLocks } from './fake-locks';
 import { waitForAutoWrites } from './helpers/mkbwAuto';
 import { parseR148StoredRecord } from './helpers/r148RecordParser';
 import { createPiniaTracker, fakeProfilePollInterval } from './helpers/stopProfilePoll';
+import { fastShortTimers } from './helpers/fastShortTimers';
 
 vi.setConfig({ testTimeout: 30000 });
 
@@ -103,6 +104,9 @@ function clearToasts(): void {
   const toast = useToast();
   for (const item of [...toast.items.value]) toast.dismiss(item.id);
 }
+
+beforeEach(() => { fastShortTimers(); });
+afterEach(() => { vi.unstubAllGlobals(); });
 
 beforeEach(() => {
   localStorage.clear();
