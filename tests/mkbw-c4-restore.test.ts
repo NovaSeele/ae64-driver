@@ -32,6 +32,7 @@ import {
 } from '../src/lib/mkbwRestore';
 import type { RestoreProfileData } from '../src/lib/mkbwRestore';
 import { useToast } from '../src/components/ui/toast';
+import { isLayer0Ready } from '../src/data/proPresets';
 import { useDeviceStore } from '../src/stores/device';
 import { useHistoryStore } from '../src/stores/history';
 import { useKeymapStore } from '../src/stores/keymap';
@@ -3857,6 +3858,23 @@ describe('C4d part 4 gaps (reviewer, 4012e00)', () => {
     expect(r2.ok, r2.message).toBe(true);
     expect(device.layer0Unread.size).toBe(0);
     expect(device.layer0).toEqual(whole);
+  });
+
+  it('G-EVD-6: with no layer 0 held, a restore that reads back another layer only leaves every key unread', async () => {
+    const { device, mkbw, mock } = await connectAndEnable('g60');
+    const k = device.keys[0];
+    const cur = await mock.getKeycode(k, 1);
+    const before = cur === 0x04 ? 0x05 : 0x04;
+    seedStoredRecord(mkbw.activeKbKey!, {
+      journal: [{ id: 'j:1', profile: 0, kind: 'keymap', applied: 'onCommit', targets: [{ target: `keymap:1:${k.row},${k.col}`, before }], state: 'differs' }],
+    });
+    mkbw.refresh();
+    device.setLayer0([]); // a profile switch whose layer-0 read failed
+    const res = await mkbw.restoreJournal();
+    expect(res.ok, res.message).toBe(true);
+    expect(await mock.getKeycode(k, 1)).toBe(before);
+    expect([...device.layer0Unread]).toEqual(device.keys.map((x) => x.id));
+    expect(isLayer0Ready(device.keys, device.layer0, device.layer0Unread)).toBe(false);
   });
 
   it('N39: followRestoredProfile adopts verify read layer 0 directly with 0 layer-0 keymap read frames after verify', async () => {

@@ -902,6 +902,28 @@ describe('P-1: a layer-0 row without an answer never counts as "other keys"', ()
     await expectOnAndRight(device, sync);
   });
 
+  it('a profile switch whose layer-0 read failed: the Keymap page read fills the empty layer and turns it on (G-EVD-5)', async () => {
+    let lost = false;
+    tamperRow(3, (_n, codes) => (lost ? noAnswer() : codes()));
+    const { device, perf, sync } = await setupGeneric('g75');
+    expect(openBtn().disabled).toBe(false);
+
+    lost = true;
+    await device.switchProfile(1).catch(() => undefined);
+    lost = false; // the backup of this profile reads the row too; only the read of the switch was lost
+    await waitForAutoWrites(useMkbwStore());
+    await perf.load();
+    await flushPromises();
+    expect(device.activeProfile).toBe(1);
+    expect(device.layer0).toEqual([]);
+    expect(device.layer0Unread.size).toBe(0);
+    expectOff();
+
+    await useKeymapStore().load();
+    expect(device.layer0).toHaveLength(device.keys.length);
+    await expectOnAndRight(device, sync);
+  });
+
   it('a profile follow after a restore keeps the unread keys it is told about and drops the rest', async () => {
     firstReadLost();
     const { device, perf } = await setupGeneric('g75');
