@@ -59,6 +59,7 @@ import { useSettingsStore } from '../src/stores/settings';
 import { MAX_ATTEMPTS, PermanentSyncError, ReportedError, useSyncStore } from '../src/stores/sync';
 import type { BatchOutcome, DropSource } from '../src/stores/sync';
 import { installLocks, removeLocks } from './fake-locks';
+import { fastShortTimers } from './helpers/fastShortTimers';
 import { waitForAutoWrites } from './helpers/mkbwAuto';
 import { parseR148StoredRecord } from './helpers/r148RecordParser';
 import { createPiniaTracker, fakeProfilePollInterval } from './helpers/stopProfilePoll';
@@ -116,6 +117,7 @@ beforeEach(() => {
   setLocale('vi');
   installLocks();
   fakeProfilePollInterval();
+  fastShortTimers();
   clearToasts();
   pinias.freshPinia();
 });

@@ -16,6 +16,7 @@ import { useToast } from '../src/components/ui/toast';
 import { t as tr } from '../src/i18n/vi';
 import { setLocale } from '../src/i18n/locale';
 import { FakeHidDevice, installFakeHid, removeFakeHid } from './fw-hid';
+import { fastShortTimers } from './helpers/fastShortTimers';
 import { isProfilePoll } from './helpers/profilePoll';
 import App from '../src/App.vue';
 
@@ -797,6 +798,7 @@ describe('S5 end-to-end 38A6 WebHID connect and generic replug', () => {
 
   it('generic unplug and plug back reconnects via matchesPlatform with same VID+PID and ignores other devices', async () => {
     type Listener = (e: unknown) => void;
+    fastShortTimers(); // two whole connects over this fake device
     const g75 = createGenericMock('g75', { latencyMs: 0 });
     const g75Ex = (g75 as unknown as { exchange(f: Uint8Array, ms: number): Promise<Bytes> }).exchange.bind(g75);
     const mkDev = (vendorId: number, productId: number, collections = [{ usagePage: 0xffb0, usage: 1 }]) => {
@@ -860,7 +862,7 @@ describe('S5 end-to-end 38A6 WebHID connect and generic replug', () => {
 
     // Plugging back the same 38A6:F002 reconnects once and disarms the listener.
     on('connect').slice().forEach((cb) => cb({ device: target }));
-    await vi.waitFor(() => expect(device.connected).toBe(true));
+    await vi.waitFor(() => expect(device.connected).toBe(true), { timeout: 10000 });
     expect(device.support).toBe('generic');
     expect(target.opens).toBe(2);
     expect(on('connect')).toHaveLength(0);

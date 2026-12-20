@@ -120,6 +120,10 @@ describe('ProfileSelect', () => {
 });
 
 describe('ProfileSelect double-click on another profile', () => {
+  // The 500 ms window is measured with performance.now(): driven here, so the speed of the PC does not matter.
+  const CLOCK = ['setTimeout', 'clearTimeout', 'performance'] as const;
+  afterEach(() => { vi.useRealTimers(); });
+
   it('unmounting inside the window removes the swallow: a click right after reaches the page', async () => {
     const { spy, w } = await setup();
     await w.get('.ps__trigger').trigger('click');
@@ -140,6 +144,7 @@ describe('ProfileSelect double-click on another profile', () => {
 
   it('ignores the second click that lands under the closed popover', async () => {
     const { spy, w } = await setup();
+    vi.useFakeTimers({ toFake: [...CLOCK] });
     const link = document.createElement('a');
     link.href = '#/keymap';
     const onLink = vi.fn((e: Event) => e.preventDefault());
@@ -158,7 +163,7 @@ describe('ProfileSelect double-click on another profile', () => {
     expect(onDown).not.toHaveBeenCalled();
     expect(down.defaultPrevented).toBe(true);
     expect(onLink).not.toHaveBeenCalled();
-    await new Promise((r) => setTimeout(r, 520));
+    vi.advanceTimersByTime(520);
     link.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
     link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
     expect(onLink).toHaveBeenCalledTimes(1); // a new press after the 500 ms window works again
@@ -166,6 +171,7 @@ describe('ProfileSelect double-click on another profile', () => {
 
   it('a press that starts inside the window stays swallowed through its late release and click', async () => {
     const { spy, w } = await setup();
+    vi.useFakeTimers({ toFake: [...CLOCK] });
     const link = document.createElement('a');
     link.href = '#/performance';
     const onLink = vi.fn((e: Event) => e.preventDefault());
@@ -177,10 +183,10 @@ describe('ProfileSelect double-click on another profile', () => {
     await w.get('.ps__trigger').trigger('click');
     await w.findAll('[role="option"]')[2].trigger('click');
     expect(spy).toHaveBeenCalledWith(2);
-    await new Promise((r) => setTimeout(r, 400)); // a slow double-click: second press at +400 ms
+    vi.advanceTimersByTime(400); // a slow double-click: second press at +400 ms
     link.dispatchEvent(new Event('pointerdown', { bubbles: true, cancelable: true }));
     link.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
-    await new Promise((r) => setTimeout(r, 200)); // released after the window has ended
+    vi.advanceTimersByTime(200); // released after the window has ended
     link.dispatchEvent(new Event('pointerup', { bubbles: true, cancelable: true }));
     link.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
     link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));

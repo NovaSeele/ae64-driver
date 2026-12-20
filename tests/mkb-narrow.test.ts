@@ -107,8 +107,8 @@ function extractMaxWidthMediaRules(css: string): MediaRule[] {
   return out;
 }
 
-// Explicit exceptions for `@media (max-width: ...)` rules that pre-existed on base commit eeab422
-// (no MKB exception: every MKB narrow rule is scoped under .shell--generic).
+// Explicit exceptions for `@media (max-width: ...)` rules: those that pre-existed on base commit eeab422, and those of a
+// dialog that is teleported out of the shell (no MKB exception: every MKB narrow rule is scoped under .shell--generic).
 // Keyed by `${rel} | ${media} | ${unscopedSelector} | ${body}` so any new or modified max-width rule is caught,
 // and every entry must match a rule during the scan.
 const MAX_WIDTH_EXCEPTIONS: readonly string[] = [
@@ -137,6 +137,12 @@ const MAX_WIDTH_EXCEPTIONS: readonly string[] = [
   'src/pages/MacroPage.vue | (max-width: 1000px) | .main .at | flex: none; min-height: 0',
   'src/pages/MacroPage.vue | (max-width: 1200px) | .modes | grid-template-columns: 1fr',
   'src/pages/MacroPage.vue | (min-width: 1001px) and (max-width: 1200px) | .main .at__body | max-height: 320px',
+  // New in EVD: Dialog teleports to <body>, where .shell--generic never matches, and it has to fit a narrow window on every
+  // keyboard.
+  'src/components/performance/ProPresetsDialog.vue | (max-width: 560px) | .pro | grid-template-columns: minmax(0, 1fr); gap: var(--s-3)',
+  'src/components/performance/ProPresetsDialog.vue | (max-width: 560px) | .pro__list | display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-1)',
+  'src/components/performance/ProPresetsDialog.vue | (max-width: 560px) | .pro__row | flex-direction: column; align-items: flex-start',
+  'src/components/performance/ProPresetsDialog.vue | (max-width: 560px) | .pro__val | white-space: normal; overflow-wrap: break-word; max-width: 100%',
 ];
 
 describe('mkb narrow-viewport CSS scoping', () => {
