@@ -14,12 +14,9 @@ import { isDemoSeed } from '../protocol/mock';
 import { APPCFG_DONE_KEY, setAppcfgDone } from './appcfgDone';
 import { MOVED_KEY } from '../move/dataMove';
 import { MOVE_DONE_KEY } from '../move/moveDone';
-import { useCalibrationStore } from '../stores/calibration';
-import { useDeviceStore } from '../stores/device';
-import { useGamepadStore } from '../stores/gamepad';
-import { useSettingsStore } from '../stores/settings';
 import { useSyncStore } from '../stores/sync';
-import { LABS_FIRMWARE_KEY, useFirmwareStore } from '../stores/firmware';
+import { LABS_FIRMWARE_KEY } from '../stores/firmware';
+import { keyboardBusyKind } from '../update/busy';
 import { BEST_KEY, PREFS_KEY, RESULTS_KEY, bestValid, prefsValid, resultsValid } from '../typing/store';
 import {
   CUSTOM_SWITCHES_KEY, GENERIC_SWITCH_KEY, SWITCH_ASSIGN_KEY, SWITCH_CAPS_KEY, SWITCH_RECAL_KEY,
@@ -204,27 +201,17 @@ export function presetCount(raw: string | null | undefined): number {
 export const pageReload = { reload: (): void => window.location.reload() };
 
 export function useAppSettings() {
-  const device = useDeviceStore();
-  const calibration = useCalibrationStore();
-  const settings = useSettingsStore();
-  const gamepad = useGamepadStore();
   const sync = useSyncStore();
-  const firmware = useFirmwareStore();
 
   /**
-   * Why the page must not reload now, or null; read fresh every time (device.calibrationLocked() is not reactive).
-   * Writes through sync are waited for by sync.flush(); these go straight to the keyboard (exclusive) and flush() does
-   * not see them: a polling-rate change (and the USB restart after it), a config restore, gamepad writes and its USB
-   * restart, a profile switch, and on other keyboards every MKB-W backup read, write batch and restore. The text names
-   * no cause, as there are too many (DESIGN MKB v6.48f F2).
+   * Why the page must not reload now, or null; delegates to the shared `keyboardBusyKind()` check (DESIGN DUP §5)
+   * so appSettings.ts and the update store enforce the exact same busy conditions.
    */
   function busyNow(): string | null {
-    // A firmware session or rescue mode (DESIGN FW §3.4): a reload would cut the write or lose the bootloader.
-    if (firmware.active) return t('update.busyFirmware');
-    if (calibration.phase !== 'idle' || device.calibrationLocked()) return t('appcfg.busyCal');
-    if (device.exclusiveActive || settings.pollingState === 'applying' || settings.pollingState === 'reconnecting' || gamepad.usbBusy) {
-      return t('appcfg.busyWrite');
-    }
+    const kind = keyboardBusyKind();
+    if (kind === 'firmware') return t('update.busyFirmware');
+    if (kind === 'calibration') return t('appcfg.busyCal');
+    if (kind === 'write') return t('appcfg.busyWrite');
     return null;
   }
   /** For the buttons and the `dl__lock` line only; applyAndReload calls busyNow(). */

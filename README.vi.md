@@ -67,12 +67,27 @@ với bàn phím qua WebHID; vỏ không thêm mã thiết bị nào.
 - Bản portable chỉ là file exe: vẫn cần WebView2 runtime (Windows 10/11 thường đã có sẵn).
 - Ứng dụng chưa ký số nên SmartScreen có thể báo "Windows protected your PC": bấm "More info" (Thông tin thêm)
   rồi "Run anyway" (Vẫn chạy).
-- Ứng dụng desktop không bao giờ tự cập nhật. Muốn cập nhật, cài bản `setup.exe` mới hơn. Đến bản 0.3.1 ứng dụng tên là
-  AE64 Control: bộ cài mới gỡ bản cũ đó trước và giữ nguyên dữ liệu.
+- Ứng dụng không có service worker và không bao giờ tự cài bản mới. Ứng dụng kiểm tra GitHub Releases
+  (`https://github.com/NovaSeele/ae64-driver/releases/latest/download/latest.json`) sau khi mở 10 giây, rồi mỗi
+  giờ một lần khi cửa sổ đang hiện, hoặc khi bạn bấm **Cập nhật** ở cuối thanh bên.
+- Bản cài đặt: bấm **Cập nhật** sẽ tải `setup.exe` có chữ ký từ GitHub, xác minh chữ ký minisign, đóng ứng dụng để
+  cài rồi tự mở lại. Cài đặt và bản sao lưu được giữ nguyên.
+- Bản portable: kiểm tra cập nhật giống như trên nhưng không chạy bộ cài; bấm **Mở trang tải** để mở trang GitHub
+  Releases, tải file zip mới rồi thay file exe đang dùng.
+- Các bản 0.3.1 trở về trước (tên cũ AE64 Control) chưa có nút cập nhật và cần cập nhật thủ công một lần bằng
+  `setup.exe` mới hơn. Bộ cài mới tự gỡ AE64 Control cũ trước và giữ nguyên dữ liệu.
 - Cả bản cài lẫn bản portable đều lưu dữ liệu (cài đặt, quyền WebHID) trong `%LOCALAPPDATA%\com.novaseele.ae64`.
   Gỡ cài đặt giữ thư mục này, trừ khi bạn tick "Delete the application data" trong trình gỡ; nếu không, xoá bằng
   tay khi muốn sạch hẳn.
-- Tự build: `npm run desktop:build` (cần Rust và WebView2); chi tiết ở [bản tiếng Anh](README.md#desktop-app-windows).
+- Quy tắc phát hành: mỗi bản phát hành web cũng là một bản phát hành desktop, từ cùng một commit, với `version` mới
+  trong `package.json`.
+- Tự build: `npm run desktop:build` (cần Rust và WebView2). Để tự build mà không có khoá ký, không có gì thay đổi.
+- Các bước phát hành:
+  1. Tăng `version` trong `package.json`, rồi chạy `npm run desktop:build` (thêm `--target <dir>` nếu đổi thư mục Cargo target).
+  2. Chạy `node scripts/desktop/release-files.mjs --key <đường dẫn khoá> [--out <dir>] [--target <dir>]` (mật khẩu lấy từ `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` hoặc rỗng) để ký `setup.exe`, kiểm tra chữ ký cùng file exe với `tauri.conf.json`, và xuất bốn tệp: `setup.exe`, zip portable, `latest.json`, `SHA256SUMS.txt`.
+  3. Tạo GitHub Release dạng **nháp (draft)** `v<version>` kèm cả bốn tệp, tải lại bốn tệp đó về máy, rồi kiểm tra bằng `node scripts/desktop/release-files.mjs --verify <thư mục tải về> [--out <thư mục xuất>]`.
+  4. Xuất bản bản nháp trong một bước.
+- Thu hồi bản lỗi: đánh dấu bản phát hành trước làm bản mới nhất, rồi phát hành bản sửa lỗi với `version` cao hơn (bộ cập nhật không bao giờ hạ phiên bản).
 
 ## Cập nhật ứng dụng
 

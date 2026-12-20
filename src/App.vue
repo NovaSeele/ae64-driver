@@ -6,6 +6,7 @@ import Sidebar from './components/shell/Sidebar.vue';
 import TopBar from './components/shell/TopBar.vue';
 import ViewModeBanner from './components/shell/ViewModeBanner.vue';
 import ConnectScreen from './components/shell/ConnectScreen.vue';
+import InstallOverlay from './components/shell/InstallOverlay.vue';
 import Wallpaper from './components/shell/Wallpaper.vue';
 import { startWallpaper } from './data/wallpaperState';
 import ToastHost from './components/ui/Toast.vue';
@@ -126,7 +127,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="shell" :class="{ 'shell--collapsed': collapsed, 'shell--generic': device.support === 'generic' }">
+  <div class="shell" :class="{ 'shell--collapsed': collapsed, 'shell--generic': device.support === 'generic' }" :inert="update.state === 'installing' || undefined">
     <Sidebar v-model:compact="collapsed" />
     <main class="main">
       <Wallpaper />
@@ -152,6 +153,7 @@ onBeforeUnmount(() => {
       </div>
     </main>
     <ToastHost />
+    <InstallOverlay :open="update.state === 'installing'" />
   </div>
 </template>
 

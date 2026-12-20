@@ -1,12 +1,18 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The page uses WebHID, a browser API, and one Tauri API: tauri-plugin-opener's open_url, only for a listed firmware file on the maker's server (https://hub.xsyd.top/storage/firmware/*), opened in the system browser from the Firmware page's maker link. Nothing else is opened.",
+  "description": "The page uses WebHID (a browser API) plus two Tauri plugins: tauri-plugin-opener's open_url (only for a listed firmware file on https://hub.xsyd.top/storage/firmware/* and the portable app's download page at https://github.com/NovaSeele/ae64-driver/releases/latest) and tauri-plugin-updater's check, download and install (not download_and_install, so the page can check before exiting).",
   "windows": ["main"],
   "permissions": [
     {
       "identifier": "opener:allow-open-url",
-      "allow": [{ "url": "https://hub.xsyd.top/storage/firmware/*" }]
-    }
+      "allow": [
+        { "url": "https://hub.xsyd.top/storage/firmware/*" },
+        { "url": "https://github.com/NovaSeele/ae64-driver/releases/latest" }
+      ]
+    },
+    "updater:allow-check",
+    "updater:allow-download",
+    "updater:allow-install"
   ]
 }

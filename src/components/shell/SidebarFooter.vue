@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
-import { IconLayoutSidebarLeftCollapse, IconInfoCircle, IconLayoutSidebarLeftExpand, IconRefresh } from '@tabler/icons-vue';
+import { IconLayoutSidebarLeftCollapse, IconLayoutSidebarLeftExpand, IconRefresh } from '@tabler/icons-vue';
 import Dialog from '../ui/Dialog.vue';
 import Button from '../ui/Button.vue';
 import Segmented from '../ui/Segmented.vue';
@@ -11,7 +11,6 @@ import { DESKTOP, useUpdateStore } from '../../update';
 
 const compact = defineModel<boolean>('compact', { default: false });
 const update = useUpdateStore();
-/** The desktop app never updates itself (a newer setup.exe does): no check button. */
 const desktop = DESKTOP;
 const help = ref(false);
 
@@ -31,11 +30,15 @@ const LANG_OPTIONS = computed<{ value: Locale; label: string; title: string }[]>
   { value: 'en', label: 'EN', title: t('lang.en') },
 ]);
 
-const updatePending = computed(() => !desktop && (update.state === 'available' || update.state === 'deferred'));
-const updateAccent = computed(() => !desktop && (update.state === 'available' || update.state === 'downloading' || update.state === 'deferred'));
-const updatePill = computed(() => !desktop && !compact.value);
-const updateBusy = computed(() => update.state === 'checking' || update.state === 'downloading');
-const updateLabel = computed(() => desktop ? t('nav.version') : t('nav.update') + (updatePending.value ? t('nav.updateAvailableSuffix') : ''));
+const updatePending = computed(() => update.state === 'available' || update.state === 'deferred');
+const updateAccent = computed(
+  () => update.state === 'available' || update.state === 'downloading' || update.state === 'deferred' || update.state === 'installing',
+);
+const updatePill = computed(() => !compact.value);
+const updateBusy = computed(
+  () => update.state === 'checking' || update.state === 'downloading' || update.state === 'installing',
+);
+const updateLabel = computed(() => t('nav.update') + (updatePending.value ? t('nav.updateAvailableSuffix') : ''));
 const updateAriaLabel = computed(() =>
   updatePill.value
     ? (updatePending.value ? t('nav.updateShort') + t('nav.updateAvailableSuffix') : undefined)
@@ -64,7 +67,7 @@ function clearAnnounce(): void {
 }
 
 function speakOnce(): void {
-  if (desktop || update.state !== 'available' || !update.foundQuietly) return;
+  if (update.state !== 'available' || !update.foundQuietly) return;
   if (announceTimer !== null) clearTimeout(announceTimer);
   announce.value = t('nav.updateFoundSr', { label: t('nav.updateShort') });
   announceTimer = setTimeout(() => {
@@ -74,7 +77,7 @@ function speakOnce(): void {
 }
 
 function scheduleAnnounce(): void {
-  if (desktop || update.state !== 'available' || !update.foundQuietly) return;
+  if (update.state !== 'available' || !update.foundQuietly) return;
   if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
     stopVisibleWait();
     pendingVisibleListener = () => {
@@ -133,8 +136,7 @@ function formatUpdateDate(iso: string): string {
       aria-haspopup="dialog"
       @click="help = true"
     >
-      <IconInfoCircle v-if="desktop" :size="19" stroke-width="1.5" aria-hidden="true" />
-      <template v-else-if="updatePill">
+      <template v-if="updatePill">
         <span class="side-foot__icon" aria-hidden="true">
           <IconRefresh class="side-foot__refresh" :class="{ 'side-foot__refresh--spin': updateBusy }" :size="19" stroke-width="1.5" aria-hidden="true" />
           <span v-if="updatePending" class="side-foot__dot" aria-hidden="true" />
@@ -165,7 +167,7 @@ function formatUpdateDate(iso: string): string {
           <div class="help__version-row">
             <span class="help__version-text">{{ t('update.version', { version: update.currentVersion }) }}</span>
             <Button
-              v-if="!desktop && (update.state === 'idle' || update.state === 'upToDate')"
+              v-if="update.state === 'idle' || update.state === 'upToDate'"
               size="sm"
               @click="update.check()"
             >
@@ -173,11 +175,7 @@ function formatUpdateDate(iso: string): string {
             </Button>
           </div>
 
-          <div v-if="desktop" class="help__status-row">
-            <span>{{ t('update.desktopHint') }}</span>
-          </div>
-
-          <div v-else-if="update.state === 'checking'" class="help__status-row">
+          <div v-if="update.state === 'checking'" class="help__status-row">
             <span class="micro">{{ t('update.checking') }}</span>
           </div>
 
@@ -185,25 +183,45 @@ function formatUpdateDate(iso: string): string {
             <span>{{ t('update.upToDate') }}</span>
           </div>
 
-          <div v-else-if="update.state === 'available' && update.availableInfo" class="help__status-row help__status-row--avail">
-            <span>{{ t('update.available', { version: update.availableInfo.version, date: formatUpdateDate(update.availableInfo.builtAt) }) }}</span>
-            <Button variant="primary" size="sm" :disabled="update.busyReason !== null" :title="update.busyReason ?? undefined" @click="update.apply()">
-              {{ t('update.apply') }}
-            </Button>
-          </div>
-          <div v-if="update.state === 'available' && update.error" class="help__status-row help__status-row--info" role="status">
-            <span>{{ update.error }}</span>
-          </div>
+          <template v-else-if="update.state === 'available' && update.availableInfo">
+            <div class="help__status-row help__status-row--avail">
+              <span>{{ t('update.available', { version: update.availableInfo.version, date: formatUpdateDate(update.availableInfo.builtAt) }) }}</span>
+              <Button
+                variant="primary"
+                size="sm"
+                :disabled="!(desktop && update.portable) && update.busyReason !== null"
+                :title="!(desktop && update.portable) ? (update.busyReason ?? undefined) : undefined"
+                @click="update.apply()"
+              >
+                {{ t(desktop && update.portable ? 'update.openDownload' : 'update.apply') }}
+              </Button>
+            </div>
+            <div v-if="desktop" class="help__status-row">
+              <span>{{ t(update.portable ? 'update.portableHint' : 'update.desktopRestart') }}</span>
+            </div>
+            <div v-if="update.error" class="help__status-row help__status-row--info" role="status">
+              <span>{{ update.error }}</span>
+            </div>
+          </template>
 
           <div v-else-if="update.state === 'downloading'" class="help__status-row">
-            <span>{{ t('update.downloading') }}</span>
+            <span>{{ desktop && typeof update.progress === 'number' ? t('update.downloadingPct', { pct: update.progress }) : t('update.downloading') }}</span>
           </div>
 
-          <div v-else-if="update.state === 'deferred'" class="help__status-row help__status-row--info" role="status">
-            <span>{{ t('update.deferred', { version: update.deferredVersion }) }}</span>
-            <Button size="sm" :disabled="update.busyReason !== null" :title="update.busyReason ?? undefined" @click="update.reloadNow()">
-              {{ t('update.reloadNow') }}
-            </Button>
+          <template v-else-if="update.state === 'deferred'">
+            <div class="help__status-row help__status-row--info" role="status">
+              <span>{{ t(desktop ? 'update.deferredDesktop' : 'update.deferred', { version: update.deferredVersion }) }}</span>
+              <Button size="sm" :disabled="update.busyReason !== null" :title="update.busyReason ?? undefined" @click="update.reloadNow()">
+                {{ t(desktop ? 'update.installNow' : 'update.reloadNow') }}
+              </Button>
+            </div>
+            <div v-if="desktop && update.error" class="help__status-row help__status-row--info" role="status">
+              <span>{{ update.error }}</span>
+            </div>
+          </template>
+
+          <div v-else-if="update.state === 'installing'" class="help__status-row">
+            <span>{{ t('update.installing') }}</span>
           </div>
 
           <div v-else-if="update.state === 'error'" class="help__status-row help__status-row--err">

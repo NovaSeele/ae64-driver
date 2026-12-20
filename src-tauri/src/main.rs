@@ -6,6 +6,8 @@ use tauri::Manager;
 
 // The page talks to the keyboard itself (WebHID); this shell only hosts it. One exception (DESIGN FW §3.4): while a firmware
 // session runs the page asks the shell to hold the window open; closing it then asks the page, which shows a dialog.
+// Note (DESIGN DUP §4): HOLD_CLOSE only intercepts window close requests; it does not stop tauri-plugin-updater's
+// process exit during install. The page checks that it is safe before calling install().
 static HOLD_CLOSE: AtomicBool = AtomicBool::new(false);
 
 /// The page's firmware session started (true) or ended (false).
@@ -21,13 +23,27 @@ fn force_close(window: tauri::Window) {
     let _ = window.close();
 }
 
+/// Returns "installed" for an NSIS-installed build, else "portable".
+#[tauri::command]
+fn install_kind() -> &'static str {
+    if matches!(
+        tauri::utils::platform::bundle_type(),
+        Some(tauri::utils::config::BundleType::Nsis)
+    ) {
+        "installed"
+    } else {
+        "portable"
+    }
+}
+
 fn main() {
     tauri::Builder::default()
-        // One Tauri API for the page (DESIGN OFU v1.7 §3.2): open_url for the Firmware page's maker link, scoped in
-        // capabilities/default.json to https://hub.xsyd.top/storage/firmware/*. No automatic link handling: the page calls it
-        // itself, from that link only.
+        // open_url is scoped in capabilities/default.json to the Firmware page's maker link
+        // (https://hub.xsyd.top/storage/firmware/*) and the portable app's latest release page
+        // (https://github.com/NovaSeele/ae64-driver/releases/latest). No automatic link handling: the page calls it itself.
         .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
-        .invoke_handler(tauri::generate_handler![hold_close, force_close])
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .invoke_handler(tauri::generate_handler![hold_close, force_close, install_kind])
         // A page (re)load starts without a session: release the hold, so a webview that reloaded mid-session can still be
         // closed (FW review FW-2). The page also calls hold_close(false) at start-up.
         .on_page_load(|_webview, payload| {

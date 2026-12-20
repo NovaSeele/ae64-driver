@@ -15,6 +15,24 @@ vi.mock('../src/update/desktop', () => ({
     return flags.desktop;
   },
 }));
+const desktopUpdater = vi.hoisted(() => ({
+  checkDesktop: vi.fn<() => Promise<unknown>>().mockResolvedValue(null),
+  installKind: vi.fn<() => Promise<'installed' | 'portable'>>().mockResolvedValue('installed'),
+  openReleasePage: vi.fn<() => Promise<boolean>>().mockResolvedValue(true),
+  otherWindowOpen: vi.fn<() => Promise<boolean>>().mockResolvedValue(false),
+  announceWindow: vi.fn(),
+}));
+vi.mock('../src/update/desktopUpdater', async (orig) => {
+  const actual = await orig<typeof import('../src/update/desktopUpdater')>();
+  return {
+    ...actual,
+    checkDesktop: () => desktopUpdater.checkDesktop(),
+    installKind: () => desktopUpdater.installKind(),
+    openReleasePage: () => desktopUpdater.openReleasePage(),
+    otherWindowOpen: () => desktopUpdater.otherWindowOpen(),
+    announceWindow: () => desktopUpdater.announceWindow(),
+  };
+});
 
 const origOnLine = Object.getOwnPropertyDescriptor(Navigator.prototype, 'onLine');
 const origVisibility = Object.getOwnPropertyDescriptor(Document.prototype, 'visibilityState');
@@ -42,6 +60,11 @@ describe('update quiet checks', () => {
 
   beforeEach(() => {
     flags.desktop = false;
+    desktopUpdater.checkDesktop.mockReset().mockResolvedValue(null);
+    desktopUpdater.installKind.mockReset().mockResolvedValue('installed');
+    desktopUpdater.openReleasePage.mockReset().mockResolvedValue(true);
+    desktopUpdater.otherWindowOpen.mockReset().mockResolvedValue(false);
+    desktopUpdater.announceWindow.mockReset();
     setActivePinia(createPinia());
     vi.restoreAllMocks();
     Reflect.deleteProperty(navigator, 'serviceWorker');
@@ -486,21 +509,28 @@ describe('update quiet checks', () => {
       w.unmount();
     });
 
-    it('(f) on desktop the status region stays empty', async () => {
+    it('(f) on desktop a quiet find announces nav.updateFoundSr and shows the accent pill', async () => {
       flags.desktop = true;
       setLocale('vi');
+      desktopUpdater.checkDesktop.mockResolvedValue({
+        version: '99.0.0',
+        builtAt: '2026-11-27T12:00:00Z',
+        download: vi.fn(),
+        install: vi.fn(),
+      });
       const store = useUpdateStore();
-      store.availableInfo = { version: '99.0.0', builtAt: '' };
-      store.state = 'available';
-      store.foundQuietly = true;
+      const w = mount(SidebarFooter, { props: { compact: false }, attachTo: document.body });
+      const region = w.find('.side-foot > .sr-only[role="status"]');
 
-      const w = mount(SidebarFooter, { attachTo: document.body });
+      await store.checkQuietly();
       await flushPromises();
 
-      const region = w.find('.side-foot > .sr-only[role="status"]');
+      expect(store.state).toBe('available');
+      expect(store.foundQuietly).toBe(true);
       expect(region.exists()).toBe(true);
-      expect(region.text()).toBe('');
-      expect(w.find('.side-foot__btn').classes()).not.toContain('side-foot__btn--pill');
+      expect(region.text()).toBe(spokenFound());
+      expect(w.find('.side-foot__btn').classes()).toContain('side-foot__btn--pill');
+      expect(w.find('.side-foot__btn').classes()).toContain('side-foot__btn--update');
       w.unmount();
     });
 
@@ -634,37 +664,45 @@ describe('update quiet checks', () => {
   });
 
   describe('mutant guards (QM1, QM2, QM6)', () => {
-    it('QM1: checkQuietly() on desktop makes no fetch and no SW message from idle or check-error', async () => {
+    it('QM1: checkQuietly() on desktop uses checkDesktop (never fetch or SW message) from idle or check-error', async () => {
       flags.desktop = true;
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-11-27T12:00:00Z'));
       const store = useUpdateStore();
 
       for (const startState of ['idle', 'error'] as const) {
+        desktopUpdater.checkDesktop.mockClear().mockResolvedValue(null);
         store.state = startState;
         store.applyFailed = false;
         store.error = startState === 'error' ? 'Prev check error' : null;
 
-        // Without SW controller
+        // Without SW controller: calls checkDesktop, never fetch
         Reflect.deleteProperty(navigator, 'serviceWorker');
         const fetchMock = mockRelease('99.0.0+20261127120000');
         vi.stubGlobal('fetch', fetchMock);
         await store.checkQuietly();
+        expect(desktopUpdater.checkDesktop).toHaveBeenCalledTimes(1);
         expect(fetchMock).not.toHaveBeenCalled();
-        expect(store.state).toBe(startState);
+        expect(store.state).toBe(startState === 'error' ? 'upToDate' : 'idle');
 
-        // With SW controller
+        // With SW controller: calls checkDesktop after throttle, never posts SW message or fetch
+        vi.advanceTimersByTime(QUIET_CHECK_MIN_MS);
+        store.state = startState;
+        store.error = startState === 'error' ? 'Prev check error' : null;
         const postMessage = vi.fn();
         Object.defineProperty(navigator, 'serviceWorker', {
           value: { controller: { postMessage }, ready: Promise.resolve({}) },
           configurable: true,
         });
         await store.checkQuietly();
+        expect(desktopUpdater.checkDesktop).toHaveBeenCalledTimes(2);
         expect(postMessage).not.toHaveBeenCalled();
         expect(fetchMock).not.toHaveBeenCalled();
-        expect(store.state).toBe(startState);
+        vi.advanceTimersByTime(QUIET_CHECK_MIN_MS);
       }
     });
 
-    it('QM2: startQuietChecks() on desktop sets no timers or listener and never checks', async () => {
+    it('QM2: startQuietChecks() on desktop runs the same timers via checkDesktop (never fetch or SW message)', async () => {
       flags.desktop = true;
       vi.useFakeTimers();
       vi.setSystemTime(new Date('2026-11-27T12:00:00Z'));
@@ -677,22 +715,28 @@ describe('update quiet checks', () => {
         value: { controller: { postMessage }, ready: Promise.resolve({}) },
         configurable: true,
       });
-      const addListenerSpy = vi.spyOn(document, 'addEventListener');
 
       const stop = store.startQuietChecks();
       try {
-        expect(vi.getTimerCount()).toBe(0);
-        expect(addListenerSpy).not.toHaveBeenCalledWith('visibilitychange', expect.any(Function));
+        await vi.advanceTimersByTimeAsync(9_999);
+        expect(desktopUpdater.checkDesktop).not.toHaveBeenCalled();
 
-        await vi.advanceTimersByTimeAsync(10_000);
-        await vi.advanceTimersByTimeAsync(61 * 60 * 1000);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(desktopUpdater.checkDesktop).toHaveBeenCalledTimes(1);
+
+        vi.advanceTimersByTime(31 * 60 * 1000);
         setVisibility('visible');
         document.dispatchEvent(new Event('visibilitychange'));
         await flushPromises();
+        expect(desktopUpdater.checkDesktop).toHaveBeenCalledTimes(2);
 
+        stop();
+        vi.advanceTimersByTime(61 * 60 * 1000);
+        document.dispatchEvent(new Event('visibilitychange'));
+        await flushPromises();
+        expect(desktopUpdater.checkDesktop).toHaveBeenCalledTimes(2);
         expect(fetchMock).not.toHaveBeenCalled();
         expect(postMessage).not.toHaveBeenCalled();
-        expect(store.state).toBe('idle');
       } finally {
         stop();
       }
@@ -1053,25 +1097,36 @@ describe('update quiet checks', () => {
       }
     });
 
-    it('(u6) desktop expanded and rail have no label, no pill box, aria-label nav.version, info icon, aria-haspopup=dialog (kills L4)', () => {
+    it('(u6) desktop expanded and rail match the web pill, dot, accent, refresh icon and spin (including installing)', () => {
       flags.desktop = true;
+      const DESKTOP_STATES: UpdateState[] = [...ALL_STATES, 'installing'];
+      const DESKTOP_ACCENT = new Set<UpdateState>([...ACCENT_STATES, 'installing']);
+      const DESKTOP_SPIN = new Set<UpdateState>(['checking', 'downloading', 'installing']);
       for (const lang of ['vi', 'en'] as const) {
         setLocale(lang);
         for (const compact of [false, true]) {
-          for (const st of ['idle', 'available', 'deferred'] as const) {
+          for (const st of DESKTOP_STATES) {
             setUpdateState(st);
             const w = mount(SidebarFooter, { props: { compact }, attachTo: document.body });
             const btn = w.find('.side-foot__btn');
-            expect(btn.classes(), `${lang}/compact=${compact}/${st}`).not.toContain('side-foot__btn--pill');
-            expect(btn.classes(), `${lang}/compact=${compact}/${st}`).not.toContain('side-foot__btn--update');
-            expect(btn.find('.side-foot__pill-label').exists(), `${lang}/compact=${compact}/${st}`).toBe(false);
-            expect(btn.find('.side-foot__dot').exists(), `${lang}/compact=${compact}/${st}`).toBe(false);
-            expect(btn.text().trim(), `${lang}/compact=${compact}/${st}`).toBe('');
-            expect(btn.attributes('aria-label'), `${lang}/compact=${compact}/${st}`).toBe(tr('nav.version'));
-            expect(btn.attributes('title'), `${lang}/compact=${compact}/${st}`).toBe(tr('nav.version'));
+            const expectDot = DOT_STATES.has(st);
+            expect(btn.classes().includes('side-foot__btn--pill'), `${lang}/compact=${compact}/${st}`).toBe(!compact);
+            expect(btn.classes().includes('side-foot__btn--update'), `${lang}/compact=${compact}/${st}`).toBe(DESKTOP_ACCENT.has(st));
+            expect(btn.find('.side-foot__dot').exists(), `${lang}/compact=${compact}/${st}`).toBe(expectDot);
+            expect(btn.find('.side-foot__refresh').exists(), `${lang}/compact=${compact}/${st}`).toBe(true);
+            expect(btn.find('.side-foot__refresh').classes().includes('side-foot__refresh--spin'), `${lang}/compact=${compact}/${st}`).toBe(DESKTOP_SPIN.has(st));
+            expect(btn.find('svg.tabler-icon-info-circle').exists(), `${lang}/compact=${compact}/${st}`).toBe(false);
             expect(btn.attributes('aria-haspopup'), `${lang}/compact=${compact}/${st}`).toBe('dialog');
-            expect(btn.find('svg.tabler-icon-info-circle').exists(), `${lang}/compact=${compact}/${st}`).toBe(true);
-            expect(btn.find('.side-foot__refresh').exists(), `${lang}/compact=${compact}/${st}`).toBe(false);
+            if (!compact) {
+              expect(btn.find('.side-foot__pill-label').text().trim(), `${lang}/expanded/${st}`).toBe(tr('nav.updateShort'));
+              expect(btn.attributes('aria-label'), `${lang}/expanded/${st}`).toBe(
+                expectDot ? tr('nav.updateShort') + tr('nav.updateAvailableSuffix') : undefined,
+              );
+            } else {
+              const expectedLabel = tr('nav.update') + (expectDot ? tr('nav.updateAvailableSuffix') : '');
+              expect(btn.attributes('aria-label'), `${lang}/rail/${st}`).toBe(expectedLabel);
+              expect(btn.attributes('title'), `${lang}/rail/${st}`).toBe(expectedLabel);
+            }
             w.unmount();
           }
         }

@@ -62,19 +62,33 @@ A small [Tauri 2](https://tauri.app) shell around the same page, using the syste
 keyboard itself (WebHID); the shell adds no device code.
 
 - Build: `npm run desktop:build` (needs Rust and the WebView2 runtime). It builds the frontend with
-  `vite build --mode desktop`, then runs `tauri build`. Develop with `npm run desktop:dev`.
+  `vite build --mode desktop`, then runs `tauri build`. To build without the signing key, nothing changes. Develop with `npm run desktop:dev`.
 - Output, in `src-tauri/target/release/bundle/nsis/`: `EverDriver_<version>_x64-setup.exe` and
-  `EverDriver_<version>_x64-portable.zip` (just the exe). On GitHub Releases they come with a `SHA256SUMS.txt`.
-- Up to 0.3.1 the app was called AE64 Control. The installer removes that version first (its own uninstaller, silent;
-  `src-tauri/windows/installer-hooks.nsh`) and keeps its data.
+  `EverDriver_<version>_x64-portable.zip` (just the exe). On GitHub Releases they come with `latest.json` and `SHA256SUMS.txt`.
 - The installer is per-user: no administrator rights. WebView2 is downloaded and installed automatically if it is
   missing (Windows 10/11 normally have it).
 - The app is unsigned, so SmartScreen may say "Windows protected your PC": click "More info", then "Run anyway".
-- The desktop app never updates itself and has no service worker. To update, install the newer `setup.exe`.
-- The portable zip is just the exe: it still needs the WebView2 runtime (Windows 10/11 normally have it).
+- The desktop app has no service worker and never installs an update on its own. It checks GitHub Releases
+  (`https://github.com/NovaSeele/ae64-driver/releases/latest/download/latest.json`) 10 s after start and then once
+  an hour while the window is visible, or when you click **Update** in the sidebar footer.
+- Installed app: clicking **Update** downloads the signed `setup.exe` from GitHub, verifies its minisign signature,
+  closes the app to install it, and opens it again. Settings and backups stay.
+- Portable app: the portable zip is just the exe (it still needs WebView2). It checks for updates the same way, but
+  never runs an installer: clicking **Open download page** opens GitHub Releases so you can download the new zip and
+  replace the exe.
+- Version 0.3.1 and older (named AE64 Control) have no built-in updater and must be updated by hand once with the
+  newer `setup.exe`. The installer removes AE64 Control first (its own uninstaller, silent;
+  `src-tauri/windows/installer-hooks.nsh`) and keeps its data.
 - Installed and portable apps both keep their data (settings, WebHID permission) in
   `%LOCALAPPDATA%\com.novaseele.ae64`. Uninstalling keeps that folder unless you tick "Delete the application data" in the uninstaller; otherwise delete it by hand for a full clean.
-- For each desktop release, bump `version` in `package.json`: `setup.exe` and Apps & features show it.
+- Release rule: every web release is also a desktop release, from the same commit, with a new `version` in
+  `package.json` (`setup.exe`, `latest.json` and Apps & features show it).
+- Release steps:
+  1. Bump `version` in `package.json`, then run `npm run desktop:build` (pass `--target <dir>` for a custom Cargo target directory).
+  2. Run `node scripts/desktop/release-files.mjs --key <path> [--out <dir>] [--target <dir>]` (password from `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` or empty). It signs `setup.exe`, checks the signature and built binaries against `tauri.conf.json`, and writes the setup, portable zip, `latest.json` and `SHA256SUMS.txt`.
+  3. Create a **draft** GitHub Release `v<version>` with all four files, download them again, and run `node scripts/desktop/release-files.mjs --verify <downloaded-dir> [--out <out-dir>]`.
+  4. Publish the draft release in one step.
+- Withdrawing a bad release: mark the previous release as latest, then ship a fix with a higher version (the updater never downgrades).
 - The desktop frontend is built into `dist-desktop/`, so it never mixes with the web build in `dist/`.
 - Zero-download alternative: install the web app from Chrome or Edge ("Install app").
 

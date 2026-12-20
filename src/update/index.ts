@@ -1,18 +1,42 @@
 import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 import { useDeviceStore } from '../stores/device';
-import { useCalibrationStore } from '../stores/calibration';
 import { useSyncStore } from '../stores/sync';
-import { useFirmwareStore } from '../stores/firmware';
 import { t as tr } from '../i18n/vi';
 import { isNewerVersion } from './version';
 import { DESKTOP } from './desktop';
+import { keyboardBusyKind, type BusyKind } from './busy';
+import {
+  checkDesktop,
+  DesktopUpdateError,
+  installKind,
+  openReleasePage,
+  otherWindowOpen,
+  type DesktopRelease,
+} from './desktopUpdater';
 
 export * from './version';
 export { installChunkGuard, isChunkLoadError } from './chunkGuard';
 export { DESKTOP };
+export { keyboardBusyKind, type BusyKind };
 
-export type UpdateState = 'idle' | 'checking' | 'upToDate' | 'available' | 'downloading' | 'deferred' | 'error';
+/** Desktop only (DUP-1): asks every page's beforeunload listener whether unsaved drafts are open. */
+export function hasUnsavedDraft(): boolean {
+  if (typeof window === 'undefined') return false;
+  const ev = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(ev);
+  return ev.defaultPrevented;
+}
+
+export type UpdateState =
+  | 'idle'
+  | 'checking'
+  | 'upToDate'
+  | 'available'
+  | 'downloading'
+  | 'deferred'
+  | 'installing'
+  | 'error';
 
 export interface AvailableVersion {
   version: string;
@@ -67,24 +91,39 @@ export const useUpdateStore = defineStore('update', () => {
   const error = ref<string | null>(null);
   /** Version downloaded but not yet applied (state 'deferred'). */
   const deferredVersion = ref('');
-  /** The state 'error' came from Update (download), not from a check. */
+  /** The state 'error' came from Update (download/install), not from a check. */
   const applyFailed = ref(false);
+  /** Desktop only: true when running the portable zip build (opens GitHub Releases instead of installing). */
+  const portable = ref(false);
+  /** Desktop only: whole-number download percent (0..100), or null when total size is unknown. */
+  const progress = ref<number | null>(null);
   /** WX7 4a: a part of the app did not load (a newer release replaced this one): the page says so, the user reloads. */
   const chunkFailed = ref(false);
   function noteChunkFailed(): void {
     chunkFailed.value = true;
   }
 
-  /** Why the page must not reload now (a reload mid-write or mid-calibration can leave the keyboard half-written). */
-  const busyReason = computed<string | null>(() => {
-    const device = useDeviceStore();
-    const calibration = useCalibrationStore();
-    // A firmware session (or rescue mode): a reload would cut the write or lose the bootloader (DESIGN FW §3.4).
-    if (useFirmwareStore().active) return tr('update.busyFirmware');
-    if (device.exclusiveActive) return tr('update.busyWrite');
-    if (calibration.phase !== 'idle' || device.calibrationLocked()) return tr('update.busyCalibration');
+  let pendingRelease: DesktopRelease | null = null;
+  let applyInFlight = false;
+
+  /** Checked fresh (the computed may cache device.calibrationLocked(), which is not reactive). */
+  function busyNow(): string | null {
+    const kind = keyboardBusyKind();
+    if (kind === 'firmware') return tr('update.busyFirmware');
+    if (kind === 'calibration') return tr('update.busyCalibration');
+    if (kind === 'write' || useSyncStore().held) return tr('update.busyWrite');
     return null;
-  });
+  }
+
+  /** Why the page must not reload or exit now (a reload/exit mid-write or mid-calibration can leave the keyboard half-written). */
+  const busyReason = computed<string | null>(busyNow);
+
+  function desktopErrorText(err: unknown, fallback: 'reach' | 'install' = 'reach'): string {
+    const kind = err instanceof DesktopUpdateError ? err.kind : fallback;
+    if (kind === 'signature') return tr('update.errSignature');
+    if (kind === 'install') return tr('update.errInstall');
+    return tr('update.errReach');
+  }
 
   async function postSwMessage<T>(msg: { type: string; version?: string }, timeoutMs = 15000): Promise<T> {
     if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
@@ -122,7 +161,16 @@ export const useUpdateStore = defineStore('update', () => {
     });
   }
 
-  async function lookupLatest(): Promise<AvailableVersion | null> {
+  async function lookupLatest(): Promise<{ info: AvailableVersion; release?: DesktopRelease } | null> {
+    if (DESKTOP) {
+      const rel = await checkDesktop();
+      if (!rel) return null;
+      return {
+        info: { version: rel.version, builtAt: rel.builtAt },
+        release: rel,
+      };
+    }
+
     const hasSw =
       typeof navigator !== 'undefined' &&
       'serviceWorker' in navigator &&
@@ -143,8 +191,10 @@ export const useUpdateStore = defineStore('update', () => {
       }
       if (reply.available && reply.latest && isNewerVersion(reply.latest, currentVersion)) {
         return {
-          version: reply.latest,
-          builtAt: reply.builtAt || '',
+          info: {
+            version: reply.latest,
+            builtAt: reply.builtAt || '',
+          },
         };
       }
       return null;
@@ -159,8 +209,10 @@ export const useUpdateStore = defineStore('update', () => {
     const latest = data.version;
     if (latest && isNewerVersion(latest, currentVersion)) {
       return {
-        version: latest,
-        builtAt: data.builtAt || '',
+        info: {
+          version: latest,
+          builtAt: data.builtAt || '',
+        },
       };
     }
     return null;
@@ -169,8 +221,8 @@ export const useUpdateStore = defineStore('update', () => {
   let checkEpoch = 0;
 
   async function check(): Promise<void> {
-    if (DESKTOP) return;
-    checkEpoch++;
+    if (DESKTOP && (state.value === 'deferred' || state.value === 'downloading' || state.value === 'installing')) return;
+    const epoch = ++checkEpoch;
     foundQuietly.value = false;
     state.value = 'checking';
     error.value = null;
@@ -178,23 +230,32 @@ export const useUpdateStore = defineStore('update', () => {
 
     try {
       const next = await lookupLatest();
+      if (checkEpoch !== epoch) return;
       if (next) {
+        if (DESKTOP) {
+          const isPortable = (await installKind()) === 'portable';
+          if (checkEpoch !== epoch) return;
+          portable.value = isPortable;
+          pendingRelease = next.release ?? null;
+        }
         state.value = 'available';
-        availableInfo.value = next;
+        availableInfo.value = next.info;
       } else {
+        if (DESKTOP) pendingRelease = null;
         state.value = 'upToDate';
         availableInfo.value = null;
       }
     } catch (err) {
+      if (checkEpoch !== epoch) return;
+      if (DESKTOP) pendingRelease = null;
       state.value = 'error';
-      error.value = err instanceof Error ? err.message : String(err);
+      error.value = DESKTOP ? tr('update.errReach') : (err instanceof Error ? err.message : String(err));
     }
   }
 
   let lastQuietCheckAt = -Infinity;
 
   async function checkQuietly(): Promise<void> {
-    if (DESKTOP) return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     const startState = state.value;
     if (startState !== 'idle' && startState !== 'upToDate' && !(startState === 'error' && !applyFailed.value)) return;
@@ -207,11 +268,18 @@ export const useUpdateStore = defineStore('update', () => {
       const next = await lookupLatest();
       if (checkEpoch !== epoch || state.value !== startState) return;
       if (next) {
+        if (DESKTOP) {
+          const isPortable = (await installKind()) === 'portable';
+          if (checkEpoch !== epoch || state.value !== startState) return;
+          portable.value = isPortable;
+          pendingRelease = next.release ?? null;
+        }
         state.value = 'available';
-        availableInfo.value = next;
+        availableInfo.value = next.info;
         error.value = null;
         foundQuietly.value = true;
       } else if (startState === 'error') {
+        if (DESKTOP) pendingRelease = null;
         state.value = 'upToDate';
         error.value = null;
       }
@@ -221,7 +289,7 @@ export const useUpdateStore = defineStore('update', () => {
   }
 
   function startQuietChecks(): () => void {
-    if (DESKTOP || typeof document === 'undefined') return () => {};
+    if (typeof document === 'undefined') return () => {};
     const firstTimer = setTimeout(() => {
       void checkQuietly();
     }, QUIET_CHECK_DELAY_MS);
@@ -243,28 +311,175 @@ export const useUpdateStore = defineStore('update', () => {
     };
   }
 
-  /** Checked fresh (the computed may cache device.calibrationLocked(), which is not reactive). */
-  function busyNow(): string | null {
+  /**
+   * Desktop pre-install safety sequence (DESIGN DUP §6 DUP-1, DUP-2, DUP-3):
+   * otherWindowOpen() (async) -> sync.flush() (async) -> one synchronous block checking busyNow(),
+   * hasUnsavedDraft(), sync.busy()/pendingCount(), taking sync.hold() + device.holdExclusive(),
+   * setting state 'installing', and calling install() in the same tick.
+   */
+  async function runDesktopInstall(rel: DesktopRelease, version: string): Promise<void> {
+    const sync = useSyncStore();
     const device = useDeviceStore();
-    if (useFirmwareStore().active) return tr('update.busyFirmware');
-    if (device.exclusiveActive) return tr('update.busyWrite');
-    if (useCalibrationStore().phase !== 'idle' || device.calibrationLocked()) return tr('update.busyCalibration');
-    return null;
+    const defer = (why: string): void => {
+      state.value = 'deferred';
+      deferredVersion.value = version;
+      error.value = why;
+    };
+
+    const whyInitial = busyNow() ?? (hasUnsavedDraft() ? tr('update.busyDraft') : null);
+    if (whyInitial) { defer(whyInitial); return; }
+
+    if (await otherWindowOpen()) {
+      defer(tr('update.busyOtherWindow'));
+      return;
+    }
+
+    const whyAfterWin = busyNow() ?? (hasUnsavedDraft() ? tr('update.busyDraft') : null);
+    if (whyAfterWin) { defer(whyAfterWin); return; }
+
+    try {
+      await sync.flush();
+    } catch (err) {
+      defer(err instanceof Error ? err.message : String(err));
+      return;
+    }
+
+    // Yield one macrotask so any job waking from the same flush (e.g. applyRestore before sync.hold(), switchProfile before exclusive) claims its lock first.
+    await new Promise<void>((r) => setTimeout(r, 0));
+
+    // One synchronous block: every check, then holds, then state 'installing' and install() with no await between them.
+    const whyFinal = busyNow()
+      ?? (hasUnsavedDraft() ? tr('update.busyDraft') : null)
+      ?? (sync.busy() || sync.pendingCount() > 0 ? tr('update.busyWrite') : null);
+    if (whyFinal) { defer(whyFinal); return; }
+
+    const releaseSyncHold = sync.hold();
+    const releaseExclusive = device.holdExclusive();
+    state.value = 'installing';
+    error.value = null;
+    applyFailed.value = false;
+    try {
+      await rel.install();
+    } catch (err) {
+      releaseExclusive();
+      releaseSyncHold();
+      state.value = 'error';
+      applyFailed.value = true;
+      error.value = desktopErrorText(err, 'install');
+    }
   }
 
-  /** The user chose to reload now (after a deferred update). Never called by the app itself. */
+  /** The user chose to reload / install now (after a deferred update). Never called by the app itself. */
   async function reloadNow(): Promise<void> {
+    if (DESKTOP) {
+      if (applyInFlight || state.value !== 'deferred' || !pendingRelease) return;
+      applyInFlight = true;
+      try {
+        await runDesktopInstall(pendingRelease, deferredVersion.value || availableInfo.value?.version || '');
+      } finally {
+        applyInFlight = false;
+      }
+      return;
+    }
     if (busyNow() || typeof window === 'undefined') return;
+    const sync = useSyncStore();
     try {
-      await useSyncStore().flush(); // queued edits reach the keyboard before the page goes away
+      await sync.flush(); // queued edits reach the keyboard before the page goes away
     } catch {
       return; // not saved: stay, the sync pill shows why
     }
-    if (busyNow()) return;
+    if (busyNow() || sync.busy() || sync.pendingCount() > 0) return;
     window.location.reload();
   }
 
+  async function applyDesktop(): Promise<void> {
+    if (applyInFlight || state.value === 'downloading' || state.value === 'installing' || state.value === 'deferred') return;
+    applyInFlight = true;
+    try {
+      checkEpoch++;
+      foundQuietly.value = false;
+
+      if (portable.value) {
+        const opened = await openReleasePage();
+        if (!opened) {
+          state.value = 'error';
+          applyFailed.value = true;
+          error.value = tr('update.errInstall');
+        }
+        return;
+      }
+
+      const sync = useSyncStore();
+      const whyBefore = busyNow() ?? (hasUnsavedDraft() ? tr('update.busyDraft') : null);
+      if (whyBefore) {
+        state.value = 'available';
+        error.value = whyBefore;
+        return;
+      }
+      if (await otherWindowOpen()) {
+        state.value = 'available';
+        error.value = tr('update.busyOtherWindow');
+        return;
+      }
+      const whyAfterWin = busyNow() ?? (hasUnsavedDraft() ? tr('update.busyDraft') : null);
+      if (whyAfterWin) {
+        state.value = 'available';
+        error.value = whyAfterWin;
+        return;
+      }
+
+      const rel = pendingRelease;
+      const offeredVersion = availableInfo.value?.version;
+      if (!offeredVersion || !rel) {
+        state.value = 'error';
+        applyFailed.value = true;
+        error.value = tr('update.errReach');
+        return;
+      }
+
+      state.value = 'downloading';
+      progress.value = null;
+      error.value = null;
+      applyFailed.value = false;
+
+      try {
+        await sync.flush();
+      } catch (err) {
+        state.value = 'error';
+        applyFailed.value = true;
+        error.value = err instanceof Error ? err.message : String(err);
+        return;
+      }
+
+      const whyAfterFlush = busyNow()
+        ?? (hasUnsavedDraft() ? tr('update.busyDraft') : null)
+        ?? (sync.busy() || sync.pendingCount() > 0 ? tr('update.busyWrite') : null);
+      if (whyAfterFlush) {
+        state.value = 'available';
+        error.value = whyAfterFlush;
+        return;
+      }
+
+      try {
+        await rel.download((pct) => {
+          progress.value = pct;
+        });
+      } catch (err) {
+        state.value = 'error';
+        applyFailed.value = true;
+        error.value = desktopErrorText(err, 'reach');
+        return;
+      }
+
+      await runDesktopInstall(rel, offeredVersion);
+    } finally {
+      applyInFlight = false;
+    }
+  }
+
   async function apply(): Promise<void> {
+    if (DESKTOP) return applyDesktop();
+    if (state.value === 'downloading' || state.value === 'installing') return;
     checkEpoch++;
     foundQuietly.value = false;
     const sync = useSyncStore();
@@ -275,7 +490,7 @@ export const useUpdateStore = defineStore('update', () => {
       if (!why) {
         try {
           await sync.flush();
-          why = busy();
+          why = busy() ?? (sync.busy() || sync.pendingCount() > 0 ? tr('update.busyWrite') : null);
         } catch (err) {
           why = err instanceof Error ? err.message : String(err);
         }
@@ -361,6 +576,8 @@ export const useUpdateStore = defineStore('update', () => {
     foundQuietly,
     deferredVersion,
     applyFailed,
+    portable,
+    progress,
     chunkFailed,
     noteChunkFailed,
     error,

@@ -467,7 +467,8 @@ export const useSyncStore = defineStore('sync', () => {
   /** Depth counter for nested/concurrent `runGenericBatch` calls (§14.6 v6.28–v6.29; NOT `inFlight`, which `reset()` clears). */
   let genericBatchDepth = 0;
   /** > 0 while something else writes the keyboard directly (backup restore): nothing is written meanwhile. */
-  let holds = 0;
+  const holds = ref(0);
+  const held = computed(() => holds.value > 0);
   /** Bumped by reset(): a batch that started before it belongs to a lost connection and settles nothing. */
   let gen = 0;
   /** Entries of the running batch, and those of them already settled (saved, or dropped): reset() counts the rest as lost. */
@@ -2014,14 +2015,14 @@ export const useSyncStore = defineStore('sync', () => {
         return;
       }
       if (queued.size || failed.size) {
-        if (holds > 0) throw new Error(tr('sync.held'));
+        if (holds.value > 0) throw new Error(tr('sync.held'));
         return flush();
       }
       // v6.32 (G-C2a-4, V32-2): the last flush batch waited for decides, under a hold too.
       if (last && !last.ok) throw flushError(last);
       return;
     }
-    if (holds > 0) {
+    if (holds.value > 0) {
       if (queued.size || failed.size) throw new Error(tr('sync.held'));
       return;
     }
@@ -2094,13 +2095,13 @@ export const useSyncStore = defineStore('sync', () => {
    * and schedules whatever was queued meanwhile. Releasing twice is a no-op.
    */
   function hold(): () => void {
-    holds++;
+    holds.value++;
     let released = false;
     return () => {
       if (released) return;
       released = true;
-      holds--;
-      if (holds === 0 && (queued.size || failed.size)) schedule();
+      holds.value--;
+      if (holds.value === 0 && (queued.size || failed.size)) schedule();
     };
   }
 
@@ -2189,7 +2190,7 @@ export const useSyncStore = defineStore('sync', () => {
   }
 
   return {
-    state, lastError, lastErrorDetail, lastProblem, lastRejectReason, enqueue, flush, retry, reset, pendingCount, hold, dropProfile, busy,
+    state, held, lastError, lastErrorDetail, lastProblem, lastRejectReason, enqueue, flush, retry, reset, pendingCount, hold, dropProfile, busy,
     dropQueued, waitCurrentBatch, runGenericBatch, runGenericExclusive, setGenericHooks, enqueueRefusal, inFlightSnapshot,
   };
 });

@@ -12,7 +12,8 @@ import { applyHtmlLang, locale } from './i18n/locale';
 import { prepareStartLocale } from './i18n/boot';
 import { t } from './i18n/vi';
 import './theme';
-import { installChunkGuard, registerServiceWorker, useUpdateStore } from './update';
+import { DESKTOP, installChunkGuard, registerServiceWorker, useUpdateStore } from './update';
+import { announceWindow } from './update/desktopUpdater';
 import { CLOSE_BLOCKED_EVENT, installDesktopCloseGuard } from './data/desktopClose';
 import { useCalibrationStore } from './stores/calibration';
 import { useToast } from './components/ui/toast';
@@ -21,6 +22,7 @@ import { runDataMove, shouldRunMove, type MoveScreenState } from './move/dataMov
 applyHtmlLang(locale.value);
 
 registerServiceWorker();
+if (DESKTOP) announceWindow();
 
 const pinia = createPinia();
 const app = createApp(App).use(pinia);
