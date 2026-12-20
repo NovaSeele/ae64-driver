@@ -9,7 +9,7 @@ import {
 } from '../src/protocol';
 import type { DeviceInfo, ProtocolVersion, TransportIdentity } from '../src/protocol';
 import { FirmwareSessionError, __fwTestSeam, frameOf } from '../src/protocol/client';
-import { decodeLightingAreas, encodeLayoutStyleEntry } from '../src/protocol/codec';
+import { decodeLayoutStyle, decodeLightingAreas, encodeLayoutStyleEntry } from '../src/protocol/codec';
 import { FW_BOARD_MAX, FW_BOARD_PRO, checkFile } from '../src/protocol/firmware';
 import { GP_CMD, beginData, commitData, encodeFrame, usbSetData, writeData } from '../src/protocol/gamepad';
 import { HidFwPort } from '../src/protocol/hid';
@@ -632,10 +632,10 @@ describe('Generic layout builder R12 (M14, M23)', () => {
     expect(k7.unknownRatio).toBe(7);
     expect(k7.w).toBe(2.75);
 
-    // Unknown code 8 at row end: no next key -> 1u
-    const k8 = layout.keys.find((k) => k.row === 1 && k.col === 4)!;
-    expect(k8.unknownRatio).toBe(8);
-    expect(k8.w).toBe(1);
+    // Unknown code 10 at row end: no next key -> 1u
+    const k10 = layout.keys.find((k) => k.row === 1 && k.col === 4)!;
+    expect(k10.unknownRatio).toBe(10);
+    expect(k10.w).toBe(1);
 
     // Unknown code 12 (2-row-tall key slot): gap to col 3 (x=4.5 - 3 = 1.5)
     const k12 = layout.keys.find((k) => k.row === 2 && k.col === 2)!;
@@ -646,6 +646,31 @@ describe('Generic layout builder R12 (M14, M23)', () => {
     expect(layout.keys.map((k) => k.id)).toEqual(Array.from({ length: 11 }, (_, i) => i));
     expect(layout.keys[0].name).toBe('R1·C0');
     expect(layout.keys).not.toEqual(PHYSICAL_KEYS);
+  });
+
+  it('a real Meta 60 (board 00440005): Right Shift, width code 8, is 2.75u and every row ends at 15u', () => {
+    // The `03 05` entries rows 0–5 as the keyboard answered them; the rest of each row is 0000.
+    const ROWS = [
+      '',
+      '2001 2041 2081 20c1 2101 2141 2181 21c1 2201 2241 2281 22c1 2301 2345',
+      '4003 4061 40a1 40e1 4121 4161 41a1 41e1 4221 4261 42a1 42e1 4321 4363',
+      '6004 6071 60b1 60f1 6131 6171 61b1 61f1 6231 6271 62b1 62f1 0000 6336',
+      '8006 0000 8091 80d1 8111 8151 8191 81d1 8211 8251 8291 82d1 0000 8318',
+      'a002 a052 a0a2 0000 0000 0000 a0f9 0000 0000 0000 a282 a2d2 a322 a372',
+    ];
+    const reply = (row: number, hex: string) => {
+      const words = hex.split(' ').filter(Boolean).map((h) => parseInt(h, 16));
+      return Uint8Array.from([0x03, 0x05, row, ...Array.from({ length: 30 }, (_, i) => words[i] ?? 0).flatMap((w) => [w & 255, w >> 8])]);
+    };
+    const built = buildGenericLayout(ROWS.map((hex, row) => decodeLayoutStyle(reply(row, hex))));
+    expect(built.keys).toHaveLength(61);
+    expect(built.rows).toEqual([1, 2, 3, 4, 5]);
+    expect(built.hasOverlap).toBe(false);
+    expect(built.keys.filter((k) => k.unknownRatio !== undefined)).toEqual([]);
+    expect(built.keys.find((k) => k.row === 4 && k.col === 13)).toMatchObject({ x: 12.25, w: 2.75 });
+    for (const row of built.rows) {
+      expect(Math.max(...built.keys.filter((k) => k.row === row).map((k) => k.x + k.w)), `row ${row}`).toBe(15);
+    }
   });
 
   it('handles missing rows, origin normalisation, edge gap bounds, exact 0.25u touch, and empty layouts without PHYSICAL_KEYS', () => {

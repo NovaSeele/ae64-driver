@@ -345,13 +345,13 @@ describe('S9 Per-page rules (DESIGN MKB §9.2, §7, §8, §11)', () => {
     mounted.push(kb);
     await flushPromises();
 
-    // godd has unknown ratio codes 7, 8, 12 and row-2 overlap
+    // godd has unknown ratio codes 7, 10, 12 and row-2 overlap
     expect(kb.find('[data-testid="kb-overlap"]').text()).toBe(t('mkb.layout.overlap'));
     const flagged = kb.findAll('.cap--flag');
     expect(flagged.length).toBeGreaterThanOrEqual(3);
     const titles = kb.findAll('.kb__key').map((el) => el.attributes('title') ?? '');
     expect(titles.some((s) => s.includes(t('mkb.layout.unknownSize', { code: 7 })))).toBe(true);
-    expect(titles.some((s) => s.includes(t('mkb.layout.unknownSize', { code: 8 })))).toBe(true);
+    expect(titles.some((s) => s.includes(t('mkb.layout.unknownSize', { code: 10 })))).toBe(true);
     expect(titles.some((s) => s.includes(t('mkb.layout.unknownSize', { code: 12 })))).toBe(true);
 
     // 0-key layout shows mkb.layout.empty without crashing

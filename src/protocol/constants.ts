@@ -79,9 +79,9 @@ export const MACRO_ACTIONS_PER_PAGE = 15;
 export const MACRO_MAX_DELAY_MS = 32767;
 export const MACRO_SLOTS = 16;
 
-/** 03 05 ratio code → key width in units (codes measured on the Max). */
+/** 03 05 ratio code → key width in units (codes measured on the Max; 8 on a Meta 60). 7 has not been seen: it stays unknown. */
 export const RATIO_UNITS: Readonly<Record<number, number>> = Object.freeze({
-  1: 1, 2: 1.25, 3: 1.5, 4: 1.75, 5: 2, 6: 2.25, 9: 6.25,
+  1: 1, 2: 1.25, 3: 1.5, 4: 1.75, 5: 2, 6: 2.25, 8: 2.75, 9: 6.25,
 });
 
 /** Polling-rate enum is reverse ordered: 0 = 8000 Hz … 5 = 250 Hz. */

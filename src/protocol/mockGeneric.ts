@@ -305,7 +305,7 @@ const KEYS_ODD: readonly MockKeyDef[] = [
   { row: 1, col: 1, x: 1, y: 0, ratio: 7, code: 0x1e }, // unknown code 7; gap to col 3 (x=3.75) = 2.75u
   // row 1 col 2 omitted -> ratio 0 mid-row hole
   { row: 1, col: 3, x: 3.75, y: 0, ratio: 1, code: 0x1f },
-  { row: 1, col: 4, x: 4.75, y: 0, ratio: 8, code: 0x20 }, // unknown code 8 at row end -> 1u
+  { row: 1, col: 4, x: 4.75, y: 0, ratio: 10, code: 0x20 }, // unknown code 10 at row end -> 1u
   { row: 2, col: 0, x: 0, y: 1, ratio: 5, code: 0x2b }, // 2u [0, 2]
   { row: 2, col: 1, x: 1.5, y: 1, ratio: 1, code: 0x14 }, // 1u [1.5, 2.5] -> overlaps col 0 by 0.5u > 0.25u
   { row: 2, col: 2, x: 3, y: 1, ratio: 12, code: 0x28 }, // unknown code 12 (2-row-tall slot); gap to x=4.5 = 1.5u
