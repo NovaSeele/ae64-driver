@@ -263,6 +263,10 @@ export const useKeymapStore = defineStore('keymap', () => {
 
         values.value = next;
         loadedProfile.value = profile;
+        // Every row answered just now: fill in what the read at connect or after a profile switch missed.
+        if (device.layer0Unread.size > 0 || device.layer0.length !== device.keys.length) {
+          device.setLayer0(device.keys.map((k) => next[0][k.id] ?? 0));
+        }
       } catch (err) {
         if (gen !== device.connection || eg !== epochGen) return;
         loadError.value = err instanceof Error ? err.message : String(err);
@@ -325,9 +329,7 @@ export const useKeymapStore = defineStore('keymap', () => {
           const read = await t.getKeycode(key, layer);
           fresh.set(token(layer, id), read);
           if (layer === 0 && loadedProfile.value === profile) {
-            const nextLayer0 = [...device.layer0];
-            nextLayer0[id] = read;
-            device.layer0 = nextLayer0;
+            device.noteLayer0Key(id, read);
           }
           return read === keycode;
         },
@@ -362,11 +364,7 @@ export const useKeymapStore = defineStore('keymap', () => {
         const read = await t.getKeycode(key, layer);
         fresh.set(token(layer, id), read);
         seenCodesTick.value++;
-        if (layer === 0 && loadedProfile.value === profile) {
-          const nextLayer0 = [...device.layer0];
-          nextLayer0[id] = read;
-          device.layer0 = nextLayer0;
-        }
+        if (layer === 0 && loadedProfile.value === profile) device.noteLayer0Key(id, read);
         return read === keycode;
       },
       // Not saved: show the keycode the key really has.

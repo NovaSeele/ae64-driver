@@ -1,7 +1,8 @@
 // Quick-select groups of the selection bar (DESIGN B §3.1): which keys are letters, digits, modifiers and WASD.
 // A key belongs to a group by what it does on the Main layer (device.layer0), because that is what its keycap shows
 // (device.legend). On the user's board id 52 (the right-Shift position) is Delete and id 54 is PrintScreen, so neither is
-// a modifier. Until the keymap has been read the keycaps show the physical names, and so do the groups ('position').
+// a modifier. Until the keymap has been read the keycaps show the physical names, and so do the groups ('position'); the same
+// when some keys were not read (`unread`): a group that silently lacks keys is worse than none.
 import { isFnSwitch } from '../protocol/keycodes';
 import type { PhysicalKey } from '../protocol';
 
@@ -30,9 +31,9 @@ const POS_DIGITS = new Set('1234567890'.split(''));
 const POS_MODS = new Set(['Shift', 'Ctrl', 'Win', 'Alt', 'Fn']); // layout.ts names both Shifts and both Alts alike
 
 /** Every id is ordered by id, except WASD: W, A, S, D first by function, then by id (two keys mapped to W both count). */
-export function keyGroups(keys: readonly PhysicalKey[], layer0: readonly number[]): KeyGroups {
+export function keyGroups(keys: readonly PhysicalKey[], layer0: readonly number[], unread?: ReadonlySet<number>): KeyGroups {
   const byId = [...keys].sort((a, b) => a.id - b.id);
-  if (layer0.length === keys.length && keys.length > 0) {
+  if (layer0.length === keys.length && keys.length > 0 && !unread?.size) {
     const code = (k: PhysicalKey) => layer0[k.id] ?? 0;
     return {
       wasd: WASD_CODES.flatMap((c) => byId.filter((k) => code(k) === c).map((k) => k.id)),

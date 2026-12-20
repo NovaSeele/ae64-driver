@@ -5430,7 +5430,12 @@ export const useMkbwStore = defineStore('mkbw', () => {
         const layer0Codes = afterData.keymap.size > 0
           ? device.keys.map((k) => afterData.keymap.get(`0,${k.row},${k.col}`) ?? device.layer0[k.id] ?? 0)
           : [...device.layer0];
-        await device.followRestoredProfile(device.activeProfile, { layer0Codes });
+        // A key read after the restore is known now; one read neither then nor before stays unread.
+        const layer0Unread = device.keys
+          .filter((k) => !afterData.keymap.has(`0,${k.row},${k.col}`)
+            && (device.layer0Unread.has(k.id) || (layer0Codes.length === device.keys.length && device.layer0[k.id] === undefined)))
+          .map((k) => k.id);
+        await device.followRestoredProfile(device.activeProfile, { layer0Codes, layer0Unread });
       }
     }
 

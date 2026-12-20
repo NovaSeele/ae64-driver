@@ -142,6 +142,25 @@ export const useDeviceStore = defineStore('device', () => {
 
   /** Layer-0 keycode per PhysicalKey.id for the active profile (drives keycap legends). */
   const layer0 = shallowRef<number[]>([]);
+  /**
+   * Key ids whose layer-0 code was never read: their row did not answer at connect (other keyboards only), so `layer0` holds
+   * a stand-in 0 for them. A key that really sends nothing is not in here. Empty again after any full read of the layer.
+   */
+  const layer0Unread = shallowRef<ReadonlySet<number>>(new Set());
+  /** Adopts codes for the whole layer; `unread` names the keys among them that were not read. */
+  function setLayer0(codes: number[], unread: Iterable<number> = []): void {
+    layer0Unread.value = new Set(unread);
+    layer0.value = codes;
+  }
+  /** One key's code read back from the keyboard. Nothing to patch while the layer itself is not read. */
+  function noteLayer0Key(id: number, code: number): void {
+    if (layer0.value.length !== keys.value.length) return;
+    const next = [...layer0.value];
+    next[id] = code;
+    const unread = new Set(layer0Unread.value);
+    unread.delete(id);
+    setLayer0(next, unread);
+  }
   const latencyMs = ref(0);
   /**
    * Bumped on every new connection (also demo ↔ real and the reconnect after a polling-rate change).
@@ -372,7 +391,7 @@ export const useDeviceStore = defineStore('device', () => {
   async function readLayer0(t: Ae64Transport): Promise<void> {
     const map = new Map<number, number[]>();
     for (const row of rows.value) map.set(row, await t.getKeymapRow(0, row));
-    layer0.value = keys.value.map((k) => map.get(k.row)?.[k.col] ?? 0);
+    setLayer0(keys.value.map((k) => map.get(k.row)?.[k.col] ?? 0));
   }
 
   async function refreshLayer0(): Promise<void> {
@@ -494,7 +513,7 @@ export const useDeviceStore = defineStore('device', () => {
     profileCount.value = 0;
     activeProfile.value = 0;
     rtPrecision.value = 0.001;
-    layer0.value = [];
+    setLayer0([]);
     profileNames.value = [];
     exclusiveCount.value = 0;
     lastAddressFailureCount = 0;
@@ -660,7 +679,10 @@ export const useDeviceStore = defineStore('device', () => {
         const rowCodes = await tryRead(() => t.getKeymapRow(0, r));
         if (rowCodes.ok) l0Map.set(r, rowCodes.value);
       }
-      layer0.value = layout.keys.map((k) => l0Map.get(k.row)?.[k.col] ?? 0);
+      setLayer0(
+        layout.keys.map((k) => l0Map.get(k.row)?.[k.col] ?? 0),
+        layout.keys.filter((k) => l0Map.get(k.row)?.[k.col] === undefined).map((k) => k.id),
+      );
     } catch (err) {
       if (err === TIMEOUT_LIMIT_EXCEEDED) {
         await refuse(t, 'protocol', tr('error.protocolUnknown', { name: boardName }), ver);
@@ -1058,7 +1080,7 @@ export const useDeviceStore = defineStore('device', () => {
           }, { exclusive: true });
         } catch (err) {
           // v6.30 (V-C2A-1): the profile already switched while this session holds; clear layer0 and resolve.
-          if (switched && mine === session) layer0.value = [];
+          if (switched && mine === session) setLayer0([]);
           else throw err;
         }
       } catch (err) {
@@ -1142,7 +1164,7 @@ export const useDeviceStore = defineStore('device', () => {
           await withTransport(readLayer0, { exclusive: true });
         } catch (err) {
           if (mine !== session) throw reportedAfterSessionChange(err, mine);
-          layer0.value = [];
+          setLayer0([]);
         }
         if (mine === session && transport.value && status.value === 'connected') {
           activeProfile.value = i;
@@ -1182,7 +1204,7 @@ export const useDeviceStore = defineStore('device', () => {
       });
     } catch {
       // lost meanwhile: the keycaps show their names until the next read (DESIGN v6.30 §14.6 V-C2A-1)
-      if (mine === session && activeProfile.value === real) layer0.value = [];
+      if (mine === session && activeProfile.value === real) setLayer0([]);
     }
     if (mine !== session || activeProfile.value !== real) return;
     for (const cb of [...profileListeners]) cb();
@@ -1193,18 +1215,18 @@ export const useDeviceStore = defineStore('device', () => {
    * sets `activeProfile`, clears `layer0` and re-reads it (or adopts `layer0Codes` when already read), and notifies
    * profile listeners without awaiting them — no toast, no queue drop, no history clear.
    */
-  async function followRestoredProfile(nextProfile: number, opts?: { layer0Codes?: number[] }): Promise<void> {
+  async function followRestoredProfile(nextProfile: number, opts?: { layer0Codes?: number[]; layer0Unread?: Iterable<number> }): Promise<void> {
     const mine = session;
     if (!transport.value || status.value !== 'connected') return;
     activeProfile.value = nextProfile;
     if (opts?.layer0Codes) {
-      layer0.value = opts.layer0Codes;
+      setLayer0(opts.layer0Codes, opts.layer0Unread);
     } else {
-      layer0.value = [];
+      setLayer0([]);
       try {
         await withTransport(readLayer0, { exclusive: true });
       } catch {
-        if (mine === session && activeProfile.value === nextProfile) layer0.value = [];
+        if (mine === session && activeProfile.value === nextProfile) setLayer0([]);
       }
       if (mine !== session || !transport.value || status.value !== 'connected' || activeProfile.value !== nextProfile) return;
     }
@@ -1369,7 +1391,7 @@ export const useDeviceStore = defineStore('device', () => {
 
   return {
     transport, status, error, info, version, features, support, rows, refusal, unknown, boardAllowed, demo, otherTab, retryOtherTab, staleCalibration, retryLeftCalibration, demoSeed, keys, profileCount, activeProfile,
-    profileNames, rtPrecision, layer0, latencyMs, connection, packetSeq, statsTick, addressFailureTick, exclusiveActive, connected, hidAvailable, model, modelName, displayName, packetEntries, activeProfileName,
+    profileNames, rtPrecision, layer0, layer0Unread, setLayer0, noteLayer0Key, latencyMs, connection, packetSeq, statsTick, addressFailureTick, exclusiveActive, connected, hidAvailable, model, modelName, displayName, packetEntries, activeProfileName,
     legend, canWrite, withTransport, calibrationLocked, watchPackets, onProfileChanged, refreshLayer0, connect, connectDemo, connectGenericMock,
     tryAutoReconnect, disconnect, changeKeyboard, switchDemoModel, switchProfile, renameProfile, holdExclusive, adoptFromFirmware,
     profileChangedOnKeyboard, followRestoredProfile, checkKeyboardProfile,

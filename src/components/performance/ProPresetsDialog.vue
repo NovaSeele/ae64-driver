@@ -36,7 +36,7 @@ watch(
 );
 
 const isGeneric = computed(() => device.support === 'generic');
-const layer0Ready = computed(() => isLayer0Ready(device.keys, device.layer0));
+const layer0Ready = computed(() => isLayer0Ready(device.keys, device.layer0, device.layer0Unread));
 const minMm = computed(() => perfMinMm(device.rtPrecision, isGeneric.value));
 const plan = computed(() => planProPreset(chosen.value, {
   keys: device.keys,

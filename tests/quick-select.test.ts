@@ -102,6 +102,18 @@ describe('keyGroups (§3.1)', () => {
     expect(keyGroups(PHYSICAL_KEYS, [0x04]).source).toBe('position');
   });
 
+  it('groups by position while a row of layer 0 is unread, and by keymap again once it is read (EVD P-1)', async () => {
+    const device = await demo();
+    const codes = [...device.layer0];
+    const lost = device.keys.filter((k) => k.row === 2).map((k) => k.id);
+    device.setLayer0(codes.map((c, id) => (lost.includes(id) ? 0 : c)), lost);
+    const sel = useSelectionStore();
+    expect(sel.groups.source).toBe('position');
+    expect(sel.groups.wasd).toEqual(WASD); // not only W
+    device.setLayer0(codes);
+    expect(sel.groups.source).toBe('keymap');
+  });
+
   it('follows a remapped Main layer', async () => {
     const device = await demo();
     remap(device, { 52: 0xe5, 1: 0x3a, 17: 0x1a }); // id 52 → Right Shift, id 1 → F1, id 17 (E) → W
@@ -246,6 +258,18 @@ describe('SelectionBar quick-select buttons', () => {
     await btn('digits').trigger('keydown', { key: 'Enter' });
     expect(sel.ids).toEqual([5]);
     expect(btn('letters').attributes('aria-disabled')).toBeUndefined();
+  });
+
+  it('another keyboard with an unread row: an empty group says the keymap has to be read, not that no key is in it', async () => {
+    const device = useDeviceStore();
+    await device.connectGenericMock('g75', { latencyMs: 0 });
+    device.setLayer0([...device.layer0], [device.keys[0].id]);
+    w = mount(SelectionBar, { attachTo: document.body });
+    await flushPromises();
+    const btn = w.find('[data-group="wasd"]');
+    expect(btn.attributes('aria-disabled')).toBe('true');
+    expect(document.getElementById(btn.attributes('aria-describedby')!)!.textContent).toBe(tr('pro.noKeymap'));
+    await device.disconnect({ flush: false });
   });
 
   it('the keycap legend: a screen reader reads one plain sentence; a detail slot takes its place', async () => {

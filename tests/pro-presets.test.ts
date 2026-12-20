@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
-import { flushPromises } from '@vue/test-utils';
+import { flushPromises, mount } from '@vue/test-utils';
 import type { VueWrapper } from '@vue/test-utils';
 import { nextTick } from 'vue';
 
@@ -12,13 +12,14 @@ vi.mock('../src/protocol/constants', async (importOriginal) => {
   return { ...orig, WRITE_DENYLIST: [] };
 });
 
-import { GenericMockTransport, MockTransport, PHYSICAL_KEYS } from '../src/protocol';
+import { GenericMockTransport, MockTransport, PHYSICAL_KEYS, TransportTimeoutError } from '../src/protocol';
 import type { Performance, PerfMode, PhysicalKey } from '../src/protocol';
 import { isWriteCommand } from '../src/protocol/safety';
 import { PRO_PRESETS, isLayer0Ready, planProPreset } from '../src/data/proPresets';
 import type { ProPreset } from '../src/data/proPresets';
 import { useDeviceStore } from '../src/stores/device';
 import { useHistoryStore } from '../src/stores/history';
+import { useKeymapStore } from '../src/stores/keymap';
 import { useMkbwStore } from '../src/stores/mkbw';
 import { perfMinMm, pickEdit, usePerformanceStore } from '../src/stores/performance';
 import { useSelectionStore } from '../src/stores/selection';
@@ -27,6 +28,7 @@ import { useToast } from '../src/components/ui/toast';
 import { setLocale } from '../src/i18n/locale';
 import { t, vi as viDict } from '../src/i18n/vi';
 import { en as enDict } from '../src/i18n/en';
+import ProPresetsDialog from '../src/components/performance/ProPresetsDialog.vue';
 import { mountPerformance } from './mountPerformance';
 import { installLocks, removeLocks } from './fake-locks';
 import { waitForAutoWrites } from './helpers/mkbwAuto';
@@ -291,6 +293,17 @@ describe('B.6 pure planner edge cases', () => {
     expect(plan.edits[2].normalPress).toBe(3.1);
     expect(plan.capped).toBe(3);
 
+    // A travel between two 0.1 mm steps rounds down: 3.35 leaves 3.05, so 3.0 and never 3.1.
+    const between = planProPreset(twistzz, {
+      keys: [keys3[0]],
+      layer0: [0x2c],
+      values: { 0: makeRec({ axisRangeMax: 3350, releaseDeadStroke: 0 }) },
+      minMm: perfMinMm(0.001, false),
+      version: v13,
+    });
+    expect(between.edits[0].normalPress).toBe(3.0);
+    expect(between.capped).toBe(1);
+
     // Extreme short travel: cap would fall below minMm (0.1 on generic), must clamp up to minMm.
     const tiny = planProPreset(twistzz, {
       keys: [keys3[0]],
@@ -301,6 +314,16 @@ describe('B.6 pure planner edge cases', () => {
     });
     expect(tiny.edits[0].normalPress).toBe(0.1);
     expect(tiny.capped).toBe(1);
+  });
+
+  it('layer 0 counts as read only when every key has a code that was read, and not all of them are 0', () => {
+    const none = new Set<number>();
+    expect(isLayer0Ready(keys3, [0x2c, 0, 0xe3], none)).toBe(true);
+    expect(isLayer0Ready(keys3, [0x2c, 0xe1], none)).toBe(false);
+    expect(isLayer0Ready(keys3, [], none)).toBe(false);
+    expect(isLayer0Ready(keys3, [0, 0, 0], none)).toBe(false);
+    expect(isLayer0Ready(keys3, [0x2c, 0, 0xe3], new Set([1]))).toBe(false);
+    expect(isLayer0Ready([], [], none)).toBe(false);
   });
 
   it('a top deadzone of 0.2 mm with 0.1 mm actuation becomes 0.1 mm; deeper actuations keep 0.2 mm', () => {
@@ -640,7 +663,7 @@ describe('B.6 undo, selection, view mode, and dialog behavior', () => {
 
   it('until layer 0 is read, the opener button is off and says why', async () => {
     const { device } = await setupMax((_, d) => { d.layer0 = []; });
-    expect(isLayer0Ready(device.keys, device.layer0)).toBe(false);
+    expect(isLayer0Ready(device.keys, device.layer0, device.layer0Unread)).toBe(false);
     expect(openBtn().disabled).toBe(true);
     const why = document.body.querySelector('#perf-pro-why');
     expect(why?.textContent).toBe(t('pro.noKeymap'));
@@ -648,6 +671,33 @@ describe('B.6 undo, selection, view mode, and dialog behavior', () => {
     openBtn().click();
     await flushPromises();
     expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it('Apply is off while the values are loading and while they belong to another profile', async () => {
+    const device = useDeviceStore();
+    await device.connectDemo('max');
+    const perf = usePerformanceStore();
+    await perf.load();
+    const dlg = mount(ProPresetsDialog, { props: { open: true }, attachTo: document.body });
+    try {
+      await flushPromises();
+      expect(applyBtn().disabled).toBe(false);
+
+      perf.loading = true;
+      await flushPromises();
+      expect(applyBtn().disabled).toBe(true);
+      perf.loading = false;
+      await flushPromises();
+      expect(applyBtn().disabled).toBe(false);
+
+      perf.loadedProfile = device.activeProfile + 1;
+      await flushPromises();
+      expect(applyBtn().disabled).toBe(true);
+      applyBtn().click();
+      expect(dlg.emitted('apply')).toBeUndefined();
+    } finally {
+      dlg.unmount();
+    }
   });
 
   it('dialog uses HID key naming, radio-group keyboard navigation, player-specific notes, and one footer button', async () => {
@@ -785,5 +835,122 @@ describe('B.6 undo, selection, view mode, and dialog behavior', () => {
     // Still only the single history entry from the first apply.
     history.undo();
     expect(history.canUndo).toBe(false);
+  });
+});
+
+describe('P-1: a layer-0 row without an answer never counts as "other keys"', () => {
+  const WASD = [0x1a, 0x04, 0x16, 0x07];
+  /** Answers row `row` of layer 0 the way `answer` says (null = as the keyboard does), by the number of its reads so far. */
+  function tamperRow(row: number, answer: (n: number, codes: () => Promise<number[]>) => Promise<number[]>) {
+    const real = GenericMockTransport.prototype.getKeymapRow;
+    let n = 0;
+    return vi.spyOn(GenericMockTransport.prototype, 'getKeymapRow').mockImplementation(function (this: GenericMockTransport, layer, r) {
+      const codes = () => real.call(this, layer, r);
+      return layer === 0 && r === row ? answer(n++, codes) : codes();
+    });
+  }
+  const noAnswer = () => Promise.reject(new TransportTimeoutError([0x03, 0x01]));
+  const firstReadLost = () => tamperRow(3, (n, codes) => (n === 0 ? noAnswer() : codes()));
+
+  function expectOff() {
+    expect(openBtn().disabled).toBe(true);
+    expect(document.body.querySelector('#perf-pro-why')?.textContent).toBe(t('pro.noKeymap'));
+  }
+  async function expectOnAndRight(device: ReturnType<typeof useDeviceStore>, sync: ReturnType<typeof useSyncStore>) {
+    await flushPromises();
+    expect(device.layer0Unread.size).toBe(0);
+    expect(openBtn().disabled).toBe(false);
+    expect(document.body.querySelector('#perf-pro-why')).toBeNull();
+    await openDialogAndSelect('hyunmin');
+    applyBtn().click();
+    await flushPromises();
+    await sync.flush();
+    const wasd = device.keys.filter((k) => WASD.includes(device.layer0[k.id]));
+    expect(wasd).toHaveLength(4);
+    for (const k of wasd) expect((await device.transport!.getPerformance(k)).normalPress).toBeCloseTo(0.1, 3);
+  }
+
+  it('g75 with row 3 lost at connect: the button is off and says why; a later full read turns it on with the right values', async () => {
+    firstReadLost();
+    const { device, sync } = await setupGeneric('g75');
+    expect([...device.layer0Unread]).toEqual(device.keys.filter((k) => k.row === 3).map((k) => k.id));
+    expect(device.canWrite('perf')).toBe(true);
+    expectOff();
+    openBtn().click();
+    await flushPromises();
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+
+    await device.refreshLayer0();
+    await expectOnAndRight(device, sync);
+  });
+
+  it('the Keymap page read turns it on; one that misses the row again leaves it off', async () => {
+    const spy = firstReadLost();
+    const { device, sync } = await setupGeneric('g75');
+    const keymap = useKeymapStore();
+    const answered = spy.getMockImplementation()!;
+    spy.mockImplementation(function (this: GenericMockTransport, layer, r) {
+      return layer === 0 && r === 3 ? noAnswer() : answered.call(this, layer, r);
+    });
+    await keymap.load(true);
+    await flushPromises();
+    expect(keymap.loadError).not.toBeNull();
+    expectOff();
+
+    spy.mockImplementation(answered);
+    await keymap.load(true);
+    await expectOnAndRight(device, sync);
+  });
+
+  it('a profile follow after a restore keeps the unread keys it is told about and drops the rest', async () => {
+    firstReadLost();
+    const { device, perf } = await setupGeneric('g75');
+    const codes = [...device.layer0];
+    const left = [...device.layer0Unread].slice(0, 1);
+    await device.followRestoredProfile(device.activeProfile, { layer0Codes: codes, layer0Unread: left });
+    await perf.load(); // the page shows its cards again once the values are read back
+    await flushPromises();
+    expect([...device.layer0Unread]).toEqual(left);
+    expectOff();
+    // Reading that one key back is enough for the layer to be whole.
+    device.noteLayer0Key(left[0], 0x04);
+    await flushPromises();
+    expect(openBtn().disabled).toBe(false);
+  });
+
+  it('one key read back while no layer is held does not make a layer', async () => {
+    const { device } = await setupGeneric('g75');
+    device.setLayer0([]);
+    device.noteLayer0Key(device.keys.length - 1, 0x04);
+    await flushPromises();
+    expect(device.layer0).toEqual([]);
+    expectOff();
+  });
+
+  it('a row that answers with a real 0 does not turn the button off', async () => {
+    tamperRow(3, async (_n, codes) => { const c = [...await codes()]; c[1] = 0; return c; });
+    const { device } = await setupGeneric('g75');
+    expect(device.keys.some((k) => k.row === 3 && device.layer0[k.id] === 0)).toBe(true);
+    expect(device.layer0Unread.size).toBe(0);
+    expect(openBtn().disabled).toBe(false);
+  });
+
+  it('an AE64 with a key that sends nothing keeps the button on', async () => {
+    const { device } = await setupMax((_, d) => { d.setLayer0(d.layer0.map((c, i) => (i === 5 ? 0 : c))); });
+    expect(device.layer0Unread.size).toBe(0);
+    expect(openBtn().disabled).toBe(false);
+  });
+
+  it('Apply checks it again: nothing is written when a key turns unread while the dialog is open', async () => {
+    const { device, perf } = await setupGeneric('g75');
+    await openDialogAndSelect('hyunmin');
+    const applySpy = vi.spyOn(perf, 'apply');
+    const btn = applyBtn();
+    expect(btn.disabled).toBe(false);
+    device.setLayer0([...device.layer0], [device.keys[0].id]);
+    btn.click(); // before the page has redrawn
+    await flushPromises();
+    expect(applySpy).not.toHaveBeenCalled();
+    expect(applyBtn().disabled).toBe(true);
   });
 });

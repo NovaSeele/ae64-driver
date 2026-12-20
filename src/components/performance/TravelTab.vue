@@ -521,7 +521,7 @@ function presetApplied(name: string, n: number, total = ids.value.length) {
   else toast.show(text, 'success');
 }
 const proOpen = ref(false);
-const layer0Ready = computed(() => isLayer0Ready(device.keys, device.layer0));
+const layer0Ready = computed(() => isLayer0Ready(device.keys, device.layer0, device.layer0Unread));
 const proNoKeymap = computed(() => !ro.value && !layer0Ready.value);
 function openProPresets() {
   if (ro.value || !layer0Ready.value) return;

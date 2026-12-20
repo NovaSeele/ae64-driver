@@ -1339,6 +1339,26 @@ describe('C.2 & C.4: guards (localhost, desktop, old host, blocked storage), mai
     expect(localStorage.getItem(MOVED_KEY)).toBe('done');
   });
 
+  it('main.ts does not start the app between "data written" and the reload', async () => {
+    vi.resetModules();
+    localStorage.clear();
+    document.body.innerHTML = '<div id="app"></div>';
+    setHostname(NEW_HOST);
+    desktopFlag.value = false;
+    const iframes = spyIframes();
+    const fresh = await import('../src/move/dataMove'); // the copy main.ts gets after resetModules
+    const reload = vi.spyOn(fresh.moveReload, 'reload').mockImplementation(() => undefined);
+
+    await import('../src/main');
+    iframes.replyFrom(0, {
+      type: 'ae64-move-data', v: 1, busy: false, entries: [['ae64.theme', 'ember']], wallpaper: { state: 'none' },
+    });
+    await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(localStorage.getItem('ae64.theme')).toBe('ember');
+    expect(document.querySelector('#app .shell')).toBeNull();
+  });
+
   it('reload pagehide listener installed by main.ts does not change or remove a moved ae64.calibrating entry', async () => {
     vi.resetModules();
     localStorage.clear();

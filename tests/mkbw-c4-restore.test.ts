@@ -3834,6 +3834,31 @@ describe('C4d part-2 mutant kills (N60, N61, N62, N13, N12, N56, N16, N19, N67a,
 // 13. C4d part 4 gaps (reviewer, 4012e00)
 // =========================================================================
 describe('C4d part 4 gaps (reviewer, 4012e00)', () => {
+  it('EVD P-1: a restore that read layer 0 back leaves no key unread; one that did not keeps the unread keys', async () => {
+    const { device, mkbw, mock, backup } = await connectAndEnable('g60');
+    const whole = [...device.layer0];
+    const lost = device.keys.filter((k) => k.row === 1).map((k) => k.id);
+    const loseRow = (): void => device.setLayer0(whole.map((c, id) => (lost.includes(id) ? 0 : c)), lost);
+
+    // The journal holds one key's performance only, so the keymap is not read back: what was unread before still is.
+    const k = device.keys[0];
+    const before = { ...(await mock.getPerformance(k)), normalPress: 3.0, normalRelease: 3.0 };
+    seedStoredRecord(mkbw.activeKbKey!, {
+      journal: [{ id: 'j:1', profile: 0, kind: 'perf', applied: 'onCommit', targets: [{ target: `perf:${k.row},${k.col}`, before }], state: 'differs' }],
+    });
+    mkbw.refresh();
+    loseRow();
+    const r1 = await mkbw.restoreJournal();
+    expect(r1.ok, r1.message).toBe(true);
+    expect([...device.layer0Unread]).toEqual(lost);
+
+    loseRow();
+    const r2 = await mkbw.restoreFromFile(structuredClone(backup));
+    expect(r2.ok, r2.message).toBe(true);
+    expect(device.layer0Unread.size).toBe(0);
+    expect(device.layer0).toEqual(whole);
+  });
+
   it('N39: followRestoredProfile adopts verify read layer 0 directly with 0 layer-0 keymap read frames after verify', async () => {
     const { device, mkbw, mock, backup } = await connectAndEnable('g60');
     const k0 = device.keys[0];

@@ -64,7 +64,8 @@ const GROUPS: { key: KeyGroup; fn: 'wasd' | 'letters' | 'digits' | 'modifiers'; 
 const groupButtons = computed(() => GROUPS.map((g) => {
   const n = sel.groups[g.key].length;
   const tip = n === 0
-    ? t('sel.groupEmpty')
+    // Grouped by position, an empty group says nothing about the Main layer: that has not been read (completely).
+    ? t(sel.groups.source === 'keymap' ? 'sel.groupEmpty' : 'pro.noKeymap')
     : `${t(sel.groups.source === 'keymap' ? g.tip : g.tipPos, { n })} ${t('sel.addHint')}`;
   return { ...g, n, tip, descId: `${uid}-${g.key}` };
 }));

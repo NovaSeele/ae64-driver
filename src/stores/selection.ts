@@ -17,7 +17,7 @@ export const useSelectionStore = defineStore('selection', () => {
   /** Every key id of the connected keyboard in layout order (DESIGN MKB §8.8: not hardcoded to PHYSICAL_KEYS). */
   const allIds = computed(() => device.keys.map((k) => k.id));
   /** Letters / digits / modifiers / WASD by what each key does on the Main layer (DESIGN B §3.1); recomputed when it changes. */
-  const groups = computed(() => keyGroups(device.keys, device.layer0));
+  const groups = computed(() => keyGroups(device.keys, device.layer0, device.layer0Unread));
   const ids = computed(() => [...selected.value].sort((a, b) => a - b));
   const count = computed(() => selected.value.size);
 

@@ -138,9 +138,12 @@ export interface ProPresetPlan {
 const CAP_MARGIN_UM = 300;
 const CAP_STEP_UM = 100;
 
-/** True once layer 0 of the active profile has been read (length matches keys and at least one code is non-zero). */
-export function isLayer0Ready(keys: readonly PhysicalKey[], layer0: readonly number[]): boolean {
-  return keys.length > 0 && layer0.length === keys.length && layer0.some((c) => c !== 0);
+/**
+ * True once the whole layer 0 of the active profile has been read. `unread` holds the keys whose row did not answer: their 0 is
+ * a stand-in, and a preset would write them as "other keys". A key that really sends nothing does not count against it.
+ */
+export function isLayer0Ready(keys: readonly PhysicalKey[], layer0: readonly number[], unread: ReadonlySet<number>): boolean {
+  return keys.length > 0 && layer0.length === keys.length && unread.size === 0 && layer0.some((c) => c !== 0);
 }
 
 /** True when any rule in `preset` enables Rapid Trigger. */
