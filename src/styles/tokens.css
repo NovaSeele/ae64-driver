@@ -52,3 +52,9 @@
 /* If a light theme is added later, add it to this list. */
 :root[data-theme='light'],
 :root[data-theme='indigo-light'] { --swatch-housing: #2a2f38; }
+
+/* Simplified Chinese system font fallback after the Latin fonts and before generic ones (no font download). */
+html[lang='zh-CN'] {
+  --font: 'Inter Variable', Inter, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', monospace;
+}

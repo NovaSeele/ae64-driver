@@ -2,6 +2,7 @@
 // Pure functions: table lookup by board ID -> sanitised raw identity.productName -> fallback VID:PID.
 
 import type { TransportIdentity } from './types';
+import type { Locale } from '../i18n/locale';
 
 /** Public board name table (DESIGN MKB §7). Only entries with a public source or owner export belong here. */
 export const PUBLIC_BOARD_NAMES: Readonly<Record<string, string>> = Object.freeze({
@@ -25,12 +26,12 @@ export const hex4 = (n: number): string => (n & 0xffff).toString(16).toUpperCase
  * Display name for a generic board (DESIGN MKB §7):
  * 1. PUBLIC_BOARD_NAMES by board ID (when known);
  * 2. sanitised raw `identity.productName` (trimmed, printable only, ≤ 40 chars, skipped if empty);
- * 3. `Bàn phím {VID}:{PID}` (vi) or `Keyboard {VID}:{PID}` (en) in upper-case hex.
+ * 3. `Bàn phím {VID}:{PID}` (vi), `Keyboard {VID}:{PID}` (en), or `键盘 {VID}:{PID}` (zh) in upper-case hex.
  */
 export function genericDisplayName(
   identity: Pick<TransportIdentity, 'vendorId' | 'productId' | 'productName'>,
   boardIdHex?: string | null,
-  locale: 'vi' | 'en' | 'zh' = 'vi',
+  locale: Locale = 'vi',
 ): string {
   const board = boardIdHex?.toLowerCase();
   if (board && Object.hasOwn(PUBLIC_BOARD_NAMES, board)) return PUBLIC_BOARD_NAMES[board];

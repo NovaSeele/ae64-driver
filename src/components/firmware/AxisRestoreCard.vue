@@ -42,7 +42,7 @@ const offeredCount = computed(() => {
   return c ? c.restore.length + c.cant.length + c.blocked.length : 0;
 });
 
-const intlLocale = computed(() => (locale.value === 'vi' ? 'vi-VN' : 'en-US'));
+const intlLocale = computed(() => (locale.value === 'vi' ? 'vi-VN' : locale.value === 'zh' ? 'zh-CN' : 'en-US'));
 
 const takenTime = computed(() => {
   const b = backup.value;

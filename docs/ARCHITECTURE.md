@@ -32,7 +32,8 @@ src/
     shell/             Rail, Sidebar, DeviceCard, ProfileSelect, TopBar, ConnectScreen, PageLayout, EmptyState
     performance/       TravelEditor (switch illustration + vertical travel slider)
   pages/               one file per route (XxxPage.vue); lazy-loaded by router.ts
-  i18n/vi.ts           every UI string; use t('key', { params })
+  i18n/                vi.ts (every UI string, t('key', { params })), en.ts, zh.ts, one file per page area in en/ and zh/;
+                       load.ts + boot.ts load the Chinese texts, locale.ts switches the language
   styles/              tokens.css (design tokens), base.css (resets, utilities, page transition)
 tests/                 vitest: codec vectors, stores (sync/history/selection/performance), UI kit
 ```
@@ -43,7 +44,10 @@ tests/                 vitest: codec vectors, stores (sync/history/selection/per
   for multi-request jobs that must not interleave with pollers (the sync store already does).
 - Never write directly from a component. Edits go through the page store → `history.push` → `sync.enqueue`.
 - Distances are millimetres everywhere above the codec.
-- All strings come from `src/i18n/vi.ts` via `t()`; Vietnamese with English technical terms.
+- All strings come from `src/i18n/vi.ts` via `t()`; Vietnamese with English technical terms. The app has three languages:
+  **a new text needs vi, en and zh**. `en` and `zh` are typed by the keys of `vi`, so a missing or extra key fails the type check.
+- The Chinese texts are a chunk of their own (`loadZh()`), loaded only when the language is `zh`; a start in Chinese waits for it
+  before the first mount (at most 10 s, then that session is in English). `t()` falls back zh → en → vi. Never import `zh.ts` from `src`.
 - Use the UI kit and tokens; no new colours outside `tokens.css`.
 
 ## The per-key page pattern (see `stores/performance.ts` + `pages/PerformancePage.vue`)
@@ -77,7 +81,7 @@ tests/                 vitest: codec vectors, stores (sync/history/selection/per
    sync jobs with the right `SAVE_GROUP`, `verify` by read-back, history entries.
 3. Wrap the page in `<PageLayout :title="t('page.xxx')" :keyboard="perKey">`; put page controls in cards
    (`Card`) in the default slot.
-4. Add strings to `src/i18n/vi.ts`.
+4. Add strings to `src/i18n/vi.ts`, `en.ts` and `zh.ts` (or the file of the page area in each).
 5. Add codec/store tests in `tests/` for any new byte handling; the mock transport (`MockTransport`) answers
    every family-01…07 packet and keeps writes, so stores can be tested end-to-end.
 6. Pollers (live travel, LED preview) must stop on unmount and pause while `device.exclusiveActive` is true.

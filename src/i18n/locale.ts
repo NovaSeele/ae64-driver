@@ -1,8 +1,21 @@
 import { ref } from 'vue';
+import { loadZh, zhTexts } from './load';
 
 export type Locale = 'vi' | 'en' | 'zh';
+export type SetLocaleResult = 'ok' | 'failed' | 'superseded';
 
 const STORAGE_KEY = 'ae64.locale';
+
+/** BCP 47 tag for `<html lang>`: `zh-CN` for zh, otherwise the locale code itself. */
+export function htmlLang(l: Locale): string {
+  return l === 'zh' ? 'zh-CN' : l;
+}
+
+export function applyHtmlLang(l: Locale): void {
+  if (typeof document !== 'undefined') {
+    document.documentElement.lang = htmlLang(l);
+  }
+}
 
 /** A stored locale the app reads as itself. Shared with the settings import (DESIGN H §3.5). */
 export function isLocale(v: unknown): v is Locale {
@@ -40,15 +53,13 @@ function getInitialLocale(): Locale {
 
 export const locale = ref<Locale>(getInitialLocale());
 
-if (typeof document !== 'undefined') {
-  document.documentElement.lang = locale.value;
-}
+applyHtmlLang(locale.value);
 
-export function setLocale(l: Locale): void {
+let switchEpoch = 0;
+
+function applyAndSave(l: Locale): void {
   locale.value = l;
-  if (typeof document !== 'undefined') {
-    document.documentElement.lang = l;
-  }
+  applyHtmlLang(l);
   try {
     if (typeof localStorage !== 'undefined') {
       localStorage.setItem(STORAGE_KEY, l);
@@ -56,6 +67,20 @@ export function setLocale(l: Locale): void {
   } catch {
     // ignore storage error
   }
+}
+
+export function setLocale(l: Locale): Promise<SetLocaleResult> {
+  const epoch = ++switchEpoch;
+  if (l !== 'zh' || zhTexts.value !== null) {
+    applyAndSave(l);
+    return Promise.resolve('ok');
+  }
+  return loadZh().then((ok) => {
+    if (epoch !== switchEpoch) return 'superseded';
+    if (!ok) return 'failed';
+    applyAndSave('zh');
+    return 'ok';
+  });
 }
 
 /**

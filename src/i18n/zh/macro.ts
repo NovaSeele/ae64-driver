@@ -14,7 +14,7 @@ export const macroZh: Record<keyof typeof macroVi, string> = {
   'macro.editor': '动作序列',
   'macro.record': '录制',
   'macro.stop': '停止',
-  'macro.recording': '录制中 — 在键盘上按键。',
+  'macro.recording': '录制中：在键盘上按键。',
   'macro.recordHint': '录制带时序的按键，或手动添加动作。',
   'macro.add': '添加动作',
   'macro.clearList': '清空列表',
@@ -59,7 +59,7 @@ export const macroZh: Record<keyof typeof macroVi, string> = {
   'macro.openKeymap': '打开按键映射',
 
   'macro.capacityNote': '{total} 个宏内存动作由 {slots} 个槽位共享，每个槽位预留 1 个，因此每个宏最多 {n} 个动作。',
-  'macro.readOnly': '板卡不在写入白名单 — 仅查看，无法编辑宏。',
+  'macro.readOnly': '板卡不在写入白名单：仅查看，无法编辑宏。',
   'macro.leaveTitle': '放弃未保存的更改？',
   'macro.leaveBody': '你编辑了 {names} 但未保存到键盘。现在离开将丢失这些更改。',
   'macro.leaveKeep': '继续编辑',

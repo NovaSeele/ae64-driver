@@ -4,8 +4,9 @@ import { IconLayoutSidebarLeftCollapse, IconInfoCircle, IconLayoutSidebarLeftExp
 import Dialog from '../ui/Dialog.vue';
 import Button from '../ui/Button.vue';
 import Segmented from '../ui/Segmented.vue';
+import { useToast } from '../ui/toast';
 import { t } from '../../i18n/vi';
-import { locale, setLocale, type Locale } from '../../i18n/locale';
+import { isLocale, locale, setLocale, type Locale } from '../../i18n/locale';
 import { DESKTOP, useUpdateStore } from '../../update';
 
 const compact = defineModel<boolean>('compact', { default: false });
@@ -17,7 +18,10 @@ const help = ref(false);
 const currentLocale = computed({
   get: () => locale.value,
   set: (val: Locale | null) => {
-    if (val === 'vi' || val === 'en' || val === 'zh') setLocale(val);
+    if (!isLocale(val)) return;
+    void setLocale(val).then((res) => {
+      if (res === 'failed') useToast().show(t('lang.loadFailed'), 'error');
+    });
   },
 });
 
@@ -237,14 +241,23 @@ function formatUpdateDate(iso: string): string {
   border-top: 1px solid var(--line-1);
 }
 .side-foot__lang { flex-shrink: 0; }
+.side-foot__lang :deep(.seg) { padding: 2px; gap: 1px; }
+.side-foot__lang :deep(.seg__opt) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 5px;
+}
 .side-foot__gap { flex: 1; }
 .side-foot__btn {
   position: relative;
   display: grid;
   place-items: center;
   flex-shrink: 0;
-  width: 32px;
-  height: 32px;
+  width: 28px;
+  height: 28px;
   border: 0;
   border-radius: 8px;
   background: transparent;
@@ -255,10 +268,10 @@ function formatUpdateDate(iso: string): string {
 .side-foot__btn--pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   width: auto;
   height: 28px;
-  padding: 0 10px 0 8px;
+  padding: 0 8px 0 7px;
   border: 1px solid var(--line-1);
   border-radius: 999px;
   box-sizing: border-box;
@@ -314,11 +327,11 @@ function formatUpdateDate(iso: string): string {
   .side-foot__refresh--spin { animation: none; }
 }
 
-/* compact: stacked, VI|EN shrunk to fit the 40px column */
+/* compact: stacked, 中|VI|EN shrunk to fit the 40px column while keeping >= 24x24px targets */
 .side-foot--compact { flex-direction: column; gap: 4px; }
 .side-foot--compact .side-foot__gap { display: none; }
-.side-foot--compact :deep(.seg) { flex-direction: column; align-items: stretch; padding: 2px; gap: 1px; }
-.side-foot--compact :deep(.seg__opt) { justify-content: center; height: 20px; padding: 0 4px; font-size: var(--fs-caption); font-weight: 600; }
+.side-foot--compact .side-foot__lang :deep(.seg) { flex-direction: column; align-items: stretch; padding: 2px; gap: 1px; }
+.side-foot--compact .side-foot__lang :deep(.seg__opt) { min-width: 24px; height: 24px; padding: 0 4px; font-size: var(--fs-caption); font-weight: 600; }
 
 /* About dialog */
 .help { display: flex; flex-direction: column; gap: var(--s-3); }

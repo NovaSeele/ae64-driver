@@ -18,8 +18,8 @@ import { mkbwVi } from './mkbw';
 import { proPresetsVi } from './proPresets';
 import { moveVi } from './move';
 import { applyPlurals, locale } from './locale';
+import { zhTexts } from './load';
 import { en } from './en';
-import { zh } from './zh';
 
 export const base = {
   'app.name': 'EverDriver',
@@ -225,10 +225,11 @@ export const base = {
   'help.shortcutSelect': 'Bỏ chọn phím',
 
   // language
-  'lang.switch': 'Ngôn ngữ / Language',
+  'lang.switch': 'Ngôn ngữ / Language / 语言',
   'lang.vi': 'Tiếng Việt',
   'lang.en': 'English',
   'lang.zh': '简体中文',
+  'lang.loadFailed': 'Chưa tải được tiếng Trung nên ngôn ngữ chưa đổi. Kiểm tra kết nối hoặc tải lại trang, rồi thử lại.',
 
   // update
   'update.desktopHint': 'Để cập nhật, cài bản setup.exe mới hơn.',
@@ -344,7 +345,12 @@ export type MessageKey = keyof typeof vi;
 /** Look up a string; `{name}` placeholders come from params, `{n|# one|# other}` picks a plural form (see locale.ts). */
 export function t(key: MessageKey, params?: Record<string, string | number>): string {
   const current = locale.value;
-  const table = current === 'zh' ? (zh as unknown as Record<string, string>) : current === 'en' ? (en as unknown as Record<string, string>) : (vi as unknown as Record<string, string>);
-  const s: string = table[key] ?? (vi as unknown as Record<string, string>)[key] ?? key;
+  const viTable = vi as unknown as Record<string, string>;
+  const enTable = en as unknown as Record<string, string>;
+  const s: string = current === 'zh'
+    ? (zhTexts.value?.[key] ?? enTable[key] ?? viTable[key] ?? key)
+    : current === 'en'
+      ? (enTable[key] ?? viTable[key] ?? key)
+      : (viTable[key] ?? key);
   return params ? applyPlurals(s, params).replace(/\{(\w+)\}/g, (_, k: string) => String(params[k] ?? `{${k}}`)) : s;
 }

@@ -6,7 +6,10 @@ export const lightingZh: Record<keyof typeof lightingVi, string> = {
   'lighting.tabKeys': '键盘',
   'lighting.tabStrip': '边缘灯带',
   'lighting.tabKeysSub': '每个按键上方与下方的 LED',
-  'lighting.tabStripSub': '外壳边缘的 38 颗 LED',
+  'lighting.tabStripSub': '外壳边缘的 {n} 颗 LED',
+  'lighting.tabStripGeneric': '灯带',
+  'lighting.tabStripSubGeneric': '{n} 颗 LED，位置未知',
+  'lighting.tabStripSubUnknown': 'LED 位置未知',
   'lighting.tabsLabel': '选择灯光区域',
   'lighting.ringLabel': '边缘灯带，38 颗 LED',
   'lighting.ledLabel': 'LED {n}，{side}',
@@ -30,9 +33,11 @@ export const lightingZh: Record<keyof typeof lightingVi, string> = {
   'lighting.modeTop': '上方',
   'lighting.modeBoth': '两者',
   'lighting.modeOn': '开',
-  'lighting.readOnly': '板卡不在写入白名单 — 仅查看，无法更改灯光。',
+  'lighting.readOnly': '板卡不在写入白名单：仅查看，无法更改灯光。',
   'lighting.powerHintKeys': '每个按键上下都有 LED；选择点亮哪些。',
   'lighting.powerHintStrip': '开关边缘灯带。',
+  'lighting.powerHintKeysGeneric': '开启或关闭按键灯光。',
+  'lighting.powerHintStripGeneric': '开启或关闭灯带。',
   'lighting.powerOffHint': '灯光已关闭。在「灯光电源」中打开后才能更改灯效、亮度和颜色。',
 
   // Effects
@@ -41,7 +46,6 @@ export const lightingZh: Record<keyof typeof lightingVi, string> = {
   'lighting.effectsDesc': '为当前灯光区域选择灯效模式。',
   'lighting.demoSimNote': '演示：预览仅模拟运动，以便你查看灯效、亮度、速度、方向和颜色的变化。在真实键盘上，它直接读取键盘 LED，灯效可能看起来不同。',
   'lighting.effectN': '灯效 {n}',
-  'lighting.experimentalEffect': '实验性',
 
   // Effect previews (FXP)
   'lighting.fx.view': '预览',
@@ -58,9 +62,7 @@ export const lightingZh: Record<keyof typeof lightingVi, string> = {
   'lighting.liveBadge.try': '预览',
 
   // Tuning (Brightness, Speed, Direction)
-  'lighting.tuningTitle': '效果调节',
   'lighting.tuningShort': '调节',
-  'lighting.tuningDesc': '调节亮度、动画速度和方向。',
   'lighting.brightness': '亮度',
   'lighting.speed': '速度',
   'lighting.direction': '方向',
@@ -78,13 +80,10 @@ export const lightingZh: Record<keyof typeof lightingVi, string> = {
   'lighting.editColorBtn': '编辑…',
   'lighting.editColorAria': '编辑颜色 {n}',
   'lighting.editColorTitle': '编辑颜色 {n} · {area} 调色板',
-  'lighting.activeSlot': '已选：{name}',
 
   // Per-key custom colors
   'lighting.perKeyTitle': '逐键自定义颜色',
   'lighting.perKeyDesc': '在键盘上选择按键，在灯效之上应用静态颜色覆盖。',
-  'lighting.selectedKeyOne': '已选 1 键',
-  'lighting.selectedKeys': '已选 {count} 键',
   'lighting.pickColor': '选择颜色',
   'lighting.applyKeysN': '应用到 {count|# 键|# 键}',
   'lighting.applyLedsN': '应用到 {count|# 颗 LED|# 颗 LED}',

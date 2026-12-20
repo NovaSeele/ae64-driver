@@ -659,7 +659,7 @@ async function doRestore() {
   padding: var(--s-3);
   max-height: 340px;
   overflow-y: auto;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
   font-size: var(--fs-caption);
 }
 .diag-log-entries {

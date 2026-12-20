@@ -1,5 +1,6 @@
 // All UI strings (Chinese, technical terms kept in English). Access through t().
 // Page areas keep their strings in their own file (./zh/keymap.ts, ./zh/live.ts, …), merged below.
+import type { base, MessageKey } from './vi';
 import { keymapZh } from './zh/keymap';
 import { settingsZh } from './zh/settings';
 import { diagnosticsZh } from './zh/diagnostics';
@@ -14,21 +15,20 @@ import { firmwareZh } from './zh/firmware';
 import { overviewZh } from './zh/overview';
 import { profilesZh } from './zh/profiles';
 import { typingZh } from './zh/typing';
-import { applyPlurals, locale } from './locale';
-import { en } from './en';
+import { mkbwZh } from './zh/mkbw';
+import { moveZh } from './zh/move';
+import { proPresetsZh } from './zh/proPresets';
 
-export const base = {
-  'app.name': 'AE64 Control',
-  'app.tagline': '江湾（Everglide）AE64 系列（Max、Pro）的本地驱动；也可查看同平台的其他键盘',
+const baseZh: Record<keyof typeof base, string> = {
+  'app.name': 'EverDriver',
 
   // navigation
   'nav.configure': '配置',
-  'nav.live': '行程测量',
   'nav.update': '更新与版本',
   'nav.version': '版本',
   'nav.updateAvailableSuffix': '，有新版本',
   'nav.updateShort': '更新',
-  'nav.updateFoundSr': 'AE64 Control 有新版本。点击侧边栏底部的「{label}」按钮查看并安装。',
+  'nav.updateFoundSr': 'EverDriver 有新版本。点击侧边栏底部的「{label}」按钮查看并安装。',
   'nav.collapse': '收起侧边栏',
   'nav.expand': '展开侧边栏',
   'nav.groupDevice': '设备',
@@ -46,8 +46,6 @@ export const base = {
   'page.diagnostics': '诊断',
   'page.firmware': '固件',
   'page.typing': '打字测试',
-  'page.wip': '开发中',
-  'page.wipBody': '此页面将在后续更新中提供。其他页面均可正常使用。',
 
   // device card / connect
   'device.disconnected': '未连接',
@@ -56,13 +54,12 @@ export const base = {
   'device.demo': '演示',
   'device.firmware': '固件',
   'device.board': '板卡',
-  'device.latency': '延迟',
   'device.disconnect': '断开连接',
-  'device.notAllowed': '板卡 {board} 不在写入白名单 — 只读模式。',
+  'device.notAllowed': '板卡 {board} 不在写入白名单：只读模式。',
   'device.changeKeyboard': '更换键盘',
   'device.changeBlocked': '未更换键盘：尚有更改未能保存到键盘。请重试或查看保存状态。',
   'device.lost': '与键盘的连接已断开。',
-  'device.otherTab': '键盘已在 AE64 Control 的另一个标签页或窗口中打开。请先在那里关闭，再点「重试」。（同型号的两把键盘也无法同时在两个标签页打开。）',
+  'device.otherTab': '键盘已在 EverDriver 的另一个标签页或窗口中打开。请先在那里关闭，再点「重试」。（同型号的两把键盘也无法同时在两个标签页打开。）',
   'device.otherTabRetry': '重试',
   'device.unsavedLost': '连接断开：{n|# 项更改|# 项更改}未保存到键盘。',
   'device.demoModel': '演示型号',
@@ -77,19 +74,18 @@ export const base = {
   'device.busyWith': '正在执行{what}，完成后再切换配置。',
   'device.busy': '正在与键盘交互，请稍候重试。',
   'connect.title': '连接键盘',
-  'connect.subtitle': '用 USB 数据线连接 AE64 Max、AE64 Pro 或同平台键盘，然后点击连接。',
+  'connect.subtitle': '用 USB 数据线连接江湾（Everglide）键盘或同平台键盘，然后点击连接。',
   'connect.button': '连接键盘',
   'connect.demo': '演示模式',
   'connect.demoHint': '用模拟键盘试用，无需硬件。',
   'connect.noHid': '此浏览器不支持 WebHID。请用桌面版 Chrome 或 Edge 打开。',
-  'connect.reconnecting': '正在自动重新连接…',
   'connect.failed': '连接失败',
 
   // sync / history
   'sync.saved': '已保存到键盘',
   'sync.savedHelp': '每项更改都会先写入，再从键盘读回校验；键盘的其他设置保持不变。',
   'sync.writing': '写入中…',
-  'sync.error': '错误 — 重试',
+  'sync.error': '错误：重试',
   'sync.retry': '重试',
   'sync.lastProblem': '上次保存：{msg}',
   'sync.verifyFailed': '读回校验不符：{labels}',
@@ -103,6 +99,7 @@ export const base = {
   'sync.switchedWhileSaving': '保存期间键盘切换到配置 {n}：刚保存的 {k|# 项更改|# 项更改}可能已写入配置 {n}。',
   'sync.held': '正在恢复备份：更改将在完成后写入。',
   'sync.lost': '保存前连接已断开',
+  'sync.unexpected': '应用在写入时遇到错误并已停止。部分更改可能未保存。',
   'sync.dropped': '{summary}。',
   'sync.restored': '已恢复为键盘上的当前值。',
   'history.undo': '撤销',
@@ -167,7 +164,6 @@ export const base = {
   'perf.rt': 'Rapid Trigger',
   'perf.rtPress': '按下灵敏度',
   'perf.rtRelease': '抬起灵敏度',
-  'perf.rtLink': '联动按下与抬起',
   'perf.deadzones': '死区',
   'perf.deadTop': '顶部死区',
   'perf.deadBottom': '底部死区',
@@ -186,7 +182,7 @@ export const base = {
   'perf.loading': '正在从 {n}/{total} 个按键读取设置…',
   'perf.loadFailed': '读取行程设置失败。',
   'perf.reload': '重新读取',
-  'perf.readOnly': '板卡不在写入白名单 — 仅查看，无法修改行程。',
+  'perf.readOnly': '板卡不在写入白名单：仅查看，无法修改行程。',
   'perf.editLabel': '行程 · {what}（{n|# 键|# 键}）',
   'perf.switchLabel': '轴体 · {name}（{n|# 键|# 键}）',
   'perf.travel': '按键行程',
@@ -194,7 +190,7 @@ export const base = {
   'perf.fineStep': '0.001 mm 步进',
   'perf.fineStepOn': '− / +、方向键和下方滑块每次调节 0.001 mm。',
   'perf.fineStepOff': '− / +、方向键和下方滑块每次调节 0.01 mm。',
-  'perf.fineStepTip': 'Shift 不再改变步进。在滑块上，PageUp / PageDown 始终调节 0.1 mm。在输入框中直接输入可设置任意值。',
+  'perf.fineStepTip': '在滑块上，PageUp / PageDown 始终调节 0.1 mm。在输入框中直接输入可设置任意值。',
   'perf.lowAct': '低于 0.05 mm 时，按键可能因轻触或桌面震动而触发。',
   'perf.lowRt': '低于 0.05 mm 时，Rapid Trigger 可能因轻微抖动自行按下/松开。',
   'perf.kept': '{field}：键盘在 {n|# 个按键|# 个按键}上存储了 {got} mm 而非 {wanted} mm。这可能是它接受的最低值。',
@@ -203,9 +199,8 @@ export const base = {
 
   // ui kit
   'ui.close': '关闭',
-  'ui.search': '搜索',
   'ui.increase': '增加',
-  'ui.numberInvalid': '数字无效：小数部分用一个 "." 或 ","，不要用千位分隔符或空格。',
+  'ui.numberInvalid': '数字无效：小数部分用一个“.”或“,”，不要用千位分隔符或空格。',
   'ui.numberRange': '超出 {min}–{max} 范围：此值保持不变，未写入。',
   'ui.decrease': '减少',
   'ui.hue': '色相',
@@ -221,17 +216,18 @@ export const base = {
   'picker.current': '当前',
 
   // help
-  'help.title': 'AE64 Control',
-  'help.body': '江湾（Everglide）AE64 系列（AE64 Max、AE64 Pro）的驱动。通过 WebHID 连接。所有更改自动写入键盘，支持撤销/重做（Ctrl+Z / Ctrl+Y）。同平台的其他键盘以查看模式打开：可读取布局、行程、按键映射和灯光，可做按键测试，但不写入键盘。',
+  'help.title': 'EverDriver',
+  'help.body': 'EverDriver 用于设置江湾（Everglide）及同平台的其他磁轴（霍尔）键盘。更改会直接写入键盘，大多数可用 Ctrl+Z 撤销。如果键盘无法安全写入，它会保持查看模式；「设备设置」中会说明原因。',
   'help.shortcuts': '快捷键',
   'help.shortcutUndo': '撤销 / 重做',
   'help.shortcutSelect': '取消选择按键',
 
   // language
-  'lang.switch': '语言 / Language',
+  'lang.switch': '语言 / Language / Ngôn ngữ',
   'lang.vi': 'Tiếng Việt',
   'lang.en': 'English',
   'lang.zh': '简体中文',
+  'lang.loadFailed': '无法加载中文文本，因此语言未切换。请检查网络连接或重新加载页面，然后重试。',
 
   // update
   'update.desktopHint': '要更新，请安装更新的 setup.exe。',
@@ -265,16 +261,16 @@ export const base = {
   'error.macroKeycode': '宏需要 16 位键值。',
   'error.macroActionsPerPage': '每页宏最多 15 个动作。',
   'error.transportTimeout': '键盘未响应命令 {cmd}。',
-  'error.boardNotAllowed': '板卡不在写入白名单（仅 AE64 系列：Max 0030000D / Pro 0030000A）。',
+  'error.boardNotAllowed': '此板卡不在已验证的 AE64 列表中（Max 0030000D、Pro 0030000A），因此应用不向其写入。',
   'error.firmwareBlocked': '此应用中已阻止固件命令（family 08）。',
   'error.hidLength': 'HID 数据包超过 {max} 字节。',
   'error.noAe64Selected': '未选择键盘。',
-  'error.protocolUnknown': '{name} 未按 AE64 Control 能理解的协议应答。未再发送；已断开连接。',
+  'error.protocolUnknown': '{name} 未按 EverDriver 能理解的协议应答。未再发送；已断开连接。',
   'error.protocolVersion': '{name} 使用协议 {version}，暂不支持。已断开连接。',
-  'error.bootOther': '{name} 处于固件更新模式。AE64 Control 只更新 AE64 固件；请使用键盘厂商的工具。',
+  'error.bootOther': '{name} 处于固件更新模式。EverDriver 只更新 AE64 固件；请使用键盘厂商的工具。',
   'error.receiver': '这是无线接收器。请用 USB 数据线连接键盘。',
   'error.disconnected': '键盘已断开连接。',
-  'error.noConfigEndpoint': '所选设备缺少 AE64 配置端点 FFB0:0001。',
+  'error.noConfigEndpoint': '所选设备没有配置端点 FFB0:0001。',
   'error.connectionClosed': '键盘连接已关闭。',
   'error.openFailedOtherApp': '无法打开键盘。请关闭其他驱动（hub.xsyd.top、其他标签页）后重试。',
   'error.noWebHid': '浏览器不支持 WebHID。请使用桌面版 Chrome 或 Edge。',
@@ -292,13 +288,13 @@ export const base = {
 
   // multi-keyboard view mode (MKB-V)
   'mkb.refuse.copy': '复制设备信息',
-  'mkb.name.fallback': '键盘 {vid}:{pid}',
   'mkb.name.cardSub': '查看模式 · 板卡 {board} · 固件 {fw}',
+  'mkb.name.cardSubOn': '写入已开启 · 板卡 {board} · 固件 {fw}',
   'mkb.layout.unknownSize': '尺寸未知（代码 {code}）',
   'mkb.layout.overlap': '布局有重叠之处，可能不正确',
   'mkb.layout.empty': '无法读取此键盘的布局。',
   'mkb.banner.title': '查看模式',
-  'mkb.banner.body': '{name} 尚未通过 AE64 Control 验证。应用只读取，不写入键盘。',
+  'mkb.banner.body': '{name} 未经 EverDriver 验证。写入已关闭。',
   'mkb.banner.why': '为什么？',
   'mkb.banner.announce': '查看模式：{name}',
   'mkb.common.unknown': '未知',
@@ -319,10 +315,10 @@ export const base = {
   'mkb.export.support': '支持程度',
   'mkb.overview.features': '功能',
   'mkb.overview.keyboardSub': '配置 {name} 中逐键触发行程。',
-} as const;
+};
 
-export const zh = {
-  ...base,
+export const zh: Record<MessageKey, string> = {
+  ...baseZh,
   ...keymapZh,
   ...settingsZh,
   ...diagnosticsZh,
@@ -337,14 +333,7 @@ export const zh = {
   ...overviewZh,
   ...profilesZh,
   ...typingZh,
-} as const;
-
-export type MessageKey = keyof typeof zh;
-
-/** Look up a string; `{name}` placeholders come from params, `{n|# one|# other}` picks a plural form (see locale.ts). */
-export function t(key: MessageKey, params?: Record<string, string | number>): string {
-  const current = locale.value;
-  const table = current === 'zh' ? (zh as unknown as Record<string, string>) : current === 'en' ? (en as unknown as Record<string, string>) : (zh as unknown as Record<string, string>);
-  const s: string = table[key] ?? (zh as unknown as Record<string, string>)[key] ?? key;
-  return params ? applyPlurals(s, params).replace(/\{(\w+)\}/g, (_, k: string) => String(params[k] ?? `{${k}}`)) : s;
-}
+  ...mkbwZh,
+  ...moveZh,
+  ...proPresetsZh,
+};

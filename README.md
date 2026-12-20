@@ -24,6 +24,9 @@ Nothing to install.
   your settings and automatic backups along. WebHID permission is per site, so pick your keyboard once more in the browser
   chooser; if you had installed the web app, install it again from the new address.
 
+The app speaks English, Vietnamese and Simplified Chinese (切换语言：侧边栏底部的「中」). Thanks to [@ltcdz5](https://github.com/ltcdz5)
+for the Chinese translation.
+
 ## Run it locally (optional)
 
 Only needed if you want to run your own copy instead of the link above. Requires **Node.js 22** (tested with

@@ -221,10 +221,11 @@ const baseEn: Record<keyof typeof base, string> = {
   'help.shortcutSelect': 'Deselect keys',
 
   // language
-  'lang.switch': 'Language / Ngôn ngữ',
+  'lang.switch': 'Language / Ngôn ngữ / 语言',
   'lang.vi': 'Tiếng Việt',
   'lang.en': 'English',
   'lang.zh': '简体中文',
+  'lang.loadFailed': 'The Chinese texts could not be loaded, so the language did not change. Check your connection or reload the page, then try again.',
 
   // update
   'update.desktopHint': 'To update, install the newer setup.exe.',

@@ -1,4 +1,5 @@
 import type { Router } from 'vue-router';
+import { isZhLoading } from '../i18n/load';
 
 /**
  * WX7 4a: a lazy chunk that does not load (the release this window runs was replaced and its files are gone, or the
@@ -18,7 +19,12 @@ export function isChunkLoadError(err: unknown): boolean {
 
 export function installChunkGuard(router: Pick<Router, 'onError'>, onFail: () => void, target: Window = window): () => void {
   // Vite dispatches this before it throws; the default is left alone, so the navigation fails and the page stays as it is.
-  const onPreload = () => onFail();
+  // While the lazy zh locale chunk is loading, let loadZh() handle its own failure toast so the user sees one message, not two.
+  // Router chunk failures are still caught by router.onError below.
+  const onPreload = () => {
+    if (isZhLoading()) return;
+    onFail();
+  };
   target.addEventListener('vite:preloadError', onPreload);
   const removeRouter = router.onError((err) => {
     if (isChunkLoadError(err)) onFail();

@@ -24,6 +24,8 @@ Không cần cài đặt gì.
   lưu tự động của bạn được mang sang. Quyền WebHID tính theo từng trang, nên bạn chọn lại bàn phím một lần trong hộp thoại
   của trình duyệt; nếu đã cài web app thì cài lại từ địa chỉ mới.
 
+Ứng dụng có tiếng Anh, tiếng Việt và tiếng Trung giản thể. Cảm ơn [@ltcdz5](https://github.com/ltcdz5) đã dịch bản tiếng Trung.
+
 ## Chạy cục bộ (không bắt buộc)
 
 Chỉ cần khi bạn muốn tự chạy một bản riêng thay vì dùng link ở trên. Cần **Node.js 22** (đã thử với 22.23)

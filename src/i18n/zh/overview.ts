@@ -10,7 +10,7 @@ export const overviewZh: Record<keyof typeof overviewVi, string> = {
   'ov.actRange': '{min}–{max} mm',
   'ov.actOne': '{v} mm',
   'ov.actMost': '最常见 {v} mm，共 {n|# 键|# 键}',
-  'ov.actAll': '{n|# 键相同|全部 # 键相同}',
+  'ov.actAll': '{n|全部 # 键相同|全部 # 键相同}',
   'ov.statRt': 'Rapid Trigger',
   'ov.rtKeys': '{n}/{total} 键',
   'ov.rtBar': '{total} 键中 {n} 键开启了 Rapid Trigger',

@@ -8,7 +8,8 @@ import App from './App.vue';
 import MoveScreen from './components/shell/MoveScreen.vue';
 import { installFirmwareGuard, router } from './router';
 import { useFirmwareStore } from './stores/firmware';
-import { locale } from './i18n/locale';
+import { applyHtmlLang, locale } from './i18n/locale';
+import { prepareStartLocale } from './i18n/boot';
 import { t } from './i18n/vi';
 import './theme';
 import { installChunkGuard, registerServiceWorker, useUpdateStore } from './update';
@@ -17,9 +18,7 @@ import { useCalibrationStore } from './stores/calibration';
 import { useToast } from './components/ui/toast';
 import { runDataMove, shouldRunMove, type MoveScreenState } from './move/dataMove';
 
-if (typeof document !== 'undefined') {
-  document.documentElement.lang = locale.value;
-}
+applyHtmlLang(locale.value);
 
 registerServiceWorker();
 
@@ -46,22 +45,28 @@ function mountApp(): void {
   }
 }
 
-if (shouldRunMove()) {
-  const moveState = ref<MoveScreenState>('silent');
-  const ctrl = runDataMove({ onState: (s) => { moveState.value = s; } });
-  const gate = createApp({
-    render: () => h(MoveScreen, { state: moveState.value, onRetry: ctrl.retry, onSkip: ctrl.skip }),
-  });
-  gate.mount('#app');
-  void ctrl.done.then((outcome) => {
-    if (outcome !== 'reloaded') {
-      gate.unmount();
-      mountApp();
-      if (outcome === 'start-wall') {
-        useToast().show(t('move.wallFailed'), 'warn', 8000);
+function start(): void {
+  if (shouldRunMove()) {
+    const moveState = ref<MoveScreenState>('silent');
+    const ctrl = runDataMove({ onState: (s) => { moveState.value = s; } });
+    const gate = createApp({
+      render: () => h(MoveScreen, { state: moveState.value, onRetry: ctrl.retry, onSkip: ctrl.skip }),
+    });
+    gate.mount('#app');
+    void ctrl.done.then((outcome) => {
+      if (outcome !== 'reloaded') {
+        gate.unmount();
+        mountApp();
+        if (outcome === 'start-wall') {
+          useToast().show(t('move.wallFailed'), 'warn', 8000);
+        }
       }
-    }
-  });
-} else {
-  mountApp();
+    });
+  } else {
+    mountApp();
+  }
 }
+
+const localeReady = prepareStartLocale();
+if (localeReady) void localeReady.then(start);
+else start();

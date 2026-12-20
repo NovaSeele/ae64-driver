@@ -77,9 +77,10 @@ export const bestValid = (raw: string): boolean => {
   return isObj(b) && Object.values(b).every(isBestEntry);
 };
 
-/** The stored prefs, or (absent or not prefs) the defaults with the text language of the UI at this moment. */
+/** The stored prefs, or (absent or not prefs) the defaults: vi when the app is vi, else en. */
 export function loadPrefs(): Prefs {
-  return asPrefs(read(PREFS_KEY)) ?? { lang: locale.value, content: 'words', kind: 'time', time: 30, count: 25, readNext: false };
+  const defaultLang: TextLang = locale.value === 'vi' ? 'vi' : 'en';
+  return asPrefs(read(PREFS_KEY)) ?? { lang: defaultLang, content: 'words', kind: 'time', time: 30, count: 25, readNext: false };
 }
 export function savePrefs(p: Prefs): void {
   write(PREFS_KEY, { lang: p.lang, content: p.content, kind: p.kind, time: p.time, count: p.count, readNext: p.readNext });

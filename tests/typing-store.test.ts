@@ -114,4 +114,19 @@ describe('typing store (DESIGN TT §7)', () => {
     localStorage.setItem(BEST_KEY, JSON.stringify({ 'vi-words-time-30': { wpm: 18901, at: 1 } }));
     expect(addResult(result(9, 40))).toEqual({ prevBest: null, isBest: true });
   });
+
+  it('a zh user defaults to English texts and their prefs and results survive a reload', () => {
+    locale.value = 'zh';
+    const initial = loadPrefs();
+    expect(initial.lang).toBe('en');
+    savePrefs({ ...initial, content: 'sentences', kind: 'words', count: 50, readNext: true });
+    addResult({ ...result(1234, 65, 50), lang: 'en', content: 'sentences', kind: 'words' });
+
+    // Simulate reload: read fresh from localStorage while UI locale is zh.
+    expect(loadPrefs()).toEqual({ lang: 'en', content: 'sentences', kind: 'words', time: 30, count: 50, readNext: true });
+    const loaded = loadResults();
+    expect(loaded).toHaveLength(1);
+    expect(loaded[0]).toMatchObject({ at: 1234, lang: 'en', content: 'sentences', kind: 'words', n: 50, wpm: 65 });
+    expect(loadBest()['en-sentences-words-50']).toEqual({ wpm: 65, at: 1234 });
+  });
 });
