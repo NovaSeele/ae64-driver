@@ -75,7 +75,7 @@ function onApply() {
 </script>
 
 <template>
-  <Dialog v-model:open="open" :title="t('pro.title')" :width="620">
+  <Dialog v-model:open="open" :title="t('pro.title')" :width="740">
     <div class="pro">
       <div class="pro__list" role="radiogroup" :aria-label="t('pro.title')" @keydown="onRadioGroupKey">
         <button
