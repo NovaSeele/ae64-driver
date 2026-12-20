@@ -1,12 +1,12 @@
 import { ref } from 'vue';
 
-export type Locale = 'vi' | 'en';
+export type Locale = 'vi' | 'en' | 'zh';
 
 const STORAGE_KEY = 'ae64.locale';
 
 /** A stored locale the app reads as itself. Shared with the settings import (DESIGN H §3.5). */
 export function isLocale(v: unknown): v is Locale {
-  return v === 'vi' || v === 'en';
+  return v === 'vi' || v === 'en' || v === 'zh';
 }
 
 function getInitialLocale(): Locale {
@@ -25,6 +25,14 @@ function getInitialLocale(): Locale {
     navigator.language.toLowerCase().startsWith('vi')
   ) {
     return 'vi';
+  }
+
+  if (
+    typeof navigator !== 'undefined' &&
+    typeof navigator.language === 'string' &&
+    navigator.language.toLowerCase().startsWith('zh')
+  ) {
+    return 'zh';
   }
 
   return 'en';

@@ -13,6 +13,7 @@ export const lines = (raw: string): string[] => raw.split(/\r?\n/).filter(Boolea
 const LISTS: Record<TextLang, Record<Content, string[]>> = {
   en: { words: lines(enWordsRaw), sentences: lines(enSentencesRaw) },
   vi: { words: lines(viWordsRaw), sentences: lines(viSentencesRaw) },
+  zh: { words: lines(enWordsRaw), sentences: lines(enSentencesRaw) },
 };
 
 /** Time mode: the first text has this many words, and MORE_WORDS more come whenever fewer than MORE_WHEN_LEFT are left. */

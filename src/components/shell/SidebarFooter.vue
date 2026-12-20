@@ -17,11 +17,12 @@ const help = ref(false);
 const currentLocale = computed({
   get: () => locale.value,
   set: (val: Locale | null) => {
-    if (val === 'vi' || val === 'en') setLocale(val);
+    if (val === 'vi' || val === 'en' || val === 'zh') setLocale(val);
   },
 });
 
 const LANG_OPTIONS = computed<{ value: Locale; label: string; title: string }[]>(() => [
+  { value: 'zh', label: '中', title: t('lang.zh') },
   { value: 'vi', label: 'VI', title: t('lang.vi') },
   { value: 'en', label: 'EN', title: t('lang.en') },
 ]);

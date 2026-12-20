@@ -3,7 +3,7 @@
 // Backspace + text, or the composition events of the Windows/macOS Telex/VNI input methods) reaches the same text by
 // different keys.
 
-export type TextLang = 'en' | 'vi';
+export type TextLang = 'en' | 'vi' | 'zh';
 export interface Letters { correct: number; incorrect: number; missed: number; extra: number }
 export interface WrongWord { i: number; target: string; typed: string }
 export interface Score {
