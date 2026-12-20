@@ -14,13 +14,15 @@ See [Desktop app](#desktop-app-windows) for SmartScreen, WebView2 and where the 
 
 ## Use it online
 
-Open **<https://ae64.novaseele.com>** in Chrome or Edge, plug in the keyboard and click **Connect keyboard**.
+Open **<https://everdriver.novaseele.com>** in Chrome or Edge, plug in the keyboard and click **Connect keyboard**.
 Nothing to install.
 
 - **Google Chrome or Microsoft Edge, desktop version** (WebHID is only available in these browsers).
   Firefox and Safari are not supported.
 - An Everglide AE64 Max or AE64 Pro connected with a USB cable.
-- WebHID permission is per site: after moving from ae64max.novaseele.com to ae64.novaseele.com, pick your keyboard once more in the browser chooser.
+- The app has moved from ae64.novaseele.com (before that ae64max.novaseele.com). The first visit to the new address brings
+  your settings and automatic backups along. WebHID permission is per site, so pick your keyboard once more in the browser
+  chooser; if you had installed the web app, install it again from the new address.
 
 ## Run it locally (optional)
 

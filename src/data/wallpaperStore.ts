@@ -22,17 +22,17 @@ export interface WallpaperStore {
   remove(): Promise<void>;
 }
 
-const DB = 'ae64';
-const STORE = 'wallpaper';
-const KEY = 'current';
+export const WALLPAPER_DB = 'ae64';
+export const WALLPAPER_STORE = 'wallpaper';
+export const WALLPAPER_KEY = 'current';
 
-const createStore = (db: IDBDatabase): void => { if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE); };
+const createStore = (db: IDBDatabase): void => { if (!db.objectStoreNames.contains(WALLPAPER_STORE)) db.createObjectStore(WALLPAPER_STORE); };
 
 /** Opens "ae64" at `version`, or at whatever version it has (none given). Blocked (another tab holds an older version open)
  *  is waited out: onsuccess follows once that connection closes. Our own connections close when another one upgrades. */
 function openAt(version?: number, upgrade?: (db: IDBDatabase) => void): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const req = version === undefined ? indexedDB.open(DB) : indexedDB.open(DB, version);
+    const req = version === undefined ? indexedDB.open(WALLPAPER_DB) : indexedDB.open(WALLPAPER_DB, version);
     req.onupgradeneeded = () => upgrade?.(req.result);
     req.onsuccess = () => {
       const db = req.result;
@@ -50,7 +50,7 @@ function openAt(version?: number, upgrade?: (db: IDBDatabase) => void): Promise<
  */
 async function openDb(create: boolean): Promise<IDBDatabase | null> {
   const db = await openAt(undefined, create ? createStore : undefined);
-  if (db.objectStoreNames.contains(STORE)) return db;
+  if (db.objectStoreNames.contains(WALLPAPER_STORE)) return db;
   const v = db.version;
   db.close();
   if (!create) return null;
@@ -61,8 +61,8 @@ async function openDb(create: boolean): Promise<IDBDatabase | null> {
 async function run<T>(db: IDBDatabase, mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {
   try {
     return await new Promise<T>((resolve, reject) => {
-      const tx = db.transaction(STORE, mode);
-      const req = fn(tx.objectStore(STORE));
+      const tx = db.transaction(WALLPAPER_STORE, mode);
+      const req = fn(tx.objectStore(WALLPAPER_STORE));
       tx.oncomplete = () => resolve(req.result);
       tx.onerror = () => reject(tx.error ?? req.error ?? new Error('indexedDB transaction failed'));
       tx.onabort = () => reject(tx.error ?? new Error('indexedDB transaction aborted'));
@@ -72,7 +72,7 @@ async function run<T>(db: IDBDatabase, mode: IDBTransactionMode, fn: (s: IDBObje
   }
 }
 
-const isRecord = (v: unknown): v is WallRecord =>
+export const isWallRecord = (v: unknown): v is WallRecord =>
   typeof v === 'object' && v !== null && (v as WallRecord).v === 1 && (v as WallRecord).blob instanceof Blob
   && Array.isArray((v as WallRecord).box?.lo) && Array.isArray((v as WallRecord).box?.hi);
 
@@ -80,13 +80,13 @@ export class IdbWallpaperStore implements WallpaperStore {
   async get(): Promise<WallRecord | null> {
     const db = await this.existing();
     if (!db) return null;
-    const v = await run<unknown>(db, 'readonly', (s) => s.get(KEY));
-    return isRecord(v) ? v : null;
+    const v = await run<unknown>(db, 'readonly', (s) => s.get(WALLPAPER_KEY));
+    return isWallRecord(v) ? v : null;
   }
   async put(rec: WallRecord): Promise<void> {
     if (typeof indexedDB === 'undefined') throw new Error('no IndexedDB');
     const db = await openDb(true);
-    await run(db!, 'readwrite', (s) => s.put(rec, KEY));
+    await run(db!, 'readwrite', (s) => s.put(rec, WALLPAPER_KEY));
   }
   /**
    * No IndexedDB, a database that does not open, or no wallpaper store: no image is stored, so there is nothing to remove
@@ -95,7 +95,7 @@ export class IdbWallpaperStore implements WallpaperStore {
   async remove(): Promise<void> {
     const db = await this.existing();
     if (!db) return;
-    await run(db, 'readwrite', (s) => s.delete(KEY));
+    await run(db, 'readwrite', (s) => s.delete(WALLPAPER_KEY));
   }
   /** The database when it holds the wallpaper store; null when there is none or it cannot be opened. */
   private async existing(): Promise<IDBDatabase | null> {

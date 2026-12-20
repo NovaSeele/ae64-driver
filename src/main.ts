@@ -1,17 +1,21 @@
-import { createApp } from 'vue';
+import { createApp, h, ref } from 'vue';
 import { createPinia } from 'pinia';
 import './styles/fonts.css';
 import './styles/tokens.css';
 import './styles/themes.css';
 import './styles/base.css';
 import App from './App.vue';
+import MoveScreen from './components/shell/MoveScreen.vue';
 import { installFirmwareGuard, router } from './router';
 import { useFirmwareStore } from './stores/firmware';
 import { locale } from './i18n/locale';
+import { t } from './i18n/vi';
 import './theme';
 import { installChunkGuard, registerServiceWorker, useUpdateStore } from './update';
 import { CLOSE_BLOCKED_EVENT, installDesktopCloseGuard } from './data/desktopClose';
 import { useCalibrationStore } from './stores/calibration';
+import { useToast } from './components/ui/toast';
+import { runDataMove, shouldRunMove, type MoveScreenState } from './move/dataMove';
 
 if (typeof document !== 'undefined') {
   document.documentElement.lang = locale.value;
@@ -34,7 +38,30 @@ if (typeof window !== 'undefined') {
   // W-12: a last `02 06 01` while calibrating when the page goes away (the flag covers a stop that never gets out).
   window.addEventListener('pagehide', () => useCalibrationStore(pinia).onPageHide());
 }
-app.use(router).mount('#app');
-if (import.meta.env.PROD) {
-  useUpdateStore(pinia).startQuietChecks();
+
+function mountApp(): void {
+  app.use(router).mount('#app');
+  if (import.meta.env.PROD) {
+    useUpdateStore(pinia).startQuietChecks();
+  }
+}
+
+if (shouldRunMove()) {
+  const moveState = ref<MoveScreenState>('silent');
+  const ctrl = runDataMove({ onState: (s) => { moveState.value = s; } });
+  const gate = createApp({
+    render: () => h(MoveScreen, { state: moveState.value, onRetry: ctrl.retry, onSkip: ctrl.skip }),
+  });
+  gate.mount('#app');
+  void ctrl.done.then((outcome) => {
+    if (outcome !== 'reloaded') {
+      gate.unmount();
+      mountApp();
+      if (outcome === 'start-wall') {
+        useToast().show(t('move.wallFailed'), 'warn', 8000);
+      }
+    }
+  });
+} else {
+  mountApp();
 }

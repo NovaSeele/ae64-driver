@@ -12,6 +12,8 @@ import { FX_VIEW_KEY, isFxView } from '../components/lighting/fxView';
 import { recentValid } from '../components/ui/recentColors';
 import { isDemoSeed } from '../protocol/mock';
 import { APPCFG_DONE_KEY, setAppcfgDone } from './appcfgDone';
+import { MOVED_KEY } from '../move/dataMove';
+import { MOVE_DONE_KEY } from '../move/moveDone';
 import { useCalibrationStore } from '../stores/calibration';
 import { useDeviceStore } from '../stores/device';
 import { useGamepadStore } from '../stores/gamepad';
@@ -77,17 +79,18 @@ export const APP_SETTINGS: readonly AppSetting[] = [
 /**
  * localStorage, never exported, imported or reset: which keyboard this browser connected last (auto-reconnect), the keyboard
  * this app put into calibration with no stop answered yet (W-12: the next connection stops it; a reset must not forget it),
- * the swapped-switch recalibration list (DESIGN CSW §13: kept on reset, never exported), and the pre-update switch backup
- * (OFU v1.10 addendum §1: describes one physical keyboard at one moment, never leaves this browser).
+ * the swapped-switch recalibration list (DESIGN CSW §13: kept on reset, never exported), the pre-update switch backup
+ * (OFU v1.10 addendum §1: describes one physical keyboard at one moment, never leaves this browser), and the one-time data-move
+ * flag (EVD C.3: kept on reset so a reset never brings old-address settings back).
  */
-export const NOT_EXPORTED = ['ae64.lastDevice', 'ae64.calibrating', SWITCH_RECAL_KEY, AXIS_BACKUP_KEY] as const;
+export const NOT_EXPORTED = ['ae64.lastDevice', 'ae64.calibrating', SWITCH_RECAL_KEY, AXIS_BACKUP_KEY, MOVED_KEY] as const;
 /**
  * localStorage caches derived from a key of the table (DESIGN J §3.8): never exported (not in APP_SETTINGS), refused in an
  * imported file (an unknown key), removed by an import (with the keys it writes) and by a reset.
  */
 export const DERIVED_KEYS = [ACCENT_VARS_KEY] as const;
 /** sessionStorage keys. */
-export const SESSION_KEYS = [APPCFG_DONE_KEY] as const;
+export const SESSION_KEYS = [APPCFG_DONE_KEY, MOVE_DONE_KEY] as const;
 
 const BY_KEY = new Map(APP_SETTINGS.map((s) => [s.key, s]));
 export const PRESETS_KEY = 'ae64.perf.userPresets';

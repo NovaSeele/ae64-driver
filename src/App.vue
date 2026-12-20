@@ -14,6 +14,7 @@ import { useUpdateStore } from './update';
 import { useRoute, useRouter } from 'vue-router';
 import { createSafePad, toastSafeTarget, useToast } from './components/ui/toast';
 import { takeAppcfgDone } from './data/appcfgDone';
+import { takeMoveDone } from './move/moveDone';
 import { useDeviceStore } from './stores/device';
 import { useGamepadStore } from './stores/gamepad';
 import { useHistoryStore } from './stores/history';
@@ -92,6 +93,11 @@ onMounted(() => {
   // An app-settings import or reset just reloaded the page (DESIGN H §3.6): say it worked, once.
   const done = takeAppcfgDone();
   if (done) useToast().show(t(done === 'import' ? 'appcfg.doneImport' : 'appcfg.doneReset'), 'success');
+  const moved = takeMoveDone();
+  if (moved) {
+    const text = moved === 'wall' ? `${t('move.doneToast')} ${t('move.wallFailed')}` : t('move.doneToast');
+    useToast().show(text, moved === 'wall' ? 'warn' : 'success', 8000);
+  }
   removeShortcuts = history.installShortcuts();
   if (typeof window.matchMedia === 'function') {
     narrowMql = window.matchMedia(NARROW_QUERY);

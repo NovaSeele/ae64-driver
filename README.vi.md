@@ -14,13 +14,15 @@ Xem [Ứng dụng desktop](#ứng-dụng-desktop-windows) về SmartScreen, WebV
 
 ## Dùng trực tuyến
 
-Mở **<https://ae64.novaseele.com>** bằng Chrome hoặc Edge, cắm bàn phím rồi bấm **Kết nối bàn phím**.
+Mở **<https://everdriver.novaseele.com>** bằng Chrome hoặc Edge, cắm bàn phím rồi bấm **Kết nối bàn phím**.
 Không cần cài đặt gì.
 
 - Trình duyệt **Google Chrome hoặc Microsoft Edge bản desktop** (WebHID chỉ có trên các trình duyệt này).
   Firefox và Safari không hỗ trợ.
 - Bàn phím Everglide AE64 Max hoặc AE64 Pro cắm bằng cáp USB.
-- Quyền WebHID tính theo từng trang: sau khi chuyển từ ae64max.novaseele.com sang ae64.novaseele.com, bạn chọn lại bàn phím một lần trong hộp thoại của trình duyệt.
+- Ứng dụng đã chuyển từ ae64.novaseele.com (trước đó là ae64max.novaseele.com). Lần đầu mở địa chỉ mới, cài đặt và bản sao
+  lưu tự động của bạn được mang sang. Quyền WebHID tính theo từng trang, nên bạn chọn lại bàn phím một lần trong hộp thoại
+  của trình duyệt; nếu đã cài web app thì cài lại từ địa chỉ mới.
 
 ## Chạy cục bộ (không bắt buộc)
 
