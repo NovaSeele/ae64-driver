@@ -9,6 +9,7 @@ import { routes } from '../src/router';
 import { locale, setLocale } from '../src/i18n/locale';
 import { t, vi as viDict, type MessageKey } from '../src/i18n/vi';
 import { en as enDict } from '../src/i18n/en';
+import { zh as zhDict } from '../src/i18n/zh';
 import { validateAssignment, type WritableAssignment } from '../src/stores/advanced';
 import { useCalibrationStore } from '../src/stores/calibration';
 import { useDeviceStore } from '../src/stores/device';
@@ -135,9 +136,9 @@ describe('1. Dead i18n keys', () => {
 // ----------------------------------------------------------------- 2. No "(s)" or "..."
 
 describe('2. Forbidden "(s)" and "..." in i18n values', () => {
-  it('no vi or en value contains "(s)" or three ASCII dots "..."', () => {
+  it('no vi, en or zh value contains "(s)" or three ASCII dots "..."', () => {
     const hits: string[] = [];
-    for (const [loc, table] of [['vi', viDict], ['en', enDict]] as const) {
+    for (const [loc, table] of [['vi', viDict], ['en', enDict], ['zh', zhDict]] as const) {
       for (const [key, val] of Object.entries(table)) {
         if (val.includes('(s)')) hits.push(`${loc}:${key} contains "(s)": ${val}`);
         if (val.includes('...')) hits.push(`${loc}:${key} contains "...": ${val}`);
@@ -150,11 +151,15 @@ describe('2. Forbidden "(s)" and "..." in i18n values', () => {
 describe('2b. One word for one thing (keys outside the parked fw. and gp.)', () => {
   const VI_REFUSED = /bảng mạch|(?<!\p{L})(tệp|lớp|app)(?!\p{L})|sidebar|tần số quét|vùng chết/iu;
   const EN_REFUSED = /colour|\bgrey|\bcentre|millimetre|dead zone|allow-list/i;
-  // A dash between spaces and straight double quotes, in both languages.
-  const BOTH_REFUSED = / — |"/;
-  it.each([['vi', viDict, VI_REFUSED], ['en', enDict, EN_REFUSED]] as const)('%s uses none of the replaced words', (_loc, table, refused) => {
+  // A dash between spaces and straight double quotes, across all locales.
+  const ALL_REFUSED = / — |"/;
+  it.each([
+    ['vi', viDict, VI_REFUSED],
+    ['en', enDict, EN_REFUSED],
+    ['zh', zhDict, null],
+  ] as const)('%s uses none of the replaced words or forbidden punctuation', (_loc, table, refused) => {
     const hits = Object.entries(table)
-      .filter(([k, v]) => !/^(fw|gp)\./.test(k) && (refused.test(v) || BOTH_REFUSED.test(v)))
+      .filter(([k, v]) => !/^(fw|gp)\./.test(k) && ((refused?.test(v) ?? false) || ALL_REFUSED.test(v)))
       .map(([k, v]) => `${k}: ${v}`);
     expect(hits).toEqual([]);
   });
@@ -567,19 +572,24 @@ describe('7. T-8: English plurals for n = 1 and n = 2', () => {
     expect(t(key, twoParams)).toBe(two);
   });
 
-  it('rendering any English value containing a plural spec with 1 leaves no "{x|" in the output', () => {
-    setLocale('en');
+  it.each([
+    ['en', enDict, PLURAL_CASES.length],
+    ['zh', zhDict, 1],
+  ] as const)('rendering any %s value containing a plural spec with 1 or 2 leaves no "{x|" in the output', async (loc, dict, minChecked) => {
+    await setLocale(loc);
     let checked = 0;
     const leftover: string[] = [];
-    for (const [key, val] of Object.entries(enDict)) {
+    for (const [key, val] of Object.entries(dict)) {
       if (!/\{\w+\|/.test(val)) continue;
       checked++;
-      const params: Record<string, number> = {};
-      for (const [, name] of val.matchAll(/\{(\w+)(?:\|[^}]*)?\}/g)) params[name] = 1;
-      const rendered = t(key as MessageKey, params);
-      if (/\{\w+\|/.test(rendered)) leftover.push(`${key} => ${rendered}`);
+      for (const n of [1, 2]) {
+        const params: Record<string, number> = {};
+        for (const [, name] of val.matchAll(/\{(\w+)(?:\|[^}]*)?\}/g)) params[name] = n;
+        const rendered = t(key as MessageKey, params);
+        if (/\{\w+\|/.test(rendered)) leftover.push(`${loc}:${key}(${n}) => ${rendered}`);
+      }
     }
-    expect(checked).toBeGreaterThanOrEqual(PLURAL_CASES.length);
+    expect(checked).toBeGreaterThanOrEqual(minChecked);
     expect(leftover).toEqual([]);
   });
 });

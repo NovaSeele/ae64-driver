@@ -7,6 +7,7 @@ import { createMemoryHistory, createRouter } from 'vue-router';
 import { routes } from '../src/router';
 import { vi as viDict, t } from '../src/i18n/vi';
 import { en as enDict } from '../src/i18n/en';
+import { zh as zhDict } from '../src/i18n/zh';
 import { locale, setLocale } from '../src/i18n/locale';
 import {
   APP_ID, APP_SETTINGS, DERIVED_KEYS, NOT_EXPORTED, SESSION_KEYS,
@@ -62,9 +63,9 @@ afterEach(async () => {
 });
 
 describe('EVD A.6 & A.5: EverDriver texts and guards', () => {
-  it('no value in src/i18n (vi or en) contains "AE64 Control"', () => {
+  it('no value in src/i18n (vi, en or zh) contains "AE64 Control"', () => {
     const hits: string[] = [];
-    for (const [loc, dict] of [['vi', viDict], ['en', enDict]] as const) {
+    for (const [loc, dict] of [['vi', viDict], ['en', enDict], ['zh', zhDict]] as const) {
       for (const [k, v] of Object.entries(dict)) {
         if (/ae64 control/i.test(v)) hits.push(`${loc}:${k}: ${v}`);
       }
@@ -72,7 +73,7 @@ describe('EVD A.6 & A.5: EverDriver texts and guards', () => {
     expect(hits).toEqual([]);
   });
 
-  it('help and connect texts do not contain "AE64" in vi or en', () => {
+  it('help and connect texts do not contain "AE64" in vi, en or zh', () => {
     const keys = Object.keys(viDict).filter((k) => k.startsWith('help.') || k.startsWith('connect.'));
     expect(keys).toContain('help.title');
     expect(keys).toContain('help.body');
@@ -80,38 +81,53 @@ describe('EVD A.6 & A.5: EverDriver texts and guards', () => {
     for (const k of keys) {
       expect(viDict[k as keyof typeof viDict], `vi:${k}`).not.toMatch(/ae64/i);
       expect(enDict[k as keyof typeof enDict], `en:${k}`).not.toMatch(/ae64/i);
+      expect(zhDict[k as keyof typeof zhDict], `zh:${k}`).not.toMatch(/ae64/i);
     }
   });
 
-  it('pins the exact A.5 strings in vi, en, index.html and manifest.webmanifest', () => {
+  it('pins the exact A.5 strings in vi, en, index.html and manifest.webmanifest, and checks zh A.5 invariants', () => {
     expect(viDict['app.name']).toBe('EverDriver');
     expect(enDict['app.name']).toBe('EverDriver');
+    expect(zhDict['app.name']).toBe('EverDriver');
     expect(viDict['help.title']).toBe('EverDriver');
     expect(enDict['help.title']).toBe('EverDriver');
+    expect(zhDict['help.title']).toBe('EverDriver');
     expect(viDict['help.body']).toBe(
       'EverDriver chỉnh các bàn phím nam châm (Hall) của Everglide và bàn phím cùng nền tảng. Thay đổi được ghi thẳng vào bàn phím, hầu hết hoàn tác được bằng Ctrl+Z. Nếu chưa ghi an toàn được, bàn phím ở chế độ xem; lý do nằm trong Cài đặt thiết bị.',
     );
     expect(enDict['help.body']).toBe(
       'EverDriver sets up magnetic (Hall) keyboards from Everglide and others on the same platform. Changes are written straight to the keyboard, and most can be undone with Ctrl+Z. If a keyboard cannot be written safely, it stays in view mode; Device settings says why.',
     );
+    expect(zhDict['help.body']).toContain('EverDriver');
+    expect(zhDict['help.body']).toContain('Everglide');
     expect(viDict['connect.subtitle']).toBe(
       'Cắm bàn phím Everglide hoặc bàn phím cùng nền tảng bằng cáp USB rồi bấm kết nối.',
     );
     expect(enDict['connect.subtitle']).toBe(
       'Plug in your Everglide keyboard, or another keyboard on the same platform, via USB and click connect.',
     );
+    expect(zhDict['connect.subtitle']).toContain('Everglide');
     expect(viDict['error.boardNotAllowed']).toBe(
       'Bo mạch này chưa có trong danh sách AE64 đã kiểm chứng (Max 0030000D, Pro 0030000A), nên ứng dụng không ghi.',
     );
     expect(enDict['error.boardNotAllowed']).toBe(
       'This board is not on the verified AE64 list (Max 0030000D, Pro 0030000A), so the app does not write to it.',
     );
+    expect(zhDict['error.boardNotAllowed']).toContain('AE64');
+    expect(zhDict['error.boardNotAllowed']).toContain('0030000D');
+    expect(zhDict['error.boardNotAllowed']).toContain('0030000A');
     expect(viDict['error.noConfigEndpoint']).toBe('Thiết bị đã chọn không có cổng cấu hình FFB0:0001.');
     expect(enDict['error.noConfigEndpoint']).toBe('The selected device has no config endpoint FFB0:0001.');
+    expect(zhDict['error.noConfigEndpoint']).toContain('FFB0:0001');
+    expect(zhDict['error.noConfigEndpoint']).not.toMatch(/ae64/i);
     expect(viDict['live.startHint']).toBe('Nhấn một phím bất kỳ trên bàn phím để bắt đầu đo');
     expect(enDict['live.startHint']).toBe('Press any key on the keyboard to start measuring');
+    expect(zhDict['live.startHint']).not.toMatch(/ae64/i);
     expect(viDict['csw.pkBadFile']).toBe('Không đọc được {file} như một gói switch: {why}.');
     expect(enDict['csw.pkBadFile']).toBe('{file} cannot be read as a switch pack: {why}.');
+    expect(zhDict['csw.pkBadFile']).toContain('{file}');
+    expect(zhDict['csw.pkBadFile']).toContain('{why}');
+    expect(zhDict['csw.pkBadFile']).not.toMatch(/ae64/i);
 
     const desc = 'EverDriver: set up magnetic (Hall) keyboards from Everglide and others on the same platform, in the browser.';
     const html = readFileSync(resolve('index.html'), 'utf8');
