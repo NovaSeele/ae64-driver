@@ -59,7 +59,7 @@ const baseZh: Record<keyof typeof base, string> = {
   'device.changeKeyboard': '更换键盘',
   'device.changeBlocked': '未更换键盘：尚有更改未能保存到键盘。请重试或查看保存状态。',
   'device.lost': '与键盘的连接已断开。',
-  'device.otherTab': '键盘已在 EverDriver 的另一个标签页或窗口中打开。请先在那里关闭，再点「重试」。（同型号的两把键盘也无法同时在两个标签页打开。）',
+  'device.otherTab': '键盘已在 EverDriver 的另一个标签页或窗口中打开。请先在那里关闭，再点击「重试」。（同型号的两把键盘也无法同时在两个标签页打开。）',
   'device.otherTabRetry': '重试',
   'device.unsavedLost': '连接断开：{n|# 项更改|# 项更改}未保存到键盘。',
   'device.demoModel': '演示型号',

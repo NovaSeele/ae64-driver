@@ -74,6 +74,12 @@ const NO_CHINESE_ALLOWED = new Set<MessageKey>(Object.values(NO_CHINESE_GROUPS).
 
 const ASCII_PUNC_NEXT_TO_CJK = /[\u3400-\u9fff][,;:!?()]|[,;:!?()][\u3400-\u9fff]/;
 const NO_SPACE_CJK_LATIN_OR_DIGIT = /[\u3400-\u9fff][A-Za-z0-9]|[A-Za-z0-9][\u3400-\u9fff]/;
+// A placeholder may hold Chinese text, so the punctuation beside it is Chinese too.
+const ASCII_PUNC_NEXT_TO_PLACEHOLDER = /\}[,;:!?]|[,;:!?]\{/;
+/** Keys whose placeholders beside Latin punctuation only ever hold numbers. */
+const NUMBER_PAIR_KEYS = new Set<MessageKey>(['gp.vizLabel']);
+// 按 is for a key of the keyboard; a button on the screen is 点击「…」.
+const PRESS_A_BUTTON = /(?:按下?|点)「|按(?:一次|下方|此|该|这个)?按钮/;
 const SPACE_NEXT_TO_CJK_PUNC = /\s[，。：；？！、]|[，。：；？！、]\s/;
 
 function expandPluralForms(s: string): [string, string] {
@@ -127,6 +133,19 @@ describe('zh dictionary text guards', () => {
         if (SPACE_NEXT_TO_CJK_PUNC.test(p)) hits.push(`${key} [space next to Chinese punctuation]: ${val}`);
       }
     }
+    expect(hits).toEqual([]);
+  });
+
+  it('puts no Latin punctuation beside a placeholder, except between two numbers', () => {
+    const hits = Object.entries(zh)
+      .filter(([key, val]) => ASCII_PUNC_NEXT_TO_PLACEHOLDER.test(val) && !NUMBER_PAIR_KEYS.has(key as MessageKey))
+      .map(([key, val]) => `${key}: ${val}`);
+    expect(hits).toEqual([]);
+    for (const key of NUMBER_PAIR_KEYS) expect(zh[key], `${key} needs no exception`).toMatch(ASCII_PUNC_NEXT_TO_PLACEHOLDER);
+  });
+
+  it('tells the user to 点击 a button on the screen, never to 按 it', () => {
+    const hits = Object.entries(zh).filter(([, val]) => PRESS_A_BUTTON.test(val)).map(([key, val]) => `${key}: ${val}`);
     expect(hits).toEqual([]);
   });
 

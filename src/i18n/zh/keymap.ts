@@ -43,7 +43,7 @@ export const keymapZh: Record<keyof typeof keymapVi, string> = {
   'keymap.assignConfirm': '仍要应用',
   'keymap.factoryListTitle': '键盘当前的出厂键',
   'keymap.factoryListHint': 'Reset / Link / 无线：本应用从不写入这些键。若覆盖其中一个，将无法写回。',
-  'keymap.factoryItem': '{layer} · {key}: {code}',
+  'keymap.factoryItem': '{layer} · {key}：{code}',
   'keymap.shows': '{layer} 上的功能',
   'keymap.showsTrans': '穿透',
   'keymap.showsNone': '无',

@@ -25,7 +25,7 @@ export const profilesZh: Record<keyof typeof profilesVi, string> = {
   'cmp.count': '{keys|# 个按键|# 个按键}上有 {n|# 处差异|# 处差异}',
   'cmp.filter': '按按键名筛选',
   'cmp.top': '最常见：',
-  'cmp.topItem': '{field}: {a} → {b}, {n} 键',
+  'cmp.topItem': '{field}：{a} → {b}，{n} 键',
   'cmp.colKey': '按键',
   'cmp.colField': '设置项',
   'cmp.caption': 'A（{a}）与 B（{b}）之间的差异',
@@ -35,7 +35,7 @@ export const profilesZh: Record<keyof typeof profilesVi, string> = {
   'cmp.notCompared': '不对比：高级键、按键映射、灯光、宏。',
   'cmp.same': '两个配置在所有对比项上一致。',
   'cmp.needTwo': '对比至少需要 2 个已打开的配置。',
-  'cmp.needTwoSub': '目前已打开：{name}。在上方卡片点「使用此配置」：应用读取后即可对比。',
+  'cmp.needTwoSub': '目前已打开：{name}。在上方卡片点击「使用此配置」：应用读取后即可对比。',
   'cmp.noMatch': '没有匹配「{q}」的按键。',
   'cmp.shown': '显示 {n}/{total} 行',
 };

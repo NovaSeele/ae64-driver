@@ -25,7 +25,7 @@ export const mkbwZh: Record<keyof typeof mkbwVi, string> = {
   'mkbw.page.reading': '正在读取并备份键盘；完成后即可编辑。',
   'mkbw.feat.notRead': '此功能的数据在本次连接中尚未读取。',
   'mkbw.facts.readFailed': '无法读取键盘数据，因此无法写入：{error}',
-  'mkbw.facts.backupIncomplete': '从键盘读取的备份不完整，因此未开启写入。请按「重新读取」重试。',
+  'mkbw.facts.backupIncomplete': '从键盘读取的备份不完整，因此未开启写入。请点击「重新读取」重试。',
   'mkbw.facts.readAgain': '重新读取',
   'mkbw.feat.profiles': '键盘上报了 {n|# 个配置|# 个配置}；应用仅在键盘有 1–4 个配置且上报当前使用的配置时才写入。',
   'mkbw.feat.noEcho': '键盘响应 {cmd} 时未附带地址，因此无法检查读回值。',
