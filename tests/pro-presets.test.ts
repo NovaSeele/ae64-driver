@@ -134,6 +134,16 @@ function assertReadBackMatchesPlan(
   expect(actual.axisCoefficient).toBe(before.axisCoefficient);
 }
 
+// The mocks answer after 0–2 ms, which the Windows timer rounds up to about 15 ms: hundreds of packets per test took 6 s or
+// more. Here such a short wait ends on the next turn of the event loop; the order of the packets stays the same.
+const realSetTimeout = globalThis.setTimeout;
+const nextTurn = (globalThis as unknown as { setImmediate: (fn: (...a: unknown[]) => void, ...args: unknown[]) => unknown }).setImmediate;
+beforeEach(() => {
+  vi.stubGlobal('setTimeout', (fn: (...a: unknown[]) => void, ms = 0, ...args: unknown[]) =>
+    (ms <= 2 ? nextTurn(fn, ...args) : realSetTimeout(fn, ms, ...args)));
+});
+afterEach(() => { vi.unstubAllGlobals(); });
+
 beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
