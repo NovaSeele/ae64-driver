@@ -5343,9 +5343,9 @@ export const useMkbwStore = defineStore('mkbw', () => {
         return restoreResultOf(false, msg('mkbw.restore.stopped', { what: msg('mkbw.restore.phasePlanB'), reason: readErrorDesc(err) }));
       }
       if (!isSessionLive()) return lostResult(msg('mkbw.restore.phasePlanB'));
-      const fitB = fitRestoreSource({ ...rawSource, advanced: new Map() }, rereadPerf, planAFacts.stepUm, {
-        ownRange: mode === 'restoreFile',
-      });
+      // No `ownRange` here: a picked file has passed the pre-check, and the board may have reset a key whose own deep
+      // values fit A left alone. Stopping now would leave the restore half done.
+      const fitB = fitRestoreSource({ ...rawSource, advanced: new Map() }, rereadPerf, planAFacts.stepUm);
       source = { ...source, perf: fitB.source.perf };
       loweredPerf = fitB.lowered;
       const rereadData: RestoreProfileData = { ...planARead, perf: rereadPerf };

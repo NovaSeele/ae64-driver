@@ -104,6 +104,8 @@ sudo -u keyboard-info node /opt/everdriver/keyboard-info/list.mjs --db /var/lib/
 sudo -u keyboard-info node /opt/everdriver/keyboard-info/list.mjs --db /var/lib/keyboard-info/reports.sqlite --switches --json 0030000d
 ```
 
+In `--switches`, `COUNT` is how often the same content came in, not how many people sent it.
+
 ## Upgrade and rollback (switch schemas)
 
 - **Upgrade:** Back up `/var/lib/keyboard-info/reports.sqlite`, copy the updated `server.mjs`, `list.mjs`, and `lib/` files into `/opt/everdriver/keyboard-info/`, and restart `keyboard-info.service`. No nginx changes are needed. On startup, the service creates `switch_reports` (`CREATE TABLE IF NOT EXISTS`) without altering `keyboards` or `user_texts`.

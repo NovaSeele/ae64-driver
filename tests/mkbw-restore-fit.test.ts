@@ -1023,3 +1023,90 @@ describe('GenericWriteCard willFit hint line', () => {
     expect(nextMock.frameLog.length).toBe(framesBeforeMount);
   });
 });
+
+// ------------------------------------------------------------------ 6. Review checks (FIT-fb0dbb7)
+
+const DEEP = { mode: 1 as const, normalPress: 2.8, normalRelease: 2.8, rtFirstTouch: 2.5, rtPress: 1.8, rtRelease: 1.8, pressDeadStroke: 0.8, releaseDeadStroke: 0.8, axisRangeMax: 3310 };
+const dksOf = (k: KeyPos): Extract<AdvancedRecord, { type: 'DKS' }> => ({ mode: 1, row: k.row, col: k.col, type: 'DKS', keycodes: [0x04, 0x05, 0, 0], travels: [1, 2, 0, 0], deadzones: [1.0, 3.0] });
+/** The maker's page changes only the switch: the distances in the key stay as deep as they were. */
+function onlyShorter(mock: GenericMockTransport, k: KeyPos, r: number): void {
+  const st = mockStorage(mock);
+  for (const b of [st.ram, st.flash]) {
+    const a = b.axis.get(`${k.row}:${k.col}`)!;
+    b.axis.set(`${k.row}:${k.col}`, { ...a, axisRangeMax: r });
+  }
+}
+describe('values as deep as the switch, resets and other profiles', () => {
+  it('a value equal to the travel is not lowered, on and off the grid', () => {
+    for (const r of [3443, 3500]) {
+      const f = fitPerfToRange(samplePerf({ normalPress: r / 1000, normalRelease: r / 1000 }), r, 10);
+      expect(f.lowered).toBe(false);
+      expect(f.value.normalPress).toBe(r / 1000);
+    }
+  });
+  it('a dead zone above the travel comes down to its own cap', () => {
+    const f = fitPerfToRange(samplePerf({ pressDeadStroke: 1.8, releaseDeadStroke: 1.6 }), 1500, 10);
+    expect([f.value.pressDeadStroke, f.value.releaseDeadStroke]).toEqual([1, 1]);
+  });
+  it('writing the advanced record changes the performance of a key that still held the deep values', async () => {
+    const { device, mkbw, mock } = await connectAndEnable('g60', { quirks: { tuningReset: true } });
+    const k = device.keys[0];
+    setPerfInMock(mock, k, samplePerf(DEEP)); setAdvancedInMock(mock, k, { ...dksOf(k), deadzones: [1.0, 1.4] }); await mkbw.rebackupProfile(); clearToasts();
+    onlyShorter(mock, k, 1500);
+    setAdvancedInMock(mock, k, { mode: 0, row: k.row, col: k.col, type: 'NONE' });
+    const from = mkbw.writeLog.length, res = await mkbw.restoreFromBaseline(0);
+    expect(res.ok, res.message).toBe(true);
+    expect(mkbw.writeLog.slice(from).filter((e) => e.result === 'refused')).toHaveLength(0);
+    expect(mkbw.sessionStop).toBeNull();
+    expect(mkbw.journal).toHaveLength(0);
+    const p = await mock.getPerformance(k);
+    expect([p.normalPress, p.rtPress]).toEqual([1.5, 1.5]);
+    expect(res.message).toContain(tr('mkbw.restore.fitted', { k: 1 }));
+  });
+  it('a key that already holds the deep records is neither written nor announced', async () => {
+    const { device, mkbw, mock } = await connectAndEnable('g60');
+    const k = device.keys[0];
+    setPerfInMock(mock, k, samplePerf(DEEP)); setAdvancedInMock(mock, k, dksOf(k)); await mkbw.rebackupProfile(); clearToasts();
+    onlyShorter(mock, k, 1800);
+    const next = mock.replug();
+    await device.disconnect({ flush: false });
+    const { mkbw: m2 } = await reconnectMock(next);
+    await m2.waitForFactsRead();
+    await flushPromises();
+    expect(m2.restoreFitCount({ kind: 'baseline', profile: 0 })).toBe(0);
+    const n = next.frameLog.length, res = await m2.restoreFromBaseline(0);
+    expect(res.ok, res.message).toBe(true);
+    expect(writeFramesNoCommit(next, n)).toEqual([]);
+    expect(res.message).not.toContain(tr('mkbw.restore.fitted', { k: 1 }));
+  });
+  it('a file made while the key held values deeper than its switch does not stop half way', async () => {
+    const { device, mkbw, mock } = await connectAndEnable('g60', { quirks: { tuningReset: true } });
+    const k = device.keys[0];
+    setPerfInMock(mock, k, samplePerf({ ...DEEP, axisRangeMax: 1500 }));
+    setAdvancedInMock(mock, k, { ...dksOf(k), deadzones: [1.0, 1.4] });
+    const file = JSON.parse((await mkbw.rebackupProfile()).json) as unknown;
+    clearToasts();
+    setAdvancedInMock(mock, k, { mode: 0, row: k.row, col: k.col, type: 'NONE' });
+    const from = mkbw.writeLog.length;
+    const res = await mkbw.restoreFromFile(file);
+    expect(res.ok, res.message).toBe(true);
+    expect(mkbw.writeLog.slice(from).filter((e) => e.result === 'refused')).toHaveLength(0);
+    expect((await mock.getPerformance(k)).normalPress).toBe(1.5);
+    expect(mkbw.journal).toHaveLength(0);
+  });
+
+  it('no count for a profile that is not the active one', async () => {
+    const { device, mkbw, mock } = await connectAndEnable('g60');
+    const k = device.keys[0];
+    for (const p of [1, 0]) {
+      setPerfInMock(mock, k, samplePerf(DEEP), p);
+      await device.switchProfile(p);
+      await mkbw.waitForFactsRead();
+      await mkbw.rebackupProfile();
+    }
+    shortenSwitchInMock(mock, k, 1500);
+    mkbw.notePerfRead(mkbw.readMark(), 0, k.row, k.col, await mock.getPerformance(k));
+    expect(mkbw.restoreFitCount({ kind: 'baseline', profile: 0 })).toBe(1);
+    expect(mkbw.restoreFitCount({ kind: 'baseline', profile: 1 })).toBe(0);
+  });
+});
