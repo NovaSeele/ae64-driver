@@ -650,13 +650,13 @@ describe('OFU §9: numbers in the locale', () => {
   });
 });
 
-describe('OFU §8 (v1.4): the desktop CSP', () => {
-  it('connect-src is exactly \'self\' https://hub.xsyd.top/storage/firmware/; every other directive unchanged', () => {
+describe('OFU §8 (v1.4) + KBI D5: the desktop CSP', () => {
+  it('connect-src is exactly \'self\' https://hub.xsyd.top/storage/firmware/ https://everdriver.novaseele.com/api/keyboard-info; every other directive unchanged', () => {
     const conf = JSON.parse(fs.readFileSync(path.resolve('src-tauri/tauri.conf.json'), 'utf8')) as { app: { security: { csp: string } } };
     const dirs = conf.app.security.csp.split(';').map((d) => d.trim()).filter(Boolean);
     expect(dirs).toEqual([
       "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob:", "font-src 'self' data:",
-      "connect-src 'self' https://hub.xsyd.top/storage/firmware/", "worker-src 'self'", "manifest-src 'self'", "base-uri 'self'", "form-action 'none'",
+      "connect-src 'self' https://hub.xsyd.top/storage/firmware/ https://everdriver.novaseele.com/api/keyboard-info", "worker-src 'self'", "manifest-src 'self'", "base-uri 'self'", "form-action 'none'",
     ]);
   });
 });
