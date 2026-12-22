@@ -1,8 +1,9 @@
 // Pure transport-level rules for generic (non-AE64) writes (DESIGN MKB §14.6–§14.8, §14.13, §14.15).
-// No store imports; never uses AE64 board/switch/effect tables.
+// No store imports; no AE64 effect or board table decides what a generic board may get. SHARED_SWITCHES only gives the bounds
+// and the known rows of a switch change (SWL-2).
 
 import type {
-  AdvancedRecord, LedRecord, LightingAreas, LightingBase, PaletteEntry, Performance, ProtocolVersion, SaveGroup,
+  AdvancedRecord, LedRecord, LightingAreas, LightingBase, PaletteEntry, Performance, ProtocolVersion, SaveGroup, SwitchKind,
 } from './types';
 import { SAVE_GROUP } from './types';
 import {
@@ -12,7 +13,8 @@ import type { WriteDenyEntry } from './constants';
 import { mmToUm, read16, supportsIntervalRt } from './codec';
 import { KEYCODE_GROUPS } from './keycodes';
 import { BLOCKED_KEYCODES } from './safety';
-import { FW_AXIS } from './switches';
+import { FW_AXIS, coefBounds, rangeBounds } from './switches';
+import { SHARED_SWITCHES } from '../data/sharedSwitches';
 
 export type WriteKind =
   | 'lightBase'
@@ -51,6 +53,8 @@ export interface GenericFacts {
   rgbSleep: number | null;
   /** Keycodes seen in `03 01`, `03 03` and `03 06` replies on this connection (W3). */
   seenCodes: Set<number>;
+  /** Switch list kind read with echoed `02 07 00` on this connection (`null` before read, SWL-2). */
+  switchKind: SwitchKind | null;
 
   // Active-profile facts (dropped on every profile change, WR8)
   perf: Map<string, Performance>;              // "r,c" -> latest 04 01
@@ -77,6 +81,7 @@ export function createGenericFacts(): GenericFacts {
     profileNames: new Map(),
     rgbSleep: null,
     seenCodes: new Set(),
+    switchKind: null,
     perf: new Map(),
     seenNormalReleases: new Map(),
     advanced: new Map(),
@@ -99,9 +104,63 @@ export function clearProfileFacts(facts: GenericFacts): void {
   facts.ledPages.clear();
 }
 
+export interface SwitchBounds {
+  readonly rangeMin: number;
+  readonly rangeMax: number;
+  readonly coefMin: number;
+  readonly coefMax: number;
+}
+
+/** Min and max rangeMax (µm) and coefficient over SHARED_SWITCHES, computed at load time (SWL-2). */
+export const SWITCH_BOUNDS: SwitchBounds = (() => {
+  const rb = rangeBounds(SHARED_SWITCHES);
+  const cb = coefBounds(SHARED_SWITCHES);
+  if (!rb || !cb) throw new Error('SHARED_SWITCHES is empty');
+  return Object.freeze({
+    rangeMin: rb.min,
+    rangeMax: rb.max,
+    coefMin: cb.min,
+    coefMax: cb.max,
+  });
+})();
+
+export interface SwitchTargetTriple {
+  readonly axisV2Id: number;
+  readonly rangeUm: number;
+  readonly coefficient: number;
+}
+
+export interface KnownSwitchRow {
+  readonly id: number;
+  readonly rangeMax: number;
+  readonly coefficient: number;
+}
+
+export type ArmedSwitch = {
+  readonly profile: number;
+  readonly row: number;
+  readonly col: number;
+  readonly axisV2Id: number;
+  readonly rangeUm: number;
+  readonly coefficient: number;
+  readonly origin: 'list' | 'first';
+};
+
+export interface SwitchTargetOptions {
+  readonly firsts?: ReadonlyMap<string, SwitchTargetTriple>;
+  readonly knownRows?: readonly KnownSwitchRow[];
+}
+
+export interface ArmedSwitchState {
+  readonly target: ArmedSwitch;
+  readonly opts?: SwitchTargetOptions;
+  readonly used?: boolean;
+}
+
 /**
  * Source records for `'restoreLocal'` only (local baseline or journal `before` values, §14.8, §14.13).
- * Used ONLY to lift policy limits, never hard bounds. Ignored in `'edit'` and `'restoreFile'`.
+ * Used ONLY to lift policy limits (never hard bounds) and, via `switchBefore`, to restore a board's own switch R/c
+ * on `'free'` boards (SWL-2). Ignored and dropped in `'edit'` and `'restoreFile'`.
  */
 export interface RestoreSource {
   lightBase?: ReadonlyMap<number, LightingBase>;
@@ -109,6 +168,8 @@ export interface RestoreSource {
   ledPages?: ReadonlyMap<string, readonly LedRecord[]>;
   keymap?: ReadonlyMap<string, number>;
   perf?: ReadonlyMap<string, Performance>;
+  /** Journal `before` switch triples for `'restoreLocal'` only (SWL-2); dropped in `'edit'` and `'restoreFile'`. */
+  switchBefore?: ReadonlyMap<string, SwitchTargetTriple>;
   advanced?: ReadonlyMap<string, AdvancedRecord>;
   profileNames?: ReadonlyMap<number, string>;
   rgbSleep?: number | null;
@@ -472,11 +533,126 @@ function checkKeymap(payload: readonly number[], facts: GenericFacts, localSourc
   return checkW3Keycode(code, facts, curCode, localSource?.keymap?.get(kk));
 }
 
+const tripleKey = (id: number, rangeMax: number, coefficient: number): string => `${id}:${rangeMax}:${coefficient}`;
+
+function isValidKnownRow(row: KnownSwitchRow): boolean {
+  return Number.isInteger(row.id)
+    && row.id >= FW_AXIS.idMin
+    && row.id <= 0xffff
+    && Number.isInteger(row.rangeMax)
+    && row.rangeMax >= SWITCH_BOUNDS.rangeMin
+    && row.rangeMax <= SWITCH_BOUNDS.rangeMax
+    && Number.isInteger(row.coefficient)
+    && row.coefficient >= SWITCH_BOUNDS.coefMin
+    && row.coefficient <= SWITCH_BOUNDS.coefMax;
+}
+
+const SHARED_KNOWN_TRIPLES: ReadonlySet<string> = new Set(
+  SHARED_SWITCHES.filter(isValidKnownRow).map((r) => tripleKey(r.id, r.rangeMax, r.coefficient)),
+);
+
+function hasKnownSwitchTriple(facts: GenericFacts, knownRows?: readonly KnownSwitchRow[]): boolean {
+  let extra: Set<string> | null = null;
+  if (knownRows?.length) {
+    for (const row of knownRows) {
+      if (!isValidKnownRow(row)) continue;
+      if (!extra) extra = new Set();
+      extra.add(tripleKey(row.id, row.rangeMax, row.coefficient));
+    }
+  }
+  for (const p of facts.perf.values()) {
+    const k = tripleKey(p.axisV2Id, p.axisRangeMax, p.axisCoefficient);
+    if (SHARED_KNOWN_TRIPLES.has(k) || (extra !== null && extra.has(k))) return true;
+  }
+  return false;
+}
+
+/**
+ * Pure SWL-2 precondition check for arming or sending a generic switch target.
+ * Returns `null` when allowed, or a refusal reason string.
+ */
+export function checkSwitchTarget(
+  target: ArmedSwitch,
+  facts: GenericFacts,
+  opts: SwitchTargetOptions = {},
+): string | null {
+  if (
+    !Number.isInteger(target.profile)
+    || !Number.isInteger(target.row)
+    || !Number.isInteger(target.col)
+    || !Number.isInteger(target.axisV2Id)
+    || !Number.isInteger(target.rangeUm)
+    || !Number.isInteger(target.coefficient)
+  ) {
+    return 'switch target fields must be integers';
+  }
+  if (facts.activeProfile === null || facts.activeProfile !== target.profile) {
+    return `active profile (${facts.activeProfile ?? 'unknown'}) does not match switch target profile ${target.profile}`;
+  }
+  if (facts.switchKind !== 'free') {
+    return `board switch list kind (${facts.switchKind ?? 'unread'}) must be 'free'`;
+  }
+  const ck = cellKey(target.row, target.col);
+  if (!isByte(target.row) || !isByte(target.col) || !facts.keyCells.has(ck)) {
+    return `cell ${target.row},${target.col} is not a key in this keyboard's layout`;
+  }
+  const cur = facts.perf.get(ck);
+  if (!cur) {
+    return `performance for ${target.row},${target.col} not read in current profile`;
+  }
+  if (target.axisV2Id !== cur.axisV2Id) {
+    return `switch target axisV2Id ${target.axisV2Id} differs from latest read ${cur.axisV2Id}`;
+  }
+  if (target.axisV2Id < FW_AXIS.idMin || target.axisV2Id > 0xffff) {
+    return `switch axisV2Id ${target.axisV2Id} outside ${FW_AXIS.idMin}–65535`;
+  }
+  if (!Number.isInteger(cur.axisRangeMax) || cur.axisRangeMax < FW_AXIS.rangeMin || cur.axisRangeMax > FW_AXIS.rangeMax) {
+    return `key rangeMax ${cur.axisRangeMax} µm outside FW_AXIS ${FW_AXIS.rangeMin}–${FW_AXIS.rangeMax}`;
+  }
+  if (!Number.isInteger(cur.axisCoefficient) || cur.axisCoefficient < FW_AXIS.coefMin || cur.axisCoefficient > 0xffff) {
+    return `key coefficient ${cur.axisCoefficient} outside ${FW_AXIS.coefMin}–65535`;
+  }
+  if (cur.mode !== 0 && cur.mode !== 1 && cur.mode !== 2) {
+    return `key performance mode ${String(cur.mode)} invalid`;
+  }
+  if (target.origin === 'list') {
+    if (target.rangeUm < SWITCH_BOUNDS.rangeMin || target.rangeUm > SWITCH_BOUNDS.rangeMax) {
+      return `switch target range ${target.rangeUm} µm outside SWITCH_BOUNDS ${SWITCH_BOUNDS.rangeMin}–${SWITCH_BOUNDS.rangeMax}`;
+    }
+    if (target.coefficient < SWITCH_BOUNDS.coefMin || target.coefficient > SWITCH_BOUNDS.coefMax) {
+      return `switch target coefficient ${target.coefficient} outside SWITCH_BOUNDS ${SWITCH_BOUNDS.coefMin}–${SWITCH_BOUNDS.coefMax}`;
+    }
+  } else if (target.origin === 'first') {
+    if (target.rangeUm < FW_AXIS.rangeMin || target.rangeUm > FW_AXIS.rangeMax) {
+      return `switch target range ${target.rangeUm} µm outside FW_AXIS ${FW_AXIS.rangeMin}–${FW_AXIS.rangeMax}`;
+    }
+    if (target.coefficient < FW_AXIS.coefMin || target.coefficient > 0xffff) {
+      return `switch target coefficient ${target.coefficient} outside ${FW_AXIS.coefMin}–65535`;
+    }
+    const first = opts.firsts?.get(ck);
+    if (
+      !first
+      || first.axisV2Id !== target.axisV2Id
+      || first.rangeUm !== target.rangeUm
+      || first.coefficient !== target.coefficient
+    ) {
+      return `switch target for ${target.row},${target.col} does not match recorded first switch`;
+    }
+  } else {
+    return `switch target origin '${String(target.origin)}' invalid`;
+  }
+  if (!hasKnownSwitchTriple(facts, opts.knownRows)) {
+    return 'no read key matches a known switch triple';
+  }
+  return null;
+}
+
 function checkPerf(
   payload: readonly number[],
   facts: GenericFacts,
   writeMode: GenericWriteMode,
   localSource?: RestoreSource,
+  armed?: ArmedSwitchState | null,
 ): string | null {
   const row = payload[2];
   const col = payload[3];
@@ -506,14 +682,55 @@ function checkPerf(
   const axisRangeMax = read16(payload, 23);
   const axisCoefficient = read16(payload, 25);
 
-  // W1 hard bound: all five sensor fields must equal the latest 04 01 read.
+  // W1a hard bound: axis, calibrate, and axisV2Id must equal the latest 04 01 read in every mode.
   if (axis !== cur.axis) return `sensor field axis would change (${cur.axis} → ${axis})`;
   if (calibrate !== cur.calibrate) return `sensor field calibrate would change (${cur.calibrate} → ${calibrate})`;
-  if (axisV2Id !== cur.axisV2Id || axisRangeMax !== cur.axisRangeMax || axisCoefficient !== cur.axisCoefficient) {
+  if (axisV2Id !== cur.axisV2Id) {
     return `switch triple would change (${cur.axisV2Id}/${cur.axisRangeMax}/${cur.axisCoefficient} → ${axisV2Id}/${axisRangeMax}/${axisCoefficient})`;
   }
 
-  const rangeUm = cur.axisRangeMax;
+  // W1b–e: unchanged R/c takes today's path; changed R/c requires an unused edit arm (c) or restoreLocal switchBefore (d).
+  const rcChanged = axisRangeMax !== cur.axisRangeMax || axisCoefficient !== cur.axisCoefficient;
+  if (rcChanged) {
+    if (writeMode === 'edit') {
+      if (!armed) {
+        return `switch triple would change (${cur.axisV2Id}/${cur.axisRangeMax}/${cur.axisCoefficient} → ${axisV2Id}/${axisRangeMax}/${axisCoefficient})`;
+      }
+      if (armed.used) {
+        return 'armed switch target was already used';
+      }
+      const at = armed.target;
+      if (at.row !== row || at.col !== col) {
+        return `armed switch target is for cell ${at.row},${at.col}, not ${row},${col}`;
+      }
+      if (at.axisV2Id !== axisV2Id || at.rangeUm !== axisRangeMax || at.coefficient !== axisCoefficient) {
+        return `frame switch triple (${axisV2Id}/${axisRangeMax}/${axisCoefficient}) does not match armed target (${at.axisV2Id}/${at.rangeUm}/${at.coefficient})`;
+      }
+      const targetErr = checkSwitchTarget(at, facts, armed.opts);
+      if (targetErr) return targetErr;
+    } else if (writeMode === 'restoreLocal') {
+      const sb = localSource?.switchBefore?.get(ck);
+      if (!sb) {
+        return `switch triple would change (${cur.axisV2Id}/${cur.axisRangeMax}/${cur.axisCoefficient} → ${axisV2Id}/${axisRangeMax}/${axisCoefficient})`;
+      }
+      if (sb.axisV2Id !== axisV2Id || sb.rangeUm !== axisRangeMax || sb.coefficient !== axisCoefficient) {
+        return `frame switch triple (${axisV2Id}/${axisRangeMax}/${axisCoefficient}) does not match restore switchBefore (${sb.axisV2Id}/${sb.rangeUm}/${sb.coefficient})`;
+      }
+      if (facts.switchKind !== 'free') {
+        return `board switch list kind (${facts.switchKind ?? 'unread'}) must be 'free'`;
+      }
+      if (axisV2Id < FW_AXIS.idMin) {
+        return `switch axisV2Id ${axisV2Id} below ${FW_AXIS.idMin}`;
+      }
+      if (axisCoefficient < FW_AXIS.coefMin || axisCoefficient > 0xffff) {
+        return `switch coefficient ${axisCoefficient} outside ${FW_AXIS.coefMin}–65535`;
+      }
+    } else {
+      return `switch triple would change (${cur.axisV2Id}/${cur.axisRangeMax}/${cur.axisCoefficient} → ${axisV2Id}/${axisRangeMax}/${axisCoefficient})`;
+    }
+  }
+
+  const rangeUm = axisRangeMax;
   if (rangeUm < FW_AXIS.rangeMin || rangeUm > FW_AXIS.rangeMax) {
     return `key rangeMax ${rangeUm} µm outside FW_AXIS ${FW_AXIS.rangeMin}–${FW_AXIS.rangeMax}`;
   }
@@ -809,6 +1026,7 @@ export function checkGenericWrite(
   mode: GenericWriteMode,
   source?: RestoreSource,
   addressFailures?: ReadonlySet<string>,
+  armedSwitch?: ArmedSwitchState | null,
 ): string | null {
   const kind = kindOf(payload);
   if (kind === null) return 'command is never allowed on a generic keyboard';
@@ -828,14 +1046,14 @@ export function checkGenericWrite(
     const profErr = checkProfileReady(facts);
     if (profErr) return profErr;
   }
-  // Source records lift policy limits ONLY in 'restoreLocal' (WR4).
+  // Source records (including `switchBefore`) apply ONLY in 'restoreLocal' and are dropped for 'edit' and 'restoreFile' (WR4).
   const localSource = mode === 'restoreLocal' ? source : undefined;
   switch (kind) {
     case 'lightBase': return checkLightBase(payload, facts, localSource);
     case 'palette': return checkPalette(payload, facts);
     case 'ledPage': return checkLedPage(payload, facts);
     case 'keymap': return checkKeymap(payload, facts, localSource);
-    case 'perf': return checkPerf(payload, facts, mode, localSource);
+    case 'perf': return checkPerf(payload, facts, mode, localSource, armedSwitch);
     case 'advanced': return checkAdvanced(payload, facts, localSource);
     case 'profileSelect': return checkProfileSelect(payload, facts);
     case 'profileName': return checkProfileName(payload, facts);

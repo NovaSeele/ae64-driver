@@ -5,7 +5,7 @@
 import type {
   AdvancedRecord, Ae64Transport, AxisDataType, AxisRow, Bytes, DeviceInfo, FeatureBitmap, KeyPos,
   LedRecord, LightingAreas, LightingBase, MacroAction, MacroMeta, PacketLogEntry, PaletteEntry,
-  Performance, ProtocolVersion, SaveGroup, SupportLevel, SwitchListFact, TransportIdentity, TransportStats,
+  Performance, ProtocolVersion, SaveGroup, SupportLevel, SwitchKind, SwitchListFact, TransportIdentity, TransportStats,
 } from './types';
 import { SAVE_GROUP } from './types';
 import {
@@ -18,10 +18,12 @@ import * as c from './codec';
 import { checkFirmwareFrame, checkFrame, checkGamepadFrame, checkPerformanceWrite, isWriteCommand, UnsafeCommandError } from './safety';
 import type { CheckFrameOptions, FwStep, GamepadStaging } from './safety';
 import {
-  checkGenericWrite, clearProfileFacts, createGenericFacts, denylistMatch, isAppliedAtOnce, kindOf,
+  checkGenericWrite, checkSwitchTarget, clearProfileFacts, createGenericFacts, denylistMatch, isAppliedAtOnce, kindOf,
   readAddressOf, readReplyEchoes, saveGroupOfWrite, writeAddressOf,
 } from './genericWrite';
-import type { GenericFacts, GenericWriteMode, RestoreSource, WriteKind } from './genericWrite';
+import type {
+  ArmedSwitch, GenericFacts, GenericWriteMode, RestoreSource, SwitchTargetOptions, WriteKind,
+} from './genericWrite';
 import { classify, isAe64 } from './classify';
 import { FW_CHUNK, checkFile, chunks, isFwBoard, parseHeader, serialReadable } from './firmware';
 import type { FwCheck, KnownFw } from './firmware';
@@ -132,6 +134,12 @@ interface GenericGrant {
   readonly usedPhaseIndices?: Set<number>;
   /** For `'restoreLocal'` only: lifts §14.8 policy limits, never hard bounds. */
   readonly source?: RestoreSource;
+  /** For `'edit'` grants only: at most one armed switch target (SWL-2). */
+  armedSwitch?: {
+    readonly target: ArmedSwitch;
+    readonly opts?: SwitchTargetOptions;
+    used: boolean;
+  } | null;
   /** Commit gate: pending write addresses awaiting an echoed read + `ackReadBack`. */
   readonly pending: Map<string, { group: SaveGroup; readEchoed: boolean }>;
   /** Commit gate (restore grants only, DESIGN v6.48n N1): pre-declared verify-only read addresses awaiting a fresh echoed read + `ackVerifiedRead`. */
@@ -305,6 +313,16 @@ export abstract class BaseTransport implements Ae64Transport {
     return this.#grant !== null;
   }
 
+  /** True while this generic edit grant holds an unused armed switch target on a live connection (SWL-2). */
+  get switchArmed(): boolean {
+    if (!this.connected) {
+      if (this.#grant) this.#grant.armedSwitch = null;
+      return false;
+    }
+    const armed = this.#grant?.armedSwitch;
+    return Boolean(armed && !armed.used);
+  }
+
   /** Read-only set of WR1b fact reads whose reply failed the address-echo check on generic (DESIGN §14.7 S1-3b). */
   get addressFailures(): ReadonlySet<string> {
     return new Set(this.#addressFailures);
@@ -412,6 +430,61 @@ export abstract class BaseTransport implements Ae64Transport {
   }
 
   /**
+   * Arms one switch R/c target inside the active generic edit grant (SWL-2).
+   * Throws unless support is `'generic'`, connected, no identity change, not stopped, an edit grant with `'perf'`
+   * is active, and `checkSwitchTarget` passes. Replaces any previous armed target and copies inputs defensively.
+   */
+  armSwitchTarget(target: ArmedSwitch, opts?: SwitchTargetOptions): void {
+    if (this.support !== 'generic') throw new Error('armSwitchTarget is only allowed on generic connections');
+    if (!this.connected) throw new Error(t('error.notConnected'));
+    if (this.#identityChanged) throw this.#identityChanged;
+    if (this.#genericStopped !== null) throw new WriteNotAllowedError();
+    const grant = this.#grant;
+    if (!grant || grant.mode !== 'edit') throw new Error('armSwitchTarget requires an active generic edit grant');
+    if (!grant.features.has('perf')) throw new Error("armSwitchTarget requires 'perf' in the edit grant");
+    const targetCopy: ArmedSwitch = {
+      profile: target.profile,
+      row: target.row,
+      col: target.col,
+      axisV2Id: target.axisV2Id,
+      rangeUm: target.rangeUm,
+      coefficient: target.coefficient,
+      origin: target.origin,
+    };
+    const optsCopy: SwitchTargetOptions | undefined = opts
+      ? {
+          ...(opts.firsts
+            ? {
+                firsts: new Map(
+                  Array.from(opts.firsts.entries(), ([k, v]) => [
+                    k,
+                    { axisV2Id: v.axisV2Id, rangeUm: v.rangeUm, coefficient: v.coefficient },
+                  ]),
+                ),
+              }
+            : {}),
+          ...(opts.knownRows
+            ? {
+                knownRows: opts.knownRows.map((r) => ({
+                  id: r.id,
+                  rangeMax: r.rangeMax,
+                  coefficient: r.coefficient,
+                })),
+              }
+            : {}),
+        }
+      : undefined;
+    const why = checkSwitchTarget(targetCopy, this.#facts, optsCopy);
+    if (why) throw new Error(why);
+    grant.armedSwitch = { target: targetCopy, opts: optsCopy, used: false };
+  }
+
+  /** Clears any armed switch target on the active grant. Never throws. */
+  disarmSwitchTarget(): void {
+    if (this.#grant) this.#grant.armedSwitch = null;
+  }
+
+  /**
    * Acknowledges a read-back for `address` (canonical hex address string or read-back payload) in the commit gate (WR2).
    * Accepted only if this transport sent a read of that address after the last write to it and received an echoed reply.
    */
@@ -483,7 +556,16 @@ export abstract class BaseTransport implements Ae64Transport {
   private checkGenericAllow(payload: readonly number[]): string | null {
     const grant = this.#grant;
     if (!grant) return 'write command on a read-only path';
-    const why = checkGenericWrite(payload, this.#facts, grant.features, grant.mode, grant.source, this.#addressFailures);
+    const armed = grant.mode === 'edit' ? (grant.armedSwitch ?? null) : null;
+    const why = checkGenericWrite(
+      payload,
+      this.#facts,
+      grant.features,
+      grant.mode,
+      grant.source,
+      this.#addressFailures,
+      armed,
+    );
     if (why) return why;
     if (kindOf(payload) === 'commit') {
       const group = payload[2];
@@ -530,6 +612,7 @@ export abstract class BaseTransport implements Ae64Transport {
   }
 
   protected emitDisconnect(): void {
+    this.disarmSwitchTarget();
     for (const cb of [...this.disconnectListeners]) cb();
   }
 
@@ -541,7 +624,10 @@ export abstract class BaseTransport implements Ae64Transport {
   /** Serialised request: one in flight at a time, replies matched on bytes 0–1. */
   protected request(payload: number[], timeoutMs = REQUEST_TIMEOUT_MS): Promise<Bytes> {
     const run = async (): Promise<Bytes> => {
-      if (!this.connected) throw new Error(t('error.notConnected'));
+      if (!this.connected) {
+        this.disarmSwitchTarget();
+        throw new Error(t('error.notConnected'));
+      }
       // KS3e/KS3f a: a generic transport marked after identity drift sends nothing more (01 02 included), stats untouched.
       if (this.#identityChanged) throw this.#identityChanged;
       // A keyboard not running its app (bootloader, or told to restart into it) only ever gets `01 02` (DESIGN FW §3.5).
@@ -571,6 +657,7 @@ export abstract class BaseTransport implements Ae64Transport {
         // WR8b: a sent 02 03 02 may switch the board even if it times out; drop per-profile facts and clear activeProfile before sending.
         clearProfileFacts(this.#facts);
         this.#facts.activeProfile = null;
+        this.disarmSwitchTarget();
       }
       const grant = this.support === 'generic' ? this.#grant : null;
       if (grant && isWriteCommand(payload)) {
@@ -578,6 +665,19 @@ export abstract class BaseTransport implements Ae64Transport {
         if (grant.phaseFrames && k !== null && k !== 'commit') {
           const idx = this.findUnusedPhaseFrame(grant, payload);
           if (idx >= 0) grant.usedPhaseIndices!.add(idx);
+        }
+        if (grant.mode === 'edit' && grant.armedSwitch && !grant.armedSwitch.used && k === 'perf') {
+          const cur = this.#facts.perf.get(`${payload[2]},${payload[3]}`);
+          if (
+            cur
+            && (
+              c.read16(payload, 21) !== cur.axisV2Id
+              || c.read16(payload, 23) !== cur.axisRangeMax
+              || c.read16(payload, 25) !== cur.axisCoefficient
+            )
+          ) {
+            grant.armedSwitch.used = true;
+          }
         }
         if (k !== null && k !== 'commit' && !isAppliedAtOnce(payload)) {
           const addr = writeAddressOf(payload);
@@ -606,6 +706,19 @@ export abstract class BaseTransport implements Ae64Transport {
       s.lastLatencyMs = ms;
       s.avgLatencyMs = s.requests === 1 ? ms : s.avgLatencyMs * 0.95 + ms * 0.05;
       this.log('in', reply);
+      if (this.support === 'generic' && payload[0] === FAMILY.PERFORMANCE && payload[1] === 0x01) {
+        const curGrant = this.#grant;
+        const at = curGrant?.armedSwitch?.target;
+        if (
+          at
+          && (
+            (at.row === payload[2] && at.col === payload[3])
+            || (reply.length >= 4 && reply[0] === FAMILY.PERFORMANCE && reply[1] === 0x01 && at.row === reply[2] && at.col === reply[3])
+          )
+        ) {
+          curGrant!.armedSwitch = null;
+        }
+      }
       if (this.support === 'generic' && grant) {
         if (payload[0] === FAMILY.GLOBAL && payload[1] === 0x02) {
           grant.ackedGroups.delete(payload[2]);
@@ -732,6 +845,7 @@ export abstract class BaseTransport implements Ae64Transport {
       const active = d[3];
       if (this.#facts.activeProfile !== null && this.#facts.activeProfile !== active) {
         clearProfileFacts(this.#facts);
+        this.disarmSwitchTarget();
       }
       this.#facts.activeProfile = active;
       return active;
@@ -805,15 +919,24 @@ export abstract class BaseTransport implements Ae64Transport {
 
   /** Read-only `02 07 00` switch list probe. Missing echo or short reply resolves as `unknown` (never throws or marks addressFailures). */
   async readSwitchList(timeoutMs?: number): Promise<SwitchListFact> {
-    const d = await this.request([FAMILY.GLOBAL, 0x07, 0x00], timeoutMs);
+    let d: Bytes;
+    try {
+      d = await this.request([FAMILY.GLOBAL, 0x07, 0x00], timeoutMs);
+    } catch (err) {
+      if (this.support === 'generic') this.#facts.switchKind = 'unknown';
+      throw err;
+    }
     let end = d.length;
     while (end > 4 && d[end - 1] === 0) end--;
     const hex = Array.from(d.slice(0, end), (b) => (b & 0xff).toString(16).padStart(2, '0')).join(' ');
     if (d.length < 4 || d[0] !== FAMILY.GLOBAL || d[1] !== 0x07 || d[2] !== 0x00) {
+      if (this.support === 'generic') this.#facts.switchKind = 'unknown';
       return { kind: 'unknown', count: null, hex };
     }
     const count = d[3];
-    return { kind: count === 0 ? 'free' : 'fixed', count, hex };
+    const kind: SwitchKind = count === 0 ? 'free' : 'fixed';
+    if (this.support === 'generic') this.#facts.switchKind = kind;
+    return { kind, count, hex };
   }
 
   async getLightingAreas(): Promise<LightingAreas> {
