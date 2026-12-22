@@ -9,6 +9,35 @@ export type SwitchTriple = Pick<Performance, 'axisV2Id' | 'axisRangeMax' | 'axis
 /** Firmware 04 02 limits (REPORT.md): anything outside is silently dropped. */
 export const FW_AXIS = { idMin: 0x1000, rangeMin: 1000, rangeMax: 5000, coefMin: 4096 } as const;
 
+/**
+ * Starry Pupil (星瞳轴) moved from id 2128 to 18560 on the maker's AE64 Max list (re-read 2026-12-22,
+ * same R 3600 µm and c 20224). Used so older keys, backups and saved curve ids still resolve to Starry Pupil
+ * without adding 2128 (< 0x1000) to any catalog or writing 2128 back.
+ */
+export const MOVED_SWITCH = Object.freeze({
+  oldId: 2128,
+  newId: 18560,
+  rangeMax: 3600,
+  coefficient: 20224,
+} as const);
+
+/** Maps a moved switch id to its current catalog id (2128 -> 18560); leaves every other id unchanged. */
+export function currentSwitchId(id: number): number {
+  return id === MOVED_SWITCH.oldId ? MOVED_SWITCH.newId : id;
+}
+
+/** Maps the exact moved Starry Pupil triple (2128/3600/20224) to 18560/3600/20224; leaves every other triple unchanged. */
+export function renewTriple(t: SwitchTriple): SwitchTriple {
+  if (
+    t.axisV2Id === MOVED_SWITCH.oldId
+    && t.axisRangeMax === MOVED_SWITCH.rangeMax
+    && t.axisCoefficient === MOVED_SWITCH.coefficient
+  ) {
+    return { axisV2Id: MOVED_SWITCH.newId, axisRangeMax: t.axisRangeMax, axisCoefficient: t.axisCoefficient };
+  }
+  return t;
+}
+
 export interface SwitchEntry {
   /** detail_axis_id (= Performance.axisV2Id). */
   id: number;

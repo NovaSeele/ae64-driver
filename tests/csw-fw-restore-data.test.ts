@@ -138,10 +138,10 @@ describe('Test 13: compare lists agree with checkPerformanceWrite and the triple
       { id: 1, saved: [12432, 3310, 20500], cur: perf(), after: [0, 0, 0], expectBucket: 'restore', expectFitted: false },
       // 2: custom triple (valid list id 12432, WS Flux R=3500, c=17536) after wipe → restore
       { id: 2, saved: [12432, 3500, 17536], cur: perf(), after: [0, 0, 0], expectBucket: 'restore', expectFitted: false },
-      // 3: Max catalog Star Eye (id 2128 < 0x1000, exact catalog triple 3600/20224) → restore via isCatalogTriple
-      { id: 3, saved: [2128, 3600, 20224], cur: perf(), after: [0, 0, 0], expectBucket: 'restore', expectFitted: false },
-      // 4: Star Eye id 2128 with modified R (not exact catalog triple, id < 0x1000 fails isCustomTriple) → cant
-      { id: 4, saved: [2128, 3500, 20224], cur: perf(), after: [0, 0, 0], expectBucket: 'cant' },
+      // 3: Max catalog Starry Pupil (id 18560, exact catalog triple 3600/20224) → restore via isCatalogTriple
+      { id: 3, saved: [18560, 3600, 20224], cur: perf(), after: [0, 0, 0], expectBucket: 'restore', expectFitted: false },
+      // 4: low id 2064 (< 0x1000, not exact catalog triple, fails isCustomTriple) → cant
+      { id: 4, saved: [2064, 3500, 20224], cur: perf(), after: [0, 0, 0], expectBucket: 'cant' },
       // 5: unlisted id 0x2222 not equal to key's current id 0 → cant
       { id: 5, saved: [0x2222, 3400, 20000], cur: perf(), after: [0, 0, 0], expectBucket: 'cant' },
       // 6: R above catalog max (4016 > 4015) → cant

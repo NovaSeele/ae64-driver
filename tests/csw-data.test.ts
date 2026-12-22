@@ -14,7 +14,8 @@ import type { SwitchEntry, SwitchTriple } from '../src/protocol/switches';
 const MAX_CATALOG = switchCatalogFor('0030000d')!;
 const PRO_CATALOG = switchCatalogFor('0030000a')!;
 
-const flux: CustomLike = readyToCustomLike(READY_SWITCHES.find((s) => s.uid === 'r-wuque-ws-flux-clacky')!);
+// Akko AstroAim Magnetic: 3500 / 17536, curveFrom Skyline V3 (13472)
+const flux: CustomLike = readyToCustomLike(READY_SWITCHES.find((s) => s.uid === 'r-akko-astroaim')!);
 const omega: CustomLike = readyToCustomLike(READY_SWITCHES.find((s) => s.uid === 'r-huano-omega-magnetic')!);
 
 describe('customTriple and fallbackId — CSW Test 2', () => {
@@ -35,14 +36,14 @@ describe('customTriple and fallbackId — CSW Test 2', () => {
     });
   });
 
-  it('replaces 0, an unlisted id and 2128 (< 0x1000) with fallbackId (kills M5)', () => {
+  it('replaces 0, an unlisted id and a low id 2064 (< 0x1000) with fallbackId (kills M5)', () => {
     const badCurrents: SwitchTriple[] = [
       { axisV2Id: 0, axisRangeMax: 0, axisCoefficient: 0 },
       { axisV2Id: 99999, axisRangeMax: 3400, axisCoefficient: 20000 },
       // Pro-only id is unlisted on Max.
       { axisV2Id: 13184, axisRangeMax: 3625, axisCoefficient: 22200 },
-      // 2128 Star Eye is in Max's list, yet < 0x1000 — must NEVER be kept.
-      { axisV2Id: 2128, axisRangeMax: 3600, axisCoefficient: 20224 },
+      // Made-up low id 2064 (< 0x1000) — must NEVER be kept.
+      { axisV2Id: 2064, axisRangeMax: 3600, axisCoefficient: 20224 },
     ];
     for (const cur of badCurrents) {
       const r = customTriple(flux, cur, MAX_CATALOG)!;
@@ -56,9 +57,14 @@ describe('customTriple and fallbackId — CSW Test 2', () => {
     // curveFrom 13472 listed and >= 0x1000 → 13472.
     expect(fallbackId(MAX_CATALOG, flux, 3500)).toBe(13472);
 
-    // HUANO OMEGA has curveFrom 2128 (< 0x1000): must skip 2128 and take nearest usable entry for 3500 (13472 Skyline V3, exact 3500).
-    expect(omega.curveFrom?.id).toBe(2128);
-    expect(fallbackId(MAX_CATALOG, omega, 3500)).toBe(13472);
+    // HUANO OMEGA has curveFrom 18560 (Starry Pupil, listed and >= 0x1000) → 18560.
+    expect(omega.curveFrom?.id).toBe(18560);
+    expect(fallbackId(MAX_CATALOG, omega, 3500)).toBe(18560);
+
+    // A curveFrom < 0x1000 (even if listed in a synthetic catalog) must be skipped for nearest usable entry (13472 Skyline V3, exact 3500).
+    const catWithLow: SwitchEntry[] = [...MAX_CATALOG, { id: 2064, name: 'Low', group: 'Other', rangeMax: 3600, coefficient: 20224, color: '' }];
+    const withLowCurve: CustomLike = { uid: 'u-low', name: 'Low', maker: '', rangeUm: 3500, coefficient: 20224, curveFrom: { id: 2064 } };
+    expect(fallbackId(catWithLow, withLowCurve, 3500)).toBe(13472);
 
     // curveFrom unlisted on this board (Pro-only 13184 on Max) → nearest usable in picker order for 3400.
     const withProCurve: CustomLike = { uid: 'u-1', name: 'X', maker: '', rangeUm: 3400, coefficient: 20000, curveFrom: { id: 13184 } };
@@ -105,11 +111,11 @@ describe('customTriple and fallbackId — CSW Test 2', () => {
 
     expect(customTriple(flux, cur, null)).toBeNull();
     expect(customTriple(flux, cur, [])).toBeNull();
-    const unusableOnly: SwitchEntry[] = [{ id: 2128, name: 'Star Eye', group: 'Other', rangeMax: 3600, coefficient: 20224, color: '' }];
+    const unusableOnly: SwitchEntry[] = [{ id: 2064, name: 'Low Id', group: 'Other', rangeMax: 3600, coefficient: 20224, color: '' }];
     expect(customTriple(flux, { axisV2Id: 0, axisRangeMax: 0, axisCoefficient: 0 }, unusableOnly)).toBeNull();
   });
 
-  it('property: every ready-made entry and every generic class × both boards × valid/0/unlisted/2128 current ids always passes isCustomTriple', () => {
+  it('property: every ready-made entry and every generic class × both boards × valid/0/unlisted/2064 current ids always passes isCustomTriple', () => {
     const catalogs = [MAX_CATALOG, PRO_CATALOG];
     for (const catalog of catalogs) {
       const validId = catalog[0].id;
@@ -117,7 +123,7 @@ describe('customTriple and fallbackId — CSW Test 2', () => {
         { axisV2Id: validId, axisRangeMax: catalog[0].rangeMax, axisCoefficient: catalog[0].coefficient },
         { axisV2Id: 0, axisRangeMax: 0, axisCoefficient: 0 },
         { axisV2Id: 99999, axisRangeMax: 3400, axisCoefficient: 20000 },
-        { axisV2Id: 2128, axisRangeMax: 3600, axisCoefficient: 20224 },
+        { axisV2Id: 2064, axisRangeMax: 3600, axisCoefficient: 20224 },
       ];
       for (const ready of READY_SWITCHES) {
         const c = readyToCustomLike(ready);

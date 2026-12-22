@@ -855,6 +855,7 @@ describe('FW-TEST-1. real WebHID: HidTransport and HidFwPort on a fake navigator
       '02 0c 00',
       '03 05 00', '03 05 01', '03 05 02', '03 05 03', '03 05 04', '03 05 05',
       '03 01 00 01', '03 01 00 02', '03 01 00 03', '03 01 00 04', '03 01 00 05',
+      '02 07 00',
     ];
     const frameTag = (f: Uint8Array): string => {
       const len = f[0] === 0x01 ? 2 : f[0] === 0x02 && f[1] === 0x03 && f[2] === 0x03 ? 4 : f[0] === 0x03 && f[1] === 0x01 ? 4 : 3;

@@ -2,7 +2,7 @@
 // Pure data module: record format, 4-keyboard LRU cap, 30-day expiry, and the per-key compare with fitTravel.
 // Never sends HID and never widens the write guard (callbacks tripleOk and write come from the store).
 import type { Performance } from '../protocol/types';
-import { FW_AXIS } from '../protocol/switches';
+import { FW_AXIS, renewTriple } from '../protocol/switches';
 import { isFwBoard, serialReadable } from '../protocol/firmware';
 import { fitTravel, pickEdit } from '../stores/performance';
 
@@ -144,13 +144,24 @@ export function removeBackup(all: AxisBackupMap, serialHex: string): AxisBackupM
   return next;
 }
 
-const sameTriple = (p: Performance, t: Triple): boolean =>
+const renewTuple = (t: Triple): Triple => {
+  const r = renewTriple({ axisV2Id: t[0], axisRangeMax: t[1], axisCoefficient: t[2] });
+  return [r.axisV2Id, r.axisRangeMax, r.axisCoefficient];
+};
+
+const exactTriple = (p: Performance, t: Triple): boolean =>
   p.axisV2Id === t[0] && p.axisRangeMax === t[1] && p.axisCoefficient === t[2];
+
+const sameRenewedTriple = (p: Performance, t: Triple): boolean => {
+  const a = renewTriple({ axisV2Id: p.axisV2Id, axisRangeMax: p.axisRangeMax, axisCoefficient: p.axisCoefficient });
+  const b = renewTriple({ axisV2Id: t[0], axisRangeMax: t[1], axisCoefficient: t[2] });
+  return a.axisV2Id === b.axisV2Id && a.axisRangeMax === b.axisRangeMax && a.axisCoefficient === b.axisCoefficient;
+};
 
 /**
  * Classifies every backed-up key against the current performance read in ADDENDUM §2's exact order:
- * equal → same; saved R < 1000 → lostBefore; differs from after → changedSince;
- * build next (current key + saved triple + fitTravel(pickEdit(current), saved R) + calibrate/axis as read);
+ * equal (with moved id renewed) → same; saved R < 1000 → lostBefore; differs from after → changedSince;
+ * build next (current key + renewed saved triple + fitTravel(pickEdit(current), saved R) + calibrate/axis as read);
  * tripleOk false → cant; write(next) non-null → blocked; else restore (and fitted if fitTravel lowered anything).
  */
 export function compare(b: AxisBackup, now: Record<number, Performance>, check: RestoreCheck): Compare {
@@ -168,10 +179,11 @@ export function compare(b: AxisBackup, now: Record<number, Performance>, check: 
     const cur = now[keyId];
     if (!cur) continue;
     const saved = b.keys[keyId];
-    const [savedId, savedR, savedC] = saved;
+    const renewed = renewTuple(saved);
+    const [savedId, savedR, savedC] = renewed;
 
-    // 1. equal → same
-    if (sameTriple(cur, saved)) {
+    // 1. equal (2128/3600/20224 and 18560/3600/20224 count as equal) → same
+    if (sameRenewedTriple(cur, saved)) {
       same.push(keyId);
       continue;
     }
@@ -182,11 +194,11 @@ export function compare(b: AxisBackup, now: Record<number, Performance>, check: 
     }
     // 3. differs from after → changedSince (user changed it after the update; not offered)
     const afterTriple = b.after?.[keyId];
-    if (afterTriple && !sameTriple(cur, afterTriple)) {
+    if (afterTriple && !exactTriple(cur, afterTriple)) {
       changedSince.push(keyId);
       continue;
     }
-    // 4. build next: key as read, saved triple, fitTravel on edit fields, calibrate & axis as read
+    // 4. build next: key as read, renewed saved triple, fitTravel on edit fields, calibrate & axis as read
     const fittedEdit = fitTravel(pickEdit(cur), savedR);
     const candidate: Performance = {
       ...cur,
@@ -198,7 +210,7 @@ export function compare(b: AxisBackup, now: Record<number, Performance>, check: 
       axis: cur.axis,
     };
     // 5. tripleOk false → cant
-    if (!check.tripleOk(keyId, saved)) {
+    if (!check.tripleOk(keyId, renewed)) {
       cant.push(keyId);
       continue;
     }

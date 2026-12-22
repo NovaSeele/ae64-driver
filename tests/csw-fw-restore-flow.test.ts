@@ -415,7 +415,7 @@ describe('Test 3: demo update with wipeAxis(), card names/counts, 0 writes befor
     // CSW assignments were never touched
     expect(perf.assignments[W.id]).toBe(FLUX.uid);
     // Hardware now holds the restored triples
-    expect(perf.values[W.id]).toMatchObject({ axisV2Id: 12432, axisRangeMax: 3500, axisCoefficient: 17536 });
+    expect(perf.values[W.id]).toMatchObject({ axisV2Id: 12432, axisRangeMax: 3500, axisCoefficient: 21888 });
     expect(perf.values[SPACE.id]).toMatchObject({ axisV2Id: 12432, axisRangeMax: 3310, axisCoefficient: 20500 });
   });
 
@@ -854,7 +854,7 @@ describe('AxisRestoreCard row names follow switchIdentity on the saved triple (k
     const serial = s.device.info!.serialHex;
     s.t.wipeAxis();
 
-    // All 4 keys W/A/S/D (16/29/30/31) carry assignment r-wuque-ws-flux-clacky (R=3500, c=17536).
+    // All 4 keys W/A/S/D (16/29/30/31) carry assignment r-wuque-ws-flux-clacky (R=3500, c=21888).
     setAssignments(serial, [W.id, A.id, S_KEY.id, D.id], FLUX.uid);
 
     // Case 1: every saved triple in backup is UR Ice [12432, 3310, 20500] (so all 4 assignments are stale)
@@ -874,9 +874,9 @@ describe('AxisRestoreCard row names follow switchIdentity on the saved triple (k
     expect(rowsStale[0].text()).not.toContain(tr('fw.ax.custom'));
     expect(rowsStale[0].find('.ax__sw--custom').exists()).toBe(false);
 
-    // Case 2: W/A stay stale (saved UR Ice), S/D have saved WS Flux triple [12432, 3500, 17536] matching their assignment
+    // Case 2: W/A stay stale (saved UR Ice), S/D have saved WS Flux triple [12432, 3500, 21888] matching their assignment
     seedBackup(serial, FW_BOARD_MAX, {
-      overrides: { [S_KEY.id]: [12432, 3500, 17536], [D.id]: [12432, 3500, 17536] },
+      overrides: { [S_KEY.id]: [12432, 3500, 21888], [D.id]: [12432, 3500, 21888] },
     });
     s.fw.refreshAxisBackup();
     await flushPromises();

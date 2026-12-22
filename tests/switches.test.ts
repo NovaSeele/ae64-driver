@@ -5,6 +5,7 @@ import type { Performance } from '../src/protocol/types';
 import maxJson from '../src/data/switches-0030000D.json';
 import proJson from '../src/data/switches-0030000A.json';
 import displayJson from '../src/data/switch-display.json';
+import { sharedById } from '../src/data/sharedSwitches';
 import { groupName, switchBrand, switchImage, switchName } from '../src/data/switchDisplay';
 
 describe('switch catalog', () => {
@@ -22,7 +23,7 @@ describe('switch catalog', () => {
   });
 
   it('lists 星瞳轴 once, under GATERON', () => {
-    const star = catalog.filter((e) => e.id === 2128);
+    const star = catalog.filter((e) => e.id === 18560);
     expect(star).toHaveLength(1);
     expect(star[0].group).toBe('GATERON');
   });
@@ -74,12 +75,12 @@ describe('Pro switch catalog', () => {
   });
 
   it('follows the board: a Max-only triple is not a Pro triple and the other way round', () => {
-    const starEye = tripleOf(findSwitch(max, 2128)!); // Star Eye is not in the Pro list
+    const starryPupil = tripleOf(findSwitch(max, 18560)!); // Starry Pupil is not in the Pro list
     const sakura = tripleOf(findSwitch(pro, 13184)!); // Polar Sakura Clear is not in the Max list
-    expect(findSwitch(pro, 2128)).toBeUndefined();
+    expect(findSwitch(pro, 18560)).toBeUndefined();
     expect(findSwitch(max, 13184)).toBeUndefined();
-    expect(isCatalogTriple(max, starEye)).toBe(true);
-    expect(isCatalogTriple(pro, starEye)).toBe(false);
+    expect(isCatalogTriple(max, starryPupil)).toBe(true);
+    expect(isCatalogTriple(pro, starryPupil)).toBe(false);
     expect(isCatalogTriple(pro, sakura)).toBe(true);
     expect(isCatalogTriple(max, sakura)).toBe(false);
   });
@@ -104,16 +105,15 @@ describe('Pro switch catalog', () => {
       pressDeadStroke: 0.1, releaseDeadStroke: 0.1, axis: 0, calibrate: 1, axisV2Id: 12432, axisRangeMax: 3310, axisCoefficient: 20500,
     };
     const sakura = tripleOf(findSwitch(pro, 13184)!);
-    const starEye = tripleOf(findSwitch(max, 2128)!);
+    const starryPupil = tripleOf(findSwitch(max, 18560)!);
     expect(checkPerformanceWrite({ ...base, ...sakura }, [base], { boardIdHex: '0030000a' })).toBeNull();
-    expect(checkPerformanceWrite({ ...base, ...starEye }, [base], { boardIdHex: '0030000a' })).toMatch(/switch fields/);
+    expect(checkPerformanceWrite({ ...base, ...starryPupil }, [base], { boardIdHex: '0030000a' })).toMatch(/switch fields/);
   });
 });
 
 describe('switch display names', () => {
-  it('has no orphan: every display id is in at least one catalog', () => {
-    const catalogs = [switchCatalogFor('0030000d')!, switchCatalogFor('0030000a')!];
-    const orphans = Object.keys(displayJson).filter((id) => !catalogs.some((c) => findSwitch(c, Number(id))));
+  it('has no orphan: every display id is in the shared switch list', () => {
+    const orphans = Object.keys(displayJson).filter((id) => !sharedById(Number(id)));
     expect(orphans).toEqual([]);
   });
 
@@ -159,7 +159,7 @@ describe('switch makers', () => {
 
   it('names a maker unless it is unknown', () => {
     expect(switchBrand(12432)).toBe('Ur Studio'); // UR Ice HE-Ex
-    expect(switchBrand(2128)).toBe('HUANO'); // Star Eye, filed under GATERON by the driver
+    expect(switchBrand(18560)).toBe('HUANO'); // Starry Pupil, filed under GATERON by the driver
     expect(switchBrand(19504)).toBe('Everglide'); // Cullinan, in the driver's 江湾 group
     expect(switchBrand(4608)).toBe('Gateron'); // 玉刃 Jade Blade: Gateron's custom for ZYNOO, not Moyu's Yurui
     expect(catalog.filter((e) => switchBrand(e.id) === null).length).toBeGreaterThan(0);

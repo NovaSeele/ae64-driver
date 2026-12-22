@@ -5,17 +5,18 @@ import { computed, ref, shallowRef, watch } from 'vue';
 import { SAVE_GROUP, UnsafeCommandError, isRtMode, supportsIntervalRt } from '../protocol';
 import type { Ae64Transport, Performance, PhysicalKey } from '../protocol';
 import { DIST_FIELDS, MAX_TRAVEL_MM, checkPerformanceWrite } from '../protocol/safety';
-import { FW_AXIS, coefBounds, findSwitch, rangeBounds, switchCatalogFor } from '../protocol/switches';
+import { FW_AXIS, coefBounds, findSwitch, rangeBounds, renewTriple, switchCatalogFor } from '../protocol/switches';
 import type { SwitchEntry, SwitchTriple } from '../protocol/switches';
 import { serialReadable } from '../protocol/firmware';
 import {
-  CUSTOM_SWITCH_MAX, GENERIC_UID,
+  CUSTOM_SWITCH_MAX, FW_COEF_MAX, GENERIC_UID,
   addRecalKeys, applyAssignments, clearRecalKeys, customTriple, forgetUid, genericSwitch, knownCustomUids,
   readAssignments, readCustomSwitches, readGenericDecl, readRecalKeys, readyToCustomLike, recalBoardKey,
   removeAssignments, userToCustomLike, writeCustomSwitches, writeGenericDecl,
 } from '../data/customSwitch';
 import type { CustomLike, CustomSwitch, GenericDecl } from '../data/customSwitch';
 import { READY_BOUNDS, READY_SWITCHES } from '../data/readySwitches';
+import { SHARED_SWITCHES, sharedById, sharedToCustomLike } from '../data/sharedSwitches';
 import { switchName } from '../data/switchDisplay';
 import { t as tr } from '../i18n/vi';
 import { perfRecordEqual } from '../lib/mkbwRestore';
@@ -207,7 +208,22 @@ export function customSwitchName(c: CustomLike): string {
   return c.uid === GENERIC_UID ? tr('csw.genericLabel', { mm: formatUmMm(c.rangeUm) }) : c.name;
 }
 
-const READY_AS_CUSTOM: readonly CustomLike[] = Object.freeze(READY_SWITCHES.map(readyToCustomLike));
+const SHARED_AS_CUSTOM: readonly CustomLike[] = Object.freeze(SHARED_SWITCHES.map(sharedToCustomLike));
+const SHARED_BY_UID: ReadonlyMap<string, CustomLike> = new Map(SHARED_AS_CUSTOM.map((c) => [c.uid, c]));
+const READY_AS_CUSTOM: readonly CustomLike[] = Object.freeze(
+  READY_SWITCHES.filter((r) => !SHARED_BY_UID.has(r.uid)).map(readyToCustomLike),
+);
+const READY_BY_UID: ReadonlyMap<string, CustomLike> = new Map(READY_AS_CUSTOM.map((c) => [c.uid, c]));
+const STATIC_BY_RC: ReadonlyMap<string, readonly CustomLike[]> = (() => {
+  const map = new Map<string, CustomLike[]>();
+  for (const c of [...SHARED_AS_CUSTOM, ...READY_AS_CUSTOM]) {
+    const key = `${Math.round(c.rangeUm)}:${Math.round(c.coefficient)}`;
+    const list = map.get(key);
+    if (list) list.push(c);
+    else map.set(key, [c]);
+  }
+  return map;
+})();
 
 function clampInt(v: number, b: { min: number; max: number }): number {
   return Math.min(b.max, Math.max(b.min, Math.round(v)));
@@ -373,7 +389,6 @@ export const usePerformanceStore = defineStore('performance', () => {
   const genericDecl = ref<GenericDecl | null>(readGenericDecl());
   const genericEntry = computed<CustomLike>(() => genericSwitch(genericDecl.value, catalog.value));
   const knownUids = computed(() => knownCustomUids(customSwitches.value));
-  const namedCustoms = computed<CustomLike[]>(() => [...READY_AS_CUSTOM, ...customSwitches.value.map(userToCustomLike)]);
   const boardSerial = computed(() => (serialReadable(device.info?.serialHex) ? device.info!.serialHex : null));
   const boardKey = computed(() => recalBoardKey(device.info) ?? device.info?.boardIdHex ?? null);
   /** Assignments for the connected board (keyId → custom uid); always empty without a readable serial. */
@@ -481,7 +496,32 @@ export const usePerformanceStore = defineStore('performance', () => {
 
   function findCustomByUid(uid: string): CustomLike | null {
     if (uid === GENERIC_UID) return genericEntry.value;
-    return namedCustoms.value.find((c) => c.uid === uid) ?? null;
+    const sh = SHARED_BY_UID.get(uid);
+    if (sh) return sh;
+    const rd = READY_BY_UID.get(uid);
+    if (rd) return rd;
+    const u = customSwitches.value.find((c) => c.uid === uid);
+    return u ? userToCustomLike(u) : null;
+  }
+
+  /** Known entries (shared + ready-made + user's own, never generic) matching (R, c) directly or after board clamping. */
+  function matchingKnownEntries(R: number, c: number, cat: readonly SwitchEntry[] | null): CustomLike[] {
+    const out: CustomLike[] = [];
+    const statics = STATIC_BY_RC.get(`${R}:${c}`);
+    if (statics) out.push(...statics);
+    for (const u of customSwitches.value) {
+      if (Math.round(u.rangeUm) === R && Math.round(u.coefficient) === c) {
+        out.push(userToCustomLike(u));
+        continue;
+      }
+      if (cat) {
+        const eff = effectiveCustomPair(u, cat);
+        if (eff.rangeUm === R && eff.coefficient === c) {
+          out.push(userToCustomLike(u));
+        }
+      }
+    }
+    return out;
   }
 
   watch(
@@ -1037,7 +1077,7 @@ export const usePerformanceStore = defineStore('performance', () => {
     return p ? findSwitch(catalog.value, p.axisV2Id) : undefined;
   }
 
-  /** Resolved switch identity of a triple on key `id`, in DESIGN CSW §9.2's exact five-step order. */
+  /** Resolved switch identity of a triple on key `id`, in DESIGN CSW §9.2 + SWL five-step order. */
   function switchIdentity(triple: SwitchTriple, id: number): KeySwitch {
     // 1. R < 1000: lost (cannot actuate)
     if (triple.axisRangeMax < FW_AXIS.rangeMin) return { kind: 'lost', triple };
@@ -1053,33 +1093,54 @@ export const usePerformanceStore = defineStore('performance', () => {
         }
       }
     }
-    // 3. Exact list triple (id, R and c)
-    const catEntry = findSwitch(cat, triple.axisV2Id);
-    if (catEntry && catEntry.rangeMax === triple.axisRangeMax && catEntry.coefficient === triple.axisCoefficient) {
+    // 3. Exact list triple (id, R and c): board's own list first, then shared list (renewing moved Starry Pupil 2128/3600/20224 -> 18560)
+    const lookup = renewTriple(triple);
+    const catEntry = findSwitch(cat, lookup.axisV2Id);
+    if (catEntry && catEntry.rangeMax === lookup.axisRangeMax && catEntry.coefficient === lookup.axisCoefficient) {
       return { kind: 'catalog', entry: catEntry };
     }
-    // 4. R and c within the list's bounds → unique known entry (ready-made or yours), else unnamed
+    const sharedEntry = sharedById(lookup.axisV2Id);
+    if (sharedEntry && sharedEntry.rangeMax === lookup.axisRangeMax && sharedEntry.coefficient === lookup.axisCoefficient) {
+      return { kind: 'catalog', entry: sharedEntry };
+    }
+    // 4. Exactly one known entry (shared + ready-made + own; not generic) has this R and c (works on every board, before bounds)
+    const matches = matchingKnownEntries(triple.axisRangeMax, triple.axisCoefficient, cat);
+    if (matches.length === 1) return { kind: 'custom', custom: matches[0], triple, assigned: false };
+    // 5. Inside board list's bounds -> unnamed; otherwise (including no list) -> unknown
     const rb = rangeBounds(cat), cb = coefBounds(cat);
     if (
       rb && cb
       && Number.isInteger(triple.axisRangeMax) && triple.axisRangeMax >= rb.min && triple.axisRangeMax <= rb.max
       && Number.isInteger(triple.axisCoefficient) && triple.axisCoefficient >= cb.min && triple.axisCoefficient <= cb.max
     ) {
-      const matches = namedCustoms.value.filter((c) => {
-        const pair = effectiveCustomPair(c, cat);
-        return pair.rangeUm === triple.axisRangeMax && pair.coefficient === triple.axisCoefficient;
-      });
-      if (matches.length === 1) return { kind: 'custom', custom: matches[0], triple, assigned: false };
       return { kind: 'unnamed', triple };
     }
-    // 5. Anything else
     return { kind: 'unknown', triple };
   }
 
-  /** Resolved switch identity of a loaded key, in DESIGN CSW §9.2's exact five-step order. */
+  /** Resolved switch identity of a loaded key, in DESIGN CSW §9.2 + SWL five-step order. */
   function keySwitch(id: number): KeySwitch | undefined {
     const p = values.value[id];
     return p ? switchIdentity(tripleOf(p), id) : undefined;
+  }
+
+  /**
+   * Learnable (R, c) for a loaded key, or null: non-null only when loaded, not lost, whole R in 1000..5000 (FW_AXIS),
+   * whole c in 4096..65535, and no known entry (shared, ready-made, own; any count) has this R and c. Works on every board.
+   */
+  function learnable(id: number): { rangeUm: number; coefficient: number } | null {
+    const p = values.value[id];
+    if (!p) return null;
+    const rangeUm = p.axisRangeMax;
+    const coefficient = p.axisCoefficient;
+    if (
+      !Number.isInteger(rangeUm) || rangeUm < FW_AXIS.rangeMin || rangeUm > FW_AXIS.rangeMax
+      || !Number.isInteger(coefficient) || coefficient < FW_AXIS.coefMin || coefficient > FW_COEF_MAX
+    ) {
+      return null;
+    }
+    if (matchingKnownEntries(rangeUm, coefficient, catalog.value).length > 0) return null;
+    return { rangeUm, coefficient };
   }
 
   /** Full-read check (§11.1): stale (assigned known entry whose R or c differs, not lost) and lost (R < 1000). */
@@ -1178,7 +1239,7 @@ export const usePerformanceStore = defineStore('performance', () => {
     let fallback: number | null = null;
     const canAssign = boardSerial.value !== null;
 
-    if (cat && loadedProfile.value === device.activeProfile) {
+    if (device.support !== 'generic' && cat && loadedProfile.value === device.activeProfile) {
       const seen = new Set<number>();
       for (const id of ids) {
         if (seen.has(id)) continue;
@@ -1310,7 +1371,7 @@ export const usePerformanceStore = defineStore('performance', () => {
         }
       } else {
         edits[item.id] = targetState.edit;
-        triples[item.id] = targetState.triple;
+        triples[item.id] = renewTriple(targetState.triple);
         meta[item.id] = { assign: targetAssign, recal: false };
       }
     }
@@ -1327,6 +1388,7 @@ export const usePerformanceStore = defineStore('performance', () => {
    * - Write enqueues sync jobs; verify checks all three triple fields before updating assignments, recal list ('replaced' only), and `perf.verify` (custom Apply only).
    */
   function applySwitch(choice: SwitchChoice, ids: number[], answer?: SwapAnswer): ApplySwitchResult {
+    if (device.support === 'generic' || !catalog.value) return { status: 'noop' };
     const plan = planSwitch(choice, ids);
     if (!plan.write && !plan.rename) return { status: 'noop' };
     if (answer === 'back') return { status: 'cancelled' };
@@ -1436,7 +1498,7 @@ export const usePerformanceStore = defineStore('performance', () => {
       }
       const edit = pickEdit(rec);
       edit.normalRelease = edit.normalPress;
-      const triple = tripleOf(rec);
+      const triple = renewTriple(tripleOf(rec));
       const candidate: Performance = { ...base, ...edit, ...triple };
       const why = checkPerformanceWrite(candidate, seenFor(id), { intervalRt, boardIdHex });
       if (why !== null) {
@@ -1470,7 +1532,7 @@ export const usePerformanceStore = defineStore('performance', () => {
 
   return {
     values, loading, loadedCount, loadError, loadedProfile, loadedSerial, readSeq, uncalibrated, recalKeys, needsCal, profileSnapshots,
-    load, apply, catalog, switchOf, switchIdentity, keySwitch, planSwitch, applySwitch, switchNotices, keptNotices, clearKeptNotices, noteRead, boardValueOf, seenFor, restoreAxis,
+    load, apply, catalog, switchOf, switchIdentity, keySwitch, learnable, planSwitch, applySwitch, switchNotices, keptNotices, clearKeptNotices, noteRead, boardValueOf, seenFor, restoreAxis,
     customSwitches, genericDecl, genericEntry, assignments, verify, staleKeys, lostKeys, deepKeys,
     saveCustomSwitch, addCustomSwitches, deleteCustomSwitch, setGenericRange, forgetKeys,
     clearRecal, clearVerify, markVerifyPassed, fixDeepTravel, reloadCustomSwitches,

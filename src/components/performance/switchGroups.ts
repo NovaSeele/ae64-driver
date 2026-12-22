@@ -1,5 +1,6 @@
 // Shared by SwitchCard, SwitchPicker and SwitchTab: keys grouped by resolved switch identity (DESIGN CSW §9.3, §9.4).
 import type { CustomSwitch } from '../../data/customSwitch';
+import { findShared } from '../../data/sharedSwitches';
 import type { SwitchEntry } from '../../protocol/switches';
 import type { KeySwitch } from '../../stores/performance';
 
@@ -71,6 +72,8 @@ export function swatchForKeySwitch(ks: KeySwitch | undefined, customSwitches: re
   switch (ks.kind) {
     case 'lost': return { color: '', lost: true };
     case 'custom': {
+      const shared = findShared(ks.custom.uid);
+      if (shared) return { color: shared.color, id: shared.id };
       const user = customSwitches.find((u) => u.uid === ks.custom.uid);
       return { color: user?.color ?? '', custom: true };
     }

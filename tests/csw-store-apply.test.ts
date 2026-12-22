@@ -20,7 +20,8 @@ const S = key('S');
 const D = key('D');
 
 const UR = { axisV2Id: 12432, axisRangeMax: 3310, axisCoefficient: 20500 };
-const FLUX_READY = READY_SWITCHES.find((s) => s.uid === 'r-wuque-ws-flux-clacky')!;
+// Akko AstroAim Magnetic: 3500 / 17536, curveFrom Skyline V3 (13472)
+const FLUX_READY = READY_SWITCHES.find((s) => s.uid === 'r-akko-astroaim')!;
 const FLUX: CustomLike = readyToCustomLike(FLUX_READY); // 3500 / 17536, curveFrom Skyline V3 (13472)
 // Another ready-made entry with the exact same 3500 / 17536 (for rename-only tests)
 const FLUX_TWIN_READY = READY_SWITCHES.find((s) => s.uid !== FLUX_READY.uid && s.rangeUm === 3500 && s.coefficient === 17536)!;

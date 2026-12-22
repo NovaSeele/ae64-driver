@@ -97,7 +97,7 @@ describe('MockTransport axis behaviour (DESIGN §15)', () => {
     expect(before).toMatchObject({ axisV2Id: 12432, axisRangeMax: 3310, axisCoefficient: 20500, calibrate: 1 });
 
     const refusedCases: [string, Partial<Performance>, number][] = [
-      ['id < 0x1000 (2128)', { axisV2Id: 2128, axisRangeMax: 3600, axisCoefficient: 20224 }, 1.11],
+      ['id < 0x1000 (2064)', { axisV2Id: 2064, axisRangeMax: 3600, axisCoefficient: 20224 }, 1.11],
       ['id < 0x1000 (0x0fff)', { axisV2Id: 0x0fff, axisRangeMax: 3500, axisCoefficient: 20000 }, 1.22],
       ['R < 1000 (999)', { axisV2Id: 4208, axisRangeMax: 999, axisCoefficient: 20000 }, 1.33],
       ['R > 5000 (5001)', { axisV2Id: 4208, axisRangeMax: 5001, axisCoefficient: 20000 }, 1.44],

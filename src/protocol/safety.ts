@@ -118,6 +118,7 @@ const RULES: readonly Rule[] = [
   { prefix: [0x02, 0x05, 0x02], write: true, check: (p) => range(p[3], 0, 5, 'polling rate') },
   { prefix: [0x02, 0x06, 0x00], write: true }, // calibration start
   { prefix: [0x02, 0x06, 0x01], write: true }, // calibration stop
+  { prefix: [0x02, 0x07, 0x00], write: false, check: (p) => (p.slice(3).every((b) => b === 0) ? null : '02 07 00 carries no arguments') },
   { prefix: [0x02, 0x08, 0x00], write: false },
   { prefix: [0x02, 0x0c, 0x00], write: false },
   { prefix: [0x02, 0x0d, 0x00], write: true }, // RGB sleep minutes (uint16)

@@ -1,6 +1,8 @@
 // The plain-text block "Copy info" puts on the clipboard (DESIGN H §3.1). Fixed English labels whatever the app's language,
 // so whoever helps can read it and compare reports. Never the serial number, a profile or macro name, or anything typed.
 
+import type { SwitchListFact } from '../protocol/types';
+
 export interface SupportInfoInput {
   version: string;
   /** null: no keyboard connected. */
@@ -14,6 +16,8 @@ export interface SupportInfoInput {
     /** Hz, or null while the settings have not been read. */
     pollingHz?: number | null;
     macro?: { capacity: number; count: number } | null;
+    /** Generic keyboards only; omit/null on AE64 kinds. */
+    switchList?: SwitchListFact | null;
   };
   browser: string;
   locale: string;
@@ -61,6 +65,15 @@ export function buildSupportInfo(i: SupportInfoInput): string {
       `Polling rate: ${k.pollingHz != null ? `${k.pollingHz} Hz` : DASH}`,
       `Macro memory: ${k.macro ? `${k.macro.capacity} actions, ${k.macro.count} slots` : DASH}`,
     );
+    if (k.switchList) {
+      const sl = k.switchList;
+      const label = sl.kind === 'free'
+        ? 'any switch (empty list)'
+        : sl.kind === 'fixed'
+          ? `fixed (${sl.count} entries)`
+          : 'unknown';
+      lines.push(`Switch list: ${label}`);
+    }
   }
   lines.push(`Browser: ${i.browser}`, `App: ${i.locale}, ${i.theme}`, `Copied: ${localStamp(i.now)}`);
   return lines.join('\n');

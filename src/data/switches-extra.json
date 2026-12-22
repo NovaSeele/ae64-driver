@@ -1,0 +1,11 @@
+{
+ "source": "maker's getAxisListV3 reply for the AE64 Pro (board 0030000a), older capture; these rows are not in the present Max or Pro list",
+ "rows": [
+  {"id":12336,"name":"八宝轴α","rangeUm":3500,"coefficient":22000,"color":"#f2f2f2"},
+  {"id":12352,"name":"八宝轴L","rangeUm":3500,"coefficient":20200,"color":"#ece8e8"},
+  {"id":14240,"name":"粉藕轴","rangeUm":3443,"coefficient":21888,"color":"#f4c9cc","readyUid":"r-wuque-ws-flux-pink-lotus"},
+  {"id":14256,"name":"深海低语者","rangeUm":3450,"coefficient":21888,"color":"#d9e2f4","readyUid":"r-wuque-ws-flux-ocean-whisper"},
+  {"id":14656,"name":"海洋之心","rangeUm":3555,"coefficient":24576,"color":"#eaf0f7","readyUid":"r-wuque-ws-flux-diamond-heart-of-the-ocean"},
+  {"id":14672,"name":"库里南","rangeUm":3534,"coefficient":24576,"color":"#f8f5f5","readyUid":"r-wuque-ws-flux-diamond-cullinan"}
+ ]
+}

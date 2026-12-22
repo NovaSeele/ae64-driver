@@ -1,5 +1,5 @@
 {
-  "source": "hub.xsyd.top/keyboard, pinia performance.allAxisListV2 (the getAxisListV3 response the original web loaded for the connected AE64-MAX), read 2026-11-09",
+  "source": "hub.xsyd.top/keyboard, pinia performance.allAxisListV2 (the getAxisListV3 response the original web loaded for the connected AE64-MAX), read 2026-11-09; re-read on firmware 0.0.9.0 on 2026-12-22: 75 of 76 rows equal, 星瞳轴 moved from id 2128 to 18560",
   "board_id": "0030000D", "vid": "1ca6", "pid": "300d", "firmware": "0.0.4.0",
   "row_fields": ["group_type_id", "axis_id", "axis_name", "axis_range_max", "magnetic_flux", "axis_color", "brand", "image_url", "detail_count", "detail_axis_id", "detail_axis_range_max", "detail_axis_coefficient"],
   "groups": [[831, "江湾", "JIANGWAN", -1, 1], [830, "佳达隆", "GATERON", 0, 31], [832, "正牌科电", "TTC", 0, 19], [833, "其它", "Other", 0, 26]],
@@ -35,7 +35,7 @@
     [830, 285, "粉玉轴", 3355, 415, "#f85ed9", "GATERON", "#", 1, 4560, 3355, 21300],
     [830, 287, "翠玉轴", 3355, 418, "#4bff09", "GATERON", "#", 1, 4592, 3355, 22200],
     [830, 288, "玉刃轴", 3475, 450, "", "GATERON", "#", 1, 4608, 3475, 22200],
-    [830, 133, "星瞳轴", 3600, 400, "#ffffff", "other", "#", 1, 2128, 3600, 20224],
+    [830, 133, "星瞳轴", 3600, 400, "#ffffff", "other", "#", 1, 18560, 3600, 20224],
     [832, 513, "万磁王", 3300, 474, "#fb4848", "TTC", "#", 1, 8208, 3420, 20500],
     [832, 514, "万磁王RGB", 3300, 473, "#ff2121", "TTC", "#", 1, 8224, 3390, 20100],
     [832, 515, "Pom万磁王", 3400, 476, "#e3dcff", "TTC", "#", 1, 8240, 3390, 21400],
@@ -80,6 +80,6 @@
     [833, 855, "雪曜轴", 3200, 360, "#ffffff", "other", "#", 1, 13681, 3200, 25728],
     [833, 909, "白色悟空轴", 3400, 460, "#ffffff", "other", "#", 1, 14544, 3400, 17664],
     [833, 913, "瑶光轴", 3200, 460, "#ede8cb", "other", "#", 1, 14608, 3200, 18432],
-    [833, 133, "星瞳轴", 3600, 400, "#ffffff", "other", "#", 1, 2128, 3600, 20224]
+    [833, 133, "星瞳轴", 3600, 400, "#ffffff", "other", "#", 1, 18560, 3600, 20224]
   ]
 }

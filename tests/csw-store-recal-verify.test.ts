@@ -22,7 +22,7 @@ const A = key('A');
 const S = key('S');
 const D = key('D');
 
-const FLUX_READY = READY_SWITCHES.find((s) => s.uid === 'r-wuque-ws-flux-clacky')!;
+const FLUX_READY = READY_SWITCHES.find((s) => s.uid === 'r-akko-astroaim')!;
 const FLUX: CustomLike = readyToCustomLike(FLUX_READY); // 3500 / 17536
 
 const until = async (cond: () => boolean, ms = 3000) => {

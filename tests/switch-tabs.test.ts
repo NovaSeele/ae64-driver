@@ -26,7 +26,7 @@ describe('makerTabs (demo catalog)', () => {
     expect(tab('Everglide').entries.map((e) => e.id).sort()).toEqual([...ids].sort());
   });
 
-  // The loader lists Star Eye (id 2128) once although the driver files it under two groups, so the demo catalog holds one HUANO.
+  // The loader lists Starry Pupil (id 18560) once although the driver files it under two groups, so the demo catalog holds one HUANO.
   it('HUANO is in Other, and switches of one maker are adjacent', () => {
     const o = tab(OTHER_TAB).entries;
     expect(o.filter((e) => switchBrand(e.id) === 'HUANO')).toHaveLength(1);

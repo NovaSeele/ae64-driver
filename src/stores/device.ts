@@ -10,7 +10,7 @@ import {
 import { isDemoSeed, type DemoSeed } from '../protocol/mock';
 import type {
   Ae64Transport, DeviceInfo, FeatureBitmap, PacketLogEntry, PhysicalKey, ProtocolVersion,
-  RefusalReason, SupportLevel, TransportIdentity,
+  RefusalReason, SupportLevel, SwitchKind, SwitchListFact, TransportIdentity,
 } from '../protocol';
 import { storedProfileName, type LayoutStyleEntry } from '../protocol/codec';
 import type { GenericMockName, GenericMockOptions } from '../protocol/mockGeneric';
@@ -63,6 +63,8 @@ const emptyUnknown = (): GenericUnknown => ({
 /** Consecutive read timeouts that close a generic connection after the gates (DESIGN MKB §5.2). */
 const GENERIC_TIMEOUT_LIMIT = 3;
 const TIMEOUT_LIMIT_EXCEEDED = Symbol('genericTimeoutLimit');
+/** Short one-shot timeout for the generic `02 07 00` switch list probe; never retried and never counts toward liveness. */
+const SWITCH_LIST_TIMEOUT_MS = 500;
 
 const PACKET_LOG_SIZE = 200;
 const LATENCY_REFRESH_MS = 250;
@@ -123,6 +125,9 @@ export const useDeviceStore = defineStore('device', () => {
   const refusal = ref<ConnectRefusal | null>(null);
   /** Per-feature unknown / layout notes from generic init (§5.2, §8). */
   const unknown = ref<GenericUnknown>(emptyUnknown());
+  /** Result of the one-shot generic `02 07 00` switch list read; null on AE64 kinds and when disconnected. */
+  const switchList = ref<SwitchListFact | null>(null);
+  const switchKind = computed<SwitchKind | null>(() => switchList.value?.kind ?? null);
   const boardAllowed = ref(false);
   const demo = ref(false);
   /** W-11: the last real connection was refused because the keyboard is open in another tab or window of the app. */
@@ -226,6 +231,8 @@ export const useDeviceStore = defineStore('device', () => {
   let consecutiveTimeouts = 0;
   let lastStatsRequests = 0;
   let lastStatsTimeouts = 0;
+  /** Transport currently running the one-shot `02 07 00` probe: its timeout resyncs `lastStatsTimeouts` without counting. */
+  let probingSwitchList: Ae64Transport | null = null;
   let pendingTimeoutClose: { t: Ae64Transport; promise: Promise<void> } | null = null;
   let livenessCheck: { t: Ae64Transport; promise: Promise<void>; token: object } | null = null;
   /** Generic profile-poll consecutive timeout count and per-connection stop flag (TO1, DESIGN MKB §5.2). */
@@ -254,6 +261,7 @@ export const useDeviceStore = defineStore('device', () => {
     consecutiveTimeouts = 0;
     lastStatsRequests = t?.stats.requests ?? 0;
     lastStatsTimeouts = t?.stats.timeouts ?? 0;
+    probingSwitchList = null;
     livenessCheck = null;
   }
 
@@ -415,6 +423,7 @@ export const useDeviceStore = defineStore('device', () => {
       if (!livenessCheck || livenessCheck.t !== cur) consecutiveTimeouts = 0;
     } else if (cur.stats.timeouts > lastStatsTimeouts) {
       lastStatsTimeouts = cur.stats.timeouts;
+      if (probingSwitchList === cur) return;
       consecutiveTimeouts++;
       if (consecutiveTimeouts >= GENERIC_TIMEOUT_LIMIT && status.value === 'connected') {
         void checkGenericLiveness(cur);
@@ -505,6 +514,7 @@ export const useDeviceStore = defineStore('device', () => {
     rows.value = [...FIRMWARE_ROWS];
     refusal.value = null;
     unknown.value = emptyUnknown();
+    switchList.value = null;
     boardAllowed.value = false;
     demo.value = false;
     demoSeed.value = null;
@@ -621,6 +631,7 @@ export const useDeviceStore = defineStore('device', () => {
 
     const unk = emptyUnknown();
     let activeAnswered = false;
+    let swFact: SwitchListFact;
     try {
       // §5.2 exact order: 1. 01 03
       const feat = await tryRead(() => t.getFeatures());
@@ -683,6 +694,20 @@ export const useDeviceStore = defineStore('device', () => {
         layout.keys.map((k) => l0Map.get(k.row)?.[k.col] ?? 0),
         layout.keys.filter((k) => l0Map.get(k.row)?.[k.col] === undefined).map((k) => k.id),
       );
+
+      // 6. 02 07 00 (switch list): once, short 500 ms timeout, no retry, never counts toward GENERIC_TIMEOUT_LIMIT.
+      probingSwitchList = t;
+      try {
+        swFact = await t.readSwitchList(SWITCH_LIST_TIMEOUT_MS);
+      } catch (err) {
+        if (err instanceof TransportTimeoutError) {
+          swFact = { kind: 'unknown', count: null, hex: '' };
+        } else {
+          throw err;
+        }
+      } finally {
+        if (probingSwitchList === t) probingSwitchList = null;
+      }
     } catch (err) {
       if (err === TIMEOUT_LIMIT_EXCEEDED) {
         await refuse(t, 'protocol', tr('error.protocolUnknown', { name: boardName }), ver);
@@ -692,7 +717,9 @@ export const useDeviceStore = defineStore('device', () => {
       throw err;
     }
     if (await closeIfIdentityChanged(t, mine)) return;
+    if (mine !== session || transport.value !== t) return;
 
+    switchList.value = swFact;
     unknown.value = unk;
     latencyMs.value = t.stats.lastLatencyMs;
     lastAddressFailureCount = t instanceof BaseTransport ? t.addressFailures.size : 0;
@@ -1390,7 +1417,7 @@ export const useDeviceStore = defineStore('device', () => {
   }
 
   return {
-    transport, status, error, info, version, features, support, rows, refusal, unknown, boardAllowed, demo, otherTab, retryOtherTab, staleCalibration, retryLeftCalibration, demoSeed, keys, profileCount, activeProfile,
+    transport, status, error, info, version, features, support, rows, refusal, unknown, switchList, switchKind, boardAllowed, demo, otherTab, retryOtherTab, staleCalibration, retryLeftCalibration, demoSeed, keys, profileCount, activeProfile,
     profileNames, rtPrecision, layer0, layer0Unread, setLayer0, noteLayer0Key, latencyMs, connection, packetSeq, statsTick, addressFailureTick, exclusiveActive, connected, hidAvailable, model, modelName, displayName, packetEntries, activeProfileName,
     legend, canWrite, withTransport, calibrationLocked, watchPackets, onProfileChanged, refreshLayer0, connect, connectDemo, connectGenericMock,
     tryAutoReconnect, disconnect, changeKeyboard, switchDemoModel, switchProfile, renameProfile, holdExclusive, adoptFromFirmware,

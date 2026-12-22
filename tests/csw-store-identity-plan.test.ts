@@ -23,8 +23,8 @@ const S = key('S');
 const D = key('D');
 const Q = key('Q');
 
-// WS Flux: 3500 µm / 17536 (= Skyline V3 13472; shared by 13 ready-made entries)
-const FLUX_READY = READY_SWITCHES.find((s) => s.uid === 'r-wuque-ws-flux-clacky')!;
+// Akko AstroAim Magnetic: 3500 µm / 17536 (= Skyline V3 13472; shared by multiple ready-made entries)
+const FLUX_READY = READY_SWITCHES.find((s) => s.uid === 'r-akko-astroaim')!;
 const FLUX: CustomLike = readyToCustomLike(FLUX_READY);
 // Unique R/c user switch (no ready-made entry has 3456 / 19123)
 const UNIQUE_USER: CustomSwitch = {

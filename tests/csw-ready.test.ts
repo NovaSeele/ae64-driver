@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import {
   INCOMPATIBLE_SWITCHES, READY_BOUNDS, READY_FROM, READY_NOTES, READY_SCHEMA, READY_SWITCHES, findReadySwitch,
 } from '../src/data/readySwitches';
+import { SHARED_SWITCHES } from '../src/data/sharedSwitches';
 import { coefBounds, rangeBounds, switchCatalogFor } from '../src/protocol/switches';
 
 const MAX_CATALOG = switchCatalogFor('0030000d')!;
@@ -21,12 +22,12 @@ describe('ready-switches.json and readySwitches.ts — CSW Test 4', () => {
     }
   });
 
-  it('has 53 ready-made and 5 incompatible entries, in display order (Wuque Studio first, then maker A–Z, then name)', () => {
-    expect(READY_SWITCHES).toHaveLength(53);
+  it('has 49 ready-made and 5 incompatible entries, in display order (Wuque Studio first, then maker A–Z, then name)', () => {
+    expect(READY_SWITCHES).toHaveLength(49);
     expect(INCOMPATIBLE_SWITCHES).toHaveLength(5);
 
     const wuques = READY_SWITCHES.filter((s) => s.maker === 'Wuque Studio');
-    expect(wuques).toHaveLength(9);
+    expect(wuques).toHaveLength(5);
     expect(READY_SWITCHES.slice(0, wuques.length).every((s) => s.maker === 'Wuque Studio')).toBe(true);
 
     const checkOrder = (list: readonly { maker: string; name: string }[]) => {
@@ -46,7 +47,7 @@ describe('ready-switches.json and readySwitches.ts — CSW Test 4', () => {
 
   it('enforces every §5.6 invariant on every ready-made and incompatible entry', () => {
     const validNotes = new Set<string>(READY_NOTES);
-    const catalogIds = new Set([...MAX_CATALOG, ...PRO_CATALOG].map((e) => e.id));
+    const catalogIds = new Set(SHARED_SWITCHES.map((e) => e.id));
     const allUids = new Set<string>();
     const readyMakerNames = new Set<string>();
 

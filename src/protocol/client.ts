@@ -5,7 +5,7 @@
 import type {
   AdvancedRecord, Ae64Transport, AxisDataType, AxisRow, Bytes, DeviceInfo, FeatureBitmap, KeyPos,
   LedRecord, LightingAreas, LightingBase, MacroAction, MacroMeta, PacketLogEntry, PaletteEntry,
-  Performance, ProtocolVersion, SaveGroup, SupportLevel, TransportIdentity, TransportStats,
+  Performance, ProtocolVersion, SaveGroup, SupportLevel, SwitchListFact, TransportIdentity, TransportStats,
 } from './types';
 import { SAVE_GROUP } from './types';
 import {
@@ -801,6 +801,19 @@ export abstract class BaseTransport implements Ae64Transport {
    */
   lockCalibration(): void {
     this.calibrationLock = true;
+  }
+
+  /** Read-only `02 07 00` switch list probe. Missing echo or short reply resolves as `unknown` (never throws or marks addressFailures). */
+  async readSwitchList(timeoutMs?: number): Promise<SwitchListFact> {
+    const d = await this.request([FAMILY.GLOBAL, 0x07, 0x00], timeoutMs);
+    let end = d.length;
+    while (end > 4 && d[end - 1] === 0) end--;
+    const hex = Array.from(d.slice(0, end), (b) => (b & 0xff).toString(16).padStart(2, '0')).join(' ');
+    if (d.length < 4 || d[0] !== FAMILY.GLOBAL || d[1] !== 0x07 || d[2] !== 0x00) {
+      return { kind: 'unknown', count: null, hex };
+    }
+    const count = d[3];
+    return { kind: count === 0 ? 'free' : 'fixed', count, hex };
   }
 
   async getLightingAreas(): Promise<LightingAreas> {

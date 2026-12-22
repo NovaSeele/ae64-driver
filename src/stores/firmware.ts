@@ -26,7 +26,7 @@ import { MockBootloader } from '../protocol/mockFirmware';
 import type { DemoSeed } from '../protocol/mock';
 import { supportsIntervalRt } from '../protocol/codec';
 import { checkPerformanceWrite } from '../protocol/safety';
-import { FW_AXIS, isCatalogTriple, isCustomTriple, switchCatalogFor } from '../protocol/switches';
+import { FW_AXIS, isCatalogTriple, isCustomTriple, renewTriple, switchCatalogFor } from '../protocol/switches';
 import type { SwitchTriple } from '../protocol/switches';
 import type { DeviceInfo } from '../protocol/types';
 import {
@@ -413,7 +413,7 @@ export const useFirmwareStore = defineStore('firmware', () => {
         if (!cur) return false;
         if (!Number.isInteger(t[0]) || !Number.isInteger(t[1]) || !Number.isInteger(t[2])) return false;
         if (t[1] < FW_AXIS.rangeMin || t[2] < FW_AXIS.coefMin) return false;
-        const triple: SwitchTriple = { axisV2Id: t[0], axisRangeMax: t[1], axisCoefficient: t[2] };
+        const triple: SwitchTriple = renewTriple({ axisV2Id: t[0], axisRangeMax: t[1], axisCoefficient: t[2] });
         return isCatalogTriple(catalog, triple) || isCustomTriple(catalog, triple, cur.axisV2Id);
       },
       write: (keyId, next) => checkPerformanceWrite(next, perf.seenFor(keyId), { intervalRt, boardIdHex }),

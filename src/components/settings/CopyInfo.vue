@@ -39,6 +39,7 @@ function supportText(): string {
           rtPrecision: isGeneric && device.unknown.rtPrecision ? null : device.rtPrecision,
           pollingHz: read && (!isGeneric || settings.answered.pollingRate) ? POLLING_RATE_HZ[settings.pollingRate] ?? null : null,
           macro: read && (!isGeneric || settings.answered.macroSpace) ? settings.macroSpace : null,
+          switchList: isGeneric ? device.switchList : null,
         }
       : null,
     browser: browserLabel(typeof navigator === 'undefined' ? undefined : (navigator as never)),

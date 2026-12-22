@@ -1,11 +1,15 @@
 // Pure data module for custom switches, the generic switch, curve estimation, custom triples and browser storage
 // (DESIGN CSW §5.7, §6, §7.1, §9.1, §9.4, §9.5, §10.1, §13). No Vue, no Pinia, no transport, no HID.
-import { FW_AXIS, coefBounds, findSwitch, rangeBounds } from '../protocol/switches';
+import { FW_AXIS, coefBounds, currentSwitchId, findSwitch, rangeBounds } from '../protocol/switches';
 import type { SwitchEntry, SwitchTriple } from '../protocol/switches';
 import { serialReadable } from '../protocol/firmware';
 import { makerTabs, switchBrand } from './switchDisplay';
 import { READY_BOUNDS, READY_SWITCHES } from './readySwitches';
 import type { ReadySwitch } from './readySwitches';
+import { SHARED_SWITCHES } from './sharedSwitches';
+import { cleanText, foldText } from './textFold';
+
+export { cleanText, foldText } from './textFold';
 
 export const CUSTOM_SWITCHES_KEY = 'ae64.switch.custom';
 export const GENERIC_SWITCH_KEY = 'ae64.switch.generic';
@@ -98,21 +102,6 @@ export interface SwitchRecalData {
 export type SwitchCapsView = 'photo' | 'travel';
 export type BoardRef = string | { serialHex?: string | null; boardIdHex?: string | null } | null | undefined;
 
-// ---- Text cleaning and folding (§6.2, §6.4, §6.7 rule 3) ----
-
-// Control chars (C0, DEL, C1) and bidi direction controls / isolates.
-const UNSAFE_TEXT_RE = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
-
-/** NFC, control and direction-override characters removed, trimmed (shared with switch packs, §6.7 rule 3). */
-export function cleanText(s: string): string {
-  return s.normalize('NFC').replace(UNSAFE_TEXT_RE, '').trim();
-}
-
-/** Accent- and case-insensitive key for comparing switch names and maker names (§6.2, §6.4). */
-export function foldText(s: string): string {
-  return cleanText(s).normalize('NFD').replace(/\p{Diacritic}/gu, '').replace(/[đĐ]/g, 'd').toLowerCase();
-}
-
 // ---- Conversions to CustomLike ----
 
 export function readyToCustomLike(r: ReadySwitch): CustomLike {
@@ -122,7 +111,7 @@ export function readyToCustomLike(r: ReadySwitch): CustomLike {
     maker: r.maker,
     rangeUm: r.rangeUm,
     coefficient: r.coefficient,
-    curveFrom: { id: r.curveFrom.id },
+    curveFrom: { id: currentSwitchId(r.curveFrom.id) },
   };
 }
 
@@ -133,7 +122,7 @@ export function userToCustomLike(u: CustomSwitch): CustomLike {
     maker: u.maker,
     rangeUm: u.rangeUm,
     coefficient: u.coefficient,
-    ...(u.curve.kind === 'like' ? { curveFrom: { id: u.curve.id } } : {}),
+    ...(u.curve.kind === 'like' ? { curveFrom: { id: currentSwitchId(u.curve.id) } } : {}),
   };
 }
 
@@ -203,7 +192,8 @@ function nearestBy<T>(items: readonly T[], dist: (x: T) => number): T | null {
 /** The id a custom write uses on a key whose id is not a usable list id (§7.1). */
 export function fallbackId(catalog: readonly SwitchEntry[], c: CustomLike, rangeUm: number): number {
   const usable = inPickerOrder(catalog).filter((e) => e.id >= FW_AXIS.idMin);
-  const from = c.curveFrom && usable.find((e) => e.id === c.curveFrom!.id);
+  const fromId = c.curveFrom ? currentSwitchId(c.curveFrom.id) : null;
+  const from = fromId !== null ? usable.find((e) => e.id === fromId) : undefined;
   const picked = from ?? nearestBy(usable, (e) => Math.abs(e.rangeMax - rangeUm));
   if (!picked) throw new Error('switch catalog has no usable id >= 0x1000');
   return picked.id;
@@ -309,7 +299,7 @@ function parseCurve(raw: unknown): CustomCurve | null {
     && raw.name.length <= 100
     && cleanText(raw.name) === raw.name
   ) {
-    return { kind: 'like', id: raw.id, name: raw.name };
+    return { kind: 'like', id: currentSwitchId(raw.id), name: raw.name };
   }
   return null;
 }
@@ -378,7 +368,7 @@ export function writeCustomSwitches(list: readonly CustomSwitch[]): void {
     travelUm: Math.round(s.travelUm),
     rangeUm: Math.round(s.rangeUm),
     coefficient: Math.round(s.coefficient),
-    curve: s.curve.kind === 'like' ? { kind: 'like' as const, id: s.curve.id, name: cleanText(s.curve.name) } : { kind: s.curve.kind },
+    curve: s.curve.kind === 'like' ? { kind: 'like' as const, id: currentSwitchId(s.curve.id), name: cleanText(s.curve.name) } : { kind: s.curve.kind },
     color: SWITCH_COLOR_HEXES.has(s.color) ? s.color : '',
     note: cleanText(s.note ?? ''),
   }));
@@ -455,9 +445,10 @@ function trimAssignBoards(boards: Record<string, BoardAssignments>, keepSerial: 
   return Object.fromEntries(keep.map((x) => [x.serial, x.b]));
 }
 
-/** All known custom-switch uids: generic, shipped ready-made entries, and stored user entries. */
+/** All known custom-switch uids: generic, shipped shared and ready-made entries, and stored user entries. */
 export function knownCustomUids(customs: readonly CustomSwitch[] = readCustomSwitches()): Set<string> {
   const set = new Set<string>([GENERIC_UID]);
+  for (const s of SHARED_SWITCHES) set.add(s.uid);
   for (const r of READY_SWITCHES) set.add(r.uid);
   for (const u of customs) set.add(u.uid);
   return set;

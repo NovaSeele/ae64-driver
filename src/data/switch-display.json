@@ -1,8 +1,4 @@
 {
- "2128": {
-  "name": "Star Eye",
-  "brand": "HUANO"
- },
  "4112": {
   "name": "Magnetic Jade",
   "brand": "Gateron"
@@ -199,6 +195,14 @@
   "name": "KTEK Magnetic",
   "brand": "KTEK (TTC)"
  },
+ "12336": {
+  "name": "Babao α",
+  "brand": "Wuque Studio"
+ },
+ "12352": {
+  "name": "Babao L",
+  "brand": "Wuque Studio"
+ },
  "12368": {
   "name": "Ice Emperor",
   "brand": "AULA"
@@ -295,6 +299,14 @@
   "name": "Snow Shine",
   "brand": "Unionwell"
  },
+ "14240": {
+  "name": "WS Flux Pink Lotus",
+  "brand": "Wuque Studio"
+ },
+ "14256": {
+  "name": "WS Flux Ocean Whisper",
+  "brand": "Wuque Studio"
+ },
  "14544": {
   "name": "White Wukong HE",
   "brand": "Everglide"
@@ -302,6 +314,19 @@
  "14608": {
   "name": "Yaoguang HE",
   "brand": "Everglide"
+ },
+ "14656": {
+  "name": "WS Flux Diamond Heart of the Ocean",
+  "brand": "Wuque Studio"
+ },
+ "14672": {
+  "name": "WS Flux Diamond Cullinan",
+  "brand": "Wuque Studio"
+ },
+ "18560": {
+  "name": "Starry Pupil",
+  "brand": "HUANO",
+  "aka": "Star Eye, Star Pupil"
  },
  "19504": {
   "name": "Cullinan",

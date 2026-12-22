@@ -73,10 +73,11 @@ describe('isCustomTriple', () => {
     expect(isCustomTriple(MAX_CATALOG, { axisV2Id: 4112, axisRangeMax: 3500.5, axisCoefficient: 17536 }, 4112)).toBe(false);
     expect(isCustomTriple(MAX_CATALOG, { axisV2Id: 99999, axisRangeMax: 3500, axisCoefficient: 17536 }, 4112)).toBe(false);
     expect(isCustomTriple(MAX_CATALOG, { axisV2Id: 4112.5, axisRangeMax: 3500, axisCoefficient: 17536 }, 4112.5)).toBe(false);
-    // 2128 (Star Eye) is in the Max list, yet < 0x1000 — refused both as a list id and as currentId.
-    expect(findSwitch(MAX_CATALOG, 2128)).toBeDefined();
-    expect(isCustomTriple(MAX_CATALOG, { axisV2Id: 2128, axisRangeMax: 3500, axisCoefficient: 17536 }, 4112)).toBe(false);
-    expect(isCustomTriple(MAX_CATALOG, { axisV2Id: 2128, axisRangeMax: 3500, axisCoefficient: 17536 }, 2128)).toBe(false);
+    // An id < 0x1000 is refused both as a list id and as currentId, even if present in a synthetic catalog.
+    const withLow = [...MAX_CATALOG, { id: 2064, name: 'Low', group: 'Other' as const, rangeMax: 3600, coefficient: 20224, color: '' }];
+    expect(findSwitch(withLow, 2064)).toBeDefined();
+    expect(isCustomTriple(withLow, { axisV2Id: 2064, axisRangeMax: 3500, axisCoefficient: 17536 }, 4112)).toBe(false);
+    expect(isCustomTriple(withLow, { axisV2Id: 2064, axisRangeMax: 3500, axisCoefficient: 17536 }, 2064)).toBe(false);
     expect(isCustomTriple(MAX_CATALOG, { axisV2Id: 0x0fff, axisRangeMax: 3500, axisCoefficient: 17536 }, 0x0fff)).toBe(false);
   });
 });
@@ -118,12 +119,11 @@ describe('checkPerformanceWrite — CSW Test 1 (guard)', () => {
     expect(checkPerformanceWrite(withTriple(jade, { axisV2Id: 13184, axisRangeMax: 3500, axisCoefficient: 17536 }), [jade], { boardIdHex: MAX_BOARD })).toMatch(/custom triple/);
   });
 
-  it('refuses id 2128 (< 0x1000) for a custom triple even on the Max where 2128 is listed (kills M3)', () => {
-    // 2128 is in the Max list, but < 0x1000 so a custom triple with 2128 must be refused.
-    expect(checkPerformanceWrite(withTriple(jade, { axisV2Id: 2128, axisRangeMax: 3500, axisCoefficient: 17536 }), [jade], { boardIdHex: MAX_BOARD })).toMatch(/custom triple/);
-    // Even if the key itself currently has id 2128, a custom triple keeping 2128 is refused.
-    const starEye: Performance = { ...jade, axisV2Id: 2128, axisRangeMax: 3600, axisCoefficient: 20224 };
-    expect(checkPerformanceWrite(withTriple(starEye, { axisV2Id: 2128, axisRangeMax: 3500, axisCoefficient: 17536 }), [starEye], { boardIdHex: MAX_BOARD })).toMatch(/custom triple/);
+  it('refuses a low id 2064 (< 0x1000) for a custom triple (kills M3)', () => {
+    expect(checkPerformanceWrite(withTriple(jade, { axisV2Id: 2064, axisRangeMax: 3500, axisCoefficient: 17536 }), [jade], { boardIdHex: MAX_BOARD })).toMatch(/custom triple/);
+    // Even if the key itself currently has low id 2064, a custom triple keeping 2064 is refused.
+    const lowIdKey: Performance = { ...jade, axisV2Id: 2064, axisRangeMax: 3600, axisCoefficient: 20224 };
+    expect(checkPerformanceWrite(withTriple(lowIdKey, { axisV2Id: 2064, axisRangeMax: 3500, axisCoefficient: 17536 }), [lowIdKey], { boardIdHex: MAX_BOARD })).toMatch(/custom triple/);
     // Key with id 0 (lost) cannot keep id 0 in a custom triple.
     const lost: Performance = { ...jade, axisV2Id: 0, axisRangeMax: 0, axisCoefficient: 0, calibrate: 0 };
     expect(checkPerformanceWrite(withTriple(lost, { axisV2Id: 0, axisRangeMax: 3500, axisCoefficient: 17536 }), [lost], { boardIdHex: MAX_BOARD })).toMatch(/custom triple/);

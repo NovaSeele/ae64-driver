@@ -504,6 +504,7 @@ describe('generic init frames (R13), profiles clamp (M21), poll guard (M24), pre
       '02 0c 00',
       '03 05 00', '03 05 01', '03 05 02', '03 05 03', '03 05 04', '03 05 05',
       '03 01 00 01', '03 01 00 02', '03 01 00 03', '03 01 00 04', '03 01 00 05',
+      '02 07 00',
     ]);
     expect(device.keys).toHaveLength(61);
     expect(device.rows).toEqual([1, 2, 3, 4, 5]);
@@ -526,6 +527,7 @@ describe('generic init frames (R13), profiles clamp (M21), poll guard (M24), pre
       '02 0c 00',
       '03 05 00', '03 05 01', '03 05 02', '03 05 03', '03 05 04', '03 05 05',
       '03 01 00 00', '03 01 00 01', '03 01 00 02', '03 01 00 03', '03 01 00 04', '03 01 00 05',
+      '02 07 00',
     ]);
     expect(device.rows).toEqual([0, 1, 2, 3, 4, 5]);
     expect(device.keys).toHaveLength(81);
@@ -552,6 +554,7 @@ describe('generic init frames (R13), profiles clamp (M21), poll guard (M24), pre
       '02 0c 00',
       '03 05 00', '03 05 01', '03 05 02', '03 05 03', '03 05 04', '03 05 05',
       '03 01 00 01', '03 01 00 02', '03 01 00 03',
+      '02 07 00',
     ]);
     expect(out.frames.some((f) => f[0] === 0x02 && f[1] === 0x03 && (f[2] === 0x01 || f[2] === 0x03))).toBe(false);
     expect(device.unknown.profiles).toBe(true);

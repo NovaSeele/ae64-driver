@@ -41,6 +41,8 @@ export function devMockNameFromSearch(search?: string): GenericMockName | null {
   return isGenericMockName(name) ? name : null;
 }
 
+export type SwitchListQuirk = 'free' | 'fixed' | `fixed:${number}` | 'silent' | 'noEcho' | 'short';
+
 /** Frame-level quirks for testing MKB-W recovery, limits, and side effects (DESIGN §15.1). */
 export interface GenericMockQuirks {
   roundStep?: number;
@@ -81,6 +83,8 @@ export interface GenericMockQuirks {
   tieRelease?: boolean;
   /** (DESIGN v6.48m M3) The three at-once kinds (profile select, profile name, RGB sleep) go to RAM only until any 02 02 commit copies them to flash. */
   atOnceNeedsCommit?: boolean;
+  /** Reply mode for `02 07 00` switch list read (default `'free'`). */
+  switchList?: SwitchListQuirk;
 }
 
 /**
@@ -157,6 +161,14 @@ export function devQuirksFromSearch(search?: string): GenericMockQuirks | undefi
       case 'separateRelease': quirks.separateRelease = arg !== 'false'; break;
       case 'tieRelease': quirks.tieRelease = arg !== 'false'; break;
       case 'atOnceNeedsCommit': quirks.atOnceNeedsCommit = arg !== 'false'; break;
+      case 'switchList':
+        if (arg === 'free' || arg === 'fixed' || arg === 'silent' || arg === 'noEcho' || arg === 'short') {
+          quirks.switchList = arg;
+        } else if (arg.startsWith('fixed:')) {
+          const n = Number(arg.slice(6));
+          if (Number.isInteger(n) && n >= 1 && n <= 255) quirks.switchList = `fixed:${n}`;
+        }
+        break;
     }
   }
   return quirks;
@@ -1214,6 +1226,19 @@ export class GenericMockTransport extends BaseTransport {
         if (a === 0x01) return set([0x02, 0x05, 0x01, ram.pollingRate]);
         if (a === 0x02) ram.pollingRate = b;
         return set(req);
+      }
+      if (op === 0x07 && a === 0x00) {
+        const sl = q.switchList;
+        if (sl === 'silent') return null;
+        if (sl === 'noEcho') return set([0x02, 0x07, 0xff, 0x00]);
+        if (sl === 'short') return new Uint8Array([0x02, 0x07, 0x00]);
+        if (sl === 'fixed' || sl?.startsWith('fixed:')) {
+          const count = sl === 'fixed' ? 2 : Math.max(1, Math.min(255, Number(sl.slice(6)) || 1));
+          const ids: number[] = [];
+          for (let i = 0; i < count; i++) ids.push(...le16(0x3001 + i));
+          return set([0x02, 0x07, 0x00, count, ...ids]);
+        }
+        return set([0x02, 0x07, 0x00, 0x00]);
       }
       if (op === 0x08 && a === 0x00) {
         const body = this.storage.areas.flatMap((ar) => [ar.id, ar.modes, ar.rows, ar.cols]);

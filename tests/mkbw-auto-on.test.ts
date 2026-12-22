@@ -91,7 +91,7 @@ function isProfileWriteFrame(req: Uint8Array): boolean {
   return (f === 0x04 && c === 0x02)
     || (f === 0x06 && c === 0x02)
     || (f === 0x03 && c === 0x02)
-    || (f === 0x02 && (c === 0x06 || c === 0x07 || c === 0x09));
+    || (f === 0x02 && (c === 0x06 || (c === 0x07 && req[2] !== 0x00) || c === 0x09));
 }
 
 function makePerfJob(

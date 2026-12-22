@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "from": "research/switches/unsupported-switches.json (2026-11-21), rules in DESIGN CSW §5.6",
+ "from": "research/switches/unsupported-switches.json (2026-11-21), rules in DESIGN CSW §5.6 and brief SWL step 1 item 3 (2026-12-22)",
  "bounds": {
   "rMin": 3130,
   "rMax": 4015,
@@ -33,11 +33,11 @@
    "aka": "Clacky, the original Flux Standard",
    "travelUm": 3500,
    "rangeUm": 3500,
-   "coefficient": 17536,
+   "coefficient": 21888,
    "curveFrom": {
-    "id": 13472,
-    "name": "Skyline V3",
-    "brand": "Everglide"
+    "id": 14240,
+    "name": "WS Flux Pink Lotus",
+    "brand": "Wuque Studio"
    },
    "confidence": "medium",
    "notes": [],
@@ -49,51 +49,15 @@
    "name": "WS Flux Deep Clacky",
    "travelUm": 3500,
    "rangeUm": 3500,
-   "coefficient": 17536,
+   "coefficient": 21888,
    "curveFrom": {
-    "id": 13472,
-    "name": "Skyline V3",
-    "brand": "Everglide"
+    "id": 14240,
+    "name": "WS Flux Pink Lotus",
+    "brand": "Wuque Studio"
    },
    "confidence": "medium",
    "notes": [],
    "source": "https://mkbguide.com/blog/wuque-studio-switches-guide-flux-poseidon-diamond-series"
-  },
-  {
-   "uid": "r-wuque-ws-flux-diamond-cullinan",
-   "maker": "Wuque Studio",
-   "name": "WS Flux Diamond Cullinan",
-   "travelUm": 3500,
-   "rangeUm": 3500,
-   "coefficient": 17536,
-   "curveFrom": {
-    "id": 13472,
-    "name": "Skyline V3",
-    "brand": "Everglide"
-   },
-   "confidence": "medium",
-   "notes": [
-    "multiMagnet"
-   ],
-   "source": "https://us.maxgaming.com/us/switches/wuque-studio-ws-flux-cullinan-he-linear-switch"
-  },
-  {
-   "uid": "r-wuque-ws-flux-diamond-heart-of-the-ocean",
-   "maker": "Wuque Studio",
-   "name": "WS Flux Diamond Heart of the Ocean",
-   "travelUm": 3500,
-   "rangeUm": 3500,
-   "coefficient": 17536,
-   "curveFrom": {
-    "id": 13472,
-    "name": "Skyline V3",
-    "brand": "Everglide"
-   },
-   "confidence": "medium",
-   "notes": [
-    "multiMagnet"
-   ],
-   "source": "https://kbd.news/switch/Wuque-Studio-WS-Flux-Heart-of-the-Ocean-513.html"
   },
   {
    "uid": "r-wuque-ws-flux-diamond-star-kiss",
@@ -101,50 +65,16 @@
    "name": "WS Flux Diamond Star Kiss",
    "travelUm": 3500,
    "rangeUm": 3500,
-   "coefficient": 17536,
+   "coefficient": 24576,
    "curveFrom": {
-    "id": 13472,
-    "name": "Skyline V3",
-    "brand": "Everglide"
+    "id": 14672,
+    "name": "WS Flux Diamond Cullinan",
+    "brand": "Wuque Studio"
    },
    "confidence": "medium",
    "notes": [
     "multiMagnet"
    ],
-   "source": "https://mkbguide.com/blog/wuque-studio-switches-guide-flux-poseidon-diamond-series"
-  },
-  {
-   "uid": "r-wuque-ws-flux-ocean-whisper",
-   "maker": "Wuque Studio",
-   "name": "WS Flux Ocean Whisper",
-   "travelUm": 3500,
-   "rangeUm": 3500,
-   "coefficient": 17536,
-   "curveFrom": {
-    "id": 13472,
-    "name": "Skyline V3",
-    "brand": "Everglide"
-   },
-   "confidence": "low",
-   "notes": [
-    "lowConfidence"
-   ],
-   "source": "https://mkbguide.com/blog/wuque-studio-switches-guide-flux-poseidon-diamond-series"
-  },
-  {
-   "uid": "r-wuque-ws-flux-pink-lotus",
-   "maker": "Wuque Studio",
-   "name": "WS Flux Pink Lotus",
-   "travelUm": 3500,
-   "rangeUm": 3500,
-   "coefficient": 17536,
-   "curveFrom": {
-    "id": 13472,
-    "name": "Skyline V3",
-    "brand": "Everglide"
-   },
-   "confidence": "medium",
-   "notes": [],
    "source": "https://mkbguide.com/blog/wuque-studio-switches-guide-flux-poseidon-diamond-series"
   },
   {
@@ -153,11 +83,11 @@
    "name": "WS Flux Tears of the Sun",
    "travelUm": 3500,
    "rangeUm": 3500,
-   "coefficient": 17536,
+   "coefficient": 24576,
    "curveFrom": {
-    "id": 13472,
-    "name": "Skyline V3",
-    "brand": "Everglide"
+    "id": 14672,
+    "name": "WS Flux Diamond Cullinan",
+    "brand": "Wuque Studio"
    },
    "confidence": "low",
    "notes": [
@@ -596,8 +526,8 @@
    "rangeUm": 3500,
    "coefficient": 20224,
    "curveFrom": {
-    "id": 2128,
-    "name": "Star Eye",
+    "id": 18560,
+    "name": "Starry Pupil",
     "brand": "HUANO"
    },
    "confidence": "medium",

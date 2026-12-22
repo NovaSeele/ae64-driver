@@ -8,7 +8,7 @@ import {
 } from '../protocol';
 import type {
   AdvancedRecord, DeviceInfo, FeatureBitmap, LightingAreas, LightingBase,
-  PaletteEntry, Performance, ProtocolVersion, SupportLevel, TransportIdentity,
+  PaletteEntry, Performance, ProtocolVersion, SupportLevel, SwitchKind, TransportIdentity,
 } from '../protocol';
 import { encodeLayoutStyleEntry } from '../protocol/codec';
 import type { LayoutStyleEntry } from '../protocol/codec';
@@ -95,6 +95,7 @@ export interface KeyboardExportReads {
   macroSpace?: ExportRead<{ count: number; capacity: number }>;
   rgbSleep?: ExportRead<number>;
   shakeOptimization?: ExportRead<boolean>;
+  switchList?: ExportRead<{ kind: SwitchKind; count: number | null }>;
   layoutStyle: ExportLayoutStyleRow[];
   defaultKeymap: ExportDefaultKeymapRow[];
   layer0: ExportKeymapRow[];
@@ -245,6 +246,12 @@ export async function exportKeyboardInfo(opts: { now?: Date } = {}): Promise<Key
       advanced: [],
       lighting: [],
     };
+    if (support === 'generic' && device.switchList) {
+      reads.switchList = {
+        hex: device.switchList.hex,
+        value: { kind: device.switchList.kind, count: device.switchList.count },
+      };
+    }
     const layoutPadding: number[] = [];
     let profileChanged = false;
     let stoppedAt: string | undefined;
