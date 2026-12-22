@@ -81,10 +81,10 @@ với bàn phím qua WebHID; vỏ không thêm mã thiết bị nào.
   tay khi muốn sạch hẳn.
 - Quy tắc phát hành: mỗi bản phát hành web cũng là một bản phát hành desktop, từ cùng một commit, với `version` mới
   trong `package.json`.
-- Tự build: `npm run desktop:build` (cần Rust và WebView2). Để tự build mà không có khoá ký, không có gì thay đổi.
+- Tự build: `npm run desktop:build` (cần Rust và WebView2). Build không cần khoá ký; chỉ script phát hành mới cần.
 - Các bước phát hành:
-  1. Tăng `version` trong `package.json`, rồi chạy `npm run desktop:build` (thêm `--target <dir>` nếu đổi thư mục Cargo target).
-  2. Chạy `node scripts/desktop/release-files.mjs --key <đường dẫn khoá> [--out <dir>] [--target <dir>]` (mật khẩu lấy từ `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` hoặc rỗng) để ký `setup.exe`, kiểm tra chữ ký cùng file exe với `tauri.conf.json`, và xuất bốn tệp: `setup.exe`, zip portable, `latest.json`, `SHA256SUMS.txt`.
+  1. Tăng `version` trong `package.json`, rồi chạy `npm run desktop:build`. Nếu dùng thư mục Cargo target khác, đặt biến môi trường `CARGO_TARGET_DIR` bằng đường dẫn tuyệt đối trước (PowerShell: `$env:CARGO_TARGET_DIR = 'D:\path\to\target'`).
+  2. Chạy `node scripts/desktop/release-files.mjs --key <đường dẫn khoá> [--out <dir>]` (hoặc `--target <dir>` để ghi đè `CARGO_TARGET_DIR`; mật khẩu lấy từ `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` hoặc rỗng) để ký `setup.exe`, kiểm tra chữ ký cùng file exe với `tauri.conf.json`, và xuất bốn tệp: `setup.exe`, zip portable, `latest.json`, `SHA256SUMS.txt`.
   3. Tạo GitHub Release dạng **nháp (draft)** `v<version>` kèm cả bốn tệp, tải lại bốn tệp đó về máy, rồi kiểm tra bằng `node scripts/desktop/release-files.mjs --verify <thư mục tải về> [--out <thư mục xuất>]`.
   4. Xuất bản bản nháp trong một bước.
 - Thu hồi bản lỗi: đánh dấu bản phát hành trước làm bản mới nhất, rồi phát hành bản sửa lỗi với `version` cao hơn (bộ cập nhật không bao giờ hạ phiên bản).

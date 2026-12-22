@@ -1,6 +1,6 @@
 // Signs the NSIS setup.exe with Tauri's signer, verifies the minisign signature
-// and built binary markers/config against tauri.conf.json, and writes the GitHub
-// release files into --out:
+// and built binary version/freshness/markers/config against tauri.conf.json, and
+// writes the GitHub release files into --out:
 //   EverDriver_<version>_x64-setup.exe
 //   EverDriver_<version>_x64-portable.zip
 //   latest.json
@@ -12,6 +12,8 @@
 //   Verify a downloaded release folder (no key needed):
 //     node scripts/desktop/release-files.mjs --verify <dir> [--out <dir>]
 //
+// Target directory precedence: --target, then CARGO_TARGET_DIR (must be absolute),
+// then src-tauri/target.
 // Password is read from TAURI_SIGNING_PRIVATE_KEY_PASSWORD (or empty if unset).
 import { execFileSync } from 'node:child_process';
 import { createHash, createPublicKey, verify as cryptoVerify } from 'node:crypto';
@@ -20,13 +22,14 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { crc32 as zlibCrc32, inflateRawSync } from 'node:zlib';
 
@@ -42,6 +45,132 @@ const TRUSTED_COMMENT_PREFIX = 'trusted comment: ';
 const ZIP_EOCD_SIG = 0x06054b50;
 const ZIP_CD_SIG = 0x02014b50;
 const ZIP_LF_SIG = 0x04034b50;
+
+export function resolveTargetDir({ root, targetArg = null, env = process.env }) {
+  if (targetArg) {
+    return resolve(targetArg);
+  }
+  const envTarget = typeof env?.CARGO_TARGET_DIR === 'string' ? env.CARGO_TARGET_DIR.trim() : '';
+  if (envTarget) {
+    // Reject relative paths (including Windows drive-relative "\foo"): Cargo resolves
+    // relative CARGO_TARGET_DIR against its cwd (src-tauri during `tauri build`).
+    const driveRelative = process.platform === 'win32' && /^[\\/](?![\\/])/.test(envTarget);
+    if (!isAbsolute(envTarget) || driveRelative) {
+      throw new Error(
+        `CARGO_TARGET_DIR must be an absolute path (got "${envTarget}"); Cargo resolves relative paths against its working directory (src-tauri during tauri build)`,
+      );
+    }
+    return resolve(envTarget);
+  }
+  return join(root, 'src-tauri', 'target');
+}
+
+function readPeVersionString(buf, name) {
+  const key = Buffer.from(`${name}\0`, 'utf16le');
+  let idx = 0;
+  while ((idx = buf.indexOf(key, idx)) !== -1) {
+    if (idx >= 6 && buf.readUInt16LE(idx - 2) === 1) {
+      const valLen = buf.readUInt16LE(idx - 4);
+      // VS_VERSION_INFO String header is 6 bytes (wLength, wValueLength, wType);
+      // Value starts on the next 4-byte boundary relative to the String entry.
+      const pad = (4 - ((6 + key.length) % 4)) % 4;
+      const start = idx + key.length + pad;
+      if (valLen > 0 && start + valLen * 2 <= buf.length) {
+        return buf.subarray(start, start + valLen * 2).toString('utf16le').replace(/\0+$/, '');
+      }
+    }
+    idx += 2;
+  }
+  return null;
+}
+
+export function readPeVersionInfo(exeBytes) {
+  const buf = Buffer.isBuffer(exeBytes) ? exeBytes : Buffer.from(exeBytes);
+  return {
+    productVersion: readPeVersionString(buf, 'ProductVersion'),
+    fileVersion: readPeVersionString(buf, 'FileVersion'),
+  };
+}
+
+export function assertExeVersion(exeBytes, expectedVersion, label) {
+  const { productVersion, fileVersion } = readPeVersionInfo(exeBytes);
+  if (!productVersion && !fileVersion) {
+    throw new Error(`${label} is missing Windows version info (ProductVersion/FileVersion)`);
+  }
+  if (productVersion !== expectedVersion) {
+    throw new Error(
+      `${label} ProductVersion (${productVersion ?? 'missing'}) does not match package.json (${expectedVersion})`,
+    );
+  }
+  if (fileVersion !== expectedVersion) {
+    throw new Error(
+      `${label} FileVersion (${fileVersion ?? 'missing'}) does not match package.json (${expectedVersion})`,
+    );
+  }
+}
+
+function newestFileInTree(rootDir) {
+  let newest = null;
+  const stack = [rootDir];
+  while (stack.length > 0) {
+    const dir = stack.pop();
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        stack.push(full);
+      } else if (entry.isFile()) {
+        const mtimeMs = statSync(full).mtimeMs;
+        if (!newest || mtimeMs > newest.mtimeMs) {
+          newest = { path: full, mtimeMs };
+        }
+      }
+    }
+  }
+  return newest;
+}
+
+export function assertExeFresh({ root, exePath, tauriConf }) {
+  const exeMtime = statSync(exePath).mtimeMs;
+  const tauriDir = join(root, 'src-tauri');
+
+  // Embedded frontend (tauri-codegen emits include_bytes! for every file in frontendDist,
+  // so Cargo always relinks ae64-control.exe whenever any frontend file is newer).
+  const frontendRel = typeof tauriConf?.build?.frontendDist === 'string'
+    ? tauriConf.build.frontendDist
+    : '../dist-desktop';
+  const frontendDir = resolve(tauriDir, frontendRel);
+  if (!existsSync(frontendDir)) {
+    throw new Error(`Frontend build directory not found: ${frontendDir}`);
+  }
+  const newestFrontend = newestFileInTree(frontendDir);
+  if (!newestFrontend) {
+    throw new Error(`Frontend build directory is empty: ${frontendDir}`);
+  }
+  if (exeMtime < newestFrontend.mtimeMs) {
+    throw new Error(
+      `Release exe (${exePath}) is older than frontend asset (${newestFrontend.path}); rebuild first`,
+    );
+  }
+
+  // Shell inputs tracked by Cargo / tauri-build: any change triggers a relink, so
+  // checking them cannot fail on a valid incremental build.
+  for (const file of [
+    join(tauriDir, 'tauri.conf.json'),
+    join(tauriDir, 'Cargo.toml'),
+    join(tauriDir, 'build.rs'),
+  ]) {
+    if (existsSync(file) && exeMtime < statSync(file).mtimeMs) {
+      throw new Error(`Release exe (${exePath}) is older than ${file}; rebuild first`);
+    }
+  }
+  for (const dir of [join(tauriDir, 'src'), join(tauriDir, 'capabilities'), join(tauriDir, 'icons')]) {
+    if (!existsSync(dir)) continue;
+    const newest = newestFileInTree(dir);
+    if (newest && exeMtime < newest.mtimeMs) {
+      throw new Error(`Release exe (${exePath}) is older than ${newest.path}; rebuild first`);
+    }
+  }
+}
 
 function decodeBase64Strict(str, label) {
   if (
@@ -467,7 +596,7 @@ function readRepoVersionAndConfig(root) {
   if (typeof version !== 'string' || !version.trim()) {
     throw new Error('Invalid version in package.json');
   }
-  return { version, ...config };
+  return { version, tauriConf, ...config };
 }
 
 export function prepareReleaseFiles({
@@ -475,17 +604,18 @@ export function prepareReleaseFiles({
   keyPath,
   outDir,
   targetDir,
+  env = process.env,
   signFile = signWithTauriCli,
   now = () => new Date(),
 }) {
   // Validate tauri.conf.json first (refuses placeholder pubkey and test settings before touching key).
-  const { version, endpoint, pubkey } = readRepoVersionAndConfig(root);
+  const { version, tauriConf, endpoint, pubkey } = readRepoVersionAndConfig(root);
 
   if (!existsSync(keyPath)) {
     throw new Error(`Signing key file not found: ${keyPath}`);
   }
 
-  const resolvedTarget = targetDir ? resolve(targetDir) : join(root, 'src-tauri', 'target');
+  const resolvedTarget = resolveTargetDir({ root, targetArg: targetDir, env });
   const releaseDir = join(resolvedTarget, 'release');
   const exePath = join(releaseDir, 'ae64-control.exe');
   const nsisDir = join(releaseDir, 'bundle', 'nsis');
@@ -498,9 +628,19 @@ export function prepareReleaseFiles({
   if (!existsSync(setupPath)) throw new Error(`NSIS setup not found: ${setupPath}`);
   if (!existsSync(zipPath)) throw new Error(`Portable zip not found: ${zipPath}`);
 
+  assertExeFresh({ root, exePath, tauriConf });
+
   const exeMtime = statSync(exePath).mtimeMs;
-  if (statSync(setupPath).mtimeMs < exeMtime) {
+  const setupMtime = statSync(setupPath).mtimeMs;
+  if (setupMtime < exeMtime) {
     throw new Error(`NSIS setup is older than ${exePath}; rebuild first`);
+  }
+  const hooksRel = tauriConf?.bundle?.windows?.nsis?.installerHooks;
+  if (typeof hooksRel === 'string' && hooksRel) {
+    const hooksPath = resolve(join(root, 'src-tauri'), hooksRel);
+    if (existsSync(hooksPath) && setupMtime < statSync(hooksPath).mtimeMs) {
+      throw new Error(`NSIS setup is older than ${hooksPath}; rebuild first`);
+    }
   }
   if (statSync(zipPath).mtimeMs < exeMtime) {
     throw new Error(`Portable zip is older than ${exePath}; run portable-zip.mjs first`);
@@ -510,6 +650,8 @@ export function prepareReleaseFiles({
   const zipBytes = readFileSync(zipPath);
   const zipEntry = readSingleFileZip(zipBytes, 'ae64-control.exe');
 
+  assertExeVersion(exeBytes, version, 'target/release/ae64-control.exe');
+  assertExeVersion(zipEntry.data, version, `${zipName}:ae64-control.exe`);
   assertPortableBundleMarker(exeBytes, 'target/release/ae64-control.exe');
   assertPortableBundleMarker(zipEntry.data, `${zipName}:ae64-control.exe`);
   assertEmbeddedConfig(exeBytes, { endpoint, pubkey }, 'target/release/ae64-control.exe');
@@ -629,6 +771,7 @@ export function verifyReleaseDir({ root, verifyDir, compareDir = null }) {
   verifyMinisignSignature(setupBytes, win.signature, pubkey, { expectedVersion: version });
 
   const zipEntry = readSingleFileZip(zipBytes, 'ae64-control.exe');
+  assertExeVersion(zipEntry.data, version, `${zipName}:ae64-control.exe`);
   assertPortableBundleMarker(zipEntry.data, `${zipName}:ae64-control.exe`);
   assertEmbeddedConfig(zipEntry.data, { endpoint, pubkey }, `${zipName}:ae64-control.exe`);
 

@@ -62,7 +62,7 @@ A small [Tauri 2](https://tauri.app) shell around the same page, using the syste
 keyboard itself (WebHID); the shell adds no device code.
 
 - Build: `npm run desktop:build` (needs Rust and the WebView2 runtime). It builds the frontend with
-  `vite build --mode desktop`, then runs `tauri build`. To build without the signing key, nothing changes. Develop with `npm run desktop:dev`.
+  `vite build --mode desktop`, then runs `tauri build`. Building needs no signing key; only the release script does. Develop with `npm run desktop:dev`.
 - Output, in `src-tauri/target/release/bundle/nsis/`: `EverDriver_<version>_x64-setup.exe` and
   `EverDriver_<version>_x64-portable.zip` (just the exe). On GitHub Releases they come with `latest.json` and `SHA256SUMS.txt`.
 - The installer is per-user: no administrator rights. WebView2 is downloaded and installed automatically if it is
@@ -84,8 +84,8 @@ keyboard itself (WebHID); the shell adds no device code.
 - Release rule: every web release is also a desktop release, from the same commit, with a new `version` in
   `package.json` (`setup.exe`, `latest.json` and Apps & features show it).
 - Release steps:
-  1. Bump `version` in `package.json`, then run `npm run desktop:build` (pass `--target <dir>` for a custom Cargo target directory).
-  2. Run `node scripts/desktop/release-files.mjs --key <path> [--out <dir>] [--target <dir>]` (password from `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` or empty). It signs `setup.exe`, checks the signature and built binaries against `tauri.conf.json`, and writes the setup, portable zip, `latest.json` and `SHA256SUMS.txt`.
+  1. Bump `version` in `package.json`, then run `npm run desktop:build`. For a custom Cargo target folder, set `CARGO_TARGET_DIR` to an absolute path first (PowerShell: `$env:CARGO_TARGET_DIR = 'D:\path\to\target'`); both `tauri build` and the scripts read it.
+  2. Run `node scripts/desktop/release-files.mjs --key <path> [--out <dir>]` (or `--target <dir>` to override `CARGO_TARGET_DIR`; password from `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` or empty). It signs `setup.exe`, checks the signature and built binaries against `tauri.conf.json`, and writes the setup, portable zip, `latest.json` and `SHA256SUMS.txt`.
   3. Create a **draft** GitHub Release `v<version>` with all four files, download them again, and run `node scripts/desktop/release-files.mjs --verify <downloaded-dir> [--out <out-dir>]`.
   4. Publish the draft release in one step.
 - Withdrawing a bad release: mark the previous release as latest, then ship a fix with a higher version (the updater never downgrades).

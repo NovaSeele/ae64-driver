@@ -6,6 +6,11 @@ export const EXPECTED_ENDPOINT: string;
 export const BUNDLE_MARKER_PORTABLE: string;
 export const BUNDLE_MARKER_NSIS: string;
 
+export interface PeVersionInfo {
+  productVersion: string | null;
+  fileVersion: string | null;
+}
+
 export interface ParsedMinisignPubkey {
   alg: 'Ed' | 'ED';
   keyId: Buffer;
@@ -85,6 +90,7 @@ export interface PrepareReleaseFilesOptions {
   keyPath: string;
   outDir?: string | null;
   targetDir?: string | null;
+  env?: Record<string, string | undefined>;
   signFile?: (params: SignFileParams) => string;
   now?: () => Date;
 }
@@ -108,6 +114,14 @@ export interface VerifyReleaseDirResult {
   files: string[];
 }
 
+export function resolveTargetDir(options: {
+  root: string;
+  targetArg?: string | null;
+  env?: Record<string, string | undefined>;
+}): string;
+export function readPeVersionInfo(exeBytes: Uint8Array): PeVersionInfo;
+export function assertExeVersion(exeBytes: Uint8Array, expectedVersion: string, label: string): void;
+export function assertExeFresh(options: { root: string; exePath: string; tauriConf: unknown }): void;
 export function parseMinisignPubkey(pubkeyBase64: string): ParsedMinisignPubkey;
 export function parseMinisignSignature(signatureBase64: string): ParsedMinisignSignature;
 export function verifyMinisignSignature(

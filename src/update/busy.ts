@@ -1,5 +1,7 @@
 // Shared busy check for every reload and desktop install (DESIGN DUP §5): both appSettings.ts and the
 // update store read this one function and map its kind to their own user-facing texts.
+import { getActivePinia } from 'pinia';
+import { isMkbwUiShown } from '../lib/mkbwUi';
 import { useCalibrationStore } from '../stores/calibration';
 import { useDeviceStore } from '../stores/device';
 import { useFirmwareStore } from '../stores/firmware';
@@ -8,6 +10,13 @@ import { useMkbwStore } from '../stores/mkbw';
 import { useSettingsStore } from '../stores/settings';
 
 export type BusyKind = 'firmware' | 'calibration' | 'write';
+
+function mkbwRestoreRunning(device: ReturnType<typeof useDeviceStore>): boolean {
+  // RG6(u): never create mkbw on AE64, ae64-unlisted, or disconnected; still check if it already exists while a restore unwinds across a disconnect.
+  const pinia = getActivePinia();
+  if (!isMkbwUiShown(device) && !(pinia && 'mkbw' in pinia.state.value)) return false;
+  return useMkbwStore().restoreRunning;
+}
 
 /**
  * Why the page must not reload or exit now, or null; read fresh every time (`device.calibrationLocked()` is not reactive).
@@ -22,7 +31,6 @@ export function keyboardBusyKind(): BusyKind | null {
   const calibration = useCalibrationStore();
   const settings = useSettingsStore();
   const gamepad = useGamepadStore();
-  const mkbw = useMkbwStore();
 
   if (firmware.active) return 'firmware';
   if (calibration.phase !== 'idle' || calibration.stopFailed || device.staleCalibration || device.calibrationLocked()) {
@@ -33,7 +41,7 @@ export function keyboardBusyKind(): BusyKind | null {
     || settings.pollingState === 'applying'
     || settings.pollingState === 'reconnecting'
     || gamepad.usbBusy
-    || mkbw.restoreRunning
+    || mkbwRestoreRunning(device)
     || firmware.axRestoring
   ) {
     return 'write';

@@ -4,12 +4,15 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { crc32 as zlibCrc32, deflateRawSync } from 'node:zlib';
+import { packPortableZip } from '../scripts/desktop/portable-zip.mjs';
 import {
   BUNDLE_MARKER_NSIS,
   BUNDLE_MARKER_PORTABLE,
   EXPECTED_ENDPOINT,
   PLACEHOLDER_PUBKEY,
   assertEmbeddedConfig,
+  assertExeFresh,
+  assertExeVersion,
   assertPortableBundleMarker,
   buildLatestJson,
   formatSha256Sums,
@@ -17,7 +20,9 @@ import {
   parseMinisignPubkey,
   parseSha256Sums,
   prepareReleaseFiles,
+  readPeVersionInfo,
   readSingleFileZip,
+  resolveTargetDir,
   sha256Hex,
   validateTauriConfig,
   verifyMinisignSignature,
@@ -83,6 +88,27 @@ function makeMinisignKeyPair(keyId: Buffer = randomBytes(8)): TestKeyPair {
   };
 }
 
+function utf16leNull(str: string): Buffer {
+  const out = Buffer.alloc((str.length + 1) * 2);
+  for (let i = 0; i < str.length; i++) {
+    out.writeUInt16LE(str.charCodeAt(i), i * 2);
+  }
+  return out;
+}
+
+function makePeVersionStringEntry(key: string, value: string): Buffer {
+  const keyBuf = utf16leNull(key);
+  const valBuf = utf16leNull(value);
+  const padLen = (4 - ((6 + keyBuf.length) % 4)) % 4;
+  const pad = Buffer.alloc(padLen);
+  const totalLen = 6 + keyBuf.length + padLen + valBuf.length;
+  const header = Buffer.alloc(6);
+  header.writeUInt16LE(totalLen, 0);
+  header.writeUInt16LE(value.length + 1, 2);
+  header.writeUInt16LE(1, 4);
+  return Buffer.concat([header, keyBuf, pad, valBuf]);
+}
+
 function makeZip(entries: Array<{ name: string; data: Buffer; method?: 0 | 8 }>): Buffer {
   const localParts: Buffer[] = [];
   const cdParts: Buffer[] = [];
@@ -139,27 +165,51 @@ function makeZip(entries: Array<{ name: string; data: Buffer; method?: 0 | 8 }>)
 }
 
 function makeExeBytes({
+  version = '0.4.0',
+  productVersion = version,
+  fileVersion = version,
   endpoint = EXPECTED_ENDPOINT,
   pubkey,
   marker = BUNDLE_MARKER_PORTABLE,
   includeMatchArmNss = true,
 }: {
+  version?: string;
+  productVersion?: string | null;
+  fileVersion?: string | null;
   endpoint?: string;
   pubkey: string;
   marker?: string;
   includeMatchArmNss?: boolean;
 }): Buffer {
-  const parts = ['MZ-fake-ae64-control', marker];
-  if (includeMatchArmNss) parts.push(BUNDLE_MARKER_NSIS);
-  if (endpoint) parts.push(endpoint);
-  if (pubkey) parts.push(pubkey);
-  return Buffer.from(parts.join('\0'), 'utf8');
+  const parts: Buffer[] = [Buffer.from(['MZ-fake-ae64-control', marker].join('\0'), 'utf8')];
+  if (includeMatchArmNss) parts.push(Buffer.from(`\0${BUNDLE_MARKER_NSIS}`, 'utf8'));
+  if (endpoint) parts.push(Buffer.from(`\0${endpoint}`, 'utf8'));
+  if (pubkey) parts.push(Buffer.from(`\0${pubkey}`, 'utf8'));
+  if (productVersion !== null) parts.push(Buffer.alloc(4), makePeVersionStringEntry('ProductVersion', productVersion));
+  if (fileVersion !== null) parts.push(Buffer.alloc(4), makePeVersionStringEntry('FileVersion', fileVersion));
+  return Buffer.concat(parts);
 }
 
-function makeValidConf(pubkey: string, overrides: { bundle?: Record<string, unknown>; updater?: Record<string, unknown> } = {}) {
+function makeValidConf(
+  pubkey: string,
+  overrides: {
+    build?: Record<string, unknown>;
+    bundle?: Record<string, unknown>;
+    updater?: Record<string, unknown>;
+  } = {},
+) {
   return {
+    build: {
+      frontendDist: '../dist-desktop',
+      ...(overrides.build ?? {}),
+    },
     bundle: {
       createUpdaterArtifacts: false,
+      windows: {
+        nsis: {
+          installerHooks: './windows/installer-hooks.nsh',
+        },
+      },
       ...(overrides.bundle ?? {}),
     },
     plugins: {
@@ -178,6 +228,7 @@ function makeFakeRepo({
   version = '0.4.0',
   pubkey,
   conf,
+  frontendRel = '../dist-desktop',
   setupBytes = Buffer.from('MZ-fake-setup-installer'),
   exeBytes,
   zipExeBytes,
@@ -186,21 +237,40 @@ function makeFakeRepo({
   version?: string;
   pubkey: string;
   conf?: unknown;
+  frontendRel?: string;
   setupBytes?: Buffer;
   exeBytes?: Buffer;
   zipExeBytes?: Buffer;
   zipBytes?: Buffer;
 }) {
   const root = makeTempDir('ae64-release-repo-');
-  fs.mkdirSync(path.join(root, 'src-tauri'), { recursive: true });
-  fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ version }), 'utf8');
+  const tauriDir = path.join(root, 'src-tauri');
+  fs.mkdirSync(path.join(tauriDir, 'src'), { recursive: true });
+  fs.mkdirSync(path.join(tauriDir, 'capabilities'), { recursive: true });
+  fs.mkdirSync(path.join(tauriDir, 'windows'), { recursive: true });
+
+  const pkgPath = path.join(root, 'package.json');
+  const confPath = path.join(tauriDir, 'tauri.conf.json');
+  const mainRsPath = path.join(tauriDir, 'src', 'main.rs');
+  const hooksPath = path.join(tauriDir, 'windows', 'installer-hooks.nsh');
+
+  fs.writeFileSync(pkgPath, JSON.stringify({ version }), 'utf8');
   fs.writeFileSync(
-    path.join(root, 'src-tauri', 'tauri.conf.json'),
-    JSON.stringify(conf ?? makeValidConf(pubkey)),
+    confPath,
+    JSON.stringify(conf ?? makeValidConf(pubkey, { build: { frontendDist: frontendRel } })),
     'utf8',
   );
+  fs.writeFileSync(mainRsPath, 'fn main() {}', 'utf8');
+  fs.writeFileSync(hooksPath, '; hooks', 'utf8');
 
-  const actualExe = exeBytes ?? makeExeBytes({ pubkey });
+  const frontendDir = path.resolve(tauriDir, frontendRel);
+  fs.mkdirSync(path.join(frontendDir, 'assets'), { recursive: true });
+  const frontendFile = path.join(frontendDir, 'index.html');
+  const frontendAsset = path.join(frontendDir, 'assets', 'index.js');
+  fs.writeFileSync(frontendFile, '<!doctype html>', 'utf8');
+  fs.writeFileSync(frontendAsset, 'console.log("hi");', 'utf8');
+
+  const actualExe = exeBytes ?? makeExeBytes({ version, pubkey });
   const actualZip = zipBytes ?? makeZip([{ name: 'ae64-control.exe', data: zipExeBytes ?? actualExe, method: 8 }]);
 
   const targetDir = makeTempDir('ae64-release-target-');
@@ -215,17 +285,191 @@ function makeFakeRepo({
   fs.writeFileSync(setupPath, setupBytes);
   fs.writeFileSync(zipPath, actualZip);
 
-  const baseTime = new Date('2026-12-21T01:00:00Z');
-  const newerTime = new Date('2026-12-21T01:01:00Z');
-  fs.utimesSync(exePath, baseTime, baseTime);
-  fs.utimesSync(setupPath, newerTime, newerTime);
-  fs.utimesSync(zipPath, newerTime, newerTime);
+  const inputTime = new Date('2026-12-21T00:59:00Z');
+  const exeTime = new Date('2026-12-21T01:00:00Z');
+  const bundleTime = new Date('2026-12-21T01:01:00Z');
+  for (const p of [pkgPath, confPath, mainRsPath, hooksPath, frontendFile, frontendAsset]) {
+    fs.utimesSync(p, inputTime, inputTime);
+  }
+  fs.utimesSync(exePath, exeTime, exeTime);
+  fs.utimesSync(setupPath, bundleTime, bundleTime);
+  fs.utimesSync(zipPath, bundleTime, bundleTime);
 
   const keyPath = path.join(makeTempDir('ae64-release-key-'), 'dummy.key');
   fs.writeFileSync(keyPath, 'dummy-key-file', 'utf8');
 
-  return { root, targetDir, exePath, setupPath, zipPath, keyPath, actualExe, actualZip };
+  return {
+    root,
+    targetDir,
+    exePath,
+    setupPath,
+    zipPath,
+    keyPath,
+    confPath,
+    mainRsPath,
+    hooksPath,
+    frontendDir,
+    frontendFile,
+    frontendAsset,
+    actualExe,
+    actualZip,
+  };
 }
+
+describe('target folder resolution & precedence (DUP-R2)', () => {
+  it('prefers --target, then absolute CARGO_TARGET_DIR, then src-tauri/target default', () => {
+    const root = makeTempDir('ae64-target-root-');
+    const cliTarget = path.join(os.tmpdir(), 'ae64-cli-target');
+    const envTarget = path.join(os.tmpdir(), 'ae64-env-target');
+
+    expect(resolveTargetDir({ root, targetArg: cliTarget, env: { CARGO_TARGET_DIR: envTarget } })).toBe(
+      path.resolve(cliTarget),
+    );
+    expect(resolveTargetDir({ root, targetArg: null, env: { CARGO_TARGET_DIR: envTarget } })).toBe(
+      path.resolve(envTarget),
+    );
+    expect(resolveTargetDir({ root, targetArg: null, env: {} })).toBe(path.join(root, 'src-tauri', 'target'));
+    expect(resolveTargetDir({ root, targetArg: null, env: { CARGO_TARGET_DIR: '   ' } })).toBe(
+      path.join(root, 'src-tauri', 'target'),
+    );
+  });
+
+  it('refuses a relative CARGO_TARGET_DIR with a clear message', () => {
+    const root = makeTempDir('ae64-target-rel-');
+    for (const bad of ['target-alt', './target-alt', '../target-alt', '\\target-alt']) {
+      expect(() => resolveTargetDir({ root, targetArg: null, env: { CARGO_TARGET_DIR: bad } }), bad).toThrow(
+        /CARGO_TARGET_DIR must be an absolute path/i,
+      );
+    }
+  });
+
+  it('packPortableZip and prepareReleaseFiles both honor --target > CARGO_TARGET_DIR > default', () => {
+    const kp = makeMinisignKeyPair();
+    const repo = makeFakeRepo({ version: '0.4.0', pubkey: kp.pubkeyBase64 });
+
+    // 1. CARGO_TARGET_DIR picks up targetDir when --target is omitted
+    const zipped: Array<{ exe: string; zip: string }> = [];
+    const pack1 = packPortableZip({
+      root: repo.root,
+      env: { CARGO_TARGET_DIR: repo.targetDir },
+      runZip: (args) => {
+        zipped.push(args);
+        fs.writeFileSync(args.zip, repo.actualZip);
+      },
+    });
+    expect(pack1.targetDir).toBe(path.resolve(repo.targetDir));
+    expect(zipped).toHaveLength(1);
+
+    // 2. --target overrides a bad/different CARGO_TARGET_DIR
+    const pack2 = packPortableZip({
+      root: repo.root,
+      targetArg: repo.targetDir,
+      env: { CARGO_TARGET_DIR: 'relative-should-be-ignored' },
+      runZip: (args) => {
+        fs.writeFileSync(args.zip, repo.actualZip);
+      },
+    });
+    expect(pack2.targetDir).toBe(path.resolve(repo.targetDir));
+
+    // 3. prepareReleaseFiles reads CARGO_TARGET_DIR when targetDir is omitted
+    const outDir = makeTempDir('ae64-env-out-');
+    const res = prepareReleaseFiles({
+      root: repo.root,
+      keyPath: repo.keyPath,
+      outDir,
+      env: { CARGO_TARGET_DIR: repo.targetDir },
+      signFile: ({ filePath, version }) =>
+        kp.sign(fs.readFileSync(filePath), {
+          trustedComment: `timestamp:1700000000\tfile:${path.basename(filePath)}\tversion:${version}`,
+        }),
+    });
+    expect(res.files).toHaveLength(4);
+  });
+});
+
+describe('exe version & freshness guards (DUP-R2)', () => {
+  it('reads ProductVersion and FileVersion from PE VS_VERSION_INFO and refuses mismatches', () => {
+    const kp = makeMinisignKeyPair();
+    const okExe = makeExeBytes({ version: '0.4.0', pubkey: kp.pubkeyBase64 });
+    expect(readPeVersionInfo(okExe)).toEqual({ productVersion: '0.4.0', fileVersion: '0.4.0' });
+    expect(() => assertExeVersion(okExe, '0.4.0', 'exe')).not.toThrow();
+
+    expect(() => assertExeVersion(okExe, '0.5.0', 'exe')).toThrow(/ProductVersion \(0\.4\.0\).*0\.5\.0/i);
+
+    const badFileVer = makeExeBytes({ productVersion: '0.4.0', fileVersion: '0.3.1', pubkey: kp.pubkeyBase64 });
+    expect(() => assertExeVersion(badFileVer, '0.4.0', 'exe')).toThrow(/FileVersion \(0\.3\.1\).*0\.4\.0/i);
+
+    const noVer = makeExeBytes({ productVersion: null, fileVersion: null, pubkey: kp.pubkeyBase64 });
+    expect(() => assertExeVersion(noVer, '0.4.0', 'exe')).toThrow(/missing Windows version info/i);
+  });
+
+  it('packPortableZip refuses wrong-version exe, stale exe older than frontendDist or shell inputs, and allows valid incremental build', () => {
+    const kp = makeMinisignKeyPair();
+    const runZip = vi.fn();
+
+    // Wrong version in exe (e.g. old 0.3.1 exe while package.json is 0.4.0)
+    const wrongVer = makeFakeRepo({
+      version: '0.4.0',
+      pubkey: kp.pubkeyBase64,
+      exeBytes: makeExeBytes({ version: '0.3.1', pubkey: kp.pubkeyBase64 }),
+    });
+    expect(() => packPortableZip({ root: wrongVer.root, targetArg: wrongVer.targetDir, runZip })).toThrow(
+      /ProductVersion \(0\.3\.1\)/i,
+    );
+
+    // Exe older than nested frontendDist asset (using a custom frontendDist path)
+    const staleFrontend = makeFakeRepo({
+      version: '0.4.0',
+      pubkey: kp.pubkeyBase64,
+      frontendRel: '../custom-dist',
+    });
+    const newer = new Date('2026-12-21T02:00:00Z');
+    fs.utimesSync(staleFrontend.frontendAsset, newer, newer);
+    expect(() => packPortableZip({ root: staleFrontend.root, targetArg: staleFrontend.targetDir, runZip })).toThrow(
+      /older than frontend asset/i,
+    );
+
+    // Exe older than src-tauri/tauri.conf.json
+    const staleConf = makeFakeRepo({ version: '0.4.0', pubkey: kp.pubkeyBase64 });
+    fs.utimesSync(staleConf.confPath, newer, newer);
+    expect(() => packPortableZip({ root: staleConf.root, targetArg: staleConf.targetDir, runZip })).toThrow(
+      /older than.*tauri\.conf\.json/i,
+    );
+
+    // Exe older than src-tauri/src/main.rs
+    const staleSrc = makeFakeRepo({ version: '0.4.0', pubkey: kp.pubkeyBase64 });
+    fs.utimesSync(staleSrc.mainRsPath, newer, newer);
+    expect(() => packPortableZip({ root: staleSrc.root, targetArg: staleSrc.targetDir, runZip })).toThrow(
+      /older than.*main\.rs/i,
+    );
+
+    // Empty / missing frontendDist
+    const missingFrontend = makeFakeRepo({ version: '0.4.0', pubkey: kp.pubkeyBase64 });
+    fs.rmSync(missingFrontend.frontendDir, { recursive: true, force: true });
+    expect(() => packPortableZip({ root: missingFrontend.root, targetArg: missingFrontend.targetDir, runZip })).toThrow(
+      /Frontend build directory not found/i,
+    );
+
+    expect(runZip).not.toHaveBeenCalled();
+
+    // Valid incremental build: installer-hooks.nsh edited (NSIS input, not exe input) -> portable-zip still passes!
+    const incremental = makeFakeRepo({ version: '0.4.0', pubkey: kp.pubkeyBase64 });
+    fs.utimesSync(incremental.hooksPath, newer, newer);
+    expect(() => packPortableZip({ root: incremental.root, targetArg: incremental.targetDir, runZip })).not.toThrow();
+    expect(runZip).toHaveBeenCalledTimes(1);
+  });
+
+  it('assertExeFresh rejects missing or empty frontendDist', () => {
+    const kp = makeMinisignKeyPair();
+    const repo = makeFakeRepo({ version: '0.4.0', pubkey: kp.pubkeyBase64 });
+    fs.unlinkSync(repo.frontendFile);
+    fs.unlinkSync(repo.frontendAsset);
+    const tauriConf = JSON.parse(fs.readFileSync(repo.confPath, 'utf8'));
+    expect(() => assertExeFresh({ root: repo.root, exePath: repo.exePath, tauriConf })).toThrow(
+      /Frontend build directory is empty/i,
+    );
+  });
+});
 
 describe('minisign verification', () => {
   it('verifies prehashed (ED) and legacy (Ed) signatures from an in-memory key pair', () => {
@@ -288,13 +532,11 @@ describe('minisign verification', () => {
     const tamperedGlobal = Buffer.from(lines.join('\n'), 'utf8').toString('base64');
     expect(() => verifyMinisignSignature(data, tamperedGlobal, kp1.pubkeyBase64)).toThrow(/global signature/i);
 
-    // Missing version: in trusted comment must fail when expectedVersion is supplied
     const unversionedSig = kp1.sign(data, { trustedComment: 'timestamp:1700000000\tfile:EverDriver_0.4.0_x64-setup.exe' });
     expect(() => verifyMinisignSignature(data, unversionedSig, kp1.pubkeyBase64, { expectedVersion: '0.4.0' })).toThrow(
       /missing signed version/i,
     );
 
-    // Signed version mismatch
     expect(() => verifyMinisignSignature(data, sig, kp1.pubkeyBase64, { expectedVersion: '0.5.0' })).toThrow(
       /version mismatch/i,
     );
@@ -366,38 +608,31 @@ describe('zip reader, bundle marker (DUP-4), and embedded config checks (DUP-5)'
     const deflated = makeZip([{ name: 'ae64-control.exe', data: payload, method: 8 }]);
     expect(readSingleFileZip(deflated).data).toEqual(payload);
 
-    // Corrupt CRC-32 in central directory (stored zip: flip a payload byte inside local data so CRC fails)
     const badCrc = Buffer.from(stored);
     const dataOffset = 30 + 'ae64-control.exe'.length;
     badCrc[dataOffset] ^= 0xff;
     expect(() => readSingleFileZip(badCrc)).toThrow(/CRC-32 mismatch/i);
 
-    // Wrong filename
     const wrongName = makeZip([{ name: 'other.exe', data: payload, method: 0 }]);
     expect(() => readSingleFileZip(wrongName)).toThrow(/expected entry ae64-control\.exe/i);
 
-    // Multiple entries
     const multi = makeZip([
       { name: 'ae64-control.exe', data: payload, method: 0 },
       { name: 'extra.txt', data: Buffer.from('hi'), method: 0 },
     ]);
     expect(() => readSingleFileZip(multi)).toThrow(/expected 1 entry, found 2/i);
 
-    // Garbage
     expect(() => readSingleFileZip(Buffer.from('not a zip'))).toThrow(/Invalid zip/i);
   });
 
   it('distinguishes portable marker (UNK + match-arm NSS) from NSIS-patched binary (NSS only) and missing marker', () => {
     const kp = makeMinisignKeyPair();
-    // Unpatched binary compiled with bundle_type() has both UNK (static) and NSS (match arm)
     const realPortable = makeExeBytes({ pubkey: kp.pubkeyBase64, marker: BUNDLE_MARKER_PORTABLE, includeMatchArmNss: true });
     expect(() => assertPortableBundleMarker(realPortable, 'exe')).not.toThrow();
 
-    // Patched NSIS binary had UNK overwritten with NSS (0 UNK, 2 NSS)
     const patchedNsis = makeExeBytes({ pubkey: kp.pubkeyBase64, marker: BUNDLE_MARKER_NSIS, includeMatchArmNss: true });
     expect(() => assertPortableBundleMarker(patchedNsis, 'exe')).toThrow(/marked as NSIS/i);
 
-    // Missing marker completely
     const noMarker = makeExeBytes({ pubkey: kp.pubkeyBase64, marker: '', includeMatchArmNss: false });
     expect(() => assertPortableBundleMarker(noMarker, 'exe')).toThrow(/missing portable bundle marker/i);
   });
@@ -489,11 +724,10 @@ describe('prepareReleaseFiles', () => {
     expect(fs.readdirSync(outDir)).toEqual([]);
   });
 
-  it('refuses missing/stale artifacts, NSIS-marked exe in target or zip, or missing embedded config in either exe', () => {
+  it('refuses missing/stale artifacts, wrong exe version, NSIS-marked exe in target or zip, or missing embedded config in either exe', () => {
     const kp = makeMinisignKeyPair();
     const signFile = vi.fn(({ filePath }: { filePath: string }) => kp.sign(fs.readFileSync(filePath)));
 
-    // Missing setup / zip / exe
     const missingSetup = makeFakeRepo({ pubkey: kp.pubkeyBase64 });
     fs.unlinkSync(missingSetup.setupPath);
     expect(() =>
@@ -512,13 +746,20 @@ describe('prepareReleaseFiles', () => {
       prepareReleaseFiles({ root: missingExe.root, keyPath: missingExe.keyPath, targetDir: missingExe.targetDir, signFile }),
     ).toThrow(/Release exe not found/i);
 
-    // Stale setup / zip
     const older = new Date('2026-12-21T00:00:00Z');
+    const newer = new Date('2026-12-21T02:00:00Z');
     const staleSetup = makeFakeRepo({ pubkey: kp.pubkeyBase64 });
     fs.utimesSync(staleSetup.setupPath, older, older);
     expect(() =>
       prepareReleaseFiles({ root: staleSetup.root, keyPath: staleSetup.keyPath, targetDir: staleSetup.targetDir, signFile }),
     ).toThrow(/setup is older/i);
+
+    // NSIS setup older than installer-hooks.nsh
+    const staleHooks = makeFakeRepo({ pubkey: kp.pubkeyBase64 });
+    fs.utimesSync(staleHooks.hooksPath, newer, newer);
+    expect(() =>
+      prepareReleaseFiles({ root: staleHooks.root, keyPath: staleHooks.keyPath, targetDir: staleHooks.targetDir, signFile }),
+    ).toThrow(/setup is older.*installer-hooks\.nsh/i);
 
     const staleZip = makeFakeRepo({ pubkey: kp.pubkeyBase64 });
     fs.utimesSync(staleZip.zipPath, older, older);
@@ -526,7 +767,37 @@ describe('prepareReleaseFiles', () => {
       prepareReleaseFiles({ root: staleZip.root, keyPath: staleZip.keyPath, targetDir: staleZip.targetDir, signFile }),
     ).toThrow(/zip is older/i);
 
-    // DUP-4: NSIS marker in portable zip exe
+    // Exe older than frontendDist
+    const staleExeFrontend = makeFakeRepo({ pubkey: kp.pubkeyBase64 });
+    fs.utimesSync(staleExeFrontend.frontendFile, newer, newer);
+    expect(() =>
+      prepareReleaseFiles({
+        root: staleExeFrontend.root,
+        keyPath: staleExeFrontend.keyPath,
+        targetDir: staleExeFrontend.targetDir,
+        signFile,
+      }),
+    ).toThrow(/older than frontend asset/i);
+
+    // Wrong ProductVersion in target exe or zip exe
+    const wrongExeVer = makeFakeRepo({
+      version: '0.4.0',
+      pubkey: kp.pubkeyBase64,
+      exeBytes: makeExeBytes({ version: '0.3.1', pubkey: kp.pubkeyBase64 }),
+    });
+    expect(() =>
+      prepareReleaseFiles({ root: wrongExeVer.root, keyPath: wrongExeVer.keyPath, targetDir: wrongExeVer.targetDir, signFile }),
+    ).toThrow(/ProductVersion \(0\.3\.1\)/i);
+
+    const wrongZipVer = makeFakeRepo({
+      version: '0.4.0',
+      pubkey: kp.pubkeyBase64,
+      zipExeBytes: makeExeBytes({ version: '0.3.1', pubkey: kp.pubkeyBase64 }),
+    });
+    expect(() =>
+      prepareReleaseFiles({ root: wrongZipVer.root, keyPath: wrongZipVer.keyPath, targetDir: wrongZipVer.targetDir, signFile }),
+    ).toThrow(/ProductVersion \(0\.3\.1\)/i);
+
     const nsisZip = makeFakeRepo({
       pubkey: kp.pubkeyBase64,
       zipExeBytes: makeExeBytes({ pubkey: kp.pubkeyBase64, marker: BUNDLE_MARKER_NSIS }),
@@ -535,7 +806,6 @@ describe('prepareReleaseFiles', () => {
       prepareReleaseFiles({ root: nsisZip.root, keyPath: nsisZip.keyPath, targetDir: nsisZip.targetDir, signFile }),
     ).toThrow(/marked as NSIS/i);
 
-    // DUP-4: NSIS marker in target/release/ae64-control.exe
     const nsisExe = makeFakeRepo({
       pubkey: kp.pubkeyBase64,
       exeBytes: makeExeBytes({ pubkey: kp.pubkeyBase64, marker: BUNDLE_MARKER_NSIS }),
@@ -545,7 +815,6 @@ describe('prepareReleaseFiles', () => {
       prepareReleaseFiles({ root: nsisExe.root, keyPath: nsisExe.keyPath, targetDir: nsisExe.targetDir, signFile }),
     ).toThrow(/marked as NSIS/i);
 
-    // DUP-5: target exe built with a --config override (missing real endpoint or pubkey)
     const overrideExe = makeFakeRepo({
       pubkey: kp.pubkeyBase64,
       exeBytes: makeExeBytes({ endpoint: 'http://localhost:9999/latest.json', pubkey: kp.pubkeyBase64 }),
@@ -555,7 +824,6 @@ describe('prepareReleaseFiles', () => {
       prepareReleaseFiles({ root: overrideExe.root, keyPath: overrideExe.keyPath, targetDir: overrideExe.targetDir, signFile }),
     ).toThrow(/endpoint/i);
 
-    // DUP-5: zip exe missing pubkey
     const overrideZip = makeFakeRepo({
       pubkey: kp.pubkeyBase64,
       zipExeBytes: makeExeBytes({ pubkey: 'OTHER_PUBKEY' }),
@@ -677,24 +945,23 @@ describe('verifyReleaseDir (DUP-6 --verify)', () => {
     expect(verifyReleaseDir({ root: repo.root, verifyDir: downloadDir, compareDir: outDir }).version).toBe('0.4.0');
   });
 
-  it('refuses missing file, SHA-256 mismatch, missing latest.json in SHA256SUMS.txt, bad latest.json, bad signature, NSIS zip, and --out byte mismatch', () => {
-    // Missing file
+  it('refuses missing file, SHA-256 mismatch, missing latest.json in SHA256SUMS.txt, bad latest.json, bad signature, wrong zip exe version, NSIS zip, and --out byte mismatch', () => {
     const c1 = buildPreparedRelease();
     fs.unlinkSync(path.join(c1.downloadDir, 'latest.json'));
     expect(() => verifyReleaseDir({ root: c1.repo.root, verifyDir: c1.downloadDir })).toThrow(/Missing release file/i);
 
-    // Tampered setup (SHA-256 mismatch)
     const c2 = buildPreparedRelease();
     fs.appendFileSync(path.join(c2.downloadDir, 'EverDriver_0.4.0_x64-setup.exe'), 'X');
     expect(() => verifyReleaseDir({ root: c2.repo.root, verifyDir: c2.downloadDir })).toThrow(/SHA-256 mismatch/i);
 
-    // SHA256SUMS.txt missing latest.json
     const c3 = buildPreparedRelease();
-    const lines = fs.readFileSync(path.join(c3.downloadDir, 'SHA256SUMS.txt'), 'utf8').split('\n').filter((l) => l && !l.endsWith('latest.json'));
+    const lines = fs
+      .readFileSync(path.join(c3.downloadDir, 'SHA256SUMS.txt'), 'utf8')
+      .split('\n')
+      .filter((l) => l && !l.endsWith('latest.json'));
     fs.writeFileSync(path.join(c3.downloadDir, 'SHA256SUMS.txt'), `${lines.join('\n')}\n`, 'utf8');
     expect(() => verifyReleaseDir({ root: c3.repo.root, verifyDir: c3.downloadDir })).toThrow(/entry count mismatch/i);
 
-    // Wrong URL in latest.json (even with updated SHA256SUMS.txt)
     const c4 = buildPreparedRelease();
     const latest4 = JSON.parse(fs.readFileSync(path.join(c4.downloadDir, 'latest.json'), 'utf8'));
     latest4.platforms['windows-x86_64'].url = 'https://evil.example/setup.exe';
@@ -702,7 +969,6 @@ describe('verifyReleaseDir (DUP-6 --verify)', () => {
     rewriteSums(c4.downloadDir);
     expect(() => verifyReleaseDir({ root: c4.repo.root, verifyDir: c4.downloadDir })).toThrow(/url mismatch/i);
 
-    // Wrong version in latest.json (even with updated SHA256SUMS.txt)
     const c5 = buildPreparedRelease();
     const latest5 = JSON.parse(fs.readFileSync(path.join(c5.downloadDir, 'latest.json'), 'utf8'));
     latest5.version = '0.9.9';
@@ -710,13 +976,11 @@ describe('verifyReleaseDir (DUP-6 --verify)', () => {
     rewriteSums(c5.downloadDir);
     expect(() => verifyReleaseDir({ root: c5.repo.root, verifyDir: c5.downloadDir })).toThrow(/version mismatch/i);
 
-    // Tampered setup + re-hashed SHA256SUMS.txt (signature fails)
     const c6 = buildPreparedRelease();
     fs.appendFileSync(path.join(c6.downloadDir, 'EverDriver_0.4.0_x64-setup.exe'), 'Z');
     rewriteSums(c6.downloadDir);
     expect(() => verifyReleaseDir({ root: c6.repo.root, verifyDir: c6.downloadDir })).toThrow(/file signature/i);
 
-    // Portable zip replaced with NSIS-marked exe + re-hashed SHA256SUMS.txt
     const c7 = buildPreparedRelease();
     const badZip = makeZip([
       { name: 'ae64-control.exe', data: makeExeBytes({ pubkey: c7.kp.pubkeyBase64, marker: BUNDLE_MARKER_NSIS }), method: 8 },
@@ -725,7 +989,15 @@ describe('verifyReleaseDir (DUP-6 --verify)', () => {
     rewriteSums(c7.downloadDir);
     expect(() => verifyReleaseDir({ root: c7.repo.root, verifyDir: c7.downloadDir })).toThrow(/marked as NSIS/i);
 
-    // Valid download dir that differs byte-for-byte from --out (e.g. different pub_date re-hashed)
+    // Wrong version in portable zip exe
+    const c7b = buildPreparedRelease();
+    const oldVerZip = makeZip([
+      { name: 'ae64-control.exe', data: makeExeBytes({ version: '0.3.1', pubkey: c7b.kp.pubkeyBase64 }), method: 8 },
+    ]);
+    fs.writeFileSync(path.join(c7b.downloadDir, 'EverDriver_0.4.0_x64-portable.zip'), oldVerZip);
+    rewriteSums(c7b.downloadDir);
+    expect(() => verifyReleaseDir({ root: c7b.repo.root, verifyDir: c7b.downloadDir })).toThrow(/ProductVersion \(0\.3\.1\)/i);
+
     const c8 = buildPreparedRelease();
     const latest8 = JSON.parse(fs.readFileSync(path.join(c8.downloadDir, 'latest.json'), 'utf8'));
     latest8.pub_date = '2026-12-21T03:00:00Z';
