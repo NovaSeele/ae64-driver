@@ -96,6 +96,31 @@ afterEach(() => {
 });
 
 describe('KBI Desktop UI — polling, empty/single/multi list, readKeyboard & dialog', () => {
+  it('saving and sending both fail: no GitHub address while there is no file, it appears after a retry that saves (G-6)', async () => {
+    mockInvoke(async (cmd) => {
+      if (cmd === 'kbi_list') return [{ id: 'k1', vendorId: 0x1ca6, productId: 0x300d, name: 'AE64 Max' }];
+      return cmd === 'kbi_read' ? SAMPLE_READ : null;
+    });
+    const saveSpy = vi.spyOn(saveMod, 'saveFile').mockImplementationOnce(() => { throw new Error('disk full'); });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => mockResponse(502, ''));
+
+    const w = keep(mount(ConnectScreen, { attachTo: document.body, global: { stubs: { transition: true } } }));
+    await flushPromises();
+    await w.find('[data-test="kbi-button"]').trigger('click');
+    await flushPromises();
+    q('[data-test="kbi-send"]').click();
+    await flushPromises();
+    expect(q('[data-test="kbi-send-error"]').textContent).toContain(t('kbi.send.failedUnsaved'));
+    expect(q('[data-test="kbi-save-error"]').textContent).toBe(t('kbi.err.saveFailed'));
+    expect(document.body.querySelector('[data-test="kbi-issue-address"]')).toBeNull();
+
+    q('[data-test="kbi-retry-send"]').click();
+    await flushPromises();
+    expect(saveSpy).toHaveBeenCalledTimes(2);
+    expect(q('[data-test="kbi-send-error"]').textContent).toContain(t('kbi.send.failedSaved'));
+    expect(q<HTMLInputElement>('[data-test="kbi-issue-address"]').value).toBe(GITHUB_KEYBOARD_INFO_ISSUE_URL);
+  });
+
   it('never touches WebUSB or WebHID on desktop', async () => {
     const usbGet = vi.fn(async () => []);
     const usbReq = vi.fn();

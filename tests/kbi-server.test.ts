@@ -786,6 +786,40 @@ describe('kbi replace rule: skipped < empty < read/full (K-1)', () => {
   });
 });
 
+describe('kbi replace rule: "full" and "read" rank the same (G-5)', () => {
+  const FULL = {
+    source: 'desktop',
+    hid: 'full',
+    interfaces: [{ number: 0, class: 3, subclass: 1, protocol: 1, endpoints: [] }],
+    collections: [
+      { usagePage: 0x01, usage: 0x06, inputs: [{ id: 0, bytes: 8 }], outputs: [], features: [] },
+      { usagePage: 0xffb0, usage: 0x01, inputs: [{ id: 0, bytes: 64 }], outputs: [{ id: 0, bytes: 64 }], features: [] },
+    ],
+  };
+  const READ = { source: 'web', hid: 'read' };
+
+  it.each([
+    ['desktop full, then web read', [FULL, READ]],
+    ['web read, then desktop full', [READ, FULL]],
+  ])('%s: two rows, each keeps its own report', async (_name, reports) => {
+    const { dbPath, baseUrl } = await startTestApp();
+    for (const r of reports) {
+      expect(await (await postReport(baseUrl, makeReport(r))).json()).toEqual({ ok: true, verdict: 'platform', known: false });
+    }
+    const db = new nodeSqlite.DatabaseSync(dbPath, { readOnly: true });
+    try {
+      const rows = db.prepare('SELECT hid, count, report_json FROM keyboards ORDER BY id ASC').all();
+      expect(rows.map((r) => [r.hid, r.count])).toEqual(reports.map((r) => [r.hid, 1]));
+      rows.forEach((row, i) => {
+        const { source, hid, interfaces, collections } = makeReport(reports[i]);
+        expect(JSON.parse(String(row.report_json))).toMatchObject({ source, hid, interfaces, collections });
+      });
+    } finally {
+      db.close();
+    }
+  });
+});
+
 describe('kbi hostile strings and list.mjs safety (DESIGN §7 S3, §9 V6)', () => {
   it('refuses 10 000 char strings with 400 and cleans control/bidi/lone-surrogate/tag chars while keeping HTML', async () => {
     const { dbPath, baseUrl } = await startTestApp({ maxPerAddrPerDay: 50 });
