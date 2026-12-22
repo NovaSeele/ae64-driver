@@ -50,6 +50,25 @@ describe('sendReport (send.ts)', () => {
     expect(fetchSpy).toHaveBeenCalledTimes(3);
   });
 
+  it('maps 500 and 502 -> network (service down, not a bad report), 504 and 408 -> timeout, 413 -> refused', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    for (const [status, reason] of [[500, 'network'], [502, 'network'], [504, 'timeout'], [408, 'timeout'], [413, 'refused']] as const) {
+      fetchSpy.mockResolvedValueOnce(mockResponse(status, '{"ok":false}'));
+      expect(await sendReport('{}', {}), String(status)).toEqual({ status: 'failed', reason });
+    }
+  });
+
+  it('the desktop build posts to the full address of the live site, the one its CSP allows', async () => {
+    vi.stubGlobal('__DESKTOP__', true);
+    try {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(mockResponse(502, ''));
+      await sendReport('{}', {});
+      expect(fetchSpy.mock.calls[0][0]).toBe('https://everdriver.novaseele.com/api/keyboard-info');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('maps 200 with HTML or unexpected JSON shape to refused', async () => {
     const fetchSpy = vi
       .spyOn(globalThis, 'fetch')

@@ -199,6 +199,15 @@ async function performSend(body: string): Promise<void> {
   sendResult.value = res;
 }
 
+function trySave(file: { name: string; body: string }): void {
+  try {
+    saveFile(file.name, file.body);
+    saveError.value = false;
+  } catch {
+    saveError.value = true;
+  }
+}
+
 async function handleSendAndSave(): Promise<void> {
   if (sending.value || locked.value || sendResult.value?.status === 'sent') return;
   locked.value = true;
@@ -221,17 +230,13 @@ async function handleSendAndSave(): Promise<void> {
   savedReport.value = file;
   sentUser.value = report.user;
 
-  try {
-    saveFile(file.name, file.body);
-  } catch {
-    saveError.value = true;
-  }
-
+  trySave(file);
   await performSend(file.body);
 }
 
 async function handleRetrySend(): Promise<void> {
   if (sending.value || !savedReport.value || sendResult.value?.status === 'sent') return;
+  if (saveError.value) trySave(savedReport.value); // a file already saved is not saved twice
   await performSend(savedReport.value.body);
 }
 
@@ -357,7 +362,7 @@ function selectAll(e: FocusEvent): void {
         <p class="kbi-dlg__fail-title">{{ t(saveError ? 'kbi.send.failedUnsaved' : 'kbi.send.failedSaved') }}</p>
         <p v-if="failReasonKey" class="kbi-dlg__fail-reason" data-test="kbi-send-reason">{{ t(failReasonKey) }}</p>
         <a
-          v-if="!isDesktop"
+          v-if="!saveError && !isDesktop"
           :href="GITHUB_KEYBOARD_INFO_ISSUE_URL"
           target="_blank"
           rel="noopener noreferrer"
@@ -368,7 +373,7 @@ function selectAll(e: FocusEvent): void {
         >
           {{ t('kbi.send.githubLink') }}
         </a>
-        <div v-else class="kbi-dlg__issue-box">
+        <div v-else-if="!saveError" class="kbi-dlg__issue-box">
           <label :for="issueUrlId" class="kbi-dlg__issue-label">{{ t('kbi.send.githubAddress') }}</label>
           <input
             :id="issueUrlId"

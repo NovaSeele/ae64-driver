@@ -70,7 +70,9 @@ export async function sendReport(
 
     if (res.status === 429) return { status: 'failed', reason: 'limited' };
     if (res.status === 503) return { status: 'failed', reason: 'full' };
-    if (res.status === 408) return { status: 'failed', reason: 'timeout' };
+    if (res.status === 408 || res.status === 504) return { status: 'failed', reason: 'timeout' };
+    // The service behind nginx is down or broken: nothing is wrong with the report.
+    if (res.status >= 500) return { status: 'failed', reason: 'network' };
     if (res.status !== 200) return { status: 'failed', reason: 'refused' };
 
     const text = await Promise.race([res.text(), abortPromise]);

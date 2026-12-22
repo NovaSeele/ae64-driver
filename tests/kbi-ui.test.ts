@@ -139,6 +139,31 @@ describe('KBI Web UI — ConnectScreen block', () => {
     }
   });
 
+  it.each(['a list', 'an error'])('a channel answer (%s) after a failed send changes neither the verdict nor the report', async (kind) => {
+    const preset = FAKE_PRESETS.heBoard();
+    const { hidApi } = setupUsbHid({ usb: preset.usb });
+    let settle!: () => void;
+    hidApi.requestDevice = vi.fn(() => new Promise<FakeHidDevice[]>((res, rej) => {
+      settle = () => (kind === 'a list' ? res(preset.hidDevices) : rej(new Error('late')));
+    }));
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => mockResponse(502, ''));
+    const w = await mountConnect();
+    await w.find('[data-test="kbi-button"]').trigger('click');
+    await flushPromises();
+    q('[data-test="kbi-read-channels"]').click();
+    await flushPromises();
+    q('[data-test="kbi-send"]').click();
+    await flushPromises();
+    const before = dialogPanel()!.textContent;
+    settle();
+    await flushPromises();
+    expect(document.body.querySelector('[data-test="kbi-verdict"]')).toBeNull();
+    expect(dialogPanel()!.textContent).toBe(before);
+    q('[data-test="kbi-retry-send"]').click();
+    await flushPromises();
+    expect((JSON.parse(String(fetchSpy.mock.calls[1][1]?.body)) as KbiReport).hid).toBe('skipped');
+  });
+
   it('shows nothing while usbUsable() is pending, then shows unsupported line and no button when navigator.usb is missing', async () => {
     register(installFakeWebUsb(undefined));
     const w = keep(mount(ConnectScreen, { attachTo: document.body }));
@@ -535,6 +560,38 @@ describe('KBI Web UI — Dialog, channels, F2, save-before-send, failures, abort
     expect(q('[data-test="kbi-save-error"]').textContent).toBe(t('kbi.err.saveFailed'));
     expect(q('[data-test="kbi-send-result"]').textContent).toContain(t('kbi.send.sentUnsaved'));
     expect(q('[data-test="kbi-verdict"]').textContent).toBe(t('kbi.verdict.vendor'));
+  });
+
+  it('saving and sending both fail: no false promise, "Gửi lại" saves again once, and never after it worked', async () => {
+    const preset = FAKE_PRESETS.unknownMaker();
+    setupUsbHid({ usb: preset.usb, hidDevices: preset.hidDevices });
+    const saveSpy = vi.spyOn(saveMod, 'saveFile').mockImplementationOnce(() => { throw new Error('disk full'); });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => mockResponse(502, ''));
+
+    const w = await mountConnect();
+    await w.find('[data-test="kbi-button"]').trigger('click');
+    await flushPromises();
+    q('[data-test="kbi-send"]').click();
+    await flushPromises();
+    expect(q('[data-test="kbi-save-error"]').textContent).toBe(t('kbi.err.saveFailed'));
+    expect(q('[data-test="kbi-send-error"]').textContent).toContain(t('kbi.send.failedUnsaved'));
+    expect(q('[data-test="kbi-send-reason"]').textContent).toBe(t('kbi.send.reasonNetwork'));
+    // There is no file to attach, so nothing asks for one.
+    expect(document.body.querySelector('[data-test="kbi-issue-link"]')).toBeNull();
+
+    q('[data-test="kbi-retry-send"]').click();
+    await flushPromises();
+    expect(saveSpy).toHaveBeenCalledTimes(2);
+    expect(saveSpy.mock.calls[1]).toEqual(saveSpy.mock.calls[0]);
+    expect(document.body.querySelector('[data-test="kbi-save-error"]')).toBeNull();
+    expect(q('[data-test="kbi-send-error"]').textContent).toContain(t('kbi.send.failedSaved'));
+    expect(document.body.querySelector('[data-test="kbi-issue-link"]')).not.toBeNull();
+
+    q('[data-test="kbi-retry-send"]').click();
+    await flushPromises();
+    expect(saveSpy).toHaveBeenCalledTimes(2);
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
+    expect(fetchSpy.mock.calls[2][1]?.body).toBe(saveSpy.mock.calls[1][1]);
   });
 
   it('closing dialog aborts in-flight fetch, disposes session, and ignores late results', async () => {
