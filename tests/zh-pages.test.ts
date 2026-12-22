@@ -6,11 +6,16 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { createMemoryHistory, createRouter, RouterView, type Router } from 'vue-router';
 import { nextTick } from 'vue';
 
+declare function setImmediate(cb: () => void): unknown; // node's own; the project has no node types
+
 vi.mock('../src/protocol', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/protocol')>();
+  // Answers on a task, never on a microtask: the live loop of the Key test tab reads without a pause, and
+  // with microtask replies it would never let a timer run again (the test hangs and no time limit can end it).
   class InstantMock extends actual.MockTransport {
     protected override exchange(frame: Uint8Array): Promise<Uint8Array> {
-      return Promise.resolve((this as unknown as { handle(req: number[]): Uint8Array }).handle(Array.from(frame)));
+      const reply = (this as unknown as { handle(req: number[]): Uint8Array }).handle(Array.from(frame));
+      return new Promise((resolve) => setImmediate(() => resolve(reply)));
     }
   }
   return {
@@ -152,6 +157,31 @@ async function mountPage(comp: object, path: string, router = makeRouter()): Pro
   return { wrapper, router };
 }
 
+const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+const requestCount = (): number => useDeviceStore().transport?.stats.requests ?? 0;
+
+/** Wait until the page has stopped reading the keyboard, so the text is checked in its final state. */
+async function settle(): Promise<void> {
+  await vi.waitFor(async () => {
+    const before = requestCount();
+    await wait(15);
+    expect(requestCount(), 'the page still reads the keyboard').toBe(before);
+  }, { timeout: 10_000, interval: 1 });
+  await flushPromises();
+  await nextTick();
+}
+
+/** Stay on the Key test tab longer than its 40 ms pause poll, until the loop has really read the keyboard. */
+async function stayOnKeyTest(): Promise<void> {
+  const live = useLiveStore();
+  await vi.waitFor(() => expect(live.running).toBe(true), { timeout: 10_000, interval: 5 });
+  await wait(60);
+  const { version } = live.data;
+  await vi.waitFor(() => expect(live.data.version).toBeGreaterThan(version), { timeout: 10_000, interval: 5 });
+  await flushPromises();
+  await nextTick();
+}
+
 function unmountAll(): void {
   useLiveStore().stop();
   useLightingStore().stopLivePolling();
@@ -175,7 +205,7 @@ async function sweepPages(mode: 'ae64' | 'generic'): Promise<void> {
     const helpBtn = wrapper.find('button[aria-haspopup="dialog"]');
     expect(helpBtn.exists()).toBe(true);
     await helpBtn.trigger('click');
-    await flushPromises();
+    await settle();
     expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
     assertCleanPage(`${mode}:Sidebar:HelpDialog`);
     unmountAll();
@@ -193,7 +223,7 @@ async function sweepPages(mode: 'ae64' | 'generic'): Promise<void> {
       expect(usePerformanceStore().loading).toBe(false);
       expect(useSettingsStore().loading).toBe(false);
     }, { timeout: 10_000, interval: 5 });
-    await flushPromises();
+    await settle();
     assertCleanPage(`${mode}:OverviewPage`);
     unmountAll();
   }
@@ -211,15 +241,15 @@ async function sweepPages(mode: 'ae64' | 'generic'): Promise<void> {
       } else if (tab === 'advanced') {
         await vi.waitFor(() => expect(useAdvancedStore().loading).toBe(false), { timeout: 10_000, interval: 5 });
       }
-      await flushPromises();
-      await nextTick();
+      if (tab === 'test') await stayOnKeyTest();
+      else await settle();
       assertCleanPage(`${mode}:PerformancePage:${tab}`);
 
       if (tab === 'advanced') {
         for (const typeBtn of wrapper.findAll('.type')) {
           if (!(typeBtn.element as HTMLButtonElement).disabled) {
             await typeBtn.trigger('click');
-            await flushPromises();
+            await settle();
             assertCleanPage(`${mode}:PerformancePage:advanced:${typeBtn.attributes('data-type') ?? 'editor'}`);
           }
         }
@@ -232,12 +262,12 @@ async function sweepPages(mode: 'ae64' | 'generic'): Promise<void> {
   {
     const { wrapper } = await mountPage(RouterView, '/profiles');
     await vi.waitFor(() => expect(usePerformanceStore().loading).toBe(false), { timeout: 10_000, interval: 5 });
-    await flushPromises();
+    await settle();
     assertCleanPage(`${mode}:ProfilesPage`);
     const renameBtn = wrapper.find('.pfc__top .ibtn');
     if (renameBtn.exists() && !(renameBtn.element as HTMLButtonElement).disabled) {
       await renameBtn.trigger('click');
-      await flushPromises();
+      await settle();
       assertCleanPage(`${mode}:ProfilesPage:RenameDialog`);
     }
     unmountAll();
@@ -246,6 +276,7 @@ async function sweepPages(mode: 'ae64' | 'generic'): Promise<void> {
   // 5. TypingPage
   {
     await mountPage(RouterView, '/typing');
+    await settle();
     assertCleanPage(`${mode}:TypingPage`);
     unmountAll();
   }
@@ -255,18 +286,18 @@ async function sweepPages(mode: 'ae64' | 'generic'): Promise<void> {
     useSelectionStore().select(0, 'replace');
     const { wrapper } = await mountPage(RouterView, '/keymap');
     await vi.waitFor(() => expect(useKeymapStore().loading).toBe(false), { timeout: 10_000, interval: 5 });
-    await flushPromises();
+    await settle();
     assertCleanPage(`${mode}:KeymapPage:Main`);
     for (const tab of wrapper.findAll('[role="tab"]')) {
       await tab.trigger('click');
-      await flushPromises();
+      await settle();
       assertCleanPage(`${mode}:KeymapPage:${tab.text().trim()}`);
     }
     const restoreBtn = wrapper.find('button.kaside__restore');
     if (restoreBtn.exists() && !(restoreBtn.element as HTMLButtonElement).disabled) {
       await restoreBtn.trigger('click');
-      await flushPromises();
-      if (mode === 'ae64') expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
+      await settle();
+      if (mode === 'ae64') await vi.waitFor(() => expect(document.body.querySelector('[role="dialog"]')).not.toBeNull(), { timeout: 10_000, interval: 5 });
       assertCleanPage(`${mode}:KeymapPage:RestoreDialog`);
     }
     unmountAll();
@@ -275,6 +306,7 @@ async function sweepPages(mode: 'ae64' | 'generic'): Promise<void> {
   // 7. MacroPage
   {
     await mountPage(RouterView, '/macro');
+    await settle();
     assertCleanPage(`${mode}:MacroPage`);
     unmountAll();
   }
@@ -283,12 +315,12 @@ async function sweepPages(mode: 'ae64' | 'generic'): Promise<void> {
   {
     const { wrapper } = await mountPage(RouterView, '/lighting');
     await vi.waitFor(() => expect(useLightingStore().loading).toBe(false), { timeout: 10_000, interval: 5 });
-    await flushPromises();
+    await settle();
     assertCleanPage(`${mode}:LightingPage:keys`);
     const stripTab = wrapper.find('[role="tab"][data-id="strip"]');
     if (stripTab.exists()) {
       await stripTab.trigger('click');
-      await flushPromises();
+      await settle();
       assertCleanPage(`${mode}:LightingPage:strip`);
     }
     unmountAll();
@@ -297,6 +329,7 @@ async function sweepPages(mode: 'ae64' | 'generic'): Promise<void> {
   // 9. GamepadPage (mounted directly so router guard does not redirect)
   {
     await mountPage(GamepadPage, '/overview');
+    await settle();
     assertCleanPage(`${mode}:GamepadPage`);
     unmountAll();
   }
@@ -305,13 +338,13 @@ async function sweepPages(mode: 'ae64' | 'generic'): Promise<void> {
   {
     const { wrapper } = await mountPage(RouterView, '/settings');
     await vi.waitFor(() => expect(useSettingsStore().loading).toBe(false), { timeout: 10_000, interval: 5 });
-    await flushPromises();
+    await settle();
     assertCleanPage(`${mode}:SettingsPage`);
     const resetBtn = wrapper.findAll('button').find((b) => b.text().trim() === t('appcfg.reset'));
     expect(resetBtn).toBeDefined();
     if (resetBtn && !(resetBtn.element as HTMLButtonElement).disabled) {
       await resetBtn.trigger('click');
-      await flushPromises();
+      await settle();
       expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
       assertCleanPage(`${mode}:SettingsPage:ResetDialog`);
     }
@@ -321,6 +354,7 @@ async function sweepPages(mode: 'ae64' | 'generic'): Promise<void> {
   // 11. DiagnosticsPage
   {
     await mountPage(RouterView, '/diagnostics');
+    await settle();
     assertCleanPage(`${mode}:DiagnosticsPage`);
     unmountAll();
   }
@@ -328,6 +362,7 @@ async function sweepPages(mode: 'ae64' | 'generic'): Promise<void> {
   // 12. FirmwarePage (mounted directly so labs/hidden guard does not redirect)
   {
     await mountPage(FirmwarePage, '/firmware');
+    await settle();
     assertCleanPage(`${mode}:FirmwarePage`);
     unmountAll();
   }
