@@ -1034,6 +1034,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
   let replugCheckSeq = 0;
   const activeReplugChecks = new Set<number>();
   let restoreSeq = 0;
+  let switchOpSeq = 0;
   /** Active restore session guard (DESIGN v6.44b §14.12 V44-4): every gate holds ONLY while this session is current. */
   const activeRestore = shallowRef<{ token: number; conn: number; transport: Ae64Transport } | null>(null);
   const restoreRunning = computed<boolean>(() => {
@@ -1043,6 +1044,30 @@ export const useMkbwStore = defineStore('mkbw', () => {
       && device.transport === cur.transport
       && device.connected;
   });
+  /** Active generic switch-change operation guard (SWL-2): session-scoped like `activeRestore`. */
+  const activeSwitchOp = shallowRef<{ token: number; conn: number; transport: Ae64Transport } | null>(null);
+  const switchOpRunning = computed<boolean>(() => {
+    const cur = activeSwitchOp.value;
+    return cur !== null
+      && device.connection === cur.conn
+      && device.transport === cur.transport
+      && device.connected;
+  });
+
+  /** Claims the session-scoped switch-operation flag synchronously, or returns `null` if busy / disconnected. */
+  function beginSwitchOp(): (() => void) | null {
+    if (restoreRunning.value || switchOpRunning.value) return null;
+    const t = device.transport;
+    if (!device.connected || device.support !== 'generic' || !(t instanceof BaseTransport)) return null;
+    const token = ++switchOpSeq;
+    activeSwitchOp.value = { token, conn: device.connection, transport: t };
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      if (activeSwitchOp.value?.token === token) activeSwitchOp.value = null;
+    };
+  }
   /** Connection-wide W5 non-zero open modes observed on this connection (for `precheckFile`). */
   const connOpenModes = new Map<number, number>();
   /**
@@ -3966,6 +3991,42 @@ export const useMkbwStore = defineStore('mkbw', () => {
     return reason;
   }
 
+  function stopBoardForSpread(
+    t: Ae64Transport,
+    labelMsg: MessageDesc,
+    targets: readonly GenericJobTarget[],
+    reason = 'Spread detected on an untouched key',
+    err?: unknown,
+  ): string {
+    const label = formatMessage(labelMsg);
+    const isTimeout = err instanceof TransportTimeoutError;
+    const log: GenericWriteLogRecord = {
+      t: Date.now(),
+      kind: 'perf',
+      target: targets.map((x) => x.target).join(',') || 'perf',
+      written: [],
+      readBack: [],
+      result: isTimeout ? 'timeout' : 'sideEffect',
+    };
+    recordWriteLog(log);
+    const info: GenericBatchFailureInfo = {
+      kind: 'perf', label, labelMsg, targets, reason, error: err ?? new Error(reason), log,
+    };
+    return isTimeout ? onTimeoutStop(t, info) : onBoardStop(t, info);
+  }
+
+  function stopStorageForSwitch(t: Ae64Transport, labelMsg: MessageDesc, err: unknown): string {
+    const label = formatMessage(labelMsg);
+    const reason = err instanceof Error ? err.message : String(err);
+    const log: GenericWriteLogRecord = {
+      t: Date.now(), kind: 'perf', target: 'switch-firsts', written: [], readBack: [], result: 'refused',
+    };
+    const info: GenericBatchFailureInfo = {
+      kind: 'perf', label, labelMsg, targets: [], reason, error: err, log,
+    };
+    return onStorageStop(t, info);
+  }
+
   /** Step 7 (WR15 / C1, D2): ONLY a successful batch resets `timeouts[kind]` for each kind written in that batch. */
   function onBatchSuccess(kinds: ReadonlySet<WriteKind>): void {
     const kbKey = activeKbKey.value;
@@ -5871,8 +5932,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
    * Resolves `{ ok, message }` (with toast); rejects ONLY for pin (e) when the session ended before/at the slot.
    */
   async function runRestore(req: RestoreRequest): Promise<RestoreResult> {
-    // Step 0: refuse a second restore of the current session with 0 frames and no state change (kills MW7-21).
-    if (restoreRunning.value) {
+    // Step 0: refuse a second restore or restore during a switch operation with 0 frames and no state change (kills MW7-21).
+    if (restoreRunning.value || switchOpRunning.value) {
       const res = restoreResultOf(false, msg('mkbw.restore.running'));
       useToast().show(res.message, 'error');
       return res;
@@ -6137,6 +6198,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     },
     enqueueRefusal: (kind?: WriteKind) => {
       if (restoreRunning.value) return tr('mkbw.restore.running');
+      if (switchOpRunning.value) return tr('mkbw.refusal.blocked');
       // DESIGN v6.49 P2 / P3: refuse edits while a pending backup read covers them; never leave them queued.
       if (backupReading.value) {
         const needsProfile = kind === undefined || PROFILE_KIND_SET.has(kind);
@@ -6241,6 +6303,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     writesEnabled,
     writesActive,
     restoreRunning,
+    switchOpRunning,
     restoreEpoch,
     restorePhase,
     goneJournalIds,
@@ -6311,6 +6374,9 @@ export const useMkbwStore = defineStore('mkbw', () => {
     saveSwitchWrote,
     saveSwitchGot,
     recordSwitchSpread,
+    beginSwitchOp,
+    stopBoardForSpread,
+    stopStorageForSwitch,
     buildWriteReport,
     tryAutoResume,
     retryFactsRead,

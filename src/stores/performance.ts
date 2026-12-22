@@ -31,6 +31,16 @@ import { useSyncStore } from './sync';
 import type { GenericJobTarget, SyncJob } from './sync';
 import { useMkbwStore } from './mkbw';
 import { deleteTuningSnapshot } from './tuning';
+import { useGenericSwitchStore } from './genericSwitch';
+import type {
+  GenericSwitchApplyRefusal, GenericSwitchApplyResult, GenericSwitchGoal, GenericSwitchLeftOut,
+  GenericSwitchLeftOutWhy, GenericSwitchLowered, GenericSwitchPlan, GenericSwitchPlanKey, GenericSwitchPlanRefusal,
+} from './genericSwitch';
+
+export type {
+  GenericSwitchApplyRefusal, GenericSwitchApplyResult, GenericSwitchGoal, GenericSwitchLeftOut,
+  GenericSwitchLeftOutWhy, GenericSwitchLowered, GenericSwitchPlan, GenericSwitchPlanKey, GenericSwitchPlanRefusal,
+};
 
 /** Fields this app edits. axis and calibrate are always preserved; the switch triple changes only through applySwitch. */
 export type PerfEdit = Pick<Performance, 'mode' | 'normalPress' | 'normalRelease' | 'rtFirstTouch' | 'rtPress' | 'rtRelease' | 'pressDeadStroke' | 'releaseDeadStroke'>;
@@ -382,6 +392,12 @@ export const usePerformanceStore = defineStore('performance', () => {
     const cur = values.value[id];
     if (cur) values.value = { ...values.value, [id]: { ...cur, calibrate: read.calibrate, axis: read.axis } };
   }
+  /** Refreshes all 13 fields of a key read during a generic switch operation (SWL-2). Ignored for another profile. */
+  function applyBoardPerfRead(profile: number, id: number, read: Performance): void {
+    if (loadedProfile.value !== profile || device.activeProfile !== profile) return;
+    noteFresh(id, read);
+    values.value = { ...values.value, [id]: { ...read } };
+  }
   /** Last board-confirmed `04 01` record of key `id` for the active profile, or undefined when not loaded. */
   function boardValueOf(id: number): Performance | undefined {
     if (loadedProfile.value !== device.activeProfile) return undefined;
@@ -440,8 +456,9 @@ export const usePerformanceStore = defineStore('performance', () => {
     recalKeys.value = clearRecalKeys(device.info, ids);
   }
 
-  /** Keys needing calibration: board calibrate 0 ∪ app recal list for this board (§10.1). Sorted. */
+  /** Keys needing calibration: on generic boards app recal list only (SWL-2); on AE64 board calibrate 0 ∪ app recal list (§10.1). Sorted. */
   const needsCal = computed<number[]>(() => {
+    if (device.support === 'generic') return recalKeys.value;
     if (!recalKeys.value.length) return uncalibrated.value;
     if (!uncalibrated.value.length) return recalKeys.value;
     const set = new Set<number>(uncalibrated.value);
@@ -1554,11 +1571,24 @@ export const usePerformanceStore = defineStore('performance', () => {
     return { restored, failed, refused };
   }
 
+  function planGenericSwitch(ids: readonly number[], goal: GenericSwitchGoal): GenericSwitchPlan {
+    return useGenericSwitchStore().planGenericSwitch(ids, goal);
+  }
+
+  function applyGenericSwitch(plan: GenericSwitchPlan, opts: { replaced: boolean }): Promise<GenericSwitchApplyResult> {
+    return useGenericSwitchStore().applyGenericSwitch(plan, opts);
+  }
+
+  function waitForSwitchReplay(): Promise<GenericSwitchApplyResult | null> {
+    return useGenericSwitchStore().waitForSwitchReplay();
+  }
+
   return {
     values, loading, loadedCount, loadError, loadedProfile, loadedSerial, readSeq, uncalibrated, recalKeys, needsCal, profileSnapshots,
-    load, apply, catalog, importedList, switchOf, switchIdentity, keySwitch, learnable, planSwitch, applySwitch, switchNotices, keptNotices, clearKeptNotices, noteRead, boardValueOf, seenFor, restoreAxis,
+    load, apply, catalog, importedList, switchOf, switchIdentity, keySwitch, learnable, planSwitch, applySwitch, switchNotices, keptNotices, clearKeptNotices, noteRead, applyBoardPerfRead, boardValueOf, seenFor, restoreAxis,
     customSwitches, genericDecl, genericEntry, assignments, verify, staleKeys, lostKeys, deepKeys,
     saveCustomSwitch, addCustomSwitches, deleteCustomSwitch, setGenericRange, forgetKeys,
-    clearRecal, clearVerify, markVerifyPassed, fixDeepTravel, reloadCustomSwitches,
+    updateBoardAssignments, addRecal, clearRecal, clearVerify, markVerifyPassed, fixDeepTravel, reloadCustomSwitches, genericStepUm,
+    planGenericSwitch, applyGenericSwitch, waitForSwitchReplay,
   };
 });

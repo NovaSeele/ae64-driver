@@ -100,6 +100,18 @@ export class GenericSideEffectError extends Error {
   }
 }
 
+/**
+ * Thrown by a generic switch job's `write` before any frame of that job leaves when the key no longer holds
+ * what was read at the start of the operation (SWL-2 A6 / R2). Ends the batch as a board stop; this job's
+ * unwritten journal entry is removed while earlier written jobs stay open as `'stray'`.
+ */
+export class BoardChangedError extends Error {
+  constructor(message = 'Key changed on the keyboard before write') {
+    super(message);
+    this.name = 'BoardChangedError';
+  }
+}
+
 /** Thrown by `journalStart` when the journal entry (or `noserialOpen` count) cannot be saved before the job's first frame (DESIGN v6.14 §14.4.3 S2PB-4). */
 export class JournalSaveError extends Error {
   constructor(message = 'Journal save failed') {
@@ -228,6 +240,17 @@ export interface GenericBatchOptions {
   onJobDrop?: (label: string, reason: string, source: DropSource) => void;
   /** DESIGN v6.49b F-V649b-2: descriptor counterpart of `onJobDrop` for locale-reactive restore stop sentences. */
   onJobDropDesc?: (labelMsg: StoredMessage, reasonMsg: StoredMessage, source: DropSource) => void;
+  /**
+   * SWL-2 R3: after step 5 commit and before step 6/7, call each written on-commit job's `verify` once more.
+   * A false answer or error ends like a step-3 mismatch (board stop, or WR7 on timeout) with every journal entry kept open.
+   */
+  recheckAfterCommit?: boolean;
+  /**
+   * SWL-2: on a 0-frame permanent refusal of a job before its first write leaves (e.g. Lock 2 arm refusal),
+   * drop that job and stop starting later jobs in this batch without stopping the board, while still committing
+   * and settling any earlier jobs of the same batch that were already written and verified.
+   */
+  stopOnRefusal?: boolean;
 }
 
 /**
@@ -871,6 +894,9 @@ export const useSyncStore = defineStore('sync', () => {
       journalId: string | null;
       kind: WriteKind;
       groups: SaveGroup[];
+      targets: readonly GenericJobTarget[];
+      writtenHex: string[];
+      verifyAddrs: Set<string>;
     }
     const writtenOnCommit: WrittenEntry[] = [];
     const commitGroups: SaveGroup[] = [];
@@ -1348,7 +1374,8 @@ export const useSyncStore = defineStore('sync', () => {
 
         try {
           // Step 3 (§14.6, D2, D3): per job — journal entry, write, immediate read-back, ackReadBack.
-          for (const v of runnable) {
+          for (let runIdx = 0; runIdx < runnable.length; runIdx++) {
+            const v = runnable[runIdx];
             if (gen !== mine || !t.connected) {
               transportClosed = true;
               batchEnded = true;
@@ -1357,6 +1384,15 @@ export const useSyncStore = defineStore('sync', () => {
             const { entry: e, kind: jobKind, targets, isAtOnce } = v;
             const isVerifyOnly = mode === 'restore' && (e.job.verifyReads?.length ?? 0) > 0;
             const targetLabel = targets.map((x) => x.target).join(',') || e.job.key;
+
+            const dropRemainingUnwritten = (reasonMsg: StoredMessage, source: DropSource): void => {
+              const rText = formatMessage(reasonMsg);
+              for (let j = runIdx + 1; j < runnable.length; j++) {
+                const rem = runnable[j].entry;
+                const rlMsg = labelDescOf(rem.job);
+                dropOwn(rem, `${formatMessage(rlMsg)}: ${rText}`, [], reasonMsg, source);
+              }
+            };
 
             // S2F-R3 (§14.6, edit batches only, kills MW6-38, MW6-39, MW6-41): ask the store's rows right before journalStart.
             // A stale job whose feature row or target rule turned off is dropped unwritten as rule (a), 0 frames, no journal entry, no stop.
@@ -1371,7 +1407,11 @@ export const useSyncStore = defineStore('sync', () => {
                 const rowMsg: StoredMessage = { raw: rowReason };
                 const lMsg = labelDescOf(e.job);
                 problems.push({ label: lMsg, reason: rowMsg, source: src });
-                dropOwn(e, `${formatMessage(lMsg)}: ${rowReason}`, dropped, rowMsg, src);
+                dropOwn(e, `${formatMessage(lMsg)}: ${rowReason}`, opts.stopOnRefusal ? [] : dropped, rowMsg, src);
+                if (opts.stopOnRefusal) {
+                  dropRemainingUnwritten(rowMsg, src);
+                  break;
+                }
                 continue;
               }
             }
@@ -1431,14 +1471,18 @@ export const useSyncStore = defineStore('sync', () => {
               firstWriteKind: null,
             };
 
-            /** Handles a failure in step 3 per DESIGN v6.13 §14.6 (a)–(d). Returns true if the batch ended, false to continue (rule (a)). */
+            /**
+             * Handles a failure in step 3 per DESIGN v6.13 §14.6 (a)–(d) and SWL-2.
+             * Returns `'stop'` to end the batch without commit, `'break'` to stop starting later jobs while committing
+             * already-written jobs (`opts.stopOnRefusal`), or `'continue'` to move to the next job (rule (a)).
+             */
             const failJob = (
               err: unknown,
               duringVerify: boolean,
               logOverride?: GenericWriteLogRecord['result'],
               settleReads = 0,
               reasonOverride?: StoredMessage,
-            ): boolean => {
+            ): 'stop' | 'break' | 'continue' => {
               const cap = activeCapture!;
               activeCapture = null;
               const kind = jobKind;
@@ -1457,7 +1501,64 @@ export const useSyncStore = defineStore('sync', () => {
                 // §14.11: interrupted by disconnect keeps 'writing' entry.
                 transportClosed = true;
                 batchEnded = true;
-                return true;
+                return 'stop';
+              }
+
+              // SWL-2 A6 / R2: key changed between step-1 read and pre-write read before any frame of this job left.
+              // Ends the batch as a board stop; this unwritten job's journal entry is removed, earlier written entries stay stray.
+              if (err instanceof BoardChangedError) {
+                if (journalId !== null) {
+                  if (cap.writeCount === 0) guarded(() => genericHooks.journalRemove?.(journalId!));
+                  else guarded(() => genericHooks.journalUpdate?.(journalId!, isAtOnce ? 'differs' : 'stray'));
+                }
+                markAllOnCommit('stray');
+                const log: GenericWriteLogRecord = {
+                  t: Date.now(), kind, target: targetLabel,
+                  written: cap.writtenHex, readBack: cap.readBackHex, result: 'sideEffect',
+                };
+                guarded(() => genericHooks.recordWriteLog?.(log));
+                const info: GenericBatchFailureInfo = {
+                  kind, label: lText, labelMsg: lMsg, targets, reason, error: err, log,
+                };
+                const { text: finalReason, msg: finalReasonMsg, source: finalSource } = stopHook(
+                  () => genericHooks.onBoardStop?.(t, info), reasonMsg, 'other', info,
+                );
+                ensureTransportStopped(t, finalReason);
+                boardOrSessionStop = true;
+                stopReason = finalReason;
+                stopReasonMsg = finalReasonMsg;
+                stopSource = finalSource;
+                problems.push({ label: lMsg, reason: finalReasonMsg, source: finalSource });
+                dropOwn(e, `${lText}: ${finalReason}`, [], finalReasonMsg, finalSource);
+                batchEnded = true;
+                return 'stop';
+              }
+
+              // SWL-2: saveSwitchWrote failed before the frame left (0 frames) -> storage stop like journalStart.
+              if (err instanceof JournalSaveError && !duringVerify && cap.writeCount === 0) {
+                if (journalId !== null) guarded(() => genericHooks.journalRemove?.(journalId!));
+                markAllOnCommit('stray');
+                const log: GenericWriteLogRecord = {
+                  t: Date.now(), kind, target: targetLabel, written: [], readBack: [], result: 'refused',
+                };
+                const info: GenericBatchFailureInfo = {
+                  kind, label: lText, labelMsg: lMsg, targets, reason, error: err, log,
+                };
+                const { text: finalReason, msg: finalReasonMsg, source: finalSource } = stopHook(
+                  () => genericHooks.onStorageStop?.(t, info),
+                  msg('mkbw.storage.journalStartFailed', { what: lMsg }),
+                  'own',
+                  info,
+                );
+                ensureTransportStopped(t, finalReason);
+                boardOrSessionStop = true;
+                stopReason = finalReason;
+                stopReasonMsg = finalReasonMsg;
+                stopSource = finalSource;
+                problems.push({ label: lMsg, reason: finalReasonMsg, source: finalSource });
+                dropOwn(e, `${lText}: ${finalReason}`, [], finalReasonMsg, finalSource);
+                batchEnded = true;
+                return 'stop';
               }
 
               // §14.6 (d): WritesDeniedError after the first journal entry is rule (b) session stop.
@@ -1468,7 +1569,7 @@ export const useSyncStore = defineStore('sync', () => {
                 }
                 const { text: finalReason, msg: finalReasonMsg, source: finalSource } = stopBatchOnRefusal(t, kind, lMsg, targets, targetLabel, err, cap.writtenHex, cap.readBackHex);
                 dropOwn(e, `${lText}: ${finalReason}`, [], finalReasonMsg, finalSource);
-                return true;
+                return 'stop';
               }
 
               // §14.6 (c)–(d): WriteNotAllowedError (lock 1) is rule (b) once anything in the batch was written;
@@ -1481,7 +1582,7 @@ export const useSyncStore = defineStore('sync', () => {
                   }
                   const { text: finalReason, msg: finalReasonMsg, source: finalSource } = stopBatchOnRefusal(t, kind, lMsg, targets, targetLabel, err, cap.writtenHex, cap.readBackHex);
                   dropOwn(e, `${lText}: ${finalReason}`, [], finalReasonMsg, finalSource);
-                  return true;
+                  return 'stop';
                 }
                 if (journalId !== null) genericHooks.journalRemove?.(journalId);
                 const refMsg = genericRefusalMessage(err, kind);
@@ -1496,7 +1597,7 @@ export const useSyncStore = defineStore('sync', () => {
                 stopReasonMsg = refMsg;
                 stopSource = 'own';
                 batchEnded = true;
-                return true;
+                return 'stop';
               }
 
               // §14.6 (a), (b), (d), S2F-R5: UnsafeCommandError (lock 2) or PermanentSyncError (store refusal, including S2F-2 contract refusals)
@@ -1527,14 +1628,18 @@ export const useSyncStore = defineStore('sync', () => {
                     ...(detail !== undefined ? { detail } : {}),
                   });
                   problems.push({ label: lMsg, reason: dropReasonMsg, source: dropSource });
-                  dropOwn(e, `${lText}: ${dropReason}`, dropped, dropReasonMsg, dropSource);
-                  return false;
+                  dropOwn(e, `${lText}: ${dropReason}`, opts.stopOnRefusal ? [] : dropped, dropReasonMsg, dropSource);
+                  if (opts.stopOnRefusal) {
+                    dropRemainingUnwritten(dropReasonMsg, dropSource);
+                    return 'break';
+                  }
+                  return 'continue';
                 }
                 // Rule (b): part of its job was sent -> session stop, entries stay stray, no WR7 count.
                 if (journalId !== null) genericHooks.journalUpdate?.(journalId, isAtOnce ? 'differs' : 'stray');
                 const { text: finalReason, msg: finalReasonMsg, source: finalSource } = stopBatchOnRefusal(t, kind, lMsg, targets, targetLabel, err, cap.writtenHex, cap.readBackHex);
                 dropOwn(e, `${lText}: ${finalReason}`, [], finalReasonMsg, finalSource);
-                return true;
+                return 'stop';
               }
 
               const isTimeout = err instanceof TransportTimeoutError;
@@ -1546,7 +1651,7 @@ export const useSyncStore = defineStore('sync', () => {
                 if (journalId !== null) genericHooks.journalUpdate?.(journalId, isAtOnce ? 'differs' : 'stray');
                 const { text: finalReason, msg: finalReasonMsg, source: finalSource } = stopBatchOnRefusal(t, kind, lMsg, targets, targetLabel, err, cap.writtenHex, cap.readBackHex);
                 dropOwn(e, `${lText}: ${finalReason}`, [], finalReasonMsg, finalSource);
-                return true;
+                return 'stop';
               }
 
               const logResult: GenericWriteLogRecord['result'] = logOverride
@@ -1579,7 +1684,7 @@ export const useSyncStore = defineStore('sync', () => {
               problems.push({ label: lMsg, reason: finalReasonMsg, source: finalSource });
               dropOwn(e, `${lText}: ${finalReason}`, [], finalReasonMsg, finalSource);
               batchEnded = true;
-              return true;
+              return 'stop';
             };
 
             // 3a–3c (S2F-2, S2F-4, S2F-6): install the pre-send guard right after journalStart saves and remove it
@@ -1695,7 +1800,9 @@ export const useSyncStore = defineStore('sync', () => {
             }
 
             if (jobOutcome.kind === 'fail') {
-              if (failJob(jobOutcome.err, jobOutcome.duringVerify, jobOutcome.logOverride, jobOutcome.settleReads, jobOutcome.reasonMsg)) return;
+              const action = failJob(jobOutcome.err, jobOutcome.duringVerify, jobOutcome.logOverride, jobOutcome.settleReads, jobOutcome.reasonMsg);
+              if (action === 'stop') return;
+              if (action === 'break') break;
               continue;
             }
             if (jobOutcome.kind === 'skip') {
@@ -1721,7 +1828,15 @@ export const useSyncStore = defineStore('sync', () => {
                 : cap.writeGroups.length > 0
                   ? cap.writeGroups
                   : (e.job.group !== undefined && (!(t instanceof BaseTransport) || !t.hasGenericGrant) ? [e.job.group] : []);
-              writtenOnCommit.push({ entry: e, journalId, kind: jobKind, groups: jobGroups });
+              writtenOnCommit.push({
+                entry: e,
+                journalId,
+                kind: jobKind,
+                groups: jobGroups,
+                targets,
+                writtenHex: [...cap.writtenHex],
+                verifyAddrs: new Set(cap.verifyAddrs),
+              });
               for (const g of jobGroups) {
                 if (!commitGroupSet.has(g)) {
                   commitGroupSet.add(g);
@@ -1778,6 +1893,103 @@ export const useSyncStore = defineStore('sync', () => {
                 dropOwn(groupEntry.entry, `${label}: ${stopReason}`, [], stopReasonMsg, stopSource);
               }
               return;
+            }
+          }
+
+          // Step 5b (SWL-2 R3): after commit and before step 6/7, verify each written on-commit job once more.
+          // A false answer or error ends like a step-3 mismatch (board stop, or WR7 on timeout) with every journal entry kept open.
+          if (opts.recheckAfterCommit && writtenOnCommit.length > 0) {
+            for (const w of writtenOnCommit) {
+              if (gen !== mine || !t.connected) {
+                transportClosed = true;
+                batchEnded = true;
+                return;
+              }
+              const targetLabel = w.targets.map((x) => x.target).join(',') || w.entry.job.key;
+              const lMsg = labelDescOf(w.entry.job);
+              const lText = formatMessage(lMsg);
+              activeCapture = {
+                phase: 'verify',
+                lastOut: null,
+                writtenHex: [...w.writtenHex],
+                readBackHex: [],
+                writeAddrs: new Set(),
+                verifyAddrs: new Set(w.verifyAddrs),
+                writeGroups: [],
+                writeCount: 1,
+                firstWriteKind: w.kind,
+              };
+              let ok = false;
+              let recheckErr: unknown = null;
+              try {
+                ok = await w.entry.job.verify!(t);
+              } catch (err) {
+                recheckErr = err;
+              }
+              const cap = activeCapture;
+              activeCapture = null;
+
+              if (recheckErr !== null) {
+                if (recheckErr instanceof GenericIdentityChangedError) {
+                  identityDrifted = true;
+                  throw recheckErr;
+                }
+                if (gen !== mine || !t.connected) {
+                  transportClosed = true;
+                  batchEnded = true;
+                  return;
+                }
+                markAllOnCommit('stray');
+                const reasonMsg = errorReasonDesc(recheckErr);
+                const reason = formatMessage(reasonMsg);
+                const isTimeout = recheckErr instanceof TransportTimeoutError;
+                const log: GenericWriteLogRecord = {
+                  t: Date.now(), kind: w.kind, target: targetLabel,
+                  written: cap.writtenHex, readBack: cap.readBackHex,
+                  result: isTimeout ? 'timeout' : recheckErr instanceof NoEchoError ? 'noEcho' : 'mismatch',
+                };
+                guarded(() => genericHooks.recordWriteLog?.(log));
+                const info: GenericBatchFailureInfo = {
+                  kind: w.kind, label: lText, labelMsg: lMsg, targets: w.targets, reason, error: recheckErr, log,
+                };
+                const { text: finalReason, msg: finalReasonMsg, source: finalSource } = isTimeout
+                  ? stopHook(() => genericHooks.onTimeoutStop?.(t, info), reasonMsg, 'other', info)
+                  : stopHook(() => genericHooks.onBoardStop?.(t, info), reasonMsg, 'other', info);
+                ensureTransportStopped(t, finalReason);
+                boardOrSessionStop = true;
+                stopReason = finalReason;
+                stopReasonMsg = finalReasonMsg;
+                stopSource = finalSource;
+                problems.push({ label: lMsg, reason: finalReasonMsg, source: finalSource });
+                dropOwn(w.entry, `${lText}: ${finalReason}`, [], finalReasonMsg, finalSource);
+                batchEnded = true;
+                return;
+              }
+              if (!ok) {
+                markAllOnCommit('stray');
+                const reasonMsg = msg('sync.verifyMismatch');
+                const reason = formatMessage(reasonMsg);
+                const log: GenericWriteLogRecord = {
+                  t: Date.now(), kind: w.kind, target: targetLabel,
+                  written: cap.writtenHex, readBack: cap.readBackHex, result: 'mismatch',
+                };
+                guarded(() => genericHooks.recordWriteLog?.(log));
+                const info: GenericBatchFailureInfo = {
+                  kind: w.kind, label: lText, labelMsg: lMsg, targets: w.targets, reason, error: new Error(reason), log,
+                };
+                const { text: finalReason, msg: finalReasonMsg, source: finalSource } = stopHook(
+                  () => genericHooks.onBoardStop?.(t, info), reasonMsg, 'other', info,
+                );
+                ensureTransportStopped(t, finalReason);
+                boardOrSessionStop = true;
+                stopReason = finalReason;
+                stopReasonMsg = finalReasonMsg;
+                stopSource = finalSource;
+                problems.push({ label: lMsg, reason: finalReasonMsg, source: finalSource });
+                dropOwn(w.entry, `${lText}: ${finalReason}`, [], finalReasonMsg, finalSource);
+                batchEnded = true;
+                return;
+              }
             }
           }
 

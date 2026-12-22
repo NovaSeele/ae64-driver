@@ -141,6 +141,18 @@ function isKnownTriple(
   return SHARED_KNOWN_TRIPLES.has(k) || (extra !== null && extra.has(k));
 }
 
+/** R5 predicate: true when at least one read key holds an exact triple in `SHARED_SWITCHES` or valid `knownRows`. */
+export function hasKnownSwitchTriple(
+  perfNow: ReadonlyMap<string, Performance>,
+  knownRows?: readonly KnownSwitchRow[],
+): boolean {
+  const extra = buildExtraKnownTriples(knownRows);
+  for (const p of perfNow.values()) {
+    if (isKnownTriple(p.axisV2Id, p.axisRangeMax, p.axisCoefficient, extra)) return true;
+  }
+  return false;
+}
+
 /** Canonical cell key `"<profile>:<r>,<c>"` used in `SwitchRecordCells`. */
 export function switchCellKey(profile: number, cell: string): string {
   return `${profile}:${cell}`;
