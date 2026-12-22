@@ -1,3 +1,4 @@
+import './swl/fragment';
 import { createApp, h, ref } from 'vue';
 import { createPinia } from 'pinia';
 import './styles/fonts.css';

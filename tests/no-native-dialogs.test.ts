@@ -23,7 +23,8 @@ describe('no native dialogs (DESIGN L)', () => {
   it('S1. no file in src/ calls alert, confirm or prompt', () => {
     const all = files();
     expect(all.length).toBeGreaterThan(100); // the walk really reads src/
-    const hits = all.flatMap((f) => readFileSync(join(SRC, f), 'utf8').split(/\r?\n/)
+    // The bookmark is the one exception: it runs in the maker's page, where the app has no Dialog.
+    const hits = all.filter((f) => f !== 'swl/bookmark.src.js').flatMap((f) => readFileSync(join(SRC, f), 'utf8').split(/\r?\n/)
       .map((line, i) => ({ line, at: `${f}:${i + 1}` }))
       .filter(({ line }) => NATIVE.some((re) => re.test(line))).map(({ at, line }) => `${at} ${line.trim()}`));
     expect(hits).toEqual([]);
