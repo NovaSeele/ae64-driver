@@ -289,6 +289,18 @@ const filePickRefusal = computed<string | null>(() => {
   return r === t('mkbw.restore.invalidFile', { field: 'root' }) ? null : r;
 });
 
+const baselineFitCount = computed<number>(() => {
+  const s = mkbw.value;
+  if (!s) return 0;
+  return s.restoreFitCount({ kind: 'baseline', profile: device.activeProfile });
+});
+
+const journalFitCount = computed<number>(() => {
+  const s = mkbw.value;
+  if (!s) return 0;
+  return s.restoreFitCount({ kind: 'journal' });
+});
+
 const storedBaselines = computed(() => {
   const s = mkbw.value;
   if (!s) return [];
@@ -671,6 +683,7 @@ function onSaveReport() {
             size="sm"
             :disabled="journalRestoreRefusal !== null"
             :title="journalRestoreRefusal ?? undefined"
+            :aria-describedby="journalFitCount > 0 && !journalRestoreRefusal ? 'mkbw-restore-journal-fit' : undefined"
             data-testid="mkbw-restore-journal"
             @click="onRestoreJournal"
           >
@@ -681,6 +694,12 @@ function onSaveReport() {
             class="mkbw-refusal"
             data-testid="mkbw-restore-journal-reason"
           >{{ journalRestoreRefusal }}</span>
+          <span
+            v-else-if="journalFitCount > 0 && !journalRestoreRefusal"
+            id="mkbw-restore-journal-fit"
+            class="mkbw-refusal"
+            data-testid="mkbw-restore-journal-fit"
+          >{{ t('mkbw.restore.willFit', { k: journalFitCount }) }}</span>
         </div>
 
         <template v-if="canOfferKeep">
@@ -711,6 +730,7 @@ function onSaveReport() {
             size="sm"
             :disabled="baselineRestoreRefusal !== null"
             :title="baselineRestoreRefusal ?? undefined"
+            :aria-describedby="baselineFitCount > 0 && !baselineRestoreRefusal ? 'mkbw-restore-baseline-fit' : undefined"
             data-testid="mkbw-restore-baseline"
             @click="onRestoreBaseline"
           >
@@ -721,6 +741,12 @@ function onSaveReport() {
             class="mkbw-refusal"
             data-testid="mkbw-restore-baseline-reason"
           >{{ baselineRestoreRefusal }}</span>
+          <span
+            v-else-if="baselineFitCount > 0 && !baselineRestoreRefusal"
+            id="mkbw-restore-baseline-fit"
+            class="mkbw-refusal"
+            data-testid="mkbw-restore-baseline-fit"
+          >{{ t('mkbw.restore.willFit', { k: baselineFitCount }) }}</span>
         </div>
 
         <div class="mkbw-action-item">
@@ -888,6 +914,7 @@ function onSaveReport() {
               size="sm"
               :disabled="baselineRestoreRefusal !== null"
               :title="baselineRestoreRefusal ?? undefined"
+              :aria-describedby="baselineFitCount > 0 && !baselineRestoreRefusal ? 'mkbw-restore-baseline-fit' : undefined"
               data-testid="mkbw-restore-baseline"
               @click="onRestoreBaseline"
             >
@@ -898,6 +925,12 @@ function onSaveReport() {
               class="mkbw-refusal"
               data-testid="mkbw-restore-baseline-reason"
             >{{ baselineRestoreRefusal }}</span>
+            <span
+              v-else-if="baselineFitCount > 0"
+              id="mkbw-restore-baseline-fit"
+              class="mkbw-refusal"
+              data-testid="mkbw-restore-baseline-fit"
+            >{{ t('mkbw.restore.willFit', { k: baselineFitCount }) }}</span>
           </div>
           <div class="mkbw-action-item">
             <Button

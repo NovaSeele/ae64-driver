@@ -146,6 +146,8 @@ export const mkbwEn: Record<keyof typeof mkbwVi, string> = {
   'mkbw.restore.sensorDiffers': 'The sensor or calibration values differ from the backup; the app kept the keyboard\'s current values.',
   'mkbw.restore.journalUnusable': '{m|# value in the journal could not be read, so the app did not use it and kept it|# values in the journal could not be read, so the app did not use them and kept them} in the journal; if the keyboard is right, choose “Keep the keyboard\'s values”.',
   'mkbw.restore.done': 'Restored {n|# value|# values}.',
+  'mkbw.restore.fitted': '{k|# key was|# keys were} lowered to fit the switches now in the keyboard.',
+  'mkbw.restore.willFit': '{k|# key|# keys} will be lowered to fit the switches now in the keyboard.',
   'mkbw.restore.stopped': 'Restore stopped at {what}: {reason}',
   'mkbw.restore.whyLost': 'The connection to the keyboard was lost.',
   'mkbw.restore.whyOtherProfile': 'The keyboard is on another profile than the one being restored.',

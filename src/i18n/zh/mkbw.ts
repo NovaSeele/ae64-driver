@@ -146,6 +146,8 @@ export const mkbwZh: Record<keyof typeof mkbwVi, string> = {
   'mkbw.restore.sensorDiffers': '传感器或校准值与备份不同；应用保留了键盘当前的数值。',
   'mkbw.restore.journalUnusable': '日志中有 {m|# 个数值|# 个数值}无法读取，因此应用未使用，仍保留在日志中；如果键盘当前正常，请选择「保留键盘当前值」。',
   'mkbw.restore.done': '已恢复 {n|# 个数值|# 个数值}。',
+  'mkbw.restore.fitted': '{k} 个按键已调低，以适配当前安装的轴体。',
+  'mkbw.restore.willFit': '{k} 个按键将被调低，以适配当前安装的轴体。',
   'mkbw.restore.stopped': '恢复已在{what}处停止：{reason}',
   'mkbw.restore.whyLost': '与键盘的连接已断开。',
   'mkbw.restore.whyOtherProfile': '键盘当前所处的配置与正在恢复的配置不同。',

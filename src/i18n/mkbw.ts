@@ -144,6 +144,8 @@ export const mkbwVi = {
   'mkbw.restore.sensorDiffers': 'Thông số cảm biến hoặc hiệu chuẩn khác bản sao lưu; ứng dụng giữ nguyên giá trị hiện tại trên bàn phím.',
   'mkbw.restore.journalUnusable': '{m} giá trị trong nhật ký không đọc được nên ứng dụng không dùng và vẫn giữ trong nhật ký; nếu phím đang đúng, chọn “Giữ giá trị hiện tại”.',
   'mkbw.restore.done': 'Đã khôi phục {n} giá trị.',
+  'mkbw.restore.fitted': '{k} phím được hạ cho vừa switch đang lắp.',
+  'mkbw.restore.willFit': '{k} phím sẽ được hạ cho vừa switch đang lắp.',
   'mkbw.restore.stopped': 'Khôi phục dừng ở {what}: {reason}',
   'mkbw.restore.whyLost': 'Mất kết nối với bàn phím.',
   'mkbw.restore.whyOtherProfile': 'Bàn phím đang ở profile khác với profile đang khôi phục.',

@@ -325,6 +325,11 @@ export abstract class BaseTransport implements Ae64Transport {
     return new Set(this.#facts.profileNames.keys());
   }
 
+  /** Read-only snapshot of the latest `06 01` record per key cell of the active profile on this generic connection. */
+  advancedSnapshot(): ReadonlyMap<string, AdvancedRecord> {
+    return new Map(this.#facts.advanced);
+  }
+
   /** True once a later generic `01 02` or `01 01` disagrees with the classification read; always false on AE64/demo (DESIGN §14.15 KS3d–KS3g). */
   get identityChanged(): boolean {
     return this.#identityChanged !== null;

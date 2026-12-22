@@ -35,6 +35,7 @@ import {
   normalizeBackupSource, normalizeJournalSource, perfTuningEqual, precheckFile, pruneSourceLedPages, restoreLimitKey,
   settleAfterRestoreLedPages, validateBackupFile,
 } from '../lib/mkbwRestore';
+import { fitRestoreSource } from '../lib/genericFit';
 import type {
   JournalSourceContext, RestoreIdentity, RestoreJob, RestorePlanOptions, RestoreProfileData,
 } from '../lib/mkbwRestore';
@@ -996,6 +997,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
    * (the facts read, the Travel store, the advanced store). Cleared on each connection and when a restore moves the epoch.
    */
   const perfLedger = new Map<string, { seq: number; perf: Performance }>();
+  const perfLedgerRev = ref(0);
   /** v6.47c (P3A-5): one counter for every ledger note, so a later read wins over an older facts read. */
   let ledgerSeq = 0;
   /**
@@ -1046,6 +1048,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
   function moveRestoreEpoch(): void {
     restoreEpochMoved = true;
     perfLedger.clear();
+    perfLedgerRev.value++;
     restoreEpoch.value++;
   }
 
@@ -1535,6 +1538,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     connNoserialBaselines.clear();
     connOpenModes.clear();
     perfLedger.clear();
+    perfLedgerRev.value++;
     goneJournalIds.value = new Set();
     clearLiveJournalIds();
     if (import.meta.env.MODE === 'development') disarmDevVerifyFail();
@@ -5046,6 +5050,48 @@ export const useMkbwStore = defineStore('mkbw', () => {
     return checkRestoreStart(resolved.source, device.activeProfile, t.addressFailures);
   }
 
+  /**
+   * Number of distinct keys in the active profile that `fitRestoreSource` would lower for `req`
+   * (`'baseline'` or `'journal'`), computed purely from reads already held on this connection (0 HID frames).
+   * Returns 0 when disconnected, reads are not available yet, or no key would be lowered.
+   */
+  function restoreFitCount(req: { kind: 'baseline'; profile: number } | { kind: 'journal' }): number {
+    void rev.value;
+    void perfLedgerRev.value;
+    const t = device.transport;
+    const kbKey = activeKbKey.value;
+    if (!device.connected || device.support !== 'generic' || !(t instanceof BaseTransport) || !kbKey) return 0;
+    const prof = device.activeProfile;
+    if (req.kind === 'baseline' && req.profile !== prof) return 0;
+    const stepUm = !device.unknown.rtPrecision && device.rtPrecision > 0
+      ? Math.round(device.rtPrecision * 1000)
+      : null;
+    if (stepUm === null) return 0;
+
+    const perfNow = new Map<string, Performance>();
+    if (profileFacts.value !== null && profileFacts.value.profile === prof) {
+      for (const [cell, p] of profileFacts.value.perfByCell) perfNow.set(cell, p);
+    }
+    const replug = lastReplugCheckRaw.value;
+    const replugBase = replug ? (replug.kind === 'raw' ? replug.value : replug.base) : null;
+    if (replugBase && !replugBase.failed && replugBase.profile === prof) {
+      for (const cmp of replugBase.comparisons) {
+        if (cmp.target.startsWith('perf:') && isPlainObject(cmp.actual) && typeof cmp.actual.axisRangeMax === 'number') {
+          perfNow.set(cmp.target.slice(5), cmp.actual as unknown as Performance);
+        }
+      }
+    }
+    const prefix = `${prof}:`;
+    for (const [key, entry] of perfLedger) {
+      if (key.startsWith(prefix)) perfNow.set(key.slice(prefix.length), entry.perf);
+    }
+    if (perfNow.size === 0) return 0;
+
+    const resolved = resolveRestoreSource(req, kbKey, restoreJournalCtx(t));
+    if (!resolved.ok) return 0;
+    return fitRestoreSource(resolved.source, perfNow, stepUm, { advancedNow: t.advancedSnapshot() }).lowered.size;
+  }
+
   /** Steps 5–14 executed inside `sync.runGenericExclusive`'s slot (§14.12). */
   async function runRestoreInSlot(
     req: RestoreRequest,
@@ -5209,6 +5255,28 @@ export const useMkbwStore = defineStore('mkbw', () => {
       restoreSource = buildRestoreSource(source);
     }
 
+    // Fit distances above the key's present switch travel (axisRangeMax) before planning/precheck;
+    // `restoreSource` keeps the original unfitted source for Lock 2 policy exceptions.
+    const rawSource = source;
+    const fitA = fitRestoreSource(rawSource, planARead.perf, planAFacts.stepUm, {
+      advancedNow: planARead.advanced, ownRange: mode === 'restoreFile',
+    });
+    source = fitA.source;
+    const loweredAdv = new Set<string>();
+    let loweredPerf: ReadonlySet<string> = new Set<string>();
+    if (fitA.lowered.size > 0) {
+      const perfLowered = new Set<string>();
+      for (const cell of fitA.lowered) {
+        const origAdv = rawSource.advanced.get(cell);
+        const fitAdv = source.advanced.get(cell);
+        if (origAdv && fitAdv && !advancedRecordEqual(origAdv, fitAdv)) loweredAdv.add(cell);
+        const origPerf = rawSource.perf.get(cell);
+        const fitPerf = source.perf.get(cell);
+        if (origPerf && fitPerf && !perfTuningEqual(origPerf, fitPerf)) perfLowered.add(cell);
+      }
+      loweredPerf = perfLowered;
+    }
+
     // DESIGN v6.48n N1: never skip a target with an open onCommit journal entry on this profile as "equal".
     const restoreProfile = source.profile ?? startActiveProfile;
     const forceTargets = new Set<string>();
@@ -5275,6 +5343,11 @@ export const useMkbwStore = defineStore('mkbw', () => {
         return restoreResultOf(false, msg('mkbw.restore.stopped', { what: msg('mkbw.restore.phasePlanB'), reason: readErrorDesc(err) }));
       }
       if (!isSessionLive()) return lostResult(msg('mkbw.restore.phasePlanB'));
+      const fitB = fitRestoreSource({ ...rawSource, advanced: new Map() }, rereadPerf, planAFacts.stepUm, {
+        ownRange: mode === 'restoreFile',
+      });
+      source = { ...source, perf: fitB.source.perf };
+      loweredPerf = fitB.lowered;
       const rereadData: RestoreProfileData = { ...planARead, perf: rereadPerf };
       const planBJobs = buildPlanB(source, rereadData, planOpts);
       if (planBJobs.length > 0) {
@@ -5439,7 +5512,9 @@ export const useMkbwStore = defineStore('mkbw', () => {
       }
     }
 
+    const loweredKeys = new Set<string>([...loweredAdv, ...loweredPerf]);
     const parts: StoredMessage[] = [msg('mkbw.restore.done', { n: restoredTargets.size })];
+    if (loweredKeys.size > 0) parts.push(msg('mkbw.restore.fitted', { k: loweredKeys.size }));
     if (cmp.axisDiffers) parts.push(msg('mkbw.restore.axisDiffers'));
     if (cmp.sensorDiffers) parts.push(msg('mkbw.restore.sensorDiffers'));
     if (unusableTargets.size > 0) parts.push(msg('mkbw.restore.journalUnusable', { m: unusableTargets.size }));
@@ -5805,6 +5880,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
   function notePerfRead(mark: ReadMark, profile: number, row: number, col: number, perf: Performance): void {
     if (!markCurrent(mark) || device.support !== 'generic') return;
     perfLedger.set(`${profile}:${row},${col}`, { seq: ++ledgerSeq, perf: { ...perf } });
+    perfLedgerRev.value++;
   }
 
   /** WR11 (v6.47, v6.47b): the latest `04 01` of key `row,col` on `profile` that this connection recorded, or undefined. */
@@ -5891,6 +5967,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     knownOpenMode,
     readMark,
     restoreStartRefusal,
+    restoreFitCount,
     noteOpenMode,
     notePerfRead,
     profilePerfOf,
