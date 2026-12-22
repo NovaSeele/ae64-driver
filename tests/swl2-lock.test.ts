@@ -18,7 +18,7 @@ import {
 } from '../src/protocol/genericWrite';
 import type {
   ArmedSwitch, ArmedSwitchState, GenericFacts, KnownSwitchRow, RestoreSource,
-  SwitchTargetTriple, WriteKind,
+  SwitchTargetTriple, SwitchWitness, WriteKind,
 } from '../src/protocol/genericWrite';
 import { FW_AXIS } from '../src/protocol/switches';
 import { SHARED_SWITCHES } from '../src/data/sharedSwitches';
@@ -199,7 +199,7 @@ describe('SWITCH_BOUNDS and GenericFacts.switchKind', () => {
       flips.mock,
       encodePerformance(key, { ...flips.perfs[0], axisRangeMax: 3500, axisCoefficient: 19000 }),
       'failed readSwitchList after arming',
-      /unknown/,
+      /switch triple would change/,
     );
 
     // Previously 'free', then a short or non-echoing 02 07 00 overwrites switchKind to 'unknown'
@@ -572,7 +572,7 @@ describe('W1c: armed switch writes in edit mode', () => {
     await mock.setPerformance(key0, next0);
     expect(mock.switchArmed).toBe(false);
     // Second send refused with 0 frames
-    await expectRefusedNoSend(mock, encodePerformance(key0, next0), 'used twice', /already used/);
+    await expectRefusedNoSend(mock, encodePerformance(key0, next0), 'used twice', /not read in current profile/);
   });
 
   it('refuses when facts change after arming: switchKind flips to fixed, or the only known triple disappears', async () => {
@@ -756,7 +756,7 @@ describe('BaseTransport armSwitchTarget guards, defensive copies, timeout, and e
     expect(mock.switchArmed).toBe(false);
 
     // Retry must be refused with 0 frames sent
-    await expectRefusedNoSend(mock, frame, 'retry after timeout', /already used/);
+    await expectRefusedNoSend(mock, frame, 'retry after timeout', /not read in current profile/);
   });
 
   it('drop 1: disarmSwitchTarget clears the arm', async () => {
@@ -1346,5 +1346,667 @@ describe('ordinary edits and never-list with an armed switch target', () => {
     }
     expect(mock.frameLog.length).toBe(before);
     expect(mock.switchArmed).toBe(true);
+  });
+});
+
+// ------------------------------------------------------------------ 9. H-1a / H-1b / H-2 hardening
+
+describe('H-1a, H-1b, H-2: post-send read-back, commit verification, and disarm-on-refusal', () => {
+  it('H-1a/H-1b: two armed frames to different cells in one grant both require exact read-back before commit', async () => {
+    const key0: KeyPos = { row: 1, col: 0 };
+    const key1: KeyPos = { row: 1, col: 1 };
+
+    // Happy path: both cells change and match -> both ack, commit succeeds
+    const ok = await hydrateGeneric('gmax');
+    ok.mock.grantGenericWrites(['perf']);
+    ok.mock.setGenericBeforeSend(() => {});
+    const next0 = { ...ok.perfs[0], axisRangeMax: 3500, axisCoefficient: 19000 };
+    const next1 = { ...ok.perfs[1], axisRangeMax: 3600, axisCoefficient: 18500 };
+    ok.mock.armSwitchTarget(makeTarget({ row: 1, col: 0, axisV2Id: ok.perfs[0].axisV2Id, rangeUm: 3500, coefficient: 19000 }));
+    await ok.mock.setPerformance(key0, next0);
+    // Cell (1,0) is unread now, while (1,1) is still read and can be armed
+    await expectRefusedNoSend(ok.mock, encodePerformance(key0, ok.perfs[0]), 'cell 0 unread after send', /not read in current profile/);
+    ok.mock.armSwitchTarget(makeTarget({ row: 1, col: 1, axisV2Id: ok.perfs[1].axisV2Id, rangeUm: 3600, coefficient: 18500 }));
+    await ok.mock.setPerformance(key1, next1);
+    await ok.mock.getPerformance(key0);
+    await ok.mock.getPerformance(key1);
+    ok.mock.ackReadBack(writeAddressOf(encodePerformance(key0, next0))!);
+    // Still pending cell (1,1) -> commit refused with 0 frames
+    const beforeCommitBlocked = ok.mock.frameLog.length;
+    await expect(ok.mock.commit(SAVE_GROUP.PERFORMANCE)).rejects.toThrow();
+    expect(ok.mock.frameLog.length).toBe(beforeCommitBlocked);
+    ok.mock.ackReadBack(writeAddressOf(encodePerformance(key1, next1))!);
+    await ok.mock.commit(SAVE_GROUP.PERFORMANCE);
+
+    // Second cell rounds on read-back -> first cell acks, second cell refuses ack and blocks commit
+    const bad = await hydrateGeneric('gmax');
+    bad.mock.grantGenericWrites(['perf']);
+    bad.mock.setGenericBeforeSend(() => {});
+    const bNext0 = { ...bad.perfs[0], axisRangeMax: 3500, axisCoefficient: 19000 };
+    const bNext1 = { ...bad.perfs[1], axisRangeMax: 3600, axisCoefficient: 18500 };
+    bad.mock.armSwitchTarget(makeTarget({ row: 1, col: 0, axisV2Id: bad.perfs[0].axisV2Id, rangeUm: 3500, coefficient: 19000 }));
+    await bad.mock.setPerformance(key0, bNext0);
+    bad.mock.armSwitchTarget(makeTarget({ row: 1, col: 1, axisV2Id: bad.perfs[1].axisV2Id, rangeUm: 3600, coefficient: 18500 }));
+    await bad.mock.setPerformance(key1, bNext1);
+    bad.mock.setReplyOverride((req) => (req[0] === 0x04 && req[1] === 0x01 && req[2] === 1 && req[3] === 1
+      ? [0x04, 0x01, ...encodePerformance(key1, { ...bNext1, axisCoefficient: 18508 }).slice(2)] : undefined));
+    await bad.mock.getPerformance(key0);
+    await bad.mock.getPerformance(key1);
+    bad.mock.ackReadBack(writeAddressOf(encodePerformance(key0, bNext0))!);
+    const sent = bad.mock.frameLog.length;
+    expect(() => bad.mock.ackReadBack(writeAddressOf(encodePerformance(key1, bNext1))!)).toThrow(/does not hold the switch/);
+    await expect(bad.mock.commit(SAVE_GROUP.PERFORMANCE)).rejects.toThrow();
+    expect(bad.mock.frameLog.length).toBe(sent);
+  });
+
+  it('H-1a/H-1b: second armed frame to the same cell after read updates the expected target; ordinary write cannot wash away a mismatch', async () => {
+    const key0: KeyPos = { row: 1, col: 0 };
+    const { mock, perfs } = await hydrateGeneric('gmax');
+    mock.grantGenericWrites(['perf']);
+    mock.setGenericBeforeSend(() => {});
+
+    // 1. First armed write -> read (WITHOUT ack yet) -> second armed write to same cell
+    const first = { ...perfs[0], axisRangeMax: 3500, axisCoefficient: 19000 };
+    const second = { ...perfs[0], axisRangeMax: 3600, axisCoefficient: 18500 };
+    mock.armSwitchTarget(makeTarget({ axisV2Id: perfs[0].axisV2Id, rangeUm: 3500, coefficient: 19000 }));
+    await mock.setPerformance(key0, first);
+    await mock.getPerformance(key0);
+    mock.armSwitchTarget(makeTarget({ axisV2Id: perfs[0].axisV2Id, rangeUm: 3600, coefficient: 18500 }));
+    await mock.setPerformance(key0, second);
+
+    // Before reading after second write, ackReadBack is refused
+    const addr = writeAddressOf(encodePerformance(key0, second))!;
+    expect(() => mock.ackReadBack(addr)).toThrow(/no echoed read-back/);
+
+    // Read returning the FIRST target (not the second) is refused by ackReadBack
+    mock.setReplyOverride((req) => (req[0] === 0x04 && req[1] === 0x01 && req[2] === 1 && req[3] === 0
+      ? [0x04, 0x01, ...encodePerformance(key0, first).slice(2)] : undefined));
+    await mock.getPerformance(key0);
+    const sent = mock.frameLog.length;
+    expect(() => mock.ackReadBack(addr)).toThrow(/does not hold the switch/);
+    await expect(mock.commit(SAVE_GROUP.PERFORMANCE)).rejects.toThrow();
+    expect(mock.frameLog.length).toBe(sent);
+
+    // Once the read actually returns the second target (3600/18500), ackReadBack and commit pass
+    mock.setReplyOverride(undefined);
+    await mock.getPerformance(key0);
+    mock.ackReadBack(addr);
+    await mock.commit(SAVE_GROUP.PERFORMANCE);
+
+    // 1b. Raw 04 01 without getPerformance echoes pending.readEchoed, but facts.perf is still empty -> ackReadBack refuses
+    const hRaw = await hydrateGeneric('gmax');
+    hRaw.mock.grantGenericWrites(['perf']);
+    hRaw.mock.setGenericBeforeSend(() => {});
+    const rawTarget = { ...hRaw.perfs[0], axisRangeMax: 3500, axisCoefficient: 19000 };
+    hRaw.mock.armSwitchTarget(makeTarget({ axisV2Id: hRaw.perfs[0].axisV2Id, rangeUm: 3500, coefficient: 19000 }));
+    await hRaw.mock.setPerformance(key0, rawTarget);
+    await rawRequest(hRaw.mock, [0x04, 0x01, 1, 0]);
+    expect(() => hRaw.mock.ackReadBack(writeAddressOf(encodePerformance(key0, rawTarget))!)).toThrow(/does not hold the switch/);
+
+    // 2. An ordinary edit keeping a mismatched (rounded) triple cannot clear switchSent
+    const hWash = await hydrateGeneric('gmax');
+    hWash.mock.grantGenericWrites(['perf']);
+    hWash.mock.setGenericBeforeSend(() => {});
+    const target3 = { ...hWash.perfs[0], axisRangeMax: 3500, axisCoefficient: 19000 };
+    const rounded = { ...target3, axisCoefficient: 19008 };
+    hWash.mock.armSwitchTarget(makeTarget({ axisV2Id: hWash.perfs[0].axisV2Id, rangeUm: 3500, coefficient: 19000 }));
+    await hWash.mock.setPerformance(key0, target3);
+    hWash.mock.setReplyOverride((req) => (req[0] === 0x04 && req[1] === 0x01 && req[2] === 1 && req[3] === 0
+      ? [0x04, 0x01, ...encodePerformance(key0, rounded).slice(2)] : undefined));
+    await hWash.mock.getPerformance(key0);
+    const addr3 = writeAddressOf(encodePerformance(key0, target3))!;
+    expect(() => hWash.mock.ackReadBack(addr3)).toThrow(/does not hold the switch/);
+    await hWash.mock.setPerformance(key0, { ...rounded, normalPress: 1.8, normalRelease: 1.8 });
+    await hWash.mock.getPerformance(key0);
+    const sentWash = hWash.mock.frameLog.length;
+    expect(() => hWash.mock.ackReadBack(addr3)).toThrow(/does not hold the switch/);
+    await expect(hWash.mock.commit(SAVE_GROUP.PERFORMANCE)).rejects.toThrow();
+    expect(hWash.mock.frameLog.length).toBe(sentWash);
+  });
+
+  it('H-1b: read-back with another axisV2Id is also refused by ackReadBack', async () => {
+    const key0: KeyPos = { row: 1, col: 0 };
+    const { mock, perfs } = await hydrateGeneric('gmax');
+    mock.grantGenericWrites(['perf']);
+    mock.setGenericBeforeSend(() => {});
+    const next = { ...perfs[0], axisRangeMax: 3500, axisCoefficient: 19000 };
+    mock.armSwitchTarget(makeTarget({ axisV2Id: perfs[0].axisV2Id, rangeUm: 3500, coefficient: 19000 }));
+    await mock.setPerformance(key0, next);
+    mock.setReplyOverride((req) => (req[0] === 0x04 && req[1] === 0x01 && req[2] === 1 && req[3] === 0
+      ? [0x04, 0x01, ...encodePerformance(key0, { ...next, axisV2Id: perfs[0].axisV2Id + 1 }).slice(2)] : undefined));
+    await mock.getPerformance(key0);
+    const sent = mock.frameLog.length;
+    expect(() => mock.ackReadBack(writeAddressOf(encodePerformance(key0, next))!)).toThrow(/does not hold the switch/);
+    await expect(mock.commit(SAVE_GROUP.PERFORMANCE)).rejects.toThrow();
+    expect(mock.frameLog.length).toBe(sent);
+  });
+
+  it('H-1a/H-1b: armed frame timeout followed by read showing new value is acknowledged; old value is refused', async () => {
+    const key0: KeyPos = { row: 1, col: 0 };
+
+    // Case 1: frame reached board before timing out -> later read returns new value -> ack + commit succeed
+    let dropWrite1 = true;
+    const hNew = await hydrateGeneric('gmax', {
+      overrideReply: (req) => {
+        if (dropWrite1 && req[0] === 0x04 && req[1] === 0x02) {
+          dropWrite1 = false;
+          return null;
+        }
+        return undefined;
+      },
+    });
+    hNew.mock.grantGenericWrites(['perf']);
+    hNew.mock.setGenericBeforeSend(() => {});
+    const nextNew = { ...hNew.perfs[0], axisRangeMax: 3500, axisCoefficient: 19000 };
+    const frameNew = encodePerformance(key0, nextNew);
+    hNew.mock.armSwitchTarget(makeTarget({ axisV2Id: hNew.perfs[0].axisV2Id, rangeUm: 3500, coefficient: 19000 }));
+    await expect(
+      (hNew.mock as unknown as { request(p: number[], timeoutMs?: number): Promise<Uint8Array> }).request(frameNew, 10),
+    ).rejects.toThrow(TransportTimeoutError);
+    // Before reading back: ordinary write and re-arm both refused with 0 frames
+    await expectRefusedNoSend(hNew.mock, encodePerformance(key0, hNew.perfs[0]), 'write before read after timeout', /not read in current profile/);
+    expect(() => hNew.mock.armSwitchTarget(makeTarget({ axisV2Id: hNew.perfs[0].axisV2Id, rangeUm: 3600 }))).toThrow(/not read/);
+    // Simulate board having applied the new value
+    hNew.mock.setReplyOverride((req) => (req[0] === 0x04 && req[1] === 0x01 && req[2] === 1 && req[3] === 0
+      ? [0x04, 0x01, ...frameNew.slice(2)] : undefined));
+    const readNew = await hNew.mock.getPerformance(key0);
+    expect(readNew.axisRangeMax).toBe(3500);
+    hNew.mock.ackReadBack(writeAddressOf(frameNew)!);
+    await hNew.mock.commit(SAVE_GROUP.PERFORMANCE);
+
+    // Case 2: frame never reached board -> later read returns old value -> ack and commit refused with 0 frames
+    let dropWrite2 = true;
+    const hOld = await hydrateGeneric('gmax', {
+      overrideReply: (req) => {
+        if (dropWrite2 && req[0] === 0x04 && req[1] === 0x02) {
+          dropWrite2 = false;
+          return null;
+        }
+        return undefined;
+      },
+    });
+    hOld.mock.grantGenericWrites(['perf']);
+    hOld.mock.setGenericBeforeSend(() => {});
+    const nextOld = { ...hOld.perfs[0], axisRangeMax: 3500, axisCoefficient: 19000 };
+    const frameOld = encodePerformance(key0, nextOld);
+    hOld.mock.armSwitchTarget(makeTarget({ axisV2Id: hOld.perfs[0].axisV2Id, rangeUm: 3500, coefficient: 19000 }));
+    await expect(
+      (hOld.mock as unknown as { request(p: number[], timeoutMs?: number): Promise<Uint8Array> }).request(frameOld, 10),
+    ).rejects.toThrow(TransportTimeoutError);
+    // Mock did not apply the write (overrideReply returned null before mutating), so read returns old triple
+    const readOld = await hOld.mock.getPerformance(key0);
+    expect(readOld.axisRangeMax).toBe(hOld.perfs[0].axisRangeMax);
+    const sent = hOld.mock.frameLog.length;
+    expect(() => hOld.mock.ackReadBack(writeAddressOf(frameOld)!)).toThrow(/does not hold the switch/);
+    await expect(hOld.mock.commit(SAVE_GROUP.PERFORMANCE)).rejects.toThrow();
+    expect(hOld.mock.frameLog.length).toBe(sent);
+  });
+
+  it('H-1a/H-1b: a new grant starts with empty pending/ackedGroups so nothing from the old grant can be committed, and unread cells stay unread', async () => {
+    const key0: KeyPos = { row: 1, col: 0 };
+    const { mock, perfs } = await hydrateGeneric('gmax');
+    mock.grantGenericWrites(['perf']);
+    mock.setGenericBeforeSend(() => {});
+    const next = { ...perfs[0], axisRangeMax: 3500, axisCoefficient: 19000 };
+    const frame = encodePerformance(key0, next);
+    mock.armSwitchTarget(makeTarget({ axisV2Id: perfs[0].axisV2Id, rangeUm: 3500, coefficient: 19000 }));
+    await mock.setPerformance(key0, next);
+
+    // Start a fresh grant before reading back (1,0)
+    mock.grantGenericWrites(['perf']);
+    const sentBefore = mock.frameLog.length;
+    // Unread cell stays forgotten across grants
+    await expectRefusedNoSend(mock, encodePerformance(key0, perfs[0]), 'still unread in new grant', /not read in current profile/);
+    expect(() => mock.armSwitchTarget(makeTarget({ axisV2Id: perfs[0].axisV2Id, rangeUm: 3600 }))).toThrow(/not read/);
+    // Even after reading (1,0) with matching triple, pending & ackedGroups are empty so old write cannot be acked or committed
+    await mock.getPerformance(key0);
+    const sentAfterRead = mock.frameLog.length;
+    expect(sentAfterRead).toBe(sentBefore + 1);
+    expect(() => mock.ackReadBack(writeAddressOf(frame)!)).toThrow(/no pending write/);
+    await expect(mock.commit(SAVE_GROUP.PERFORMANCE)).rejects.toThrow();
+    expect(mock.frameLog.length).toBe(sentAfterRead);
+  });
+
+  it('H-1b: profile change prevents a matching read on another profile from acknowledging profile 0 switch write', async () => {
+    const key0: KeyPos = { row: 1, col: 0 };
+
+    // 1. Explicit setActiveProfile(1) after armed write on profile 0
+    const h1 = await hydrateGeneric('gmax');
+    h1.mock.grantGenericWrites(['perf', 'profileSelect']);
+    h1.mock.setGenericBeforeSend(() => {});
+    const next1 = { ...h1.perfs[0], axisRangeMax: 3500, axisCoefficient: 19000 };
+    const addr1 = writeAddressOf(encodePerformance(key0, next1))!;
+    h1.mock.armSwitchTarget(makeTarget({ profile: 0, axisV2Id: h1.perfs[0].axisV2Id, rangeUm: 3500, coefficient: 19000 }));
+    await h1.mock.setPerformance(key0, next1);
+    await h1.mock.setActiveProfile(1);
+    expect(await h1.mock.getActiveProfile()).toBe(1);
+    // Suppose profile 1 key (1,0) happens to report the exact same triple 3500/19000
+    h1.mock.setReplyOverride((req) => (req[0] === 0x04 && req[1] === 0x01 && req[2] === 1 && req[3] === 0
+      ? [0x04, 0x01, ...encodePerformance(key0, next1).slice(2)] : undefined));
+    await h1.mock.getPerformance(key0);
+    const sent1 = h1.mock.frameLog.length;
+    expect(() => h1.mock.ackReadBack(addr1)).toThrow(/does not hold the switch/);
+    await expect(h1.mock.commit(SAVE_GROUP.PERFORMANCE)).rejects.toThrow();
+    expect(h1.mock.frameLog.length).toBe(sent1);
+
+    // 2. Hardware profile switch observed by getActiveProfile() -> 1
+    const h2 = await hydrateGeneric('gmax');
+    h2.mock.grantGenericWrites(['perf']);
+    h2.mock.setGenericBeforeSend(() => {});
+    const next2 = { ...h2.perfs[0], axisRangeMax: 3500, axisCoefficient: 19000 };
+    const addr2 = writeAddressOf(encodePerformance(key0, next2))!;
+    h2.mock.armSwitchTarget(makeTarget({ profile: 0, axisV2Id: h2.perfs[0].axisV2Id, rangeUm: 3500, coefficient: 19000 }));
+    await h2.mock.setPerformance(key0, next2);
+    h2.mock.setHardwareProfile(1);
+    expect(await h2.mock.getActiveProfile()).toBe(1);
+    h2.mock.setReplyOverride((req) => (req[0] === 0x04 && req[1] === 0x01 && req[2] === 1 && req[3] === 0
+      ? [0x04, 0x01, ...encodePerformance(key0, next2).slice(2)] : undefined));
+    await h2.mock.getPerformance(key0);
+    const sent2 = h2.mock.frameLog.length;
+    expect(() => h2.mock.ackReadBack(addr2)).toThrow(/does not hold the switch/);
+    await expect(h2.mock.commit(SAVE_GROUP.PERFORMANCE)).rejects.toThrow();
+    expect(h2.mock.frameLog.length).toBe(sent2);
+
+    // 3. After an armed write on profile 0 IS acknowledged, switching to profile 1 and doing an ordinary edit on (1,0) acks cleanly
+    const h3 = await hydrateGeneric('gmax');
+    h3.mock.grantGenericWrites(['perf', 'profileSelect']);
+    h3.mock.setGenericBeforeSend(() => {});
+    const next3 = { ...h3.perfs[0], axisRangeMax: 3500, axisCoefficient: 19000 };
+    h3.mock.armSwitchTarget(makeTarget({ profile: 0, axisV2Id: h3.perfs[0].axisV2Id, rangeUm: 3500, coefficient: 19000 }));
+    await h3.mock.setPerformance(key0, next3);
+    await h3.mock.getPerformance(key0);
+    h3.mock.ackReadBack(writeAddressOf(encodePerformance(key0, next3))!);
+    await h3.mock.setActiveProfile(1);
+    expect(await h3.mock.getActiveProfile()).toBe(1);
+    const p1k0 = await h3.mock.getPerformance(key0);
+    const ord = { ...p1k0, normalPress: 1.6, normalRelease: 1.6 };
+    await h3.mock.setPerformance(key0, ord);
+    await h3.mock.getPerformance(key0);
+    h3.mock.ackReadBack(writeAddressOf(encodePerformance(key0, ord))!);
+    await h3.mock.commit(SAVE_GROUP.PERFORMANCE);
+  });
+
+  it('H-1a: forgetting facts.perf on an armed switch write preserves seenNormalReleases for that cell', async () => {
+    const key0: KeyPos = { row: 1, col: 0 };
+    const { mock, perfs } = await hydrateGeneric('gmax', {
+      overrideReply: undefined,
+    });
+    // Seed key (1,0) with a separate normalRelease = 1.5 mm while normalPress = 2.0 mm on first read
+    let returnSeparate = true;
+    const sepPerf: Performance = { ...perfs[0], normalPress: 2.0, normalRelease: 1.5 };
+    mock.setReplyOverride((req) => (returnSeparate && req[0] === 0x04 && req[1] === 0x01 && req[2] === 1 && req[3] === 0
+      ? [0x04, 0x01, ...encodePerformance(key0, sepPerf).slice(2)] : undefined));
+    const seen = await mock.getPerformance(key0);
+    expect(seen.normalRelease).toBe(1.5);
+    returnSeparate = false;
+    mock.setReplyOverride(undefined);
+
+    mock.grantGenericWrites(['perf']);
+    mock.setGenericBeforeSend(() => {});
+
+    // Armed switch change writes normalPress = 2.0, normalRelease = 2.0 and forgets facts.perf for (1,0)
+    mock.armSwitchTarget(makeTarget({ axisV2Id: seen.axisV2Id, rangeUm: 3500, coefficient: 19000 }));
+    await mock.setPerformance(key0, { ...seen, normalPress: 2.0, normalRelease: 2.0, axisRangeMax: 3500, axisCoefficient: 19000 });
+    const afterSwitch = await mock.getPerformance(key0);
+    expect(afterSwitch.normalRelease).toBe(2.0);
+    expect(afterSwitch.axisRangeMax).toBe(3500);
+
+    // Restoring the earlier seen normalRelease (1.5 <= 2.0) in an ordinary edit must STILL pass
+    await mock.setPerformance(key0, { ...afterSwitch, normalPress: 2.0, normalRelease: 1.5 });
+    const afterRestoreRelease = await mock.getPerformance(key0);
+    expect(afterRestoreRelease.normalRelease).toBe(1.5);
+  });
+
+  it('H-1b: restore grants have no armed targets and stay unchanged', async () => {
+    const key0: KeyPos = { row: 1, col: 0 };
+    const { mock, perfs } = await hydrateGeneric('gmax');
+    const restored = { ...perfs[0], axisRangeMax: 3500, axisCoefficient: 19000 };
+    const frame = encodePerformance(key0, restored);
+    mock.grantGenericRestore(['perf'], [frame], 'restoreLocal', {
+      perf: new Map([['1,0', restored]]),
+      switchBefore: new Map([['1,0', { axisV2Id: perfs[0].axisV2Id, rangeUm: 3500, coefficient: 19000 }]]),
+    });
+    mock.setGenericBeforeSend(() => {});
+    await mock.setPerformance(key0, restored);
+    await mock.getPerformance(key0);
+    mock.ackReadBack(writeAddressOf(frame)!);
+    await mock.commit(SAVE_GROUP.PERFORMANCE);
+  });
+
+  it('H-2: refused armSwitchTarget clears the earlier arm so the earlier target cannot be sent (0 frames)', async () => {
+    const key0: KeyPos = { row: 1, col: 0 };
+    const { mock, perfs } = await hydrateGeneric('gmax');
+    mock.grantGenericWrites(['perf']);
+    mock.setGenericBeforeSend(() => {});
+    mock.armSwitchTarget(makeTarget({ axisV2Id: perfs[0].axisV2Id, rangeUm: 3500, coefficient: 19000 }));
+    expect(mock.switchArmed).toBe(true);
+    // Refused because wrong profile
+    expect(() => mock.armSwitchTarget(makeTarget({ profile: 1, axisV2Id: perfs[0].axisV2Id }))).toThrow(/active profile/);
+    expect(mock.switchArmed).toBe(false);
+    await expectRefusedNoSend(
+      mock,
+      encodePerformance(key0, { ...perfs[0], axisRangeMax: 3500, axisCoefficient: 19000 }),
+      'earlier arm cleared after refusal',
+      /switch triple would change/,
+    );
+  });
+});
+
+// ------------------------------------------------------------------ 10. D-1 & D-2 (origin 'first' skips R5; witness for 'list')
+
+describe('D-1 and D-2: origin first skips R5, witness unlocks origin list', () => {
+  const CUSTOM_R = 3456;
+  const CUSTOM_C = 19999;
+
+  function makeBothCustomFacts(id = SHARED_ROW.id): GenericFacts {
+    const p = samplePerf({ axisV2Id: id, axisRangeMax: CUSTOM_R, axisCoefficient: CUSTOM_C });
+    return makeFacts({ perf: [['1,0', p], ['1,1', p]] });
+  }
+
+  function makeWitness(overrides: Partial<SwitchWitness> = {}): SwitchWitness {
+    return {
+      row: 1,
+      col: 1,
+      first: { axisV2Id: SHARED_ROW.id, rangeUm: SHARED_ROW.rangeMax, coefficient: SHARED_ROW.coefficient },
+      wrote: { rangeUm: CUSTOM_R, coefficient: CUSTOM_C },
+      ...overrides,
+    };
+  }
+
+  it('D-1: origin first does not ask R5, keeps all other checks, and ignores witness', () => {
+    const facts = makeBothCustomFacts(UNLISTED_ID);
+    const firstTriple: SwitchTargetTriple = { axisV2Id: UNLISTED_ID, rangeUm: 3310, coefficient: 20000 };
+    const target = makeTarget({ ...firstTriple, origin: 'first' });
+
+    // No known triple anywhere, no knownRows, no witness -> origin 'first' passes when firsts matches
+    expect(checkSwitchTarget(target, facts, { firsts: new Map([['1,0', firstTriple]]) })).toBeNull();
+
+    // All other conditions still hold for origin 'first'
+    expect(checkSwitchTarget(target, facts)).not.toBeNull(); // missing firsts
+    expect(checkSwitchTarget(target, facts, { firsts: new Map([['1,0', { ...firstTriple, rangeUm: 3311 }]]) })).not.toBeNull();
+    expect(checkSwitchTarget(target, makeFacts({ switchKind: 'fixed', perf: [['1,0', samplePerf({ axisV2Id: UNLISTED_ID, axisRangeMax: CUSTOM_R, axisCoefficient: CUSTOM_C })]] }), { firsts: new Map([['1,0', firstTriple]]) })).not.toBeNull();
+    expect(checkSwitchTarget(makeTarget({ ...firstTriple, profile: 1, origin: 'first' }), facts, { firsts: new Map([['1,0', firstTriple]]) })).not.toBeNull();
+
+    // A broken/invalid witness passed to origin 'first' changes nothing (still passes)
+    const brokenWitness: SwitchWitness = {
+      row: 99,
+      col: 99,
+      first: { axisV2Id: Number.NaN, rangeUm: 0, coefficient: 0 },
+      wrote: { rangeUm: 1, coefficient: 1 },
+    };
+    expect(checkSwitchTarget(target, facts, { firsts: new Map([['1,0', firstTriple]]), witness: brokenWitness })).toBeNull();
+
+    // A valid witness does NOT rescue a failing origin 'first' (missing firsts)
+    const validWitness = makeWitness({
+      first: { axisV2Id: UNLISTED_ID, rangeUm: G60_KNOWN_ROW.rangeMax, coefficient: G60_KNOWN_ROW.coefficient },
+    });
+    expect(checkSwitchTarget(target, facts, { knownRows: [G60_KNOWN_ROW], witness: validWitness })).toMatch(/recorded first switch/);
+  });
+
+  it('D-2: each of the four witness conditions removed in turn is refused, plus non-integers and stale/got wrote', () => {
+    const facts = makeBothCustomFacts();
+    const target = makeTarget({ rangeUm: 3500, coefficient: 19000, origin: 'list' });
+    const goodWitness = makeWitness();
+
+    // Baseline: passes with valid witness (both another cell and the target cell itself)
+    expect(checkSwitchTarget(target, facts, { witness: goodWitness })).toBeNull();
+    expect(checkSwitchTarget(target, facts, { witness: makeWitness({ row: 1, col: 0 }) })).toBeNull();
+
+    // Condition 1a: witness cell is NOT a key of the layout (even when present in facts.perf!)
+    const nonKeyFacts = makeBothCustomFacts();
+    nonKeyFacts.perf.set('1,2', samplePerf({ axisRangeMax: CUSTOM_R, axisCoefficient: CUSTOM_C }));
+    expect(checkSwitchTarget(target, nonKeyFacts, { witness: makeWitness({ row: 1, col: 2 }) })).toMatch(/known switch triple/);
+
+    // Condition 1b: witness cell is a key in keyCells, but was NOT read on this connection
+    const unreadWitnessFacts = makeFacts({
+      keyCells: ['1,0', '1,1'],
+      perf: [['1,0', samplePerf({ axisRangeMax: CUSTOM_R, axisCoefficient: CUSTOM_C })]],
+    });
+    expect(checkSwitchTarget(target, unreadWitnessFacts, { witness: makeWitness({ row: 1, col: 1 }) })).toMatch(/known switch triple/);
+
+    // Condition 2: witness `first` is NOT a known triple (neither shared list nor valid knownRows)
+    expect(checkSwitchTarget(target, facts, {
+      witness: makeWitness({ first: { axisV2Id: SHARED_ROW.id, rangeUm: SHARED_ROW.rangeMax + 1, coefficient: SHARED_ROW.coefficient } }),
+    })).toMatch(/known switch triple/);
+    expect(checkSwitchTarget(target, facts, {
+      witness: makeWitness({ first: { axisV2Id: SHARED_ROW.id, rangeUm: SHARED_ROW.rangeMax, coefficient: SHARED_ROW.coefficient + 1 } }),
+    })).toMatch(/known switch triple/);
+    // Witness `first` in valid knownRows passes; impossible knownRows row never counts
+    const unlistedFacts = makeBothCustomFacts(UNLISTED_ID);
+    const unlistedTarget = makeTarget({ axisV2Id: UNLISTED_ID, rangeUm: 3500, coefficient: 19000, origin: 'list' });
+    const unlistedWitness = makeWitness({
+      first: { axisV2Id: UNLISTED_ID, rangeUm: G60_KNOWN_ROW.rangeMax, coefficient: G60_KNOWN_ROW.coefficient },
+    });
+    expect(checkSwitchTarget(unlistedTarget, unlistedFacts, { witness: unlistedWitness })).toMatch(/known switch triple/);
+    expect(checkSwitchTarget(unlistedTarget, unlistedFacts, { knownRows: [G60_KNOWN_ROW], witness: unlistedWitness })).toBeNull();
+    const badKnownRow: KnownSwitchRow = { id: UNLISTED_ID, rangeMax: SWITCH_BOUNDS.rangeMin - 1, coefficient: 20000 };
+    expect(checkSwitchTarget(unlistedTarget, unlistedFacts, {
+      knownRows: [badKnownRow],
+      witness: makeWitness({ first: { axisV2Id: UNLISTED_ID, rangeUm: badKnownRow.rangeMax, coefficient: badKnownRow.coefficient } }),
+    })).toMatch(/known switch triple/);
+
+    // Condition 3: id read now on witness cell differs from witness.first.axisV2Id
+    const otherShared = SHARED_SWITCHES.find((r) => r.id !== SHARED_ROW.id)!;
+    expect(checkSwitchTarget(target, facts, {
+      witness: makeWitness({ first: { axisV2Id: otherShared.id, rangeUm: otherShared.rangeMax, coefficient: otherShared.coefficient } }),
+    })).toMatch(/known switch triple/);
+
+    // Condition 4: R or c read now on witness cell differs from witness.wrote (e.g. `got` vs `wrote` or off-by-1)
+    expect(checkSwitchTarget(target, facts, {
+      witness: makeWitness({ wrote: { rangeUm: CUSTOM_R + 1, coefficient: CUSTOM_C } }),
+    })).toMatch(/known switch triple/);
+    expect(checkSwitchTarget(target, facts, {
+      witness: makeWitness({ wrote: { rangeUm: CUSTOM_R, coefficient: CUSTOM_C - 1 } }),
+    })).toMatch(/known switch triple/);
+    // Witness `wrote` differs from what the key holds now (e.g. board rounded to 19992 while wrote was 19999)
+    const roundedFacts = makeFacts({
+      perf: [
+        ['1,0', samplePerf({ axisRangeMax: CUSTOM_R, axisCoefficient: CUSTOM_C })],
+        ['1,1', samplePerf({ axisRangeMax: CUSTOM_R, axisCoefficient: 19992 })],
+      ],
+    });
+    expect(checkSwitchTarget(target, roundedFacts, { witness: goodWitness })).toMatch(/known switch triple/);
+
+    // Integers only on every witness numeric field
+    const nonIntWitnesses: SwitchWitness[] = [
+      makeWitness({ row: 1.5 }),
+      makeWitness({ col: 1.5 }),
+      makeWitness({ row: -1 }),
+      makeWitness({ col: 256 }),
+      makeWitness({ first: { axisV2Id: SHARED_ROW.id + 0.5, rangeUm: SHARED_ROW.rangeMax, coefficient: SHARED_ROW.coefficient } }),
+      makeWitness({ first: { axisV2Id: SHARED_ROW.id, rangeUm: SHARED_ROW.rangeMax + 0.5, coefficient: SHARED_ROW.coefficient } }),
+      makeWitness({ first: { axisV2Id: SHARED_ROW.id, rangeUm: SHARED_ROW.rangeMax, coefficient: SHARED_ROW.coefficient + 0.5 } }),
+      makeWitness({ wrote: { rangeUm: CUSTOM_R + 0.5, coefficient: CUSTOM_C } }),
+      makeWitness({ wrote: { rangeUm: CUSTOM_R, coefficient: CUSTOM_C + 0.5 } }),
+      makeWitness({ wrote: { rangeUm: Number.NaN, coefficient: CUSTOM_C } }),
+      makeWitness({ wrote: { rangeUm: CUSTOM_R, coefficient: Number.POSITIVE_INFINITY } }),
+    ];
+    for (const w of nonIntWitnesses) {
+      expect(checkSwitchTarget(target, facts, { witness: w }), JSON.stringify(w)).toMatch(/known switch triple/);
+    }
+    // Even if facts synthetically contain non-byte cell keys or float read values, integers-only still refuses
+    const synthRowFacts = makeFacts({
+      keyCells: ['1,0', '-1,1', '1,256', '1.5,1'],
+      perf: [
+        ['1,0', samplePerf({ axisRangeMax: CUSTOM_R, axisCoefficient: CUSTOM_C })],
+        ['-1,1', samplePerf({ axisRangeMax: CUSTOM_R, axisCoefficient: CUSTOM_C })],
+        ['1,256', samplePerf({ axisRangeMax: CUSTOM_R, axisCoefficient: CUSTOM_C })],
+        ['1.5,1', samplePerf({ axisRangeMax: CUSTOM_R, axisCoefficient: CUSTOM_C })],
+      ],
+    });
+    expect(checkSwitchTarget(target, synthRowFacts, { witness: makeWitness({ row: -1, col: 1 }) })).toMatch(/known switch triple/);
+    expect(checkSwitchTarget(target, synthRowFacts, { witness: makeWitness({ row: 1, col: 256 }) })).toMatch(/known switch triple/);
+    expect(checkSwitchTarget(target, synthRowFacts, { witness: makeWitness({ row: 1.5, col: 1 }) })).toMatch(/known switch triple/);
+
+    const synthFloatFacts = makeFacts({
+      perf: [
+        ['1,0', samplePerf({ axisRangeMax: CUSTOM_R, axisCoefficient: CUSTOM_C })],
+        ['1,1', samplePerf({ axisRangeMax: 3456.5, axisCoefficient: 19999.5 })],
+      ],
+    });
+    expect(checkSwitchTarget(target, synthFloatFacts, { witness: makeWitness({ wrote: { rangeUm: 3456.5, coefficient: 19999.5 } }) })).toMatch(/known switch triple/);
+    const synthFloatRFacts = makeFacts({
+      perf: [
+        ['1,0', samplePerf({ axisRangeMax: CUSTOM_R, axisCoefficient: CUSTOM_C })],
+        ['1,1', samplePerf({ axisRangeMax: 3456.5, axisCoefficient: CUSTOM_C })],
+      ],
+    });
+    expect(checkSwitchTarget(target, synthFloatRFacts, { witness: makeWitness({ wrote: { rangeUm: 3456.5, coefficient: CUSTOM_C } }) })).toMatch(/known switch triple/);
+    const synthFloatCFacts = makeFacts({
+      perf: [
+        ['1,0', samplePerf({ axisRangeMax: CUSTOM_R, axisCoefficient: CUSTOM_C })],
+        ['1,1', samplePerf({ axisRangeMax: CUSTOM_R, axisCoefficient: 19999.5 })],
+      ],
+    });
+    expect(checkSwitchTarget(target, synthFloatCFacts, { witness: makeWitness({ wrote: { rangeUm: CUSTOM_R, coefficient: 19999.5 } }) })).toMatch(/known switch triple/);
+  });
+
+  it('D-1/D-2 transport: two keys both on 3456/19999 — first allowed, list with witness allowed (other cell or self), list without witness refused', async () => {
+    const key0: KeyPos = { row: 1, col: 0 };
+    const key1: KeyPos = { row: 1, col: 1 };
+
+    // Hydrate gmax, move BOTH keys to custom 3456/19999, then simulate a fresh connection/state where both read 3456/19999
+    async function bothCustomBoard() {
+      const h = await hydrateGeneric('gmax');
+      const id = h.perfs[0].axisV2Id;
+      const sharedOrig = { axisV2Id: id, rangeUm: h.perfs[0].axisRangeMax, coefficient: h.perfs[0].axisCoefficient };
+      h.mock.grantGenericWrites(['perf']);
+      h.mock.setGenericBeforeSend(() => {});
+      // Move key0 and key1 to 3456/19999 while key1/key0 still holds the shared triple or via witness
+      h.mock.armSwitchTarget(makeTarget({ row: 1, col: 0, axisV2Id: id, rangeUm: CUSTOM_R, coefficient: CUSTOM_C }));
+      await h.mock.setPerformance(key0, { ...h.perfs[0], axisRangeMax: CUSTOM_R, axisCoefficient: CUSTOM_C });
+      await h.mock.getPerformance(key0);
+      h.mock.armSwitchTarget(makeTarget({ row: 1, col: 1, axisV2Id: id, rangeUm: CUSTOM_R, coefficient: CUSTOM_C }));
+      await h.mock.setPerformance(key1, { ...h.perfs[1], axisRangeMax: CUSTOM_R, axisCoefficient: CUSTOM_C });
+      const p1 = await h.mock.getPerformance(key1);
+      const p0 = await h.mock.getPerformance(key0);
+      expect(p0.axisRangeMax).toBe(CUSTOM_R);
+      expect(p1.axisRangeMax).toBe(CUSTOM_R);
+      h.mock.grantGenericWrites(['perf']);
+      return { mock: h.mock, p0, p1, id, sharedOrig };
+    }
+
+    // 1. origin 'list' without witness -> refused (0 frames)
+    const b1 = await bothCustomBoard();
+    const sent1 = b1.mock.frameLog.length;
+    expect(() => b1.mock.armSwitchTarget(makeTarget({ axisV2Id: b1.id, rangeUm: 3500, coefficient: 19000, origin: 'list' }))).toThrow(/known switch triple/);
+    expect(b1.mock.frameLog.length).toBe(sent1);
+
+    // 2. origin 'first' -> allowed without witness or knownRows
+    const b2 = await bothCustomBoard();
+    b2.mock.armSwitchTarget(
+      makeTarget({ axisV2Id: b2.id, rangeUm: b2.sharedOrig.rangeUm, coefficient: b2.sharedOrig.coefficient, origin: 'first' }),
+      { firsts: new Map([['1,0', b2.sharedOrig]]) },
+    );
+    const backFrame = encodePerformance(key0, { ...b2.p0, axisRangeMax: b2.sharedOrig.rangeUm, axisCoefficient: b2.sharedOrig.coefficient });
+    await b2.mock.setPerformance(key0, { ...b2.p0, axisRangeMax: b2.sharedOrig.rangeUm, axisCoefficient: b2.sharedOrig.coefficient });
+    await b2.mock.getPerformance(key0);
+    b2.mock.ackReadBack(writeAddressOf(backFrame)!);
+    await b2.mock.commit(SAVE_GROUP.PERFORMANCE);
+
+    // 3. origin 'list' with another key as witness -> allowed
+    const b3 = await bothCustomBoard();
+    const wOther: SwitchWitness = { row: 1, col: 1, first: b3.sharedOrig, wrote: { rangeUm: CUSTOM_R, coefficient: CUSTOM_C } };
+    b3.mock.armSwitchTarget(
+      makeTarget({ axisV2Id: b3.id, rangeUm: 3500, coefficient: 19000, origin: 'list' }),
+      { witness: wOther },
+    );
+    await b3.mock.setPerformance(key0, { ...b3.p0, axisRangeMax: 3500, axisCoefficient: 19000 });
+    expect((await b3.mock.getPerformance(key0)).axisRangeMax).toBe(3500);
+
+    // 4. origin 'list' with the target cell ITSELF as witness -> allowed
+    const b4 = await bothCustomBoard();
+    const wSelf: SwitchWitness = { row: 1, col: 0, first: b4.sharedOrig, wrote: { rangeUm: CUSTOM_R, coefficient: CUSTOM_C } };
+    b4.mock.armSwitchTarget(
+      makeTarget({ axisV2Id: b4.id, rangeUm: 3500, coefficient: 19000, origin: 'list' }),
+      { witness: wSelf },
+    );
+    await b4.mock.setPerformance(key0, { ...b4.p0, axisRangeMax: 3500, axisCoefficient: 19000 });
+    expect((await b4.mock.getPerformance(key0)).axisRangeMax).toBe(3500);
+  });
+
+  it('D-2: witness and knownRows mutated by caller after arming have no effect; witness is re-checked when the frame leaves', async () => {
+    const key0: KeyPos = { row: 1, col: 0 };
+    const key1: KeyPos = { row: 1, col: 1 };
+
+    // 1. Caller mutates knownRows after arming origin 'list' on g60 -> frame still sends cleanly
+    const hKnown = await hydrateGeneric('g60');
+    hKnown.mock.grantGenericWrites(['perf']);
+    hKnown.mock.setGenericBeforeSend(() => {});
+    const rowCopy = { ...G60_KNOWN_ROW };
+    const knownRows = [rowCopy];
+    hKnown.mock.armSwitchTarget(
+      makeTarget({ axisV2Id: UNLISTED_ID, rangeUm: 3500, coefficient: 19000, origin: 'list' }),
+      { knownRows },
+    );
+    rowCopy.id = 0;
+    knownRows.length = 0;
+    await hKnown.mock.setPerformance(key0, { ...hKnown.perfs[0], axisRangeMax: 3500, axisCoefficient: 19000 });
+    expect(hKnown.mock.switchArmed).toBe(false);
+
+    // 2. Caller mutates witness in place after arming -> frame still sends cleanly
+    const hMut = await hydrateGeneric('gmax');
+    const id = hMut.perfs[0].axisV2Id;
+    const orig = { axisV2Id: id, rangeUm: hMut.perfs[0].axisRangeMax, coefficient: hMut.perfs[0].axisCoefficient };
+    hMut.mock.grantGenericWrites(['perf']);
+    hMut.mock.setGenericBeforeSend(() => {});
+    hMut.mock.armSwitchTarget(makeTarget({ row: 1, col: 0, axisV2Id: id, rangeUm: CUSTOM_R, coefficient: CUSTOM_C }));
+    await hMut.mock.setPerformance(key0, { ...hMut.perfs[0], axisRangeMax: CUSTOM_R, axisCoefficient: CUSTOM_C });
+    await hMut.mock.getPerformance(key0);
+    hMut.mock.armSwitchTarget(makeTarget({ row: 1, col: 1, axisV2Id: id, rangeUm: CUSTOM_R, coefficient: CUSTOM_C }));
+    await hMut.mock.setPerformance(key1, { ...hMut.perfs[1], axisRangeMax: CUSTOM_R, axisCoefficient: CUSTOM_C });
+    const p0 = await hMut.mock.getPerformance(key0);
+    await hMut.mock.getPerformance(key1);
+
+    const witness = {
+      row: 1,
+      col: 1,
+      first: { ...orig },
+      wrote: { rangeUm: CUSTOM_R, coefficient: CUSTOM_C },
+    };
+    hMut.mock.armSwitchTarget(
+      makeTarget({ row: 1, col: 0, axisV2Id: id, rangeUm: 3500, coefficient: 19000, origin: 'list' }),
+      { witness },
+    );
+    // Mutate every field of witness in place after arming
+    witness.row = 9;
+    witness.col = 9;
+    witness.first.axisV2Id = 0;
+    witness.first.rangeUm = 0;
+    witness.first.coefficient = 0;
+    witness.wrote.rangeUm = 0;
+    witness.wrote.coefficient = 0;
+    await hMut.mock.setPerformance(key0, { ...p0, axisRangeMax: 3500, axisCoefficient: 19000 });
+    expect(hMut.mock.switchArmed).toBe(false);
+
+    // 3. Witness cell changes on re-read AFTER arming -> frame send is refused with 0 frames
+    const hDrift = await hydrateGeneric('gmax');
+    const dId = hDrift.perfs[0].axisV2Id;
+    const dOrig = { axisV2Id: dId, rangeUm: hDrift.perfs[0].axisRangeMax, coefficient: hDrift.perfs[0].axisCoefficient };
+    hDrift.mock.grantGenericWrites(['perf']);
+    hDrift.mock.setGenericBeforeSend(() => {});
+    hDrift.mock.armSwitchTarget(makeTarget({ row: 1, col: 0, axisV2Id: dId, rangeUm: CUSTOM_R, coefficient: CUSTOM_C }));
+    await hDrift.mock.setPerformance(key0, { ...hDrift.perfs[0], axisRangeMax: CUSTOM_R, axisCoefficient: CUSTOM_C });
+    await hDrift.mock.getPerformance(key0);
+    hDrift.mock.armSwitchTarget(makeTarget({ row: 1, col: 1, axisV2Id: dId, rangeUm: CUSTOM_R, coefficient: CUSTOM_C }));
+    await hDrift.mock.setPerformance(key1, { ...hDrift.perfs[1], axisRangeMax: CUSTOM_R, axisCoefficient: CUSTOM_C });
+    const dp0 = await hDrift.mock.getPerformance(key0);
+    const dp1 = await hDrift.mock.getPerformance(key1);
+
+    hDrift.mock.armSwitchTarget(
+      makeTarget({ row: 1, col: 0, axisV2Id: dId, rangeUm: 3500, coefficient: 19000, origin: 'list' }),
+      { witness: { row: 1, col: 1, first: dOrig, wrote: { rangeUm: CUSTOM_R, coefficient: CUSTOM_C } } },
+    );
+    // Witness cell (1,1) now reports a different coefficient on re-read
+    hDrift.mock.setReplyOverride((req) => (req[0] === 0x04 && req[1] === 0x01 && req[2] === 1 && req[3] === 1
+      ? [0x04, 0x01, ...encodePerformance(key1, { ...dp1, axisCoefficient: 19992 }).slice(2)] : undefined));
+    await hDrift.mock.getPerformance(key1);
+    expect(hDrift.mock.switchArmed).toBe(true);
+    await expectRefusedNoSend(
+      hDrift.mock,
+      encodePerformance(key0, { ...dp0, axisRangeMax: 3500, axisCoefficient: 19000 }),
+      'witness drifted after arming',
+      /known switch triple/,
+    );
   });
 });

@@ -140,6 +140,8 @@ interface GenericGrant {
     readonly opts?: SwitchTargetOptions;
     used: boolean;
   } | null;
+  /** Edit grants only: armed write addresses awaiting a read-back that matches the target (H-1b). */
+  readonly switchSent?: Map<string, ArmedSwitch>;
   /** Commit gate: pending write addresses awaiting an echoed read + `ackReadBack`. */
   readonly pending: Map<string, { group: SaveGroup; readEchoed: boolean }>;
   /** Commit gate (restore grants only, DESIGN v6.48n N1): pre-declared verify-only read addresses awaiting a fresh echoed read + `ackVerifiedRead`. */
@@ -378,6 +380,7 @@ export abstract class BaseTransport implements Ae64Transport {
     if (this.#genericStopped !== null) throw new WriteNotAllowedError();
     this.#grant = {
       mode: 'edit',
+      switchSent: new Map(),
       features: new Set(features),
       pending: new Map(),
       ackedGroups: new Set(),
@@ -432,10 +435,11 @@ export abstract class BaseTransport implements Ae64Transport {
   /**
    * Arms one switch R/c target inside the active generic edit grant (SWL-2).
    * Throws unless support is `'generic'`, connected, no identity change, not stopped, an edit grant with `'perf'`
-   * is active, and `checkSwitchTarget` passes. Replaces any previous armed target and copies inputs defensively.
+   * is active, and `checkSwitchTarget` passes. Clears any earlier target first (even on refusal) and copies inputs defensively.
    */
   armSwitchTarget(target: ArmedSwitch, opts?: SwitchTargetOptions): void {
     if (this.support !== 'generic') throw new Error('armSwitchTarget is only allowed on generic connections');
+    this.disarmSwitchTarget(); // H-2: a refused target leaves nothing armed
     if (!this.connected) throw new Error(t('error.notConnected'));
     if (this.#identityChanged) throw this.#identityChanged;
     if (this.#genericStopped !== null) throw new WriteNotAllowedError();
@@ -472,6 +476,23 @@ export abstract class BaseTransport implements Ae64Transport {
                 })),
               }
             : {}),
+          ...(opts.witness && opts.witness.first && opts.witness.wrote
+            ? {
+                witness: {
+                  row: opts.witness.row,
+                  col: opts.witness.col,
+                  first: {
+                    axisV2Id: opts.witness.first.axisV2Id,
+                    rangeUm: opts.witness.first.rangeUm,
+                    coefficient: opts.witness.first.coefficient,
+                  },
+                  wrote: {
+                    rangeUm: opts.witness.wrote.rangeUm,
+                    coefficient: opts.witness.wrote.coefficient,
+                  },
+                },
+              }
+            : {}),
         }
       : undefined;
     const why = checkSwitchTarget(targetCopy, this.#facts, optsCopy);
@@ -497,6 +518,22 @@ export abstract class BaseTransport implements Ae64Transport {
     const entry = this.#grant.pending.get(key);
     if (!entry) throw new Error(`no pending write for address ${key}`);
     if (!entry.readEchoed) throw new Error(`no echoed read-back received for address ${key} since its last write`);
+    // H-1b: refuse to commit an armed switch write unless the read-back on that profile matches the written triple.
+    const want = this.#grant.switchSent?.get(key);
+    if (want) {
+      const ck = `${want.row},${want.col}`;
+      const got = this.#facts.perf.get(ck);
+      if (
+        this.#facts.activeProfile !== want.profile
+        || !got
+        || got.axisV2Id !== want.axisV2Id
+        || got.axisRangeMax !== want.rangeUm
+        || got.axisCoefficient !== want.coefficient
+      ) {
+        throw new Error(`the key at ${ck} does not hold the switch that was written`);
+      }
+      this.#grant.switchSent!.delete(key);
+    }
     this.#grant.pending.delete(key);
     this.#grant.ackedGroups.add(entry.group);
   }
@@ -677,6 +714,11 @@ export abstract class BaseTransport implements Ae64Transport {
             )
           ) {
             grant.armedSwitch.used = true;
+            const ck = `${payload[2]},${payload[3]}`;
+            const addr = writeAddressOf(payload);
+            if (addr) grant.switchSent?.set(addr, grant.armedSwitch.target);
+            // H-1a: key state is unknown until its next echoed 04 01 (seenNormalReleases stays intact).
+            this.#facts.perf.delete(ck);
           }
         }
         if (k !== null && k !== 'commit' && !isAppliedAtOnce(payload)) {

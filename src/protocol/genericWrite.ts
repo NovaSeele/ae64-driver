@@ -146,9 +146,20 @@ export type ArmedSwitch = {
   readonly origin: 'list' | 'first';
 };
 
+export interface SwitchWitness {
+  readonly row: number;
+  readonly col: number;
+  readonly first: SwitchTargetTriple;
+  readonly wrote: {
+    readonly rangeUm: number;
+    readonly coefficient: number;
+  };
+}
+
 export interface SwitchTargetOptions {
   readonly firsts?: ReadonlyMap<string, SwitchTargetTriple>;
   readonly knownRows?: readonly KnownSwitchRow[];
+  readonly witness?: SwitchWitness;
 }
 
 export interface ArmedSwitchState {
@@ -551,7 +562,7 @@ const SHARED_KNOWN_TRIPLES: ReadonlySet<string> = new Set(
   SHARED_SWITCHES.filter(isValidKnownRow).map((r) => tripleKey(r.id, r.rangeMax, r.coefficient)),
 );
 
-function hasKnownSwitchTriple(facts: GenericFacts, knownRows?: readonly KnownSwitchRow[]): boolean {
+function buildExtraKnownTriples(knownRows?: readonly KnownSwitchRow[]): Set<string> | null {
   let extra: Set<string> | null = null;
   if (knownRows?.length) {
     for (const row of knownRows) {
@@ -560,11 +571,57 @@ function hasKnownSwitchTriple(facts: GenericFacts, knownRows?: readonly KnownSwi
       extra.add(tripleKey(row.id, row.rangeMax, row.coefficient));
     }
   }
-  for (const p of facts.perf.values()) {
-    const k = tripleKey(p.axisV2Id, p.axisRangeMax, p.axisCoefficient);
-    if (SHARED_KNOWN_TRIPLES.has(k) || (extra !== null && extra.has(k))) return true;
+  return extra;
+}
+
+function isKnownTriple(
+  id: number,
+  rangeMax: number,
+  coefficient: number,
+  extra: ReadonlySet<string> | null,
+): boolean {
+  const k = tripleKey(id, rangeMax, coefficient);
+  return SHARED_KNOWN_TRIPLES.has(k) || (extra !== null && extra.has(k));
+}
+
+// D-2: a witness proves the layout on this connection when its `first` is known and the board still shows `wrote` now.
+function matchesWitness(
+  witness: SwitchWitness | undefined,
+  facts: GenericFacts,
+  extra: ReadonlySet<string> | null,
+): boolean {
+  if (!witness || !witness.first || !witness.wrote) return false;
+  if (!isByte(witness.row) || !isByte(witness.col)) return false;
+  const { first, wrote } = witness;
+  if (
+    !Number.isInteger(first.axisV2Id)
+    || !Number.isInteger(first.rangeUm)
+    || !Number.isInteger(first.coefficient)
+    || !Number.isInteger(wrote.rangeUm)
+    || !Number.isInteger(wrote.coefficient)
+  ) {
+    return false;
   }
-  return false;
+  const wck = cellKey(witness.row, witness.col);
+  if (!facts.keyCells.has(wck)) return false;
+  const cur = facts.perf.get(wck);
+  if (!cur) return false;
+  if (!isKnownTriple(first.axisV2Id, first.rangeUm, first.coefficient, extra)) return false;
+  if (cur.axisV2Id !== first.axisV2Id) return false;
+  if (cur.axisRangeMax !== wrote.rangeUm || cur.axisCoefficient !== wrote.coefficient) return false;
+  return true;
+}
+
+function hasKnownSwitchTriple(
+  facts: GenericFacts,
+  knownRows?: readonly KnownSwitchRow[],
+  witness?: SwitchWitness,
+): boolean {
+  const extra = buildExtraKnownTriples(knownRows);
+  for (const p of facts.perf.values()) {
+    if (isKnownTriple(p.axisV2Id, p.axisRangeMax, p.axisCoefficient, extra)) return true;
+  }
+  return matchesWitness(witness, facts, extra);
 }
 
 /**
@@ -622,6 +679,9 @@ export function checkSwitchTarget(
     if (target.coefficient < SWITCH_BOUNDS.coefMin || target.coefficient > SWITCH_BOUNDS.coefMax) {
       return `switch target coefficient ${target.coefficient} outside SWITCH_BOUNDS ${SWITCH_BOUNDS.coefMin}–${SWITCH_BOUNDS.coefMax}`;
     }
+    if (!hasKnownSwitchTriple(facts, opts.knownRows, opts.witness)) {
+      return 'no read key matches a known switch triple';
+    }
   } else if (target.origin === 'first') {
     if (target.rangeUm < FW_AXIS.rangeMin || target.rangeUm > FW_AXIS.rangeMax) {
       return `switch target range ${target.rangeUm} µm outside FW_AXIS ${FW_AXIS.rangeMin}–${FW_AXIS.rangeMax}`;
@@ -638,11 +698,9 @@ export function checkSwitchTarget(
     ) {
       return `switch target for ${target.row},${target.col} does not match recorded first switch`;
     }
+    // D-1: 'first' returns this board's own recorded triple, so it does not ask R5 or use a witness.
   } else {
     return `switch target origin '${String(target.origin)}' invalid`;
-  }
-  if (!hasKnownSwitchTriple(facts, opts.knownRows)) {
-    return 'no read key matches a known switch triple';
   }
   return null;
 }
