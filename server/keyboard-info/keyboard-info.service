@@ -35,11 +35,15 @@ RestrictRealtime=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
 RestrictAddressFamilies=AF_INET AF_INET6
+CapabilityBoundingSet=
+# nginx on this machine is the only client
+IPAddressDeny=any
+IPAddressAllow=localhost
 SystemCallArchitectures=native
 UMask=0027
 
-# Memory cap (DESIGN §3 F8, §9 V7)
-MemoryMax=96M
+# Memory cap (DESIGN §3 F8, §9 V7). Measured on Windows: 64 MB idle, 110 MB peak under load.
+MemoryMax=160M
 
 [Install]
 WantedBy=multi-user.target

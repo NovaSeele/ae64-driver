@@ -8,9 +8,14 @@ const DEFAULT_MAX_DB_BYTES = 100 * 1024 * 1024;
 const DEFAULT_MAX_NEW_PER_DAY = 500;
 const DEFAULT_MAX_USER_TEXTS = 50;
 
+/** How much a report says: channels not read < the user confirmed there are none < a channel list. */
 export function reportRank(hid) {
-  return hid === 'read' || hid === 'full' ? 1 : 0;
+  if (hid === 'read' || hid === 'full') return 2;
+  return hid === 'empty' ? 1 : 0;
 }
+
+// The same order in SQL.
+const RANK_SQL = "(CASE hid WHEN 'read' THEN 2 WHEN 'full' THEN 2 WHEN 'empty' THEN 1 ELSE 0 END)";
 
 /**
  * Canonical same-device hash per CONTRACT §5 + §6 C-1:
@@ -101,16 +106,15 @@ export function createStore({
     commit: db.prepare('COMMIT'),
     rollback: db.prepare('ROLLBACK'),
     pageCount: db.prepare('PRAGMA page_count'),
-    findByHash: db.prepare('SELECT id FROM keyboards WHERE hash = ?'),
-    findRichByKey: db.prepare(
-      "SELECT id FROM keyboards WHERE vendor_id = ? AND product_id = ? AND device_version = ? AND maker = ? AND product = ? AND hid IN ('read', 'full') ORDER BY last_seen DESC, id ASC LIMIT 1",
-    ),
-    findPoorByKey: db.prepare(
-      "SELECT id FROM keyboards WHERE vendor_id = ? AND product_id = ? AND device_version = ? AND maker = ? AND product = ? AND hid IN ('skipped', 'empty') ORDER BY last_seen DESC, id ASC LIMIT 1",
+    findByHash: db.prepare(`SELECT id, ${RANK_SQL} AS rank FROM keyboards WHERE hash = ?`),
+    findOtherRank: db.prepare(
+      `SELECT id, ${RANK_SQL} AS rank FROM keyboards
+        WHERE vendor_id = ? AND product_id = ? AND device_version = ? AND maker = ? AND product = ? AND ${RANK_SQL} <> ?
+        ORDER BY rank DESC, last_seen DESC, id ASC LIMIT 1`,
     ),
     countNewToday: db.prepare('SELECT COUNT(*) AS n FROM keyboards WHERE first_day = ?'),
     bumpCount: db.prepare('UPDATE keyboards SET count = count + 1, last_seen = ? WHERE id = ?'),
-    replacePoor: db.prepare(`
+    replaceRow: db.prepare(`
       UPDATE keyboards
          SET hash = ?,
              usb_version = ?,
@@ -175,33 +179,18 @@ export function createStore({
         stmts.begin.run();
         inTx = true;
 
-        // 1. Exact same keyboard hash -> increment count.
-        const exact = stmts.findByHash.get(hash);
-        if (exact) {
-          stmts.bumpCount.run(nowIso, exact.id);
-          recordUserText(exact.id, report.user, nowIso);
-          stmts.commit.run();
-          inTx = false;
-          return { ok: true, verdict: report.verdict, known: true };
-        }
+        // 1. The row this report belongs to: the same content, else the best known row of the same
+        //    VID+PID+version+maker+product when one of the two says less than the other. Two full lists that differ
+        //    stay apart (two boards, or web and desktop views), and so do two equally poor reports.
+        const row =
+          stmts.findByHash.get(hash) ??
+          stmts.findOtherRank.get(vendorId, productId, deviceVersion, maker, product, rank);
 
-        // 2. Poor report (skipped/empty) when a rich report (read/full) already exists for same VID+PID+version+maker+product -> count on it.
-        if (rank === 0) {
-          const existingRich = stmts.findRichByKey.get(vendorId, productId, deviceVersion, maker, product);
-          if (existingRich) {
-            stmts.bumpCount.run(nowIso, existingRich.id);
-            recordUserText(existingRich.id, report.user, nowIso);
-            stmts.commit.run();
-            inTx = false;
-            return { ok: true, verdict: report.verdict, known: true };
-          }
-        }
-
-        // 3. Rich report (read/full) replaces a poorer row (skipped/empty) of same VID+PID+version+maker+product, never another rich row.
-        if (rank === 1) {
-          const existingPoor = stmts.findPoorByKey.get(vendorId, productId, deviceVersion, maker, product);
-          if (existingPoor) {
-            stmts.replacePoor.run(
+        if (row) {
+          // 2. A report that says more replaces the row, also when the hash is equal (skipped and empty both have no
+          //    collections); any other report only counts.
+          if (rank > row.rank) {
+            stmts.replaceRow.run(
               hash,
               usbVersion,
               maker,
@@ -211,16 +200,18 @@ export function createStore({
               report.source,
               JSON.stringify(report),
               nowIso,
-              existingPoor.id,
+              row.id,
             );
-            recordUserText(existingPoor.id, report.user, nowIso);
-            stmts.commit.run();
-            inTx = false;
-            return { ok: true, verdict: report.verdict, known: true };
+          } else {
+            stmts.bumpCount.run(nowIso, row.id);
           }
+          recordUserText(row.id, report.user, nowIso);
+          stmts.commit.run();
+          inTx = false;
+          return { ok: true, verdict: report.verdict, known: true };
         }
 
-        // 4. New keyboard -> enforce daily new-keyboard cap (counted from DB so it survives restart).
+        // 3. New keyboard -> enforce daily new-keyboard cap (counted from DB so it survives restart).
         const newToday = Number(stmts.countNewToday.get(today).n);
         if (newToday >= maxNewPerDay) {
           stmts.rollback.run();

@@ -7,7 +7,7 @@ import * as path from 'node:path';
 import { buildReport, reportFile } from '../src/kbi/report';
 import { cleanText as pageCleanText } from '../src/kbi/sanitize';
 import { createApp } from '../server/keyboard-info/lib/app.mjs';
-import { normalizeAddr } from '../server/keyboard-info/lib/limits.mjs';
+import { createDailyLimiter, normalizeAddr } from '../server/keyboard-info/lib/limits.mjs';
 import { cleanText } from '../server/keyboard-info/lib/sanitize.mjs';
 import { computeVerdict } from '../server/keyboard-info/lib/verdict.mjs';
 import { runList } from '../server/keyboard-info/list.mjs';
@@ -525,6 +525,19 @@ describe('kbi rate limits, IPv6 /64, IPv4-mapped IPv6, daily new cap, DB cap, an
     expect(logged.join(' ')).not.toContain('198.51.100.7');
   });
 
+  it('an address at its limit may send again after UTC midnight', () => {
+    let clock = Date.UTC(2026, 11, 22, 23, 59, 0);
+    const limiter = createDailyLimiter({ maxPerDay: 2, maxEntries: 100, now: () => clock });
+    expect(limiter.consume('v4:198.51.100.7')).toEqual({ allowed: true });
+    expect(limiter.consume('v4:198.51.100.7')).toEqual({ allowed: true });
+    expect(limiter.consume('v4:198.51.100.7')).toEqual({ allowed: false, retryAfter: 60 });
+    clock += 59_000;
+    expect(limiter.consume('v4:198.51.100.7')).toEqual({ allowed: false, retryAfter: 1 });
+    clock += 1_000;
+    expect(limiter.consume('v4:198.51.100.7')).toEqual({ allowed: true });
+    expect(limiter.size).toBe(1);
+  });
+
   it('enforces daily new-keyboard cap across server restarts (counted from DB) and resets next UTC day', async () => {
     let clock = Date.UTC(2026, 11, 22, 10, 0, 0);
     const { app, dbPath, baseUrl } = await startTestApp({
@@ -737,6 +750,42 @@ describe('kbi persistence, dedup, known flag, and replace rule (CONTRACT §5)', 
   });
 });
 
+describe('kbi replace rule: skipped < empty < read/full (K-1)', () => {
+  const EMPTY = { hid: 'empty', collections: [], verdict: 'none' };
+  const SKIPPED = { hid: 'skipped', collections: [], verdict: 'unknown' };
+  const READ = { hid: 'read' };
+  // The desktop app sees no endpoints, so its interfaces (and hash) differ from the web's.
+  const FULL_NONE = { source: 'desktop', hid: 'full', collections: [], verdict: 'none', interfaces: [{ number: 0, class: 3, subclass: 1, protocol: 1, endpoints: [] }] };
+  const OTHER_IFACE = { interfaces: [{ number: 1, class: 3, subclass: 0, protocol: 0, endpoints: [] }] };
+
+  it.each([
+    ['skipped then empty', [SKIPPED, EMPTY], ['empty', 'none', 2]],
+    ['empty then skipped', [EMPTY, SKIPPED], ['empty', 'none', 2]],
+    ['empty then read', [EMPTY, READ], ['read', 'platform', 2]],
+    ['read then empty', [READ, EMPTY], ['read', 'platform', 2]],
+    ['skipped then empty with other interfaces', [SKIPPED, { ...EMPTY, ...OTHER_IFACE }], ['empty', 'none', 2]],
+    ['empty then skipped with other interfaces', [EMPTY, { ...SKIPPED, ...OTHER_IFACE }], ['empty', 'none', 2]],
+    ['desktop without a list entry, then skipped', [FULL_NONE, SKIPPED], ['full', 'none', 2]],
+    ['skipped, empty, read, skipped', [SKIPPED, EMPTY, READ, SKIPPED], ['read', 'platform', 4]],
+  ])('%s: one row that keeps the best report', async (_name, reports, [hid, verdict, count]) => {
+    const { dbPath, baseUrl } = await startTestApp();
+    for (const [i, r] of reports.entries()) {
+      const res = await (await postReport(baseUrl, makeReport(r as Record<string, unknown>))).json() as { ok: boolean; known: boolean };
+      expect([res.ok, res.known]).toEqual([true, i > 0]);
+    }
+    const db = new nodeSqlite.DatabaseSync(dbPath, { readOnly: true });
+    try {
+      const rows = db.prepare('SELECT hid, verdict, count, source, report_json FROM keyboards').all();
+      expect(rows).toHaveLength(1);
+      expect([rows[0].hid, rows[0].verdict, rows[0].count]).toEqual([hid, verdict, count]);
+      const stored = JSON.parse(String(rows[0].report_json)) as { hid: string; verdict: string; source: string };
+      expect([stored.hid, stored.verdict, stored.source]).toEqual([hid, verdict, rows[0].source]);
+    } finally {
+      db.close();
+    }
+  });
+});
+
 describe('kbi hostile strings and list.mjs safety (DESIGN §7 S3, §9 V6)', () => {
   it('refuses 10 000 char strings with 400 and cleans control/bidi/lone-surrogate/tag chars while keeping HTML', async () => {
     const { dbPath, baseUrl } = await startTestApp({ maxPerAddrPerDay: 50 });
@@ -787,9 +836,10 @@ describe('kbi hostile strings and list.mjs safety (DESIGN §7 S3, §9 V6)', () =
     // Tamper directly with SQLite to inject raw ESC, NUL, CR, LF, BEL, C1 CSI, and bidi marks.
     const rw = new nodeSqlite.DatabaseSync(dbPath);
     try {
-      const poison = 'Evil\x00\x1b[31m\r\n\x07\x9b2J\u202EBoard';
+      // SQLite cuts a text at its NUL, so everything that must be cleaned stands before it.
+      const poison = 'Evil\x1b[31m\r\n\x07\x9b2J\u202EBoard\x00tail';
       rw.prepare('UPDATE keyboards SET product = ?, maker = ? WHERE id = 1').run(poison, `M\x1b[1m${poison}`);
-      rw.prepare('UPDATE user_texts SET model = ? WHERE keyboard_id = 1').run(`U\x1b[32m\x07\u202EModel`);
+      rw.prepare('UPDATE user_texts SET model = ? WHERE keyboard_id = 1').run(`U\x1b[32m\x07\x9b\u202EModel\x00tail`);
       const orig = rw.prepare('SELECT report_json FROM keyboards WHERE id = 1').get();
       const tampered = String(orig?.report_json).replace('AE64 Max', 'AE64\\u001b[31m\\u009b2J\\u202EMax');
       rw.prepare('UPDATE keyboards SET report_json = ? WHERE id = 1').run(tampered);
@@ -804,6 +854,7 @@ describe('kbi hostile strings and list.mjs safety (DESIGN §7 S3, §9 V6)', () =
     const tableOut = execFileSync('node', ['server/keyboard-info/list.mjs', '--db', dbPath], { encoding: 'utf8' });
     expect(tableOut).toContain('1CA6:300D');
     expect(tableOut).toContain('platform');
+    expect(tableOut).toMatch(/ Evil\[31m *2JBoard +M\[1mEvil\[31m *2JBoard .* U\[32mModel/);
     expect(FORBIDDEN_RE.test(tableOut)).toBe(false);
 
     // 2. --json mode via real CLI subprocess (returns JSON array of variants, richer first)

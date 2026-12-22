@@ -7,7 +7,7 @@ Small Node 22 HTTP service (no npm packages, `node:sqlite`) that receives `kbi/1
 - `server.mjs` — entry point (`127.0.0.1:8791`; env: `KBI_PORT`, `KBI_DB`; clean `SIGTERM` shutdown).
 - `lib/` — validation (`validate.mjs`), text cleaning (`sanitize.mjs`), verdict (`verdict.mjs`), per-address daily HMAC rate limit (`limits.mjs`), SQLite store (`store.mjs`), HTTP app factory (`app.mjs`).
 - `list.mjs` — read-only CLI table and `--json <VID:PID>` inspector (sanitizes all output against control characters).
-- `keyboard-info.service` — hardened systemd unit (`MemoryMax=96M`, `--max-old-space-size=48`, `ProtectSystem=strict`, `StateDirectory=keyboard-info`).
+- `keyboard-info.service` — hardened systemd unit (`MemoryMax=160M`, `--max-old-space-size=48`, loopback only, no capabilities, `ProtectSystem=strict`, `StateDirectory=keyboard-info`).
 - `nginx/kbi-http.conf`, `nginx/kbi-location.conf`, `nginx/NOTES.md` — nginx rate limiting, real-IP resolution, CORS-safe error pages, and location config.
 
 ## Deploy order (DESIGN §10)
@@ -37,6 +37,18 @@ Keep this exact order. The service worker caches page response headers at fetch 
    curl -i http://127.0.0.1:8791/api/keyboard-info
    ```
    Expect `204 No Content` for `OPTIONS` and `405 Method Not Allowed` with `{"ok":false,"error":"method_not_allowed"}` and `Cache-Control: no-store` for `GET`.
+4. Measure the memory **before** nginx opens the path. Post a few thousand reports straight to the service (the address header is
+   needed; `report.json` is any saved report), then read the peak:
+   ```sh
+   seq 3000 | xargs -P 32 -I{} sh -c 'curl -s -o /dev/null -w "%{http_code}\n" -X POST http://127.0.0.1:8791/api/keyboard-info \
+     -H "Content-Type: application/json" -H "X-KBI-Addr: 198.18.$(({} / 250)).$(({} % 250))" --data-binary @report.json' | sort | uniq -c
+   grep VmHWM /proc/$(systemctl show -p MainPID --value keyboard-info)/status
+   systemctl show -p MemoryCurrent -p NRestarts keyboard-info
+   ```
+   All answers must be `200` (each post has its own address, because one address is refused after 30 a day, before its
+   body is read). The peak must stay well below 160 MB
+   and `NRestarts` must be 0. Then remove the test rows: stop the service, delete `/var/lib/keyboard-info/reports.sqlite*`
+   (only on this first install, while there is no real report), start it again.
 
 ### 2. Update nginx and verify
 
