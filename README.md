@@ -6,6 +6,8 @@ Local-first driver for magnetic (Hall) keyboards from Everglide and others on th
 (Actuation, Rapid Trigger, dead zones), keymap, lighting, macros and more, directly over WebHID.
 
 Supported keyboards: **AE64 Max** (board `0030000D`, USB PID `0x300D`) and **AE64 Pro** (board `0030000A`, USB PID `0x300A`).
+Other keyboards on the same platform can connect too, and can be changed once the app has checked them. Writing to those
+keyboards has only been tested with simulated keyboards.
 
 **Download for Windows:** [latest release](https://github.com/NovaSeele/ae64-driver/releases/latest):
 `EverDriver_<version>_x64-setup.exe` (installer) or `EverDriver_<version>_x64-portable.zip` (just the exe).
@@ -19,7 +21,7 @@ Nothing to install.
 
 - **Google Chrome or Microsoft Edge, desktop version** (WebHID is only available in these browsers).
   Firefox and Safari are not supported.
-- An Everglide AE64 Max or AE64 Pro connected with a USB cable.
+- An Everglide AE64 Max or AE64 Pro, or another keyboard on the same platform, connected with a USB cable.
 - The app has moved from ae64.novaseele.com (before that ae64max.novaseele.com). The first visit to the new address brings
   your settings and automatic backups along. WebHID permission is per site, so pick your keyboard once more in the browser
   chooser; if you had installed the web app, install it again from the new address.
@@ -48,7 +50,7 @@ npm run typecheck
 
 ## Usage
 
-1. Click **Connect keyboard** and pick your AE64 in the browser dialog. Next time the app reconnects to the
+1. Click **Connect keyboard** and pick your keyboard in the browser dialog. Next time the app reconnects to the
    keyboard you already granted access to.
 2. No keyboard? Click **Demo mode** to try it with a simulated keyboard.
 3. Select keys on the keyboard picture (Ctrl/Shift to add more, drag to box-select, Esc to clear), then adjust

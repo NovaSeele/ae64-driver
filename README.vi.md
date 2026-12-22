@@ -6,6 +6,8 @@ Driver cục bộ cho các bàn phím nam châm (Hall) của Everglide và bàn 
 (Actuation, Rapid Trigger, Deadzone), keymap, đèn, macro… trực tiếp qua WebHID.
 
 Bàn phím được hỗ trợ: **AE64 Max** (board `0030000D`, USB PID `0x300D`) và **AE64 Pro** (board `0030000A`, USB PID `0x300A`).
+Bàn phím khác cùng nền tảng cũng kết nối được, và chỉnh được sau khi ứng dụng đã kiểm tra bàn phím đó. Việc ghi vào các
+bàn phím này mới chỉ được thử với bàn phím giả lập.
 
 **Tải về cho Windows:** [bản phát hành mới nhất](https://github.com/NovaSeele/ae64-driver/releases/latest):
 `EverDriver_<version>_x64-setup.exe` (bộ cài) hoặc `EverDriver_<version>_x64-portable.zip` (chỉ có file exe).
@@ -19,7 +21,7 @@ Không cần cài đặt gì.
 
 - Trình duyệt **Google Chrome hoặc Microsoft Edge bản desktop** (WebHID chỉ có trên các trình duyệt này).
   Firefox và Safari không hỗ trợ.
-- Bàn phím Everglide AE64 Max hoặc AE64 Pro cắm bằng cáp USB.
+- Bàn phím Everglide AE64 Max hoặc AE64 Pro, hoặc bàn phím khác cùng nền tảng, cắm bằng cáp USB.
 - Ứng dụng đã chuyển từ ae64.novaseele.com (trước đó là ae64max.novaseele.com). Lần đầu mở địa chỉ mới, cài đặt và bản sao
   lưu tự động của bạn được mang sang. Quyền WebHID tính theo từng trang, nên bạn chọn lại bàn phím một lần trong hộp thoại
   của trình duyệt; nếu đã cài web app thì cài lại từ địa chỉ mới.
@@ -47,7 +49,7 @@ npm run typecheck
 
 ## Sử dụng
 
-1. Bấm **Kết nối bàn phím** và chọn bàn phím AE64 của bạn trong hộp thoại của trình duyệt. Lần sau ứng dụng tự kết
+1. Bấm **Kết nối bàn phím** và chọn bàn phím của bạn trong hộp thoại của trình duyệt. Lần sau ứng dụng tự kết
    nối lại với bàn phím đã cấp quyền.
 2. Không có bàn phím? Bấm **Chế độ demo** để dùng thử với bàn phím giả lập.
 3. Chọn phím trên hình bàn phím (Ctrl/Shift để chọn thêm, kéo chuột để quét vùng, Esc để bỏ chọn) rồi chỉnh

@@ -1026,8 +1026,13 @@ describe('verifyReleaseDir (DUP-6 --verify)', () => {
   });
 });
 
+// The public half of the EverDriver update key. Installed apps only accept updates signed with it: changing it here
+// cuts them off from every later release.
+const EVERDRIVER_PUBKEY =
+  'dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDBDRkM0NDVEOTJCQjg5NjQKUldSa2lidVNYVVQ4REpFaWRSNmM4elJialZZcFBiTG56bFNPVzZYVDQvUnVvTHg5TTYyZkFTZksK';
+
 describe('repo tauri.conf.json invariants', () => {
-  it('keeps placeholder pubkey, requireSignedVersion true, createUpdaterArtifacts false, and exact endpoint', () => {
+  it('keeps the EverDriver public key, requireSignedVersion true, createUpdaterArtifacts false, and exact endpoint', () => {
     const conf = JSON.parse(fs.readFileSync(path.resolve('src-tauri/tauri.conf.json'), 'utf8')) as {
       bundle: { createUpdaterArtifacts: boolean };
       plugins: {
@@ -1042,10 +1047,10 @@ describe('repo tauri.conf.json invariants', () => {
     expect(conf.bundle.createUpdaterArtifacts).toBe(false);
     expect(conf.plugins.updater).toEqual({
       endpoints: [EXPECTED_ENDPOINT],
-      pubkey: PLACEHOLDER_PUBKEY,
+      pubkey: EVERDRIVER_PUBKEY,
       requireSignedVersion: true,
       windows: { installMode: 'passive' },
     });
-    expect(() => validateTauriConfig(conf)).toThrow(/placeholder/i);
+    expect(() => validateTauriConfig(conf)).not.toThrow();
   });
 });
