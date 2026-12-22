@@ -44,6 +44,10 @@ import FirmwarePage from '../src/pages/FirmwarePage.vue';
 import Sidebar from '../src/components/shell/Sidebar.vue';
 import TopBar from '../src/components/shell/TopBar.vue';
 import ConnectScreen from '../src/components/shell/ConnectScreen.vue';
+import KeyboardInfoDialog from '../src/components/shell/KeyboardInfoDialog.vue';
+import * as kbiSave from '../src/kbi/save';
+import type { KbiCollection, KbiDevice, KbiInterface, KbiVerdict } from '../src/kbi/types';
+import type { KbiWebSession } from '../src/kbi/web';
 import { installLocks, removeLocks } from './fake-locks';
 import { waitForAutoWrites } from './helpers/mkbwAuto';
 import { createPiniaTracker, fakeProfilePollInterval } from './helpers/stopProfilePoll';
@@ -415,6 +419,129 @@ describe('zh mounted pages audit', () => {
   it('ConnectScreen (disconnected) shows no Vietnamese text in zh', async () => {
     await mountPage(ConnectScreen, '/overview');
     assertCleanPage('disconnected:ConnectScreen');
+  });
+
+  it('KeyboardInfoDialog shows no Vietnamese text in zh across all states', async () => {
+    vi.spyOn(kbiSave, 'saveFile').mockImplementation(() => undefined);
+    const device: KbiDevice = {
+      vendorId: 0x1ca6,
+      productId: 0x300d,
+      maker: 'Everglide',
+      product: 'AE64 Max',
+      deviceVersion: '1.2.3',
+      usbVersion: '2.0.0',
+    };
+    const interfaces: KbiInterface[] = [
+      { number: 0, class: 3, subclass: 1, protocol: 1, endpoints: [] },
+    ];
+    const platformCols: KbiCollection[] = [
+      { usagePage: 0xffb0, usage: 0x01, inputs: [{ id: 0, bytes: 64 }], outputs: [{ id: 0, bytes: 64 }], features: [] },
+    ];
+
+    // 1. Web dialog: initial -> F2 question -> channel error -> channels read -> send failed (429 / 503) -> sent (known)
+    {
+      const readChannels = vi.fn<() => Promise<KbiCollection[]>>()
+        .mockResolvedValueOnce([])
+        .mockRejectedValueOnce(new Error('hid fail'))
+        .mockResolvedValueOnce(platformCols);
+      const session: KbiWebSession = {
+        pickUsb: vi.fn(async () => null),
+        readChannels,
+        dispose: vi.fn(async () => undefined),
+      };
+      const w = mount(KeyboardInfoDialog, {
+        props: { open: true, source: 'web', device, interfaces, session },
+        attachTo: document.body,
+        global: { stubs: { transition: true } },
+      });
+      mounted.push(w);
+      await flushPromises();
+      expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
+      assertCleanPage('kbi:web:initial');
+
+      // F2 question state
+      document.body.querySelector<HTMLButtonElement>('[data-test="kbi-read-channels"]')!.click();
+      await flushPromises();
+      expect(document.body.querySelector('[data-test="kbi-f2-box"]')).not.toBeNull();
+      assertCleanPage('kbi:web:f2');
+
+      // Retry -> channel error state
+      document.body.querySelector<HTMLButtonElement>('[data-test="kbi-f2-retry"]')!.click();
+      await flushPromises();
+      expect(document.body.querySelector('[data-test="kbi-channel-error"]')).not.toBeNull();
+      assertCleanPage('kbi:web:channelError');
+
+      // Retry -> channels read + pre-send verdict
+      document.body.querySelector<HTMLButtonElement>('[data-test="kbi-read-channels"]')!.click();
+      await flushPromises();
+      expect(document.body.querySelector('[data-test="kbi-verdict"]')).not.toBeNull();
+      assertCleanPage('kbi:web:channelsRead');
+
+      // Send -> failed 429 + saveFile error
+      vi.spyOn(kbiSave, 'saveFile').mockImplementationOnce(() => { throw new Error('disk'); });
+      vi.stubGlobal('fetch', vi.fn()
+        .mockResolvedValueOnce({ status: 429, ok: false, text: async () => '{"ok":false,"error":"rate_limit"}' })
+        .mockResolvedValueOnce({ status: 503, ok: false, text: async () => '{"ok":false,"error":"full"}' })
+        .mockResolvedValueOnce({ status: 200, ok: true, text: async () => JSON.stringify({ ok: true, verdict: 'platform-new' satisfies KbiVerdict, known: true }) }));
+
+      document.body.querySelector<HTMLButtonElement>('[data-test="kbi-send"]')!.click();
+      await flushPromises();
+      expect(document.body.querySelector('[data-test="kbi-send-error"]')).not.toBeNull();
+      assertCleanPage('kbi:web:failedLimitedSaveErr');
+
+      // Retry -> failed 503
+      document.body.querySelector<HTMLButtonElement>('[data-test="kbi-retry-send"]')!.click();
+      await flushPromises();
+      assertCleanPage('kbi:web:failedFull');
+
+      // Retry -> sent (known)
+      document.body.querySelector<HTMLButtonElement>('[data-test="kbi-retry-send"]')!.click();
+      await flushPromises();
+      expect(document.body.querySelector('[data-test="kbi-known"]')).not.toBeNull();
+      assertCleanPage('kbi:web:sentKnown');
+      unmountAll();
+    }
+
+    // 2. Web dialog: confirmed empty -> none verdict
+    {
+      const session: KbiWebSession = {
+        pickUsb: vi.fn(async () => null),
+        readChannels: vi.fn(async () => []),
+        dispose: vi.fn(async () => undefined),
+      };
+      const w = mount(KeyboardInfoDialog, {
+        props: { open: true, source: 'web', device, interfaces, session },
+        attachTo: document.body,
+        global: { stubs: { transition: true } },
+      });
+      mounted.push(w);
+      await flushPromises();
+      document.body.querySelector<HTMLButtonElement>('[data-test="kbi-read-channels"]')!.click();
+      await flushPromises();
+      document.body.querySelector<HTMLButtonElement>('[data-test="kbi-f2-confirmed"]')!.click();
+      await flushPromises();
+      assertCleanPage('kbi:web:confirmedEmpty');
+      unmountAll();
+    }
+
+    // 3. Desktop dialog: full collections + failed state with selectable address
+    {
+      vi.stubGlobal('fetch', vi.fn().mockRejectedValueOnce(new TypeError('offline')));
+      const w = mount(KeyboardInfoDialog, {
+        props: { open: true, source: 'desktop', device, interfaces, initialCollections: platformCols },
+        attachTo: document.body,
+        global: { stubs: { transition: true } },
+      });
+      mounted.push(w);
+      await flushPromises();
+      assertCleanPage('kbi:desktop:initial');
+
+      document.body.querySelector<HTMLButtonElement>('[data-test="kbi-send"]')!.click();
+      await flushPromises();
+      expect(document.body.querySelector('[data-test="kbi-issue-address"]')).not.toBeNull();
+      assertCleanPage('kbi:desktop:failedNetwork');
+      unmountAll();
+    }
   });
 
   it('every page and cheap dialog/tab shows no Vietnamese text on AE64 Max demo in zh', async () => {

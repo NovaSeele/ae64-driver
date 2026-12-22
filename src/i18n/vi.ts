@@ -17,6 +17,7 @@ import { typingVi } from './typing';
 import { mkbwVi } from './mkbw';
 import { proPresetsVi } from './proPresets';
 import { moveVi } from './move';
+import { kbiVi } from './kbi';
 import { applyPlurals, locale } from './locale';
 import { zhTexts } from './load';
 import { en } from './en';
@@ -348,6 +349,7 @@ export const vi = {
   ...mkbwVi,
   ...proPresetsVi,
   ...moveVi,
+  ...kbiVi,
 } as const;
 
 export type MessageKey = keyof typeof vi;

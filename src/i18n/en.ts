@@ -16,6 +16,7 @@ import { typingEn } from './en/typing';
 import { mkbwEn } from './en/mkbw';
 import { proPresetsEn } from './en/proPresets';
 import { moveEn } from './en/move';
+import { kbiEn } from './en/kbi';
 
 const baseEn: Record<keyof typeof base, string> = {
   'app.name': 'EverDriver',
@@ -344,4 +345,5 @@ export const en = {
   ...mkbwEn,
   ...proPresetsEn,
   ...moveEn,
+  ...kbiEn,
 } as const;

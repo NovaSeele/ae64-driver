@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { IconAlertTriangle, IconCheck, IconCopy, IconPlayerPlay, IconRefresh, IconUsb } from '@tabler/icons-vue';
 import Button from '../ui/Button.vue';
+import KeyboardInfoBlock from './KeyboardInfoBlock.vue';
 import { useToast } from '../ui/toast';
 import { formatRefusalInfo } from '../../data/keyboardExport';
 import { useDeviceStore } from '../../stores/device';
@@ -107,6 +108,7 @@ async function copyRefusalInfo() {
       <p v-if="settings.pollingState === 'error' && settings.pollingError" class="cs__note cs__note--error" role="alert">
         <IconAlertTriangle :size="16" stroke-width="1.5" aria-hidden="true" />{{ settings.pollingError }}
       </p>
+      <KeyboardInfoBlock />
     </div>
   </div>
 </template>
