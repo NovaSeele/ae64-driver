@@ -267,7 +267,10 @@ describe('3.1 desktopUpdater.ts bridge', () => {
   });
 
   it('download classifies signature errors vs reach errors, and install rejects with DesktopUpdateError(install)', async () => {
-    for (const msg of ['invalid minisign header', 'Signature mismatch', 'bad Public Key']) {
+    for (const msg of [
+      'invalid minisign header', 'Signature mismatch', 'bad Public Key',
+      'The update was signed for version 0.4.1 but the update endpoint announced version 9.9.9. The endpoint response may have been tampered with to force installing a different release.',
+    ]) {
       const u = makePluginUpdate({ download: vi.fn().mockRejectedValue(new Error(msg)) });
       pluginUpdater.check.mockResolvedValueOnce(u);
       const rel = (await checkDesktop())!;

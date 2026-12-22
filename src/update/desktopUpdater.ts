@@ -26,7 +26,8 @@ export const CHECK_DEADLINE_MS = 20_000;
 export const DOWNLOAD_STALL_MS = 60_000;
 
 const APP_WINDOW_LOCK = 'ae64-app-window';
-const SIGNATURE_ERROR = /signature|minisign|public key/i;
+// minisign's own errors, and the plugin's "The update was signed for version X but the update endpoint announced version Y".
+const SIGNATURE_ERROR = /signature|minisign|public key|signed for version/i;
 
 type ClosableUpdate = { close(): Promise<void> };
 
