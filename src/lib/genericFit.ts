@@ -5,6 +5,7 @@
 import type { AdvancedRecord, Performance } from '../protocol/types';
 import { mmToUm, umToMm } from '../protocol/codec';
 import { FW_AXIS } from '../protocol/switches';
+import type { SwitchTargetTriple } from '../protocol/genericWrite';
 import { advancedRecordEqual, perfTuningEqual } from './mkbwRestore';
 import type { RestoreProfileData } from './mkbwRestore';
 
@@ -164,7 +165,9 @@ export function fitAdvancedToRange(
 }
 
 /**
- * Fits all `perf` and `advanced` entries in `source` to each cell's current `axisRangeMax` in `perfNow`.
+ * Fits all `perf` and `advanced` entries in `source` to each cell's target `axisRangeMax`:
+ * for `perf` cells present in `opts.switchTriples` (journal switch restore), uses the R being restored;
+ * for all other `perf` and `advanced` cells, uses the current `axisRangeMax` in `perfNow`.
  * Does not mutate `source`. Cells absent from `perfNow`, with R outside `FW_AXIS`, or when `stepUm` is null
  * stay unchanged, and so does a record the key already holds as it is (nothing would be written for it).
  * `ownRange` (picked files): a value above the travel the file itself gives for that key is not a changed switch but a
@@ -175,7 +178,11 @@ export function fitRestoreSource(
   source: RestoreProfileData,
   perfNow: ReadonlyMap<string, Performance>,
   stepUm: number | null,
-  opts: { advancedNow?: ReadonlyMap<string, AdvancedRecord>; ownRange?: boolean } = {},
+  opts: {
+    advancedNow?: ReadonlyMap<string, AdvancedRecord>;
+    ownRange?: boolean;
+    switchTriples?: ReadonlyMap<string, SwitchTargetTriple>;
+  } = {},
 ): { source: RestoreProfileData; lowered: ReadonlySet<string> } {
   const aboveOwnRange = (cell: string, mms: readonly number[]): boolean => {
     const own = opts.ownRange ? source.perf.get(cell)?.axisRangeMax : undefined;
@@ -189,9 +196,14 @@ export function fitRestoreSource(
   let nextPerf: Map<string, Performance> | null = null;
   for (const [cell, perf] of source.perf) {
     const cur = perfNow.get(cell);
-    if (!cur || !isValidRange(cur.axisRangeMax)) continue;
-    if (perfTuningEqual(perf, cur) || aboveOwnRange(cell, perfDistances(perf))) continue;
-    const fitted = fitPerfToRange(perf, cur.axisRangeMax, stepUm);
+    if (!cur) continue;
+    const sw = opts.switchTriples?.get(cell);
+    const restoreSwitch = sw !== undefined && sw.axisV2Id === cur.axisV2Id;
+    const targetRangeUm = restoreSwitch ? sw.rangeUm : cur.axisRangeMax;
+    if (!isValidRange(targetRangeUm)) continue;
+    const rcRestored = restoreSwitch && (sw.rangeUm !== cur.axisRangeMax || sw.coefficient !== cur.axisCoefficient);
+    if ((!rcRestored && perfTuningEqual(perf, cur)) || aboveOwnRange(cell, perfDistances(perf))) continue;
+    const fitted = fitPerfToRange(perf, targetRangeUm, stepUm);
     if (fitted.lowered) {
       if (!nextPerf) nextPerf = new Map(source.perf);
       nextPerf.set(cell, fitted.value);

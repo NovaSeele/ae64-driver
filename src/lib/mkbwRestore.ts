@@ -18,7 +18,7 @@ import { restoreFrames } from '../protocol/client';
 import type { GenericVerifyRead } from '../protocol/client';
 import { hex4 } from '../protocol/genericName';
 import { checkGenericWrite, readAddressOf } from '../protocol/genericWrite';
-import type { GenericFacts, RestoreSource, WriteKind } from '../protocol/genericWrite';
+import type { GenericFacts, RestoreSource, SwitchTargetTriple, WriteKind } from '../protocol/genericWrite';
 import { formatMessage, msg } from './readErrorText';
 import type { MessageDesc } from './readErrorText';
 import { settleVerify } from './settleVerify';
@@ -80,6 +80,8 @@ export interface RestorePlanOptions {
   legend?: (keyId: number) => string;
   /** Target strings of open `onCommit` journal entries for this restore's profile; never skipped as equal (DESIGN v6.48n N1). */
   forceTargets?: ReadonlySet<string>;
+  /** Journal `before` switch triples to restore on `'free'` generic boards (SWL-2). Never passed for baselines or files. */
+  switchTriples?: ReadonlyMap<string, SwitchTargetTriple>;
 }
 
 interface RestoreJobBase {
@@ -157,10 +159,16 @@ export function perfTuningEqual(a: Performance, b: Performance): boolean {
     && mmToUm(a.releaseDeadStroke) === mmToUm(b.releaseDeadStroke);
 }
 
+/** Exact compare for switch triple (`axisV2Id`, `axisRangeMax`, `axisCoefficient`). */
+function perfTripleEqual(a: Performance, b: Performance): boolean {
+  return a.axisV2Id === b.axisV2Id
+    && a.axisRangeMax === b.axisRangeMax
+    && a.axisCoefficient === b.axisCoefficient;
+}
+
 /** Exact §14.12 compare for `calibrate` and switch triple (sensor block excluding `axis`). */
 function perfSensorEqual(a: Performance, b: Performance): boolean {
-  return a.calibrate === b.calibrate && a.axisV2Id === b.axisV2Id
-    && a.axisRangeMax === b.axisRangeMax && a.axisCoefficient === b.axisCoefficient;
+  return a.calibrate === b.calibrate && perfTripleEqual(a, b);
 }
 
 /** Exact §14.7 / §14.11 compare for a `Performance` record (all 13 fields, distances in µm). */
@@ -1209,9 +1217,11 @@ export function buildPlanA(
 }
 
 /**
- * Phase 4 (Plan B): one `04 02` per key whose mode or any of the 7 distances differ from `reread`
- * (or a read-only verify job when equal and in `forceTargets`, DESIGN v6.48n N1).
- * Takes `source`'s mode and distances, and `reread`'s sensor block (`axis`, `calibrate`, triple) so W1 holds.
+ * Phase 4 (Plan B): one `04 02` per key whose mode or any of the 7 distances differ from `reread`,
+ * or whose cell is in `opts.switchTriples` with a differing R/c (SWL-2),
+ * or a read-only verify job when equal and in `forceTargets` (DESIGN v6.48n N1).
+ * Takes `source`'s mode and distances, `reread`'s `axis`, `calibrate`, and `axisV2Id`, and
+ * `opts.switchTriples`'s R/c for listed journal switch cells (else `reread`'s R/c) so W1 holds.
  * Never falls back to `source`'s sensor block: a cell missing from `reread` emits no job and is counted by `compareAfterRestore`.
  */
 export function buildPlanB(
@@ -1221,13 +1231,19 @@ export function buildPlanB(
 ): RestoreJob[] {
   const keyLegend = makeLegendLookup(opts);
   const force = opts?.forceTargets;
+  const switchTriples = opts?.switchTriples;
   const jobs: RestoreJob[] = [];
 
   for (const cell of [...source.perf.keys()].sort(compareTupleKeys)) {
     const src = source.perf.get(cell)!;
     const cur = reread.perf.get(cell);
     if (!cur) continue;
-    const equal = perfTuningEqual(src, cur);
+    const sw = switchTriples?.get(cell);
+    const restoreSwitch = sw !== undefined && sw.axisV2Id === cur.axisV2Id;
+    const targetRangeMax = restoreSwitch ? sw.rangeUm : cur.axisRangeMax;
+    const targetCoefficient = restoreSwitch ? sw.coefficient : cur.axisCoefficient;
+    const rcDiffers = targetRangeMax !== cur.axisRangeMax || targetCoefficient !== cur.axisCoefficient;
+    const equal = perfTuningEqual(src, cur) && !rcDiffers;
     if (equal && !force?.has(`perf:${cell}`)) continue;
     const [row, col] = cell.split(',').map(Number);
     const pos: KeyPos = { row, col };
@@ -1237,7 +1253,7 @@ export function buildPlanB(
       rtFirstTouch: src.rtFirstTouch, rtPress: src.rtPress, rtRelease: src.rtRelease,
       pressDeadStroke: src.pressDeadStroke, releaseDeadStroke: src.releaseDeadStroke,
       axis: cur.axis, calibrate: cur.calibrate,
-      axisV2Id: cur.axisV2Id, axisRangeMax: cur.axisRangeMax, axisCoefficient: cur.axisCoefficient,
+      axisV2Id: cur.axisV2Id, axisRangeMax: targetRangeMax, axisCoefficient: targetCoefficient,
     };
     const payload = equal ? [] : restoreFrames.performance(pos, value);
     const labelMsg = msg('mkbw.restore.jobPerf', { key: keyLegend(pos) });
@@ -1273,13 +1289,26 @@ export function buildRgbSleep(source: RestoreProfileData, read: RestoreProfileDa
 }
 
 /** Builds the `RestoreSource` maps for `grantGenericRestore(..., 'restoreLocal', source)`. */
-export function buildRestoreSource(source: RestoreProfileData): RestoreSource {
+export function buildRestoreSource(
+  source: RestoreProfileData,
+  switchBefore?: ReadonlyMap<string, SwitchTargetTriple>,
+): RestoreSource {
   return {
     lightBase: new Map(source.lightBase),
     palette: new Map(source.palette),
     ledPages: new Map(source.ledPages),
     keymap: new Map(source.keymap),
     perf: new Map(source.perf),
+    ...(switchBefore && switchBefore.size > 0
+      ? {
+          switchBefore: new Map(
+            Array.from(switchBefore.entries(), ([k, v]) => [
+              k,
+              { axisV2Id: v.axisV2Id, rangeUm: v.rangeUm, coefficient: v.coefficient },
+            ]),
+          ),
+        }
+      : {}),
     advanced: new Map(source.advanced),
     profileNames: new Map(source.profileNames),
     rgbSleep: source.rgbSleep,
@@ -1450,13 +1479,16 @@ export async function settleAfterRestoreLedPages(
  * Compares the post-restore full read (`after`) against `source` and the pre-restore read (`before`).
  * - Every record in `source` must equal `after`, except:
  *   - `axis`: counted only in `axisDiffers`, never in `differs`;
- *   - `calibrate` + switch triple: compared against `before` (if changed from `before`, counts in `differs`;
- *     if equal to `before` but different from `source`, sets `sensorDiffers: true` and does not count).
+ *   - for cells in `switchTriples` (journal switch restore, SWL-2): the switch triple must equal `source` (`before` in
+ *     the journal) and `switchTriples`'s target (otherwise counts in `differs`), while `calibrate` keeps the pre-restore rule;
+ *   - for every other cell: `calibrate` + switch triple are compared against `before` (if changed from `before`, counts
+ *     in `differs`; if equal to `before` but different from `source`, sets `sensorDiffers: true` and does not count).
  */
 export function compareAfterRestore(
   source: RestoreProfileData,
   before: RestoreProfileData,
   after: RestoreProfileData,
+  switchTriples?: ReadonlyMap<string, SwitchTargetTriple>,
 ): RestoreCompareResult {
   let differs = 0;
   let axisDiffers = false;
@@ -1493,6 +1525,18 @@ export function compareAfterRestore(
     if (afterPerf.axis !== srcPerf.axis) axisDiffers = true;
 
     const beforePerf = before.perf.get(cell);
+    const sw = switchTriples?.get(cell);
+    if (sw !== undefined) {
+      const calChangedFromBefore = !beforePerf || afterPerf.calibrate !== beforePerf.calibrate;
+      if (!calChangedFromBefore && afterPerf.calibrate !== srcPerf.calibrate) sensorDiffers = true;
+      const tripleMatched = perfTripleEqual(afterPerf, srcPerf)
+        && afterPerf.axisV2Id === sw.axisV2Id
+        && afterPerf.axisRangeMax === sw.rangeUm
+        && afterPerf.axisCoefficient === sw.coefficient;
+      if (!perfTuningEqual(srcPerf, afterPerf) || !tripleMatched || calChangedFromBefore) differs++;
+      continue;
+    }
+
     const sensorChangedFromBefore = !beforePerf || !perfSensorEqual(afterPerf, beforePerf);
     if (!sensorChangedFromBefore && !perfSensorEqual(afterPerf, srcPerf)) sensorDiffers = true;
     if (!perfTuningEqual(srcPerf, afterPerf) || sensorChangedFromBefore) differs++;

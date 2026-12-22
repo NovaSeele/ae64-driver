@@ -16,7 +16,7 @@ import type {
 } from '../protocol';
 import { GenericIdentityChangedError, NoEchoError, WritesDeniedError } from '../protocol/client';
 import { createGenericFacts, denylistMatch, failedAddressFor, formatFailedAddress, kindOf } from '../protocol/genericWrite';
-import type { GenericFacts, RestoreSource, WriteKind } from '../protocol/genericWrite';
+import type { GenericFacts, RestoreSource, SwitchTargetTriple, WriteKind } from '../protocol/genericWrite';
 import { serialReadable } from '../protocol/firmware';
 import { FW_AXIS } from '../protocol/switches';
 import { deviceLockName, holdsLock, locksAvailable } from '../protocol/tabLock';
@@ -36,6 +36,11 @@ import {
   settleAfterRestoreLedPages, validateBackupFile,
 } from '../lib/mkbwRestore';
 import { fitRestoreSource } from '../lib/genericFit';
+import {
+  SWITCH_RECORD_SCHEMA, mergeSwitchCells, parseSwitchRecord, restoreTriples, switchCellKey,
+  withFirsts, withGot, withWrote,
+} from '../lib/switchRecord';
+import type { SwitchRC, SwitchRecordCells, SwitchRecordFile } from '../lib/switchRecord';
 import type {
   JournalSourceContext, RestoreIdentity, RestoreJob, RestorePlanOptions, RestoreProfileData,
 } from '../lib/mkbwRestore';
@@ -55,7 +60,16 @@ import type {
 
 export const MKBW_RECORD_PREFIX = 'ae64:mkbw:';
 export const MKBW_BACKUP_PREFIX = 'ae64:mkbw-backup:';
+export const MKBW_SWITCH_PREFIX = 'ae64:mkb-switch:';
 export const MKBW_STORAGE_TEST_KEY = 'ae64:mkbw-storage-test';
+
+export type SwitchRecordState = 'ok' | 'none' | 'unreadable';
+export interface SwitchSpreadItem {
+  row: number;
+  col: number;
+  before: Performance;
+  now: Performance;
+}
 export const MKBW_BACKUP_SCHEMA = 'mkb-backup/1' as const;
 const BACKUP_SCHEMA_VERSION_RE = /^mkb-backup\/(\d+)$/;
 
@@ -806,6 +820,41 @@ function writeStoredRecord(kbKey: string, rec: MkbwRecord): boolean {
   }
 }
 
+type InspectSwitchRecordResult =
+  | { status: 'missing' }
+  | { status: 'ok'; file: SwitchRecordFile }
+  | { status: 'unreadable' }
+  | { status: 'ioError' };
+
+function inspectSwitchRecord(kbKey: string): InspectSwitchRecordResult {
+  let raw: string | null;
+  try {
+    raw = localStorage.getItem(`${MKBW_SWITCH_PREFIX}${kbKey}`);
+  } catch {
+    return { status: 'ioError' };
+  }
+  if (raw === null) return { status: 'missing' };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { status: 'unreadable' };
+  }
+  const file = parseSwitchRecord(parsed);
+  if (!file) return { status: 'unreadable' };
+  return { status: 'ok', file };
+}
+
+function writeSwitchRecord(kbKey: string, cells: SwitchRecordCells): boolean {
+  const file: SwitchRecordFile = { schema: SWITCH_RECORD_SCHEMA, cells };
+  try {
+    localStorage.setItem(`${MKBW_SWITCH_PREFIX}${kbKey}`, JSON.stringify(file));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function writeStoredBackup(id: string, backup: MkbwBackup): boolean {
   try {
     localStorage.setItem(`${MKBW_BACKUP_PREFIX}${id}`, JSON.stringify(backup));
@@ -922,7 +971,11 @@ interface PageMemoryEntry {
   noserialOps: NoserialOp[];
   /** True when a non-op save failed (`stop`, `timeouts`, `journal`, live `noserialOpen`). */
   metaDirty: boolean;
-  /** True when any page-lifetime map change has not yet reached `localStorage` (`metaDirty || noserialOps.length > 0`; F13, T5). */
+  /** Unsaved switch record cells when a later save (`saveSwitchGot` / `recordSwitchSpread`) failed (SWL-2). */
+  switchCells: SwitchRecordCells;
+  /** True when `switchCells` holds unsaved changes for `ae64:mkb-switch:<kbKey>` (SWL-2). */
+  switchDirty: boolean;
+  /** True when any page-lifetime map change has not yet reached `localStorage` (`metaDirty || noserialOps.length > 0 || switchDirty`; F13, T5). */
   dirty: boolean;
   /** S2PB-5 / V14-2: pending discard armed on a corrupt record; applied only after a WebHID `disconnect` event + next connection. */
   pendingDiscard: PendingDiscardState | null;
@@ -1157,6 +1210,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
   const replugChecking = ref(false);
   /** Connection-scoped baselines for `noserial` keyboards (WR5: never persisted, never shared across connections). */
   const connNoserialBaselines = new Map<number, MkbwBackup>();
+  /** Connection-scoped switch records for `noserial` keyboards (SWL-2: page memory only, per connection id, nothing in storage). */
+  const noserialSwitchRecords = new Map<string, SwitchRecordCells>();
   /** Bumped on mutations to `pageMap`, `localStorage`, `connNoserialBaselines`, etc. so computed views refresh. */
   const rev = ref(0);
   const bump = (): void => { rev.value++; };
@@ -1173,6 +1228,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
         noserialOpen: {},
         noserialOps: [],
         metaDirty: false,
+        switchCells: {},
+        switchDirty: false,
         dirty: false,
         pendingDiscard: null,
         pendingRetry: null,
@@ -1194,7 +1251,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     });
     if (ok) {
       mem.noserialOps = [];
-      mem.dirty = mem.metaDirty;
+      mem.dirty = mem.metaDirty || mem.switchDirty;
     } else {
       mem.dirty = true;
     }
@@ -1289,33 +1346,51 @@ export const useMkbwStore = defineStore('mkbw', () => {
     const mem = pageMap.get(kbKey);
     if (!mem || !mem.dirty) return true;
     const build = appBuildVersion();
-    const ok = mutateStoredRecord(kbKey, noSerial, (rec) => {
-      if (mem.stop) rec.stop = cloneJson(mem.stop);
-      for (const k of ALL_WRITE_KINDS) {
-        const m = mem.timeouts[k];
-        if (m && m.build === build && m.count > 0) {
-          const cur = rec.timeouts[k];
-          if (!cur || cur.build !== build || m.count > cur.count) rec.timeouts[k] = { build, count: m.count };
+    let metaOk = true;
+    if (mem.metaDirty || mem.noserialOps.length > 0) {
+      metaOk = mutateStoredRecord(kbKey, noSerial, (rec) => {
+        if (mem.stop) rec.stop = cloneJson(mem.stop);
+        for (const k of ALL_WRITE_KINDS) {
+          const m = mem.timeouts[k];
+          if (m && m.build === build && m.count > 0) {
+            const cur = rec.timeouts[k];
+            if (!cur || cur.build !== build || m.count > cur.count) rec.timeouts[k] = { build, count: m.count };
+          }
         }
+        if (noSerial) {
+          for (const [cid, cnt] of Object.entries(mem.noserialOpen)) {
+            if (cnt > 0) rec.noserialOpen[cid] = cnt;
+          }
+          for (const op of mem.noserialOps) {
+            applyNoserialOp(rec, op, true);
+          }
+        } else {
+          // Union-append unsaved map entries into storage by id (mem's fresher states win; other pages' entries stay).
+          rec.journal = unionJournalEntries(mem.journal, rec.journal);
+        }
+      });
+      if (metaOk) {
+        mem.metaDirty = false;
+        mem.noserialOps = [];
       }
-      if (noSerial) {
-        for (const [cid, cnt] of Object.entries(mem.noserialOpen)) {
-          if (cnt > 0) rec.noserialOpen[cid] = cnt;
-        }
-        for (const op of mem.noserialOps) {
-          applyNoserialOp(rec, op, true);
+    }
+    let switchOk = true;
+    if (!noSerial && mem.switchDirty) {
+      const inspected = inspectSwitchRecord(kbKey);
+      if (inspected.status === 'ok' || inspected.status === 'missing') {
+        const storedCells = inspected.status === 'ok' ? inspected.file.cells : {};
+        const merged = mergeSwitchCells(storedCells, mem.switchCells);
+        switchOk = writeSwitchRecord(kbKey, merged);
+        if (switchOk) {
+          mem.switchCells = merged;
+          mem.switchDirty = false;
         }
       } else {
-        // Union-append unsaved map entries into storage by id (mem's fresher states win; other pages' entries stay).
-        rec.journal = unionJournalEntries(mem.journal, rec.journal);
+        switchOk = false;
       }
-    });
-    if (ok) {
-      mem.metaDirty = false;
-      mem.noserialOps = [];
-      mem.dirty = false;
     }
-    return ok;
+    mem.dirty = mem.metaDirty || mem.noserialOps.length > 0 || mem.switchDirty;
+    return metaOk && switchOk;
   }
 
   /** Reads merged record for `kbKey`, consulting `pageMap` BEFORE `localStorage` (§14.4.3, WR5, S2PB-5, S2F-R2). */
@@ -1515,6 +1590,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     connNoserialHadOpen = false;
     mem.journal = [];
     connNoserialBaselines.clear();
+    noserialSwitchRecords.delete(connId);
   }
 
   function resetConnectionLocalState(): void {
@@ -1536,6 +1612,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     connNoserialHadOpen = false;
     factsReadSeq++;
     connNoserialBaselines.clear();
+    if (activeConnId) noserialSwitchRecords.delete(activeConnId);
     connOpenModes.clear();
     perfLedger.clear();
     perfLedgerRev.value++;
@@ -1586,6 +1663,39 @@ export const useMkbwStore = defineStore('mkbw', () => {
     return desc ? { ...stop, reason: formatMessage(desc) } : stop;
   });
   const journal = computed<readonly MkbwJournalEntry[]>(() => currentRecord.value?.journal ?? []);
+  const effectiveSwitchState = computed<{ cells: SwitchRecordCells; state: SwitchRecordState }>(() => {
+    void rev.value;
+    const kbKey = activeKbKey.value;
+    if (!kbKey || device.support !== 'generic') return { cells: {}, state: 'none' };
+    if (activeNoSerial.value) {
+      const cells = activeConnId ? noserialSwitchRecords.get(activeConnId) : undefined;
+      if (cells && Object.keys(cells).length > 0) return { cells, state: 'ok' };
+      return { cells: {}, state: 'none' };
+    }
+    const inspected = inspectSwitchRecord(kbKey);
+    const mem = pageMap.get(kbKey);
+    if (inspected.status === 'unreadable') {
+      return { cells: {}, state: 'unreadable' };
+    }
+    if (inspected.status === 'ioError') {
+      return {
+        cells: mem?.switchDirty ? mergeSwitchCells({}, mem.switchCells) : {},
+        state: 'unreadable',
+      };
+    }
+    if (inspected.status === 'missing') {
+      if (mem?.switchDirty && Object.keys(mem.switchCells).length > 0) {
+        return { cells: mergeSwitchCells({}, mem.switchCells), state: 'ok' };
+      }
+      return { cells: {}, state: 'none' };
+    }
+    const cells = mem?.switchDirty
+      ? mergeSwitchCells(inspected.file.cells, mem.switchCells)
+      : inspected.file.cells;
+    return { cells, state: 'ok' };
+  });
+  const switchRecord = computed<SwitchRecordCells>(() => effectiveSwitchState.value.cells);
+  const switchRecordState = computed<SwitchRecordState>(() => effectiveSwitchState.value.state);
   const timeouts = computed<Partial<Record<WriteKind, MkbwTimeoutCount>>>(() => currentRecord.value?.timeouts ?? {});
   /** Pure map rendered by the `noserial` card notice; pass this snapshot to `dismissNoserialNotice(shown)` (§14.4.2 S2F-R2). */
   const noserialUncheckedShown = computed<Readonly<Record<string, number>>>(() => {
@@ -3366,11 +3476,12 @@ export const useMkbwStore = defineStore('mkbw', () => {
 
   // ------------------------------------------------------------------ Journal & Write Log (§14.11, §14.16, S2PB-4, S2PB-6, D2, V14-1)
 
-  function handleLaterSaveFailure(t: Ae64Transport | null, deferToast: boolean): void {
+  function handleLaterSaveFailure(t: Ae64Transport | null, deferToast: boolean, target: 'meta' | 'switch' = 'meta'): void {
     const kbKey = activeKbKey.value;
     if (kbKey) {
       const mem = getOrCreatePageEntry(kbKey);
-      mem.metaDirty = true;
+      if (target === 'switch') mem.switchDirty = true;
+      else mem.metaDirty = true;
       mem.dirty = true;
     }
     if (deferToast) {
@@ -3493,6 +3604,212 @@ export const useMkbwStore = defineStore('mkbw', () => {
       });
     }
     if (!saved) handleLaterSaveFailure(device.transport, false);
+    bump();
+  }
+
+  // ------------------------------------------------------------------ Switch record storage (SWL-2)
+
+  /**
+   * Saves `first` for all valid keys read in `profile` in one save (re-reading storage and merging by cell).
+   * Throws `JournalSaveError` if saving fails or the stored record is unreadable (never overwrites an unreadable record).
+   * On `noserial` boards, lives in per-connection page memory only (nothing in `localStorage`).
+   */
+  function saveSwitchFirsts(profile: number, reads: ReadonlyMap<string, Performance>): void {
+    const kbKey = activeKbKey.value;
+    if (!kbKey || device.support !== 'generic') throw new JournalSaveError(tr('error.notConnected'));
+    if (activeNoSerial.value) {
+      if (!activeConnId) activeConnId = randomConnId();
+      const cur = noserialSwitchRecords.get(activeConnId) ?? {};
+      noserialSwitchRecords.set(activeConnId, withFirsts(cur, profile, reads));
+      bump();
+      return;
+    }
+    const inspected = inspectSwitchRecord(kbKey);
+    if (inspected.status === 'unreadable' || inspected.status === 'ioError') {
+      throw new JournalSaveError(tr('mkbw.storage.stopSaveFailed'));
+    }
+    const mem = getOrCreatePageEntry(kbKey);
+    const storedCells = inspected.status === 'ok' ? inspected.file.cells : {};
+    const baseCells = mem.switchDirty ? mergeSwitchCells(storedCells, mem.switchCells) : storedCells;
+    const nextCells = withFirsts(baseCells, profile, reads);
+    if (!writeSwitchRecord(kbKey, nextCells)) {
+      throw new JournalSaveError(tr('mkbw.storage.stopSaveFailed'));
+    }
+    mem.switchCells = nextCells;
+    mem.switchDirty = false;
+    mem.dirty = mem.metaDirty || mem.noserialOps.length > 0;
+    bump();
+  }
+
+  /**
+   * Appends a target R/c to `wrote` before an armed frame leaves (re-reading storage and merging by cell).
+   * Throws `JournalSaveError` if saving fails, the stored record is unreadable, or the cell has no valid `first` record.
+   * On `noserial` boards, lives in per-connection page memory only (nothing in `localStorage`).
+   */
+  function saveSwitchWrote(profile: number, cell: string, rc: SwitchRC): void {
+    const kbKey = activeKbKey.value;
+    if (!kbKey || device.support !== 'generic') throw new JournalSaveError(tr('error.notConnected'));
+    const key = switchCellKey(profile, cell);
+    if (activeNoSerial.value) {
+      const cur = activeConnId ? (noserialSwitchRecords.get(activeConnId) ?? {}) : {};
+      const next = withWrote(cur, key, rc);
+      if (next === cur) throw new JournalSaveError(tr('mkbw.storage.stopSaveFailed'));
+      if (!activeConnId) activeConnId = randomConnId();
+      noserialSwitchRecords.set(activeConnId, next);
+      bump();
+      return;
+    }
+    const inspected = inspectSwitchRecord(kbKey);
+    if (inspected.status === 'unreadable' || inspected.status === 'ioError') {
+      throw new JournalSaveError(tr('mkbw.storage.stopSaveFailed'));
+    }
+    const mem = getOrCreatePageEntry(kbKey);
+    const storedCells = inspected.status === 'ok' ? inspected.file.cells : {};
+    const baseCells = mem.switchDirty ? mergeSwitchCells(storedCells, mem.switchCells) : storedCells;
+    const nextCells = withWrote(baseCells, key, rc);
+    if (nextCells === baseCells) {
+      throw new JournalSaveError(tr('mkbw.storage.stopSaveFailed'));
+    }
+    if (!writeSwitchRecord(kbKey, nextCells)) {
+      throw new JournalSaveError(tr('mkbw.storage.stopSaveFailed'));
+    }
+    mem.switchCells = nextCells;
+    mem.switchDirty = false;
+    mem.dirty = mem.metaDirty || mem.noserialOps.length > 0;
+    bump();
+  }
+
+  /**
+   * Appends a differing read-back R/c to `got` (R1). Never throws: updates page memory first and reports
+   * any storage failure like `journalUpdate` (without ever overwriting an unreadable record).
+   */
+  function saveSwitchGot(profile: number, cell: string, rc: SwitchRC): void {
+    const kbKey = activeKbKey.value;
+    if (!kbKey || device.support !== 'generic') return;
+    const key = switchCellKey(profile, cell);
+    if (activeNoSerial.value) {
+      if (!activeConnId) return;
+      const cur = noserialSwitchRecords.get(activeConnId);
+      if (!cur) return;
+      const next = withGot(cur, key, rc);
+      if (next === cur) return;
+      noserialSwitchRecords.set(activeConnId, next);
+      bump();
+      return;
+    }
+    const mem = getOrCreatePageEntry(kbKey);
+    const inspected = inspectSwitchRecord(kbKey);
+    if (inspected.status === 'unreadable') {
+      // Never overwrite an unreadable or newer record, and do not mark switchDirty (it can never flush).
+      pendingLaterSaveFailed = true;
+      bump();
+      return;
+    }
+    const baseCells = inspected.status === 'ok'
+      ? (mem.switchDirty ? mergeSwitchCells(inspected.file.cells, mem.switchCells) : inspected.file.cells)
+      : mem.switchCells;
+    const nextCells = withGot(baseCells, key, rc);
+    if (nextCells !== baseCells) {
+      mem.switchCells = nextCells;
+    }
+    if (inspected.status === 'ioError') {
+      handleLaterSaveFailure(device.transport, true, 'switch');
+      bump();
+      return;
+    }
+    if (nextCells === baseCells) return;
+    if (!writeSwitchRecord(kbKey, nextCells)) {
+      handleLaterSaveFailure(device.transport, true, 'switch');
+    } else {
+      mem.switchDirty = false;
+      mem.dirty = mem.metaDirty || mem.noserialOps.length > 0;
+    }
+    bump();
+  }
+
+  /**
+   * Records a spread stop's affected keys (R2): adds a `'stray'` journal entry (`before`) and records `got` (`now`'s R/c)
+   * for each changed key in one batched save per key store. Never throws and never overwrites an unreadable record.
+   */
+  function recordSwitchSpread(profile: number, changed: readonly SwitchSpreadItem[]): void {
+    const kbKey = activeKbKey.value;
+    if (!kbKey || device.support !== 'generic' || changed.length === 0) return;
+    const mem = getOrCreatePageEntry(kbKey);
+    if (!activeConnId) activeConnId = randomConnId();
+
+    const newEntries: MkbwJournalEntry[] = changed.map(({ row, col, before }) => ({
+      id: `${activeConnId}:${++connEntrySeq}`,
+      profile,
+      kind: 'perf',
+      applied: 'onCommit',
+      targets: [{ target: `perf:${row},${col}`, before: cloneJson(before) }],
+      state: 'stray',
+    }));
+
+    const applySpreadToCells = (cells: SwitchRecordCells): SwitchRecordCells => {
+      const beforeReads = new Map<string, Performance>();
+      for (const { row, col, before } of changed) beforeReads.set(`${row},${col}`, before);
+      let next = withFirsts(cells, profile, beforeReads);
+      for (const { row, col, now } of changed) {
+        next = withGot(next, switchCellKey(profile, `${row},${col}`), {
+          r: now.axisRangeMax,
+          c: now.axisCoefficient,
+        });
+      }
+      return next;
+    };
+
+    mem.journal = [...mem.journal, ...newEntries];
+
+    if (activeNoSerial.value) {
+      const curCells = noserialSwitchRecords.get(activeConnId) ?? {};
+      noserialSwitchRecords.set(activeConnId, applySpreadToCells(curCells));
+      const nextCount = countOpenTargets(mem.journal);
+      const connId = activeConnId;
+      mem.noserialOpen[connId] = nextCount;
+      connNoserialHadOpen = true;
+      const savedJournal = mutateStoredRecord(kbKey, true, (rec) => {
+        if (nextCount > 0) rec.noserialOpen[connId] = nextCount;
+        else delete rec.noserialOpen[connId];
+      });
+      if (!savedJournal) handleLaterSaveFailure(device.transport, false, 'meta');
+      bump();
+      return;
+    }
+
+    const savedJournal = mutateStoredRecord(kbKey, false, (rec) => {
+      for (const entry of newEntries) {
+        const idx = rec.journal.findIndex((e) => e.id === entry.id);
+        if (idx >= 0) rec.journal[idx] = cloneJson(entry);
+        else rec.journal.push(cloneJson(entry));
+      }
+    });
+
+    const inspected = inspectSwitchRecord(kbKey);
+    let savedSwitch = false;
+    if (inspected.status === 'unreadable') {
+      // Never overwrite an unreadable or newer record; do not poison switchDirty for ordinary writes.
+      savedSwitch = true;
+    } else {
+      const storedCells = inspected.status === 'ok' ? inspected.file.cells : {};
+      const baseCells = inspected.status === 'ok'
+        ? (mem.switchDirty ? mergeSwitchCells(storedCells, mem.switchCells) : storedCells)
+        : mem.switchCells;
+      const nextCells = applySpreadToCells(baseCells);
+      mem.switchCells = nextCells;
+      if (inspected.status === 'ok' || inspected.status === 'missing') {
+        savedSwitch = writeSwitchRecord(kbKey, nextCells);
+      }
+      if (!savedSwitch) mem.switchDirty = true;
+      else mem.switchDirty = false;
+    }
+
+    if (!savedJournal) mem.metaDirty = true;
+    mem.dirty = mem.metaDirty || mem.noserialOps.length > 0 || mem.switchDirty;
+
+    if (!savedJournal || !savedSwitch) {
+      handleLaterSaveFailure(device.transport, false, savedJournal ? 'switch' : 'meta');
+    }
     bump();
   }
 
@@ -5089,7 +5406,13 @@ export const useMkbwStore = defineStore('mkbw', () => {
 
     const resolved = resolveRestoreSource(req, kbKey, restoreJournalCtx(t));
     if (!resolved.ok) return 0;
-    return fitRestoreSource(resolved.source, perfNow, stepUm, { advancedNow: t.advancedSnapshot() }).lowered.size;
+    const swTriples = req.kind === 'journal' && device.switchKind === 'free'
+      ? restoreTriples(switchRecord.value, prof, resolved.source.perf, perfNow)
+      : undefined;
+    return fitRestoreSource(resolved.source, perfNow, stepUm, {
+      advancedNow: t.advancedSnapshot(),
+      ...(swTriples && swTriples.size > 0 ? { switchTriples: swTriples } : {}),
+    }).lowered.size;
   }
 
   /** Steps 5–14 executed inside `sync.runGenericExclusive`'s slot (§14.12). */
@@ -5255,11 +5578,17 @@ export const useMkbwStore = defineStore('mkbw', () => {
       restoreSource = buildRestoreSource(source);
     }
 
-    // Fit distances above the key's present switch travel (axisRangeMax) before planning/precheck;
+    // Fit distances above the key's target switch travel before planning/precheck;
+    // for journal switch restores on 'free' boards, perf cells use the R being restored, not the present one.
     // `restoreSource` keeps the original unfitted source for Lock 2 policy exceptions.
     const rawSource = source;
+    const planASwitchTriples = req.kind === 'journal' && device.switchKind === 'free'
+      ? restoreTriples(switchRecord.value, targetProfile, rawSource.perf, planARead.perf)
+      : undefined;
     const fitA = fitRestoreSource(rawSource, planARead.perf, planAFacts.stepUm, {
-      advancedNow: planARead.advanced, ownRange: mode === 'restoreFile',
+      advancedNow: planARead.advanced,
+      ownRange: mode === 'restoreFile',
+      ...(planASwitchTriples && planASwitchTriples.size > 0 ? { switchTriples: planASwitchTriples } : {}),
     });
     source = fitA.source;
     const loweredAdv = new Set<string>();
@@ -5332,6 +5661,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     }
 
     // Step 10: Re-read 04 01 of every key (exclusive), build Plan B with latest sensor block, batch + commit group 2.
+    let planBSwitchTriples: Map<string, SwitchTargetTriple> | undefined;
     if (source.perf.size > 0) {
       step.key = 'mkbw.restore.phasePlanB';
       if (!isSessionLive()) return lostResult(msg('mkbw.restore.phasePlanB'));
@@ -5343,20 +5673,35 @@ export const useMkbwStore = defineStore('mkbw', () => {
         return restoreResultOf(false, msg('mkbw.restore.stopped', { what: msg('mkbw.restore.phasePlanB'), reason: readErrorDesc(err) }));
       }
       if (!isSessionLive()) return lostResult(msg('mkbw.restore.phasePlanB'));
+      if (req.kind === 'journal' && device.switchKind === 'free') {
+        const triples = restoreTriples(switchRecord.value, targetProfile, rawSource.perf, rereadPerf);
+        if (triples.size > 0) planBSwitchTriples = triples;
+      }
       // No `ownRange` here: a picked file has passed the pre-check, and the board may have reset a key whose own deep
       // values fit A left alone. Stopping now would leave the restore half done.
-      const fitB = fitRestoreSource({ ...rawSource, advanced: new Map() }, rereadPerf, planAFacts.stepUm);
+      const fitB = fitRestoreSource(
+        { ...rawSource, advanced: new Map() },
+        rereadPerf,
+        planAFacts.stepUm,
+        planBSwitchTriples ? { switchTriples: planBSwitchTriples } : {},
+      );
       source = { ...source, perf: fitB.source.perf };
       loweredPerf = fitB.lowered;
       const rereadData: RestoreProfileData = { ...planARead, perf: rereadPerf };
-      const planBJobs = buildPlanB(source, rereadData, planOpts);
+      const planBOpts: RestorePlanOptions = planBSwitchTriples
+        ? { ...planOpts, switchTriples: planBSwitchTriples }
+        : planOpts;
+      const planBJobs = buildPlanB(source, rereadData, planBOpts);
       if (planBJobs.length > 0) {
+        const planBRestoreSource = mode === 'restoreLocal'
+          ? buildRestoreSource(rawSource, planBSwitchTriples)
+          : undefined;
         const resB = await runRestorePhase(
           t,
           msg('mkbw.restore.phasePlanB'),
           planBJobs,
           mode,
-          restoreSource,
+          planBRestoreSource,
           targetProfile,
           rereadData,
         );
@@ -5416,7 +5761,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
       afterData = emptyReadData();
     }
 
-    const cmp = compareAfterRestore(source, planARead, afterData);
+    const cmp = compareAfterRestore(source, planARead, afterData, planBSwitchTriples);
     if (cmp.differs > 0) {
       return restoreResultOf(false, msg('mkbw.restore.stopped', {
         what: msg('mkbw.restore.phaseVerify'),
@@ -5905,6 +6250,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
     canDiscardUnreadableRecord,
     pendingDiscardUnreadable,
     journal,
+    switchRecord,
+    switchRecordState,
     blockingJournalEntries,
     hasBlockingJournal,
     blockingTargetCount,
@@ -5960,6 +6307,10 @@ export const useMkbwStore = defineStore('mkbw', () => {
     restoreFromBaseline,
     restoreFromFile,
     restoreJournal,
+    saveSwitchFirsts,
+    saveSwitchWrote,
+    saveSwitchGot,
+    recordSwitchSpread,
     buildWriteReport,
     tryAutoResume,
     retryFactsRead,
