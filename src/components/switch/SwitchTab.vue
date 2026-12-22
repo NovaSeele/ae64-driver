@@ -15,12 +15,12 @@ import { IconAlertOctagon, IconAlertTriangle, IconCircleCheck, IconInfoCircle, I
 import { formatMm } from '../ui/NumberField.vue';
 import SwitchCard from '../performance/SwitchCard.vue';
 import SwitchSwatch from '../performance/SwitchSwatch.vue';
-import { groupKeys, identityOrder, switchRangeUm, swatchForKeySwitch } from '../performance/switchGroups';
+import { groupKeys, identityOrder, shownMaker, switchRangeUm, swatchForKeySwitch } from '../performance/switchGroups';
 import type { KeyGroup } from '../performance/switchGroups';
 import { GENERIC_UID, switchCaps, writeSwitchCaps } from '../../data/customSwitch';
 import type { SwitchCapsView } from '../../data/customSwitch';
 import { findShared } from '../../data/sharedSwitches';
-import { groupName, switchBrand, switchName } from '../../data/switchDisplay';
+import { switchBrand, switchName } from '../../data/switchDisplay';
 import { useDeviceStore } from '../../stores/device';
 import { useSelectionStore } from '../../stores/selection';
 import { customSwitchName, isKnownMode, usePerformanceStore } from '../../stores/performance';
@@ -141,13 +141,11 @@ function rowName(g: KeyGroup): string {
 function metaOf(g: KeyGroup): string {
   switch (g.identity.kind) {
     case 'imported': {
-      const grp = g.identity.row.group;
-      const what = grp ? (grp === 'Other' ? t('sw.groupOther') : groupName(grp)) : t('sw.groupOther');
-      return `${what} · ${mm(g.identity.row.rangeUm)} mm`;
+      return `${shownMaker(g.identity.row.group)} · ${mm(g.identity.row.rangeUm)} mm`;
     }
     case 'catalog': {
       const e = g.identity.entry;
-      const what = switchBrand(e.id) ?? (e.group === 'Other' ? t('sw.groupOther') : groupName(e.group));
+      const what = switchBrand(e.id) ?? shownMaker(e.group);
       return `${what} · ${mm(e.rangeMax)} mm`;
     }
     case 'custom':

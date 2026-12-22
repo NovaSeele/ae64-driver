@@ -12,12 +12,11 @@ import SwitchPicker from './SwitchPicker.vue';
 import SwitchListImport from '../switch/SwitchListImport.vue';
 import SwitchListResult from '../switch/SwitchListResult.vue';
 import type { LearnSpec } from './CustomSwitchForm.vue';
-import { groupKeys, identityOrder, swatchForKeySwitch } from './switchGroups';
+import { groupKeys, identityOrder, shownMaker, swatchForKeySwitch } from './switchGroups';
 import type { KeyGroup } from './switchGroups';
 import { CUSTOM_SWITCH_MAX } from '../../data/customSwitch';
 import { findShared } from '../../data/sharedSwitches';
-import { groupName, switchBrand, switchName } from '../../data/switchDisplay';
-import type { SwitchEntry } from '../../protocol/switches';
+import { switchBrand, switchName } from '../../data/switchDisplay';
 import { useDeviceStore } from '../../stores/device';
 import { customSwitchName, usePerformanceStore } from '../../stores/performance';
 import { useSwitchListStore } from '../../stores/switchList';
@@ -114,7 +113,6 @@ const unsupportedText = computed(() => t('sw.unsupported', { board: (device.info
 const normalisedN = computed(() => new Set(perf.switchNotices.map((x) => x.id)).size);
 
 const mm = (rangeMax: number) => formatMm(rangeMax / 1000, 3);
-const groupLabel = (g: SwitchEntry['group']) => (g === 'Other' ? t('sw.groupOther') : groupName(g));
 
 function swatchOf(g: KeyGroup) {
   return swatchForKeySwitch(g.identity, perf.customSwitches);
@@ -135,13 +133,11 @@ function metaOf(g: KeyGroup): string {
   const n = g.ids.length;
   switch (g.identity.kind) {
     case 'imported': {
-      const grp = g.identity.row.group;
-      const what = grp ? (grp === 'Other' ? t('sw.groupOther') : groupName(grp)) : t('sw.groupOther');
-      return `${what} · ${t('sw.keys', { n })}`;
+      return `${shownMaker(g.identity.row.group)} · ${t('sw.keys', { n })}`;
     }
     case 'catalog': {
       const e = g.identity.entry;
-      const what = switchBrand(e.id) ?? groupLabel(e.group);
+      const what = switchBrand(e.id) ?? shownMaker(e.group);
       return `${what} · ${t('sw.keys', { n })}`;
     }
     case 'custom':

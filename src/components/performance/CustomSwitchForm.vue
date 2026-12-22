@@ -13,7 +13,8 @@ import type { CustomCurve, CustomSwitch } from '../../data/customSwitch';
 import { READY_BOUNDS } from '../../data/readySwitches';
 import type { ReadySwitch } from '../../data/readySwitches';
 import { SHARED_SWITCHES, sharedById, sharedMissingFrom } from '../../data/sharedSwitches';
-import { groupName, makerTabs, switchBrand, switchName } from '../../data/switchDisplay';
+import { makerTabs, switchBrand, switchName } from '../../data/switchDisplay';
+import { shownMaker } from './switchGroups';
 import { coefBounds, findSwitch, rangeBounds } from '../../protocol/switches';
 import type { SwitchEntry } from '../../protocol/switches';
 import { t } from '../../i18n/vi';
@@ -70,7 +71,6 @@ const curvePool = computed(() => (props.catalog.length ? props.catalog : SHARED_
 
 const clampInt = (v: number, b: { min: number; max: number }) => Math.min(b.max, Math.max(b.min, Math.round(v)));
 const mm = (um: number) => formatMm(um / 1000, 3);
-const groupLabel = (g: SwitchEntry['group']) => (g === 'Other' ? t('sw.groupOther') : groupName(g));
 
 // ---- Custom switch fields (§6.2–6.3)
 const name = ref('');
@@ -829,7 +829,7 @@ defineExpose({ submit, requestDelete, cancelDelete, confirmDelete, resetGeneric,
             <IconInfoCircle :size="15" aria-hidden="true" />{{ t('csw.sameAsCatalog', { name: switchName(catalogTwin) }) }}
           </p>
           <p v-if="nameTwin" class="csw-info">
-            <IconInfoCircle :size="15" aria-hidden="true" />{{ t('csw.nameCatalog', { name: switchName(nameTwin), maker: switchBrand(nameTwin.id) ?? groupLabel(nameTwin.group) }) }}
+            <IconInfoCircle :size="15" aria-hidden="true" />{{ t('csw.nameCatalog', { name: switchName(nameTwin), maker: switchBrand(nameTwin.id) ?? shownMaker(nameTwin.group) }) }}
           </p>
           <p v-if="showInUseNote" class="csw-warn">
             <IconAlertTriangle :size="15" aria-hidden="true" />{{ t('csw.inUseEdit', { n: inUseCount }) }}

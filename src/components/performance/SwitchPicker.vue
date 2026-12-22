@@ -22,7 +22,7 @@ import CustomSwitchForm from './CustomSwitchForm.vue';
 import type { LearnSpec } from './CustomSwitchForm.vue';
 import SwitchPackPanel from './SwitchPackPanel.vue';
 import SwitchPackImport from './SwitchPackImport.vue';
-import { groupKeys, identityOrder, swatchForKeySwitch } from './switchGroups';
+import { groupKeys, identityOrder, shownMaker, swatchForKeySwitch } from './switchGroups';
 import type { KeyGroup } from './switchGroups';
 import {
   CUSTOM_SWITCH_MAX, GENERIC_START, GENERIC_UID,
@@ -34,7 +34,7 @@ import type { IncompatibleSwitch, ReadyNote, ReadySwitch } from '../../data/read
 import { findShared, sharedById, sharedMatches, sharedMissingFrom, sharedToCustomLike } from '../../data/sharedSwitches';
 import type { SharedSwitch } from '../../data/sharedSwitches';
 import type { ParsedPack } from '../../data/switchPack';
-import { groupName, makerTabOf, makerTabs, OTHER_TAB, switchAka, switchBrand, switchName } from '../../data/switchDisplay';
+import { makerTabOf, makerTabs, OTHER_TAB, switchAka, switchBrand, switchName } from '../../data/switchDisplay';
 import { coefBounds, findSwitch, rangeBounds } from '../../protocol/switches';
 import type { SwitchEntry } from '../../protocol/switches';
 import { isRtMode } from '../../protocol';
@@ -97,7 +97,7 @@ const importedItems = computed<ImportedItem[]>(() => {
   const idOfLabel = new Map<string, string>();
   return list.rows.map((row, idx) => {
     const grp = row.group.trim();
-    const groupLabel = !grp || grp.toLowerCase() === 'other' ? t('sw.groupOther') : groupName(grp);
+    const groupLabel = shownMaker(grp);
     // One tab per shown name: "GATERON" and "Gateron", or "Other" and no maker, are the same tab.
     const shown = groupLabel.toLowerCase();
     const groupId = idOfLabel.get(shown) ?? (grp || OTHER_TAB);
@@ -781,9 +781,7 @@ const genericChosenLines = computed<string[]>(() => {
   if (!chosen.value || !pair) return [];
   const rc = t('csw.metaUnnamed', { mm: mm(pair.rangeUm), coef: pair.coefficient });
   if (chosen.value.kind === 'imported') {
-    const grp = chosen.value.row.group;
-    const grpLabel = grp ? (grp === 'Other' ? t('sw.groupOther') : groupName(grp)) : t('sw.groupOther');
-    const lines = [`${grpLabel} · ${rc}`];
+    const lines = [`${shownMaker(chosen.value.row.group)} · ${rc}`];
     if (differsFromShared(chosen.value.row)) lines.push(t('swl.rowDiffers'));
     return lines;
   }
