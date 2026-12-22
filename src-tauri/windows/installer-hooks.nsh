@@ -21,6 +21,10 @@
       Delete "$R7\uninstall.exe"
       RMDir "$R7" ; only when empty
       DeleteRegKey HKCU "Software\novaseele\AE64 Control"
+      ; Tell Explorer that the old shortcut is gone, or its icon can stay on the desktop for minutes (SHCNE_DELETE, SHCNF_PATHW).
+      ${IfNot} ${FileExists} "$DESKTOP\AE64 Control.lnk"
+        System::Call 'shell32::SHChangeNotify(i 0x4, i 0x5, w "$DESKTOP\AE64 Control.lnk", p 0)'
+      ${EndIf}
     ${EndIf}
   ${EndIf}
   Pop $R8
