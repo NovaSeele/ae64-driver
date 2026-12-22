@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, inject, onBeforeUnmount, ref, watch } from 'vue';
+import { routerKey } from 'vue-router';
 import { IconAlertTriangle, IconCheck, IconCopy, IconPlayerPlay, IconRefresh, IconUsb } from '@tabler/icons-vue';
 import Button from '../ui/Button.vue';
 import KeyboardInfoBlock from './KeyboardInfoBlock.vue';
+import SwitchListResult from '../switch/SwitchListResult.vue';
 import { useToast } from '../ui/toast';
 import { formatRefusalInfo } from '../../data/keyboardExport';
 import { useDeviceStore } from '../../stores/device';
@@ -12,7 +14,14 @@ import { t } from '../../i18n/vi';
 const device = useDeviceStore();
 const settings = useSettingsStore();
 const toast = useToast();
+const router = inject(routerKey, null);
 const usbRestarting = computed(() => settings.pollingState === 'applying' || settings.pollingState === 'reconnecting');
+
+function goSwitchList(e: MouseEvent): void {
+  if (!router || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+  e.preventDefault();
+  void router.push('/switch-list');
+}
 
 const refusalCopied = ref(false);
 let copyTimer: ReturnType<typeof setTimeout> | undefined;
@@ -108,7 +117,16 @@ async function copyRefusalInfo() {
       <p v-if="settings.pollingState === 'error' && settings.pollingError" class="cs__note cs__note--error" role="alert">
         <IconAlertTriangle :size="16" stroke-width="1.5" aria-hidden="true" />{{ settings.pollingError }}
       </p>
+      <SwitchListResult v-if="!device.connected" show-copy />
       <KeyboardInfoBlock />
+      <a
+        href="#/switch-list"
+        class="cs__swl-link"
+        data-test="connect-switch-list"
+        @click="goSwitchList"
+      >
+        {{ t('swl.connectLink') }}
+      </a>
     </div>
   </div>
 </template>
@@ -148,4 +166,14 @@ async function copyRefusalInfo() {
 .cs__other { display: flex; flex-direction: column; align-items: center; gap: var(--s-2); }
 .cs__note--warn { color: var(--warn); }
 .cs__note--error { color: var(--danger); }
+.cs__swl-link {
+  color: var(--fg-2);
+  font-size: var(--fs-label);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  transition: color var(--t-fast) var(--ease);
+}
+.cs__swl-link:hover { color: var(--fg-1); }
 </style>

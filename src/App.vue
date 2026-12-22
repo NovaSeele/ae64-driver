@@ -8,6 +8,7 @@ import ViewModeBanner from './components/shell/ViewModeBanner.vue';
 import ConnectScreen from './components/shell/ConnectScreen.vue';
 import InstallOverlay from './components/shell/InstallOverlay.vue';
 import Wallpaper from './components/shell/Wallpaper.vue';
+import SwitchListConfirmDialog from './components/switch/SwitchListConfirmDialog.vue';
 import { startWallpaper } from './data/wallpaperState';
 import ToastHost from './components/ui/Toast.vue';
 import Button from './components/ui/Button.vue';
@@ -21,6 +22,7 @@ import { useGamepadStore } from './stores/gamepad';
 import { useHistoryStore } from './stores/history';
 import { useSettingsStore } from './stores/settings';
 import { useFirmwareStore } from './stores/firmware';
+import { useSwitchListStore } from './stores/switchList';
 import { t } from './i18n/vi';
 
 const SIDEBAR_KEY = 'ae64.sidebarCollapsed';
@@ -33,7 +35,10 @@ const usbRestarting = computed(() => settings.pollingState === 'applying' || set
 const gamepad = useGamepadStore();
 // A firmware session (and rescue mode) keeps the page while the keyboard is off USB or in its bootloader (DESIGN FW §3.3).
 const firmware = useFirmwareStore();
+const switchList = useSwitchListStore();
 const keepPage = computed(() => usbRestarting.value || gamepad.usbBusy || firmware.active);
+const route = useRoute();
+const showRoute = computed(() => device.connected || keepPage.value || route.path === '/switch-list');
 const router = useRouter();
 const update = useUpdateStore();
 // A keyboard found in its bootloader (at connect, or after a lost write) opens the firmware page in rescue mode.
@@ -75,7 +80,6 @@ const scroller = ref<HTMLElement | null>(null);
 const safePad = ref(0);
 const pad = createSafePad(() => scroller.value, (px) => { safePad.value = px; });
 watch(toastSafeTarget, (v) => pad.setTarget(v));
-const route = useRoute();
 watch(() => route.path, () => pad.reset());
 /**
  * A new page (path) starts at the top: the scroller is reset once the old page has left and before the new one is
@@ -89,6 +93,7 @@ function pageToTop(): void {
 let removeShortcuts: (() => void) | null = null;
 let removeDropGuard: (() => void) | null = null;
 onMounted(() => {
+  switchList.start();
   // A file dropped outside a drop zone must not open in this tab (it would end the keyboard session).
   removeDropGuard = installDropGuard();
   // An app-settings import or reset just reloaded the page (DESIGN H §3.6): say it worked, once.
@@ -139,7 +144,7 @@ onBeforeUnmount(() => {
       </div>
       <TopBar v-if="device.connected || keepPage" />
       <ViewModeBanner />
-      <div v-if="device.connected || keepPage" ref="scroller" class="main__scroll" :style="{ paddingBottom: `${safePad}px`, scrollPaddingBottom: `${toastSafeTarget}px` }">
+      <div v-if="showRoute" ref="scroller" class="main__scroll" :style="{ paddingBottom: `${safePad}px`, scrollPaddingBottom: `${toastSafeTarget}px` }">
         <RouterView v-slot="{ Component, route }">
           <Transition name="page" mode="out-in" @before-enter="pageToTop">
             <component :is="Component" :key="route.path" />
@@ -152,6 +157,7 @@ onBeforeUnmount(() => {
         <span>{{ t('settings.pollingOverlay') }}</span>
       </div>
     </main>
+    <SwitchListConfirmDialog />
     <ToastHost />
     <InstallOverlay :open="update.state === 'installing'" />
   </div>

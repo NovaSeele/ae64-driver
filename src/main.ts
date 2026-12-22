@@ -17,6 +17,7 @@ import { DESKTOP, installChunkGuard, registerServiceWorker, useUpdateStore } fro
 import { announceWindow } from './update/desktopUpdater';
 import { CLOSE_BLOCKED_EVENT, installDesktopCloseGuard } from './data/desktopClose';
 import { useCalibrationStore } from './stores/calibration';
+import { useSwitchListStore } from './stores/switchList';
 import { useToast } from './components/ui/toast';
 import { runDataMove, shouldRunMove, type MoveScreenState } from './move/dataMove';
 
@@ -42,6 +43,7 @@ if (typeof window !== 'undefined') {
 }
 
 function mountApp(): void {
+  useSwitchListStore(pinia).start();
   app.use(router).mount('#app');
   if (import.meta.env.PROD) {
     useUpdateStore(pinia).startQuietChecks();

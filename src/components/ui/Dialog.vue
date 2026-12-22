@@ -1,6 +1,8 @@
 <script lang="ts">
 /** The panels of the open dialogs, the last one on top: only that one may take back a lost focus. */
 const openPanels: HTMLElement[] = [];
+/** Monotonic stacking counter for open dialogs (reset when all close) so newer dialogs always paint on top. */
+let topLayer = 0;
 </script>
 
 <script setup lang="ts">
@@ -18,6 +20,7 @@ onDeactivated(() => { open.value = false; });
 withDefaults(defineProps<{ title: string; width?: number; describe?: boolean }>(), { width: 460, describe: false });
 
 const panel = ref<HTMLElement | null>(null);
+const zLayer = ref(0);
 const titleId = useId();
 const bodyId = useId();
 let opener: HTMLElement | null = null;
@@ -36,27 +39,47 @@ const contentWatch = new MutationObserver(keepFocus);
 
 let watched: HTMLElement | null = null;
 
+/** Can `el` take the focus back? A button of a dialog that is fading out is still in the page, but not for long. */
+function stays(el: HTMLElement | null): el is HTMLElement {
+  if (!el?.isConnected) return false;
+  const inDialog = el.closest<HTMLElement>('.dlg__panel');
+  return !inDialog || openPanels.includes(inDialog);
+}
+
 function unwatchContent(): void {
   contentWatch.disconnect();
-  if (watched) openPanels.splice(openPanels.indexOf(watched), 1);
-  watched = null;
+  if (watched) {
+    const idx = openPanels.indexOf(watched);
+    if (idx >= 0) openPanels.splice(idx, 1);
+    watched = null;
+    if (!openPanels.length) topLayer = 0;
+  }
 }
 onBeforeUnmount(unwatchContent);
 
 watch(open, async (v) => {
   if (v) {
+    zLayer.value = ++topLayer;
     opener = document.activeElement as HTMLElement | null;
     await nextTick();
     if (!open.value || !panel.value) return;
+    // If the dialog that opened us just closed and restored focus to its own opener, adopt that connected target.
+    if (opener && !stays(opener) && document.activeElement instanceof HTMLElement && !panel.value.contains(document.activeElement)) {
+      opener = document.activeElement;
+    }
     unwatchContent();
     watched = panel.value;
     openPanels.push(watched);
     contentWatch.observe(watched, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled'] });
-    (panel.value?.querySelector<HTMLElement>('[autofocus], input, button:not(.dlg__close), [tabindex="0"]') ?? panel.value)?.focus();
+    (panel.value?.querySelector<HTMLElement>('[autofocus], input, textarea, button:not(.dlg__close), [tabindex="0"]') ?? panel.value)?.focus();
   } else {
+    const wasTop = watched !== null && openPanels.at(-1) === watched;
     unwatchContent();
-    opener?.focus?.();
-    if (document.activeElement !== opener) openPanels.at(-1)?.focus(); // the opener was in the dialog below and is gone
+    if (wasTop) {
+      const back = stays(opener) ? opener : null;
+      back?.focus();
+      if (!back || document.activeElement !== back) openPanels.at(-1)?.focus(); // the opener was in the dialog below and is gone
+    }
   }
 });
 
@@ -75,7 +98,7 @@ function trap(e: KeyboardEvent) {
 <template>
   <Teleport to="body">
     <Transition name="dlg">
-      <div v-if="open" class="dlg" @pointerdown.self="open = false">
+      <div v-if="open" class="dlg" :style="{ zIndex: 100 + zLayer }" @pointerdown.self="open = false">
         <div
           ref="panel"
           class="dlg__panel"

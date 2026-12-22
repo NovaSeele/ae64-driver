@@ -355,12 +355,16 @@ describe('SwitchPicker & SwitchCard (DESIGN §19 Test 16)', () => {
     expect(ex).not.toHaveBeenCalled();
   });
 
-  it('CSS rules enforce §7.7 reserved heights so box + summary stay constant across tabs', () => {
+  it('CSS rules enforce one constant picker body height with flexible scrolling list and content-height summary (UI-1 / UI-1b / U3)', () => {
     const src = readFileSync('src/components/performance/SwitchPicker.vue', 'utf8');
-    expect(src).toContain('min-height: 112px;');
-    expect(src).toContain('.swp__sum--custom { min-height: 221px; }');
-    expect(src).toContain('height: calc(clamp(160px, 100vh - 506px, 372px) + 112px - 221px);');
-    expect(src).toContain('min-height: min-content;');
-    expect(src).toMatch(/\.csw-scroll\s*\{[^}]*flex:\s*1 1 0;[^}]*min-height:\s*150px;/);
+    expect(src).toMatch(/\.swp\s*\{[^}]*height:\s*clamp\(320px,\s*calc\(100vh - 220px\),\s*660px\);/);
+    expect(src).toMatch(/\.swp__ownbox\s*\{[^}]*flex:\s*1 1 0;[^}]*min-height:\s*0;/);
+    expect(src).toMatch(/\.swp__empty\s*\{[^}]*flex:\s*1 1 0;[^}]*min-height:\s*0;/);
+    expect(src).toMatch(/\.csw-box\s*\{[^}]*flex:\s*1 1 0;[^}]*min-height:\s*0;/);
+    expect(src).toMatch(/\.csw-scroll\s*\{[^}]*flex:\s*1 1 0;[^}]*min-height:\s*0;/);
+    expect(src).toMatch(/\.swp__sum\s*\{[^}]*flex:\s*0 0 auto;[^}]*min-height:\s*44px;/);
+    expect(src).not.toContain('221px');
+    expect(src).not.toContain('swp__sum--custom');
+    expect(src).toMatch(/\.sw-opt__name\s*\{[^}]*line-clamp:\s*3;/);
   });
 });

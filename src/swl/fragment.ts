@@ -8,6 +8,8 @@ export const SWL_TARGET_HASH = '#/performance?tab=switch';
 export const SWL_PENDING_KEY = 'ae64:switch-list-pending';
 export const SWL_PENDING_TTL_MS = 10 * 60 * 1000;
 export const SWL_MAX_FRAGMENT_BYTES = 64 * 1024;
+/** Decoded payload is capped at 64 KB; percent-encoding expands each UTF-8 byte up to 3 bytes. */
+const SWL_MAX_ENCODED_FRAGMENT_BYTES = SWL_MAX_FRAGMENT_BYTES * 3;
 
 let pendingRaw: string | null = null;
 let pendingAt = 0;
@@ -70,7 +72,7 @@ function captureFromLocation(): boolean {
   }
 
   let raw = '';
-  if (encoded.length > 0 && utf8Bytes(encoded) <= SWL_MAX_FRAGMENT_BYTES) {
+  if (encoded.length > 0 && utf8Bytes(encoded) <= SWL_MAX_ENCODED_FRAGMENT_BYTES) {
     try {
       const decoded = decodeURIComponent(encoded);
       if (utf8Bytes(decoded) <= SWL_MAX_FRAGMENT_BYTES) {
@@ -102,7 +104,7 @@ function onHashNavigation(): void {
 
 // Run immediately at import time (before vue-router and dataMove) and listen in capture phase
 // so in-tab bookmark clicks are stripped before vue-router sees `#swl=`.
-const HANDLER_SLOT = Symbol.for('ae64.swl.fragment.handler');
+const HANDLER_SLOT = Symbol.for('swl.fragment.handler');
 
 captureFromLocation();
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {

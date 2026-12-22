@@ -1060,6 +1060,33 @@ export const useDeviceStore = defineStore('device', () => {
     if (!wasDemo) await connect({ afterChange: true });
   }
 
+  /**
+   * Flush queued edits and release the keyboard before navigating this tab to the maker's site (SWL step 3).
+   * Reuses leaveTakenOver() and readyToLeave(), and blocks while calibration, firmware, polling-rate restart,
+   * or generic restore runs. Calls `go()` only after disconnect completes.
+   */
+  async function leaveForMaker(go: () => void, opts: { asked?: boolean } = {}): Promise<boolean> {
+    if (useFirmwareStore().active) {
+      useToast().show(tr('fw.pill'), 'warn');
+      return false;
+    }
+    if (usbRestarting()) {
+      useToast().show(tr('device.busy'), 'warn');
+      return false;
+    }
+    if (support.value === 'generic' && useMkbwStore().restoreRunning) {
+      useToast().show(tr('mkbw.restore.running'), 'warn');
+      return false;
+    }
+    if (!opts.asked && leaveTakenOver(() => void leaveForMaker(go, { asked: true }))) return false;
+    if (transport.value) {
+      if (!(await readyToLeave())) return false;
+      await disconnect({ flush: false });
+    }
+    go();
+    return true;
+  }
+
   /** The demo keyboard becomes the other model: the same gates as changeKeyboard, then a fresh init resets every per-connection store. */
   async function switchDemoModel(m: DemoSeed, opts: { asked?: boolean } = {}): Promise<void> {
     const next = allowedDemoSeed(m);
@@ -1420,7 +1447,7 @@ export const useDeviceStore = defineStore('device', () => {
     transport, status, error, info, version, features, support, rows, refusal, unknown, switchList, switchKind, boardAllowed, demo, otherTab, retryOtherTab, staleCalibration, retryLeftCalibration, demoSeed, keys, profileCount, activeProfile,
     profileNames, rtPrecision, layer0, layer0Unread, setLayer0, noteLayer0Key, latencyMs, connection, packetSeq, statsTick, addressFailureTick, exclusiveActive, connected, hidAvailable, model, modelName, displayName, packetEntries, activeProfileName,
     legend, canWrite, withTransport, calibrationLocked, watchPackets, onProfileChanged, refreshLayer0, connect, connectDemo, connectGenericMock,
-    tryAutoReconnect, disconnect, changeKeyboard, switchDemoModel, switchProfile, renameProfile, holdExclusive, adoptFromFirmware,
+    tryAutoReconnect, disconnect, changeKeyboard, leaveForMaker, switchDemoModel, switchProfile, renameProfile, holdExclusive, adoptFromFirmware,
     profileChangedOnKeyboard, followRestoredProfile, checkKeyboardProfile,
   };
 });

@@ -107,7 +107,7 @@ const ids = computed(() => (
 const canEdit = computed(() => device.boardAllowed && !!perf.catalog);
 
 const groups = computed(() =>
-  groupKeys(loaded.value, (id) => perf.keySwitch(id), (ks) => identityOrder(ks, perf.catalog)),
+  groupKeys(loaded.value, (id) => perf.keySwitch(id), (ks) => identityOrder(ks, perf.catalog, perf.importedList?.rows ?? null)),
 );
 const multi = computed(() => groups.value.length > 1);
 const groupOfKey = computed(() => {
@@ -129,6 +129,7 @@ function swatchOfKey(keyId: number) {
 
 function rowName(g: KeyGroup): string {
   switch (g.identity.kind) {
+    case 'imported': return g.identity.row.name || t('sw.unknownRow', { id: g.identity.row.id });
     case 'catalog': return switchName(g.identity.entry);
     case 'custom': return customSwitchName(g.identity.custom);
     case 'unnamed': return t('csw.unnamed');
@@ -139,6 +140,11 @@ function rowName(g: KeyGroup): string {
 
 function metaOf(g: KeyGroup): string {
   switch (g.identity.kind) {
+    case 'imported': {
+      const grp = g.identity.row.group;
+      const what = grp ? (grp === 'Other' ? t('sw.groupOther') : groupName(grp)) : t('sw.groupOther');
+      return `${what} · ${mm(g.identity.row.rangeUm)} mm`;
+    }
     case 'catalog': {
       const e = g.identity.entry;
       const what = switchBrand(e.id) ?? (e.group === 'Other' ? t('sw.groupOther') : groupName(e.group));
@@ -156,7 +162,7 @@ function metaOf(g: KeyGroup): string {
     case 'unknown': {
       const id = g.identity.triple.axisV2Id;
       // Without a list of its own the row already says the id; say it once.
-      return perf.catalog ? `${t('sw.unknownMeta', { id })} · ${mm(g.rangeMax)} mm` : `${mm(g.rangeMax)} mm`;
+      return perf.catalog || perf.importedList ? `${t('sw.unknownMeta', { id })} · ${mm(g.rangeMax)} mm` : `${mm(g.rangeMax)} mm`;
     }
   }
 }
@@ -188,6 +194,7 @@ function nameOfKey(k: PhysicalKey): string | undefined {
   if (!ks) return undefined;
   switch (ks.kind) {
     case 'lost': return undefined; // travelAria already names lost keys as csw.lost
+    case 'imported': return ks.row.name || t('sw.unknown');
     case 'custom': return ks.custom.uid === GENERIC_UID ? t('csw.generic') : ks.custom.name;
     case 'catalog': return switchName(ks.entry);
     case 'unnamed': return t('csw.unnamed');

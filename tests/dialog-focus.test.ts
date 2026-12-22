@@ -125,3 +125,32 @@ describe('Dialog keeps the focus (DLG-1)', () => {
     expect(active()).toBe(panels()[0]);
   });
 });
+
+describe('A dialog that replaces another one above a third (DLG-2)', () => {
+  const Stack = defineComponent({
+    components: { Dialog },
+    setup: () => ({ base: ref(true), paste: ref(false), confirm: ref(false) }),
+    // Confirm comes first, as in App.vue: it notes who had the focus before Paste has closed.
+    template: `
+      <Dialog v-model:open="confirm" title="Confirm"><button id="s-use">use</button></Dialog>
+      <Dialog v-model:open="base" title="Base"><button id="s-open" @click="paste = true">paste</button></Dialog>
+      <Dialog v-model:open="paste" title="Paste"><button id="s-submit" @click="paste = false; confirm = true">read</button></Dialog>`,
+  });
+
+  it('gives the focus back to the third one, not to the dialog that is still fading out', async () => {
+    // The middle dialog never finishes its leave transition, as on a slow machine: its button stays connected.
+    const s = mount(Stack, { attachTo: document.body, global: { stubs: { transition: false } } });
+    try {
+      vm().first = false;
+      await flushPromises();
+      s.vm.base = false; await flushPromises(); s.vm.base = true; await flushPromises();
+      el('s-open').focus(); el('s-open').click(); await flushPromises();
+      expect(active()).toBe(el('s-submit'));
+      el('s-submit').click(); await flushPromises();
+      expect(active()).toBe(el('s-use'));
+      expect(el('s-submit').isConnected).toBe(true); // the case under test
+      press('Escape'); await flushPromises();
+      expect(active()).toBe(el('s-open'));
+    } finally { s.unmount(); }
+  });
+});

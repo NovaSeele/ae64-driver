@@ -17,7 +17,7 @@ const device = useDeviceStore();
     <div v-if="$slots.default" class="swle__body">
       <slot />
     </div>
-    <div v-if="$slots.result" class="swle__result" role="status">
+    <div v-if="$slots.result" class="swle__result">
       <slot name="result" />
     </div>
   </div>

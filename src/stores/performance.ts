@@ -18,6 +18,8 @@ import type { CustomLike, CustomSwitch, GenericDecl } from '../data/customSwitch
 import { READY_BOUNDS, READY_SWITCHES } from '../data/readySwitches';
 import { SHARED_SWITCHES, sharedById, sharedToCustomLike } from '../data/sharedSwitches';
 import { switchName } from '../data/switchDisplay';
+import { acceptsImport, getSwitchList, subscribeSwitchLists } from '../swl';
+import type { StoredSwitchList, SwlRow } from '../swl';
 import { t as tr } from '../i18n/vi';
 import { perfRecordEqual } from '../lib/mkbwRestore';
 import { formatMessage, msg, toStoredMessage } from '../lib/readErrorText';
@@ -121,10 +123,11 @@ export type SwitchChoice =
   | { kind: 'catalog'; entry: SwitchEntry }
   | { kind: 'custom'; custom: CustomLike };
 
-/** Resolved identity of a loaded key's switch, in DESIGN CSW §9.2's exact order. */
+/** Resolved identity of a loaded key's switch, in DESIGN CSW §9.2 + SWL order. */
 export type KeySwitch =
   | { kind: 'lost'; triple: SwitchTriple }
   | { kind: 'custom'; custom: CustomLike; triple: SwitchTriple; assigned: boolean }
+  | { kind: 'imported'; row: SwlRow }
   | { kind: 'catalog'; entry: SwitchEntry }
   | { kind: 'unnamed'; triple: SwitchTriple }
   | { kind: 'unknown'; triple: SwitchTriple };
@@ -316,6 +319,10 @@ const KEPT_READ_MAX = 0.1005;
 const keptGroup = (f: KeptEditField): KeptField =>
   (f === 'rtPress' ? 'rtPress' : f === 'rtRelease' ? 'rtRelease' : 'act');
 
+/** Bumped whenever any board's imported switch list is saved or removed (one listener for the whole app). */
+const importedListTick = ref(0);
+subscribeSwitchLists(() => { importedListTick.value++; });
+
 export const usePerformanceStore = defineStore('performance', () => {
   const device = useDeviceStore();
   const history = useHistoryStore();
@@ -383,6 +390,14 @@ export const usePerformanceStore = defineStore('performance', () => {
   }
   /** Catalog for the connected board, or null (generic or unlisted board; DESIGN MKB §3.4, §11). */
   const catalog = computed(() => (device.support === 'generic' ? null : switchCatalogFor(device.info?.boardIdHex)));
+  /** Stored per-board switch list for a generic board (always null on AE64 Max/Pro; updates live via subscribeSwitchLists). */
+  const importedList = computed<StoredSwitchList | null>(() => {
+    void importedListTick.value;
+    if (device.support !== 'generic') return null;
+    const board = device.info?.boardIdHex;
+    if (!acceptsImport(board)) return null;
+    return getSwitchList(board);
+  });
 
   // ---- Custom switches, generic switch, per-board assignments, recal list, and post-Apply verify (§5.7, §7.9, §9, §10, §11, §13)
   const customSwitches = shallowRef<CustomSwitch[]>(readCustomSwitches());
@@ -1093,11 +1108,19 @@ export const usePerformanceStore = defineStore('performance', () => {
         }
       }
     }
-    // 3. Exact list triple (id, R and c): board's own list first, then shared list (renewing moved Starry Pupil 2128/3600/20224 -> 18560)
+    // 3. Exact list triple (id, R and c): board's own list first (built-in or imported on generic), then shared list (renewing moved Starry Pupil 2128/3600/20224 -> 18560)
     const lookup = renewTriple(triple);
     const catEntry = findSwitch(cat, lookup.axisV2Id);
     if (catEntry && catEntry.rangeMax === lookup.axisRangeMax && catEntry.coefficient === lookup.axisCoefficient) {
       return { kind: 'catalog', entry: catEntry };
+    }
+    const imp = importedList.value;
+    if (imp) {
+      const matchRow = (t: SwitchTriple) => imp.rows.find(
+        (r) => r.id === t.axisV2Id && r.rangeUm === t.axisRangeMax && r.coefficient === t.axisCoefficient,
+      );
+      const impRow = matchRow(triple) ?? (lookup !== triple ? matchRow(lookup) : undefined);
+      if (impRow) return { kind: 'imported', row: impRow };
     }
     const sharedEntry = sharedById(lookup.axisV2Id);
     if (sharedEntry && sharedEntry.rangeMax === lookup.axisRangeMax && sharedEntry.coefficient === lookup.axisCoefficient) {
@@ -1140,6 +1163,7 @@ export const usePerformanceStore = defineStore('performance', () => {
       return null;
     }
     if (matchingKnownEntries(rangeUm, coefficient, catalog.value).length > 0) return null;
+    if (importedList.value?.rows.some((r) => r.rangeUm === rangeUm && r.coefficient === coefficient)) return null;
     return { rangeUm, coefficient };
   }
 
@@ -1532,7 +1556,7 @@ export const usePerformanceStore = defineStore('performance', () => {
 
   return {
     values, loading, loadedCount, loadError, loadedProfile, loadedSerial, readSeq, uncalibrated, recalKeys, needsCal, profileSnapshots,
-    load, apply, catalog, switchOf, switchIdentity, keySwitch, learnable, planSwitch, applySwitch, switchNotices, keptNotices, clearKeptNotices, noteRead, boardValueOf, seenFor, restoreAxis,
+    load, apply, catalog, importedList, switchOf, switchIdentity, keySwitch, learnable, planSwitch, applySwitch, switchNotices, keptNotices, clearKeptNotices, noteRead, boardValueOf, seenFor, restoreAxis,
     customSwitches, genericDecl, genericEntry, assignments, verify, staleKeys, lostKeys, deepKeys,
     saveCustomSwitch, addCustomSwitches, deleteCustomSwitch, setGenericRange, forgetKeys,
     clearRecal, clearVerify, markVerifyPassed, fixDeepTravel, reloadCustomSwitches,

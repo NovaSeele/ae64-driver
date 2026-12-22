@@ -146,7 +146,7 @@ describe('OFU v1.7 §3.2: the maker link on the web', () => {
 });
 
 describe('OFU v1.7 §3.2: the Tauri side', () => {
-  it('the capability file allows exactly opener:allow-open-url (firmware and latest release) and updater check/download/install, for the main window', () => {
+  it('the capability file allows exactly opener:allow-open-url (firmware, latest release, switch-list) and updater check/download/install, for the main window', () => {
     const cap = JSON.parse(fs.readFileSync(path.resolve('src-tauri/capabilities/default.json'), 'utf8')) as { windows: string[]; permissions: unknown[]; description: string };
     expect(cap.windows).toEqual(['main']);
     expect(cap.permissions).toEqual([
@@ -155,6 +155,7 @@ describe('OFU v1.7 §3.2: the Tauri side', () => {
         allow: [
           { url: 'https://hub.xsyd.top/storage/firmware/*' },
           { url: 'https://github.com/NovaSeele/ae64-driver/releases/latest' },
+          { url: 'https://everdriver.novaseele.com/#/switch-list' },
         ],
       },
       'updater:allow-check',
@@ -162,6 +163,7 @@ describe('OFU v1.7 §3.2: the Tauri side', () => {
       'updater:allow-install',
     ]);
     expect(cap.description).toContain('open_url');
+    expect(cap.description).toContain('https://everdriver.novaseele.com/#/switch-list');
   });
 
   it('the plugin is registered with its automatic link handling off, and only the page calls openUrl', () => {

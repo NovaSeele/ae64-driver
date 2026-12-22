@@ -16,6 +16,8 @@ import { formatMm } from '../ui/NumberField.vue';
 import { useToast } from '../ui/toast';
 import SwitchSwatch from './SwitchSwatch.vue';
 import SwitchListEmpty from './SwitchListEmpty.vue';
+import SwitchListImport from '../switch/SwitchListImport.vue';
+import SwitchListResult from '../switch/SwitchListResult.vue';
 import CustomSwitchForm from './CustomSwitchForm.vue';
 import type { LearnSpec } from './CustomSwitchForm.vue';
 import SwitchPackPanel from './SwitchPackPanel.vue';
@@ -32,13 +34,16 @@ import type { IncompatibleSwitch, ReadyNote, ReadySwitch } from '../../data/read
 import { findShared, sharedById, sharedMatches, sharedMissingFrom, sharedToCustomLike } from '../../data/sharedSwitches';
 import type { SharedSwitch } from '../../data/sharedSwitches';
 import type { ParsedPack } from '../../data/switchPack';
-import { makerTabOf, makerTabs, OTHER_TAB, switchAka, switchBrand, switchName } from '../../data/switchDisplay';
+import { groupName, makerTabOf, makerTabs, OTHER_TAB, switchAka, switchBrand, switchName } from '../../data/switchDisplay';
 import { coefBounds, findSwitch, rangeBounds } from '../../protocol/switches';
 import type { SwitchEntry } from '../../protocol/switches';
 import { isRtMode } from '../../protocol';
+import { differsFromShared, removeSwitchList, rowState } from '../../swl';
+import type { RowState, SwlRow } from '../../swl';
 import { useDeviceStore } from '../../stores/device';
 import { usePerformanceStore } from '../../stores/performance';
 import type { ApplySwitchResult, SwitchChoice } from '../../stores/performance';
+import { useSwitchListStore } from '../../stores/switchList';
 import { t } from '../../i18n/vi';
 
 const TOP_OWN = 'own';
@@ -60,6 +65,7 @@ const emit = defineEmits<{ applied: [] }>();
 
 const perf = usePerformanceStore();
 const device = useDeviceStore();
+const swl = useSwitchListStore();
 const isGeneric = computed(() => device.support === 'generic');
 const uid = useId();
 const whyId = `${uid}-why`;
@@ -68,17 +74,79 @@ const packPanelId = `${uid}-pack-panel`;
 const askTitleId = `${uid}-ask-q`;
 const askBodyId = `${uid}-ask-b`;
 const applyWhyId = `${uid}-apply-why`;
+const removeTitleId = `${uid}-rm-q`;
+const removeBodyId = `${uid}-rm-b`;
+
+type PickerChoice = SwitchChoice | { kind: 'imported'; row: SwlRow; key: string };
+
+interface ImportedItem {
+  key: string;
+  row: SwlRow;
+  state: RowState;
+  differs: boolean;
+  groupId: string;
+  groupLabel: string;
+}
 
 const entries = computed(() => perf.catalog ?? []);
 const grouped = computed(() => makerTabs(entries.value));
-const sharedMissing = computed(() => sharedMissingFrom(perf.catalog));
+const importedList = computed(() => perf.importedList);
+const importedItems = computed<ImportedItem[]>(() => {
+  const list = importedList.value;
+  if (!list) return [];
+  return list.rows.map((row, idx) => {
+    const grp = row.group;
+    const groupId = grp || OTHER_TAB;
+    const groupLabel = grp ? (grp === 'Other' ? t('sw.groupOther') : groupName(grp)) : t('sw.groupOther');
+    return {
+      key: `imported:${row.id}:${row.rangeUm}:${row.coefficient}:${idx}`,
+      row,
+      state: rowState(row, list.kind),
+      differs: differsFromShared(row),
+      groupId,
+      groupLabel,
+    };
+  });
+});
+const importedGroups = computed(() => {
+  const map = new Map<string, { id: string; label: string; items: ImportedItem[] }>();
+  for (const item of importedItems.value) {
+    const g = map.get(item.groupId);
+    if (g) g.items.push(item);
+    else map.set(item.groupId, { id: item.groupId, label: item.groupLabel, items: [item] });
+  }
+  return [...map.values()];
+});
+const importedTabItems = computed<TabItem[]>(() =>
+  importedGroups.value.map((g) => ({ id: g.id, label: g.label, count: g.items.length })),
+);
+const importedTabLabel = (id: string) => importedTabItems.value.find((x) => x.id === id)?.label ?? t('sw.groupOther');
+
+const sharedMissing = computed(() => {
+  if (perf.catalog) return sharedMissingFrom(perf.catalog);
+  if (importedList.value) {
+    const okIds = new Set(importedItems.value.filter((x) => x.state === 'ok').map((x) => x.row.id));
+    if (okIds.size) {
+      return sharedMissingFrom(null).filter((s) => !okIds.has(s.id));
+    }
+  }
+  return sharedMissingFrom(null);
+});
 const rb = computed(() => rangeBounds(perf.catalog) ?? { min: READY_BOUNDS.rMin, max: READY_BOUNDS.rMax });
 const cb = computed(() => coefBounds(perf.catalog) ?? { min: READY_BOUNDS.cMin, max: READY_BOUNDS.cMax });
 const clampInt = (v: number, b: { min: number; max: number }) => Math.min(b.max, Math.max(b.min, Math.round(v)));
 const mm = (um: number) => formatMm(um / 1000, 3);
 
 const topTabs = computed<TabItem[]>(() => [
-  { id: TOP_OWN, label: t('swl.tabOwn'), ...(perf.catalog ? { count: entries.value.length } : {}) },
+  {
+    id: TOP_OWN,
+    label: t('swl.tabOwn'),
+    ...(perf.catalog
+      ? { count: entries.value.length }
+      : importedList.value
+        ? { count: importedList.value.rows.length }
+        : {}),
+  },
   {
     id: TOP_SHARED,
     label: t('swl.tabShared'),
@@ -92,15 +160,16 @@ const makerTabLabel = (id: string) => makerTabItems.value.find((x) => x.id === i
 
 // ---- Selected keys grouped by identity (§9.3)
 const keyGroups = computed(() =>
-  groupKeys(props.ids, (id) => perf.keySwitch(id), (ks) => identityOrder(ks, perf.catalog)),
+  groupKeys(props.ids, (id) => perf.keySwitch(id), (ks) => identityOrder(ks, perf.catalog, importedList.value?.rows ?? null)),
 );
 const single = computed(() => keyGroups.value.length === 1);
 const inUse = computed(() => new Map(keyGroups.value.map((g) => [g.key, g.ids.length] as const)));
 
 const topTab = ref<TopTab>(TOP_OWN);
 const makerTab = ref<string>(OTHER_TAB);
-const chosen = ref<SwitchChoice | null>(null);
+const chosen = ref<PickerChoice | null>(null);
 const asking = ref(false);
+const confirmingRemove = ref(false);
 
 /** The maker eyebrow on catalog tiles, only where the active tab does not already name that maker; never Unknown. */
 const brandOf = (e: SwitchEntry) => {
@@ -108,9 +177,22 @@ const brandOf = (e: SwitchEntry) => {
   return b && b !== makerTab.value ? b : null;
 };
 
+function importedInUseCount(row: SwlRow): number {
+  return inUse.value.get(`imported:${row.id}:${row.rangeUm}:${row.coefficient}`) ?? 0;
+}
+
 function defaultTabs(): { top: TopTab; maker: string } {
-  const firstMaker = grouped.value[0]?.id || OTHER_TAB;
-  const firstKnown = keyGroups.value.find((g) => g.identity.kind === 'custom' || g.identity.kind === 'catalog');
+  const firstMaker = (perf.catalog ? grouped.value[0]?.id : importedGroups.value[0]?.id) || OTHER_TAB;
+  const firstKnown = keyGroups.value.find(
+    (g) => g.identity.kind === 'imported' || g.identity.kind === 'custom' || g.identity.kind === 'catalog',
+  );
+  if (firstKnown?.identity.kind === 'imported') {
+    const r = firstKnown.identity.row;
+    const match = importedItems.value.find(
+      (x) => x.row.id === r.id && x.row.rangeUm === r.rangeUm && x.row.coefficient === r.coefficient,
+    );
+    return { top: TOP_OWN, maker: match?.groupId || firstMaker };
+  }
   if (firstKnown?.identity.kind === 'custom') {
     const sh = findShared(firstKnown.identity.custom.uid);
     if (sh && findSwitch(perf.catalog, sh.id)) {
@@ -141,7 +223,6 @@ function customLikeByUid(targetUid: string): CustomLike | null {
 // ---- Dialog views: 'pick' | 'form' | 'import'
 type ViewMode = 'pick' | 'form' | 'import';
 const view = ref<ViewMode>('pick');
-const bodyHeightPx = ref<number | null>(null);
 const formState = ref<{
   mode: 'new' | 'edit' | 'copy' | 'generic' | 'learn';
   entry?: CustomSwitch | null;
@@ -163,7 +244,6 @@ const dialogTitle = computed(() => {
 });
 
 // ---- Element refs
-const swpRef = ref<HTMLElement | null>(null);
 const listRef = ref<HTMLElement | null>(null);
 const customScrollRef = ref<HTMLElement | null>(null);
 const customRadiosRef = ref<HTMLElement | null>(null);
@@ -202,6 +282,13 @@ const ownOrdered = computed(() => grouped.value.flatMap((g) => g.entries));
 const ownFiltered = computed(() =>
   foldedQuery.value ? ownOrdered.value.filter((e) => catalogMatches(e, foldedQuery.value)) : [],
 );
+const importedFiltered = computed(() =>
+  foldedQuery.value
+    ? importedItems.value.filter((item) =>
+        foldText(`${item.row.group} ${item.groupLabel} ${item.row.name}`).includes(foldedQuery.value),
+      )
+    : [],
+);
 const sharedFiltered = computed(() =>
   foldedQuery.value ? sharedMissing.value.filter((r) => sharedMatches(r, foldedQuery.value)) : sharedMissing.value,
 );
@@ -209,11 +296,12 @@ const readyFiltered = computed(() => READY_SWITCHES.filter((r) => matchesQuery(r
 const mineFiltered = computed(() => perf.customSwitches.filter((u) => matchesQuery(u.maker, u.name)));
 const badFiltered = computed(() => INCOMPATIBLE_SWITCHES.filter((b) => matchesQuery(b.maker, b.name)));
 const foundCount = computed(() =>
-  ownFiltered.value.length + sharedFiltered.value.length + readyFiltered.value.length + mineFiltered.value.length,
+  ownFiltered.value.length + importedFiltered.value.length + sharedFiltered.value.length + readyFiltered.value.length + mineFiltered.value.length,
 );
 const noSearchMatch = computed(() =>
   searching.value
   && !ownFiltered.value.length
+  && !importedFiltered.value.length
   && !sharedFiltered.value.length
   && !readyFiltered.value.length
   && !mineFiltered.value.length
@@ -240,7 +328,11 @@ watch(query, (rawNext, rawPrev) => {
     });
   } else if (prev) {
     const c = chosen.value;
-    if (c?.kind === 'catalog' && findSwitch(perf.catalog, c.entry.id)) {
+    if (c?.kind === 'imported') {
+      const match = importedItems.value.find((x) => x.key === c.key);
+      topTab.value = TOP_OWN;
+      makerTab.value = match?.groupId || importedGroups.value[0]?.id || OTHER_TAB;
+    } else if (c?.kind === 'catalog' && findSwitch(perf.catalog, c.entry.id)) {
       topTab.value = TOP_OWN;
       makerTab.value = makerTabOf(grouped.value, c.entry.id) || grouped.value[0]?.id || OTHER_TAB;
     } else if (c?.kind === 'custom') {
@@ -282,10 +374,25 @@ const rovingCatalogId = computed(() => {
   return (s.find((e) => inUse.value.has(`catalog:${e.id}`)) ?? s[0])?.id;
 });
 
+const shownImported = computed(() => importedGroups.value.find((g) => g.id === makerTab.value)?.items ?? []);
+const selectableImported = computed(() => shownImported.value.filter((x) => x.state === 'ok'));
+const rovingImportedKey = computed<string | undefined>(() => {
+  const s = selectableImported.value;
+  const c = chosen.value;
+  if (c?.kind === 'imported' && s.some((x) => x.key === c.key)) return c.key;
+  return (s.find((x) => importedInUseCount(x.row) > 0) ?? s[0])?.key;
+});
+
 type UsableRadioItem =
+  | { key: string; kind: 'imported'; item: ImportedItem }
   | { key: string; kind: 'catalog'; entry: SwitchEntry }
   | { key: string; kind: 'custom'; uid: string; like: CustomLike };
 const usableCustomItems = computed<UsableRadioItem[]>(() => [
+  ...(searching.value
+    ? importedFiltered.value
+        .filter((x) => x.state === 'ok')
+        .map((item) => ({ key: item.key, kind: 'imported' as const, item }))
+    : []),
   ...(searching.value ? ownFiltered.value.map((e) => ({ key: `catalog:${e.id}`, kind: 'catalog' as const, entry: e })) : []),
   ...sharedFiltered.value.map((s) => ({ key: `custom:${s.uid}`, kind: 'custom' as const, uid: s.uid, like: sharedToCustomLike(s) })),
   ...readyFiltered.value.map((r) => ({ key: `custom:${r.uid}`, kind: 'custom' as const, uid: r.uid, like: readyToCustomLike(r) })),
@@ -297,10 +404,11 @@ const rovingCustomKey = computed<string | undefined>(() => {
   const items = usableCustomItems.value;
   const c = chosen.value;
   if (c) {
-    const chosenKey = c.kind === 'catalog' ? `catalog:${c.entry.id}` : `custom:${c.custom.uid}`;
+    const chosenKey = c.kind === 'imported' ? c.key : c.kind === 'catalog' ? `catalog:${c.entry.id}` : `custom:${c.custom.uid}`;
     if (items.some((x) => x.key === chosenKey)) return chosenKey;
   }
   const inUseMatch = items.find((x) => {
+    if (x.kind === 'imported') return importedInUseCount(x.item.row) > 0;
     if (inUse.value.has(x.key)) return true;
     if (x.kind === 'custom') {
       const sh = findShared(x.uid);
@@ -310,6 +418,12 @@ const rovingCustomKey = computed<string | undefined>(() => {
   });
   return (inUseMatch ?? items[0])?.key;
 });
+
+function selectImported(item: ImportedItem) {
+  if (item.state !== 'ok') return;
+  asking.value = false;
+  chosen.value = { kind: 'imported', row: item.row, key: item.key };
+}
 
 function selectCatalog(e: SwitchEntry) {
   asking.value = false;
@@ -321,7 +435,22 @@ function selectCustom(like: CustomLike) {
   chosen.value = { kind: 'custom', custom: like };
 }
 
-watch([topTab, makerTab], () => { asking.value = false; });
+watch([topTab, makerTab], () => {
+  asking.value = false;
+  confirmingRemove.value = false;
+});
+
+watch(importedGroups, (groups) => {
+  if (!isGeneric.value) return;
+  if (!groups.length) {
+    confirmingRemove.value = false;
+    if (chosen.value?.kind === 'imported') chosen.value = null;
+    return;
+  }
+  if (!groups.some((g) => g.id === makerTab.value)) {
+    makerTab.value = groups[0].id;
+  }
+});
 
 watch(open, async (v) => {
   if (!v) {
@@ -330,15 +459,15 @@ watch(open, async (v) => {
   }
   view.value = 'pick';
   asking.value = false;
+  confirmingRemove.value = false;
   formState.value = null;
   importState.value = null;
   formDeleting.value = false;
-  bodyHeightPx.value = null;
   query.value = '';
   whyOpen.value = false;
   packOpen.value = false;
 
-  const firstMaker = grouped.value[0]?.id || OTHER_TAB;
+  const firstMaker = (perf.catalog ? grouped.value[0]?.id : importedGroups.value[0]?.id) || OTHER_TAB;
   if (props.learn) {
     topTab.value = TOP_SHARED;
     makerTab.value = firstMaker;
@@ -369,7 +498,7 @@ watch(open, async (v) => {
   }
   if (topTab.value === TOP_SHARED) {
     customRadiosRef.value?.querySelector<HTMLElement>('[tabindex="0"]')?.focus();
-  } else if (perf.catalog) {
+  } else if (perf.catalog || importedList.value) {
     listRef.value?.querySelector<HTMLElement>('[tabindex="0"]')?.focus();
   }
 });
@@ -400,6 +529,31 @@ function onCatalogKey(e: KeyboardEvent) {
   listRef.value?.querySelectorAll<HTMLElement>('.sw-opt')[to]?.focus();
 }
 
+function onImportedKey(e: KeyboardEvent) {
+  const items = selectableImported.value;
+  const n = items.length;
+  if (!n) return;
+  const c = chosen.value;
+  const i = c?.kind === 'imported' ? items.findIndex((x) => x.key === c.key) : -1;
+  const cols = Math.max(1, (listRef.value ? getComputedStyle(listRef.value).gridTemplateColumns : '').split(' ').length);
+  const from = i < 0 ? Math.max(0, items.findIndex((x) => x.key === rovingImportedKey.value)) : i;
+  let to: number;
+  switch (e.key) {
+    case 'ArrowRight': to = from + 1; break;
+    case 'ArrowLeft': to = from - 1; break;
+    case 'ArrowDown': to = from + cols; break;
+    case 'ArrowUp': to = from - cols; break;
+    case 'Home': to = 0; break;
+    case 'End': to = n - 1; break;
+    default: return;
+  }
+  e.preventDefault();
+  to = ((to % n) + n) % n;
+  const next = items[to];
+  selectImported(next);
+  listRef.value?.querySelector<HTMLElement>(`[data-ikey="${next.key}"]`)?.focus();
+}
+
 function onCustomKey(e: KeyboardEvent) {
   const items = usableCustomItems.value;
   const n = items.length;
@@ -422,9 +576,32 @@ function onCustomKey(e: KeyboardEvent) {
   e.preventDefault();
   to = ((to % n) + n) % n;
   const next = items[to];
-  if (next.kind === 'catalog') selectCatalog(next.entry);
+  if (next.kind === 'imported') selectImported(next.item);
+  else if (next.kind === 'catalog') selectCatalog(next.entry);
   else selectCustom(next.like);
   customRadiosRef.value?.querySelector<HTMLElement>(`[data-rkey="${next.key}"]`)?.focus();
+}
+
+function confirmRemoveList() {
+  const board = device.info?.boardIdHex;
+  if (!board) return;
+  confirmingRemove.value = false;
+  if (chosen.value?.kind === 'imported') chosen.value = null;
+  if (removeSwitchList(board)) {
+    swl.clearIfUsedFor(board);
+    useToast().show(t('swl.removed', { name: device.displayName }), 'info');
+  }
+}
+
+function importedAria(item: ImportedItem): string {
+  return [
+    item.row.name || t('sw.unknownRow', { id: item.row.id }),
+    item.groupLabel,
+    `${mm(item.row.rangeUm)} mm`,
+    item.state !== 'ok' ? t('swl.rowOutside') : '',
+    item.differs ? t('swl.rowDiffers') : '',
+    t('swl.tabOwn'),
+  ].filter(Boolean).join(', ');
 }
 
 // ---- Tile formatting helpers (§5.3, §5.7)
@@ -492,11 +669,16 @@ const chosenIsGeneric = computed(() =>
 const chosenColor = computed(() => chosenUser.value?.color ?? '');
 const chosenDisplayName = computed(() => {
   if (!chosen.value) return '';
+  if (chosen.value.kind === 'imported') return chosen.value.row.name || t('sw.unknownRow', { id: chosen.value.row.id });
   if (chosen.value.kind === 'catalog') return switchName(chosen.value.entry);
   return chosenIsGeneric.value ? t('csw.generic') : chosen.value.custom.name;
 });
 const chosenEffectivePair = computed(() => {
-  if (!chosen.value || chosen.value.kind !== 'custom') return null;
+  if (!chosen.value) return null;
+  if (chosen.value.kind === 'imported') {
+    return { rangeUm: chosen.value.row.rangeUm, coefficient: chosen.value.row.coefficient };
+  }
+  if (chosen.value.kind !== 'custom') return null;
   if (!perf.catalog) {
     return {
       rangeUm: Math.round(chosen.value.custom.rangeUm),
@@ -516,7 +698,7 @@ const genericWhyText = computed(() => {
   return t('swl.whyUnknown', { name });
 });
 
-const plan = computed(() => (chosen.value ? perf.planSwitch(chosen.value, props.ids) : null));
+const plan = computed(() => (chosen.value && chosen.value.kind !== 'imported' ? perf.planSwitch(chosen.value, props.ids) : null));
 const hasAction = computed(() => !isGeneric.value && Boolean(plan.value && (plan.value.write > 0 || plan.value.rename > 0)));
 const isRenameOnly = computed(() => !isGeneric.value && Boolean(plan.value && plan.value.write === 0 && plan.value.rename > 0));
 const applyDisabled = computed(() => isGeneric.value || !hasAction.value);
@@ -544,6 +726,7 @@ const fromName = computed(() => {
   const g = fromGroup.value;
   if (!g) return t('sw.unknown');
   switch (g.identity.kind) {
+    case 'imported': return g.identity.row.name || t('sw.unknown');
     case 'catalog': return switchName(g.identity.entry);
     case 'custom': return g.identity.custom.uid === GENERIC_UID ? t('csw.generic') : g.identity.custom.name;
     case 'unnamed': return t('csw.unnamed');
@@ -578,8 +761,16 @@ const customSummaryLines = computed<string[]>(() => {
 
 const genericChosenLines = computed<string[]>(() => {
   const pair = chosenEffectivePair.value;
-  if (!chosen.value || chosen.value.kind !== 'custom' || !pair) return [];
+  if (!chosen.value || !pair) return [];
   const rc = t('csw.metaUnnamed', { mm: mm(pair.rangeUm), coef: pair.coefficient });
+  if (chosen.value.kind === 'imported') {
+    const grp = chosen.value.row.group;
+    const grpLabel = grp ? (grp === 'Other' ? t('sw.groupOther') : groupName(grp)) : t('sw.groupOther');
+    const lines = [`${grpLabel} · ${rc}`];
+    if (differsFromShared(chosen.value.row)) lines.push(t('swl.rowDiffers'));
+    return lines;
+  }
+  if (chosen.value.kind !== 'custom') return [];
   if (chosenShared.value) return [`${t('swl.sharedHead')} · ${rc}`];
   if (chosenReady.value) return [`${readySecondLine(chosenReady.value)} · ${rc}`];
   if (chosenUser.value) return [`${userSecondLine(chosenUser.value)} · ${rc}`];
@@ -637,7 +828,7 @@ function finishApplyResult(res: ApplySwitchResult, alreadyUncal: boolean) {
 async function onApplyClick() {
   const choice = chosen.value;
   const p = plan.value;
-  if (isGeneric.value || !choice || !p || !hasAction.value || !device.boardAllowed) return;
+  if (isGeneric.value || !choice || choice.kind === 'imported' || !p || !hasAction.value || !device.boardAllowed) return;
   const alreadyUncal = p.keys.some((id) => perf.uncalibrated.includes(id));
   const res = perf.applySwitch(choice, props.ids);
   if (res.status === 'question') {
@@ -652,7 +843,7 @@ async function onApplyClick() {
 function answerAsk(answer: 'replaced' | 'notReplaced') {
   const choice = chosen.value;
   const p = plan.value;
-  if (isGeneric.value || !choice || !p || !device.boardAllowed) return;
+  if (isGeneric.value || !choice || choice.kind === 'imported' || !p || !device.boardAllowed) return;
   const alreadyUncal = p.keys.some((id) => perf.uncalibrated.includes(id));
   const res = perf.applySwitch(choice, props.ids, answer);
   asking.value = false;
@@ -666,11 +857,6 @@ async function cancelAsk() {
 }
 
 // ---- Sub-views: Form & Switch Pack Import (§5.7, §6)
-function captureBodyHeight() {
-  const h = swpRef.value?.getBoundingClientRect().height ?? 0;
-  bodyHeightPx.value = h > 0 ? Math.round(h) : null;
-}
-
 function assignedCount(targetUid: string | undefined): number {
   if (!targetUid) return 0;
   return Object.values(perf.assignments).filter((u) => u === targetUid).length;
@@ -686,7 +872,6 @@ const formInUseCount = computed(() => {
 function openNewForm() {
   if (atMax.value) return;
   asking.value = false;
-  captureBodyHeight();
   returnFocusKind = 'create';
   formDeleting.value = false;
   formState.value = { mode: 'new' };
@@ -695,7 +880,6 @@ function openNewForm() {
 
 function openEditForm(u: CustomSwitch) {
   asking.value = false;
-  captureBodyHeight();
   returnFocusKind = 'entry';
   formDeleting.value = false;
   formState.value = { mode: 'edit', entry: u };
@@ -704,7 +888,6 @@ function openEditForm(u: CustomSwitch) {
 
 function openCopyForm(r: ReadySwitch) {
   asking.value = false;
-  captureBodyHeight();
   returnFocusKind = 'entry';
   formDeleting.value = false;
   formState.value = { mode: 'copy', copyFrom: r };
@@ -713,7 +896,6 @@ function openCopyForm(r: ReadySwitch) {
 
 function openGenericForm() {
   asking.value = false;
-  captureBodyHeight();
   returnFocusKind = 'entry';
   formDeleting.value = false;
   formState.value = { mode: 'generic' };
@@ -744,6 +926,7 @@ async function onSaveCustom(saved: CustomSwitch) {
   formState.value = null;
   formDeleting.value = false;
   topTab.value = TOP_SHARED;
+  query.value = '';
   chosen.value = { kind: 'custom', custom: userToCustomLike(saved) };
   await nextTick();
   const tile = customRadiosRef.value?.querySelector<HTMLElement>(`[data-uid="${saved.uid}"]`);
@@ -757,6 +940,7 @@ async function onSaveGeneric(rangeUm: number) {
   formState.value = null;
   formDeleting.value = false;
   topTab.value = TOP_SHARED;
+  query.value = '';
   chosen.value = { kind: 'custom', custom: perf.genericEntry };
   await nextTick();
   customRadiosRef.value?.querySelector<HTMLElement>(`[data-uid="${GENERIC_UID}"]`)?.focus();
@@ -784,7 +968,6 @@ async function onDeleteStateChange(isDel: boolean) {
 // ---- Switch pack import (§6.7)
 async function onPackImported(payload: { fileName: string; result: ParsedPack }) {
   asking.value = false;
-  captureBodyHeight();
   returnFocusKind = 'pack';
   packOpen.value = false;
   importState.value = payload;
@@ -846,19 +1029,22 @@ function onInnerEscape(e: KeyboardEvent) {
     void closeImport();
     return;
   }
+  if (confirmingRemove.value) {
+    e.stopPropagation();
+    confirmingRemove.value = false;
+    return;
+  }
   if (asking.value) {
     e.stopPropagation();
     void cancelAsk();
   }
 }
-
-const subViewStyle = computed(() => (bodyHeightPx.value ? { height: `${bodyHeightPx.value}px` } : undefined));
 </script>
 
 <template>
   <Dialog v-model:open="open" :title="dialogTitle" :width="800">
     <!-- Form view (§5.7, §6, SWL) -->
-    <div v-if="view === 'form' && formState" class="swp swp--sub" :style="subViewStyle" @keydown.escape="onInnerEscape">
+    <div v-if="view === 'form' && formState" class="swp swp--sub" @keydown.escape="onInnerEscape">
       <CustomSwitchForm
         ref="formRef"
         :mode="formState.mode"
@@ -877,12 +1063,12 @@ const subViewStyle = computed(() => (bodyHeightPx.value ? { height: `${bodyHeigh
     </div>
 
     <!-- Switch pack import view (§6.7) -->
-    <div v-else-if="view === 'import' && importState" class="swp swp--sub" :style="subViewStyle" @keydown.escape="onInnerEscape">
+    <div v-else-if="view === 'import' && importState" class="swp swp--sub" @keydown.escape="onInnerEscape">
       <SwitchPackImport ref="importRef" :file-name="importState.fileName" :parsed="importState.result" />
     </div>
 
     <!-- Main picker view -->
-    <div v-else ref="swpRef" class="swp" @keydown.escape="onInnerEscape">
+    <div v-else class="swp" @keydown.escape="onInnerEscape">
       <p class="swp__for"><b>{{ t('sw.forKeys', { n: ids.length }) }}</b><template v-if="!isGeneric"> · {{ t('sw.forBoard') }}</template></p>
       <div class="swp__search-row">
         <label class="csw-search">
@@ -900,7 +1086,8 @@ const subViewStyle = computed(() => (bodyHeightPx.value ? { height: `${bodyHeigh
         </label>
       </div>
       <div v-if="searching" class="swp__found" role="status" data-testid="search-status">
-        <template v-if="foundCount > 0">{{ t('swl.found', { n: foundCount }) }}</template>
+        <span v-if="noSearchMatch" class="csw-nomatch">{{ t('csw.noMatch', { q: query.trim() }) }}</span>
+        <template v-else-if="foundCount > 0">{{ t('swl.found', { n: foundCount }) }}</template>
       </div>
       <div v-else class="swp__toptabs">
         <Tabs v-model="topTab" :items="topTabs" :label="t('sw.pickTitle')" />
@@ -909,6 +1096,7 @@ const subViewStyle = computed(() => (bodyHeightPx.value ? { height: `${bodyHeigh
       <!-- "This keyboard" tab -->
       <template v-if="!searching && topTab === TOP_OWN">
         <div v-if="perf.catalog" class="swp__ownbox">
+          <SwitchListResult v-if="swl.result" />
           <div class="swp__subtabs">
             <Tabs v-model="makerTab" :items="makerTabItems" :label="t('sw.groups')" />
           </div>
@@ -938,8 +1126,81 @@ const subViewStyle = computed(() => (bodyHeightPx.value ? { height: `${bodyHeigh
             </button>
           </div>
         </div>
+        <div v-else-if="importedList" class="swp__ownbox" data-testid="swl-own-imported">
+          <SwitchListResult v-if="swl.result" />
+          <div class="swp__ownbar">
+            <div class="swp__subtabs swp__subtabs--grow">
+              <Tabs v-model="makerTab" :items="importedTabItems" :label="t('sw.groups')" />
+            </div>
+            <Button
+              v-if="!confirmingRemove"
+              variant="ghost"
+              size="sm"
+              :icon="IconTrash"
+              class="csw-danger-ghost"
+              data-testid="swl-remove-btn"
+              @click="confirmingRemove = true"
+            >{{ t('swl.removeList') }}</Button>
+          </div>
+          <div
+            v-if="confirmingRemove"
+            class="swp__remove-ask"
+            role="alertdialog"
+            :aria-labelledby="removeTitleId"
+            :aria-describedby="removeBodyId"
+            data-testid="swl-remove-confirm"
+          >
+            <div class="swp__remove-text">
+              <b :id="removeTitleId">{{ t('swl.removeTitle', { name: device.displayName }) }}</b>
+              <span :id="removeBodyId">{{ t('swl.removeBody') }}</span>
+            </div>
+            <div class="swp__remove-btns">
+              <Button variant="secondary" size="sm" data-testid="swl-remove-cancel" @click="confirmingRemove = false">{{ t('sw.cancel') }}</Button>
+              <Button variant="danger" size="sm" data-testid="swl-remove-confirm-btn" @click="confirmRemoveList">{{ t('csw.delete') }}</Button>
+            </div>
+          </div>
+          <div ref="listRef" class="swp__list" role="radiogroup" :aria-label="importedTabLabel(makerTab)">
+            <button
+              v-for="item in shownImported"
+              :key="item.key"
+              type="button"
+              role="radio"
+              class="sw-opt"
+              :data-ikey="item.key"
+              :data-swl-id="item.row.id"
+              :aria-checked="item.state === 'ok' && chosen?.kind === 'imported' && chosen.key === item.key"
+              :aria-disabled="item.state !== 'ok' ? 'true' : undefined"
+              :aria-label="importedAria(item)"
+              :tabindex="item.state === 'ok' && item.key === rovingImportedKey ? 0 : -1"
+              @click="selectImported(item)"
+              @keydown="onImportedKey"
+            >
+              <SwitchSwatch :color="item.row.color" :id="item.row.id" />
+              <span class="sw-opt__text">
+                <span class="sw-opt__name" :title="item.row.name">{{ item.row.name || t('sw.unknownRow', { id: item.row.id }) }}</span>
+                <span class="sw-opt__meta">
+                  <span class="sw-opt__mm">{{ mm(item.row.rangeUm) }}<small>mm</small></span>
+                  <span v-if="importedInUseCount(item.row)" class="sw-opt__tag">
+                    {{ single ? t('sw.inUse') : t('sw.keys', { n: importedInUseCount(item.row) }) }}
+                  </span>
+                  <span v-if="item.differs" class="sw-opt__tag sw-opt__tag--warn" data-testid="swl-differs-tag">
+                    {{ t('swl.rowDiffers') }}
+                  </span>
+                </span>
+                <span v-if="item.state !== 'ok'" class="csw-borrow" data-testid="swl-outside-note">
+                  {{ t('swl.rowOutside') }}
+                </span>
+              </span>
+            </button>
+          </div>
+        </div>
         <div v-else class="swp__empty">
-          <SwitchListEmpty />
+          <SwitchListEmpty>
+            <SwitchListImport />
+            <template v-if="swl.result" #result>
+              <SwitchListResult />
+            </template>
+          </SwitchListEmpty>
         </div>
       </template>
 
@@ -998,9 +1259,43 @@ const subViewStyle = computed(() => (bodyHeightPx.value ? { height: `${bodyHeigh
           />
 
           <div ref="customRadiosRef" class="csw-radios" role="radiogroup" :aria-label="searching ? t('csw.search') : t('swl.tabShared')">
-            <p v-if="noSearchMatch" class="csw-nomatch">
-              <IconSearch :size="15" aria-hidden="true" />{{ t('csw.noMatch', { q: query.trim() }) }}
-            </p>
+            <!-- Own imported list matches while searching (SWL step 3) -->
+            <template v-if="searching && importedFiltered.length">
+              <h3 class="csw-sec">{{ t('swl.tabOwn') }}</h3>
+              <div class="csw-grid">
+                <button
+                  v-for="item in importedFiltered"
+                  :key="item.key"
+                  type="button"
+                  role="radio"
+                  class="sw-opt"
+                  :data-swl-id="item.row.id"
+                  :data-rkey="item.state === 'ok' ? item.key : undefined"
+                  :aria-checked="item.state === 'ok' && chosen?.kind === 'imported' && chosen.key === item.key"
+                  :aria-disabled="item.state !== 'ok' ? 'true' : undefined"
+                  :aria-label="importedAria(item)"
+                  :tabindex="item.state === 'ok' && item.key === rovingCustomKey ? 0 : -1"
+                  @click="selectImported(item)"
+                  @keydown="onCustomKey"
+                >
+                  <SwitchSwatch :color="item.row.color" :id="item.row.id" />
+                  <span class="sw-opt__text">
+                    <span class="sw-opt__brand">{{ item.groupLabel }}</span>
+                    <span class="sw-opt__name" :title="item.row.name">{{ item.row.name || t('sw.unknownRow', { id: item.row.id }) }}</span>
+                    <span class="sw-opt__meta">
+                      <span class="sw-opt__mm">{{ mm(item.row.rangeUm) }}<small>mm</small></span>
+                      <span v-if="importedInUseCount(item.row)" class="sw-opt__tag">
+                        {{ single ? t('sw.inUse') : t('sw.keys', { n: importedInUseCount(item.row) }) }}
+                      </span>
+                      <span v-if="item.differs" class="sw-opt__tag sw-opt__tag--warn">
+                        {{ t('swl.rowDiffers') }}
+                      </span>
+                    </span>
+                    <span v-if="item.state !== 'ok'" class="csw-borrow">{{ t('swl.rowOutside') }}</span>
+                  </span>
+                </button>
+              </div>
+            </template>
 
             <!-- Own catalog matches while searching (SWL) -->
             <template v-if="searching && ownFiltered.length">
@@ -1197,15 +1492,16 @@ const subViewStyle = computed(() => (bodyHeightPx.value ? { height: `${bodyHeigh
         </div>
       </div>
 
-      <!-- Summary (§7.4, §7.5, §7.6, §7.7, SWL) -->
-      <div class="swp__sum" :class="{ 'swp__sum--custom': searching || topTab === TOP_SHARED }" aria-live="polite">
+      <!-- Summary (§7.4, §7.5, §7.6, SWL) -->
+      <div class="swp__sum" aria-live="polite">
         <!-- Generic board summary: browse/manage only, no sw.same / clamps / recal / swap question -->
         <template v-if="isGeneric">
-          <p v-if="!chosen && (searching || topTab === TOP_SHARED)" class="swp__idle">{{ t('csw.idle') }}</p>
+          <p v-if="!chosen && (searching || topTab === TOP_SHARED || importedList)" class="swp__idle">{{ t('csw.idle') }}</p>
           <template v-else-if="chosen && chosenEffectivePair">
             <div class="csw-changeline">
               <div class="swp__change">
-                <SwitchSwatch v-if="chosenShared" :color="chosenShared.color" :id="chosenShared.id" size="sm" />
+                <SwitchSwatch v-if="chosen.kind === 'imported'" :color="chosen.row.color" :id="chosen.row.id" size="sm" />
+                <SwitchSwatch v-else-if="chosenShared" :color="chosenShared.color" :id="chosenShared.id" size="sm" />
                 <SwitchSwatch v-else :color="chosenColor" custom size="sm" />
                 <span class="nm">{{ chosenDisplayName }}</span>
                 <span class="mm">{{ mm(chosenEffectivePair.rangeUm) }} mm</span>
@@ -1424,26 +1720,48 @@ const subViewStyle = computed(() => (bodyHeightPx.value ? { height: `${bodyHeigh
 </template>
 
 <style scoped>
-.swp { display: flex; flex-direction: column; gap: var(--s-3); min-height: 0; }
+/* Single constant picker body height across both tabs, search, form and pack sub-views (UI-1 / UI-1b). */
+.swp {
+  display: flex; flex-direction: column; gap: var(--s-3);
+  height: clamp(320px, calc(100vh - 220px), 660px);
+  min-height: 0; overflow: hidden;
+}
 .swp--sub > * { flex: 1 1 0; min-height: 0; }
 .swp__foot-wrap { display: contents; }
-.swp__for { margin: 0; font-size: var(--fs-label); color: var(--fg-3); }
+.swp__for { flex: none; margin: 0; font-size: var(--fs-label); color: var(--fg-3); }
 .swp__for b { color: var(--fg-1); font-weight: 600; }
-.swp__search-row { display: flex; align-items: center; }
-.swp__toptabs, .swp__found { box-sizing: border-box; min-height: 39px; }
+.swp__search-row { flex: none; display: flex; align-items: center; }
+.swp__toptabs, .swp__found { flex: none; box-sizing: border-box; min-height: 39px; }
 .swp__toptabs :deep(.tabs__tab) { font-size: var(--fs-body); font-weight: 600; }
 .swp__found {
-  display: flex; align-items: center; border-bottom: 1px solid var(--line-1);
-  font-size: var(--fs-label); color: var(--fg-2); font-variant-numeric: tabular-nums;
+  display: flex; align-items: center; padding: 4px 0; border-bottom: 1px solid var(--line-1);
+  font-size: var(--fs-label); line-height: 1.4; color: var(--fg-2); font-variant-numeric: tabular-nums;
 }
 .swp__ownbox {
-  display: flex; flex-direction: column; gap: var(--s-2); flex: none;
-  height: clamp(160px, calc(100vh - 506px), 372px);
+  display: flex; flex-direction: column; gap: var(--s-2);
+  flex: 1 1 0; min-height: 0;
 }
 .swp__subtabs { flex: none; margin-top: calc(var(--s-1) * -1); }
+.swp__subtabs--grow { flex: 1 1 auto; min-width: 0; }
 .swp__subtabs :deep(.tabs__tab) { padding-top: 6px; padding-bottom: 8px; }
+.swp__ownbar { display: flex; align-items: center; gap: var(--s-2); flex: none; }
+.swp__remove-ask {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--s-2) var(--s-3);
+  padding: var(--s-2) var(--s-3); border-radius: var(--r-control);
+  border: 1px solid color-mix(in srgb, var(--danger) 40%, transparent);
+  background: color-mix(in srgb, var(--danger) var(--soft-pct), var(--bg-2));
+  font-size: var(--fs-label); line-height: 1.4;
+}
+.swp__remove-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 240px; color: var(--fg-2); }
+.swp__remove-text b { color: var(--fg-1); font-weight: 600; }
+.swp__remove-btns { display: flex; gap: var(--s-2); flex: none; }
+.sw-opt__tag--warn {
+  color: var(--fg-1);
+  border-color: color-mix(in srgb, var(--warn) 50%, transparent);
+  background: color-mix(in srgb, var(--warn) var(--soft-pct), var(--bg-2));
+}
 .swp__empty {
-  flex: none; height: clamp(160px, calc(100vh - 506px), 372px); overflow-y: auto;
+  flex: 1 1 0; min-height: 0; overflow-y: auto;
   display: flex; flex-direction: column; justify-content: flex-start;
 }
 .swp__list {
@@ -1454,11 +1772,9 @@ const subViewStyle = computed(() => (bodyHeightPx.value ? { height: `${bodyHeigh
   scrollbar-gutter: stable;
 }
 
-/* Custom tab box & scroll area: exact §7.7 heights so box + summary stay constant across tabs */
+/* Custom tab box & scroll area share the single body height and yield space to summary lines when shown. */
 .csw-box {
-  display: flex; flex-direction: column; flex: none;
-  height: calc(clamp(160px, 100vh - 506px, 372px) + 112px - 221px);
-  min-height: min-content;
+  display: flex; flex-direction: column; flex: 1 1 0; min-height: 0;
 }
 .csw-head {
   display: flex; align-items: center; flex-wrap: wrap; gap: var(--s-2) var(--s-4);
@@ -1494,7 +1810,7 @@ const subViewStyle = computed(() => (bodyHeightPx.value ? { height: `${bodyHeigh
 .csw-whybody p { margin: 0; }
 .csw-full-note { margin-bottom: var(--s-3); }
 .csw-scroll {
-  flex: 1 1 0; min-height: 150px; overflow-y: auto; scrollbar-gutter: stable;
+  flex: 1 1 0; min-height: 0; overflow-y: auto; scrollbar-gutter: stable;
   padding: var(--s-3) 2px 2px; margin: 0 -2px;
 }
 .csw-sec {
@@ -1505,8 +1821,7 @@ const subViewStyle = computed(() => (bodyHeightPx.value ? { height: `${bodyHeigh
 .csw-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: var(--s-2); }
 .csw-empty, .csw-intro { margin: 0 0 var(--s-2); font-size: var(--fs-label); line-height: 1.45; color: var(--fg-2); }
 .csw-empty { color: var(--fg-3); }
-.csw-nomatch { display: flex; align-items: flex-start; gap: 6px; margin: 0 0 var(--s-4); font-size: var(--fs-label); line-height: 1.45; color: var(--fg-2); }
-.csw-nomatch > svg { flex: none; color: var(--fg-3); margin-top: 2px; }
+.csw-nomatch { color: var(--fg-2); }
 
 .sw-opt {
   position: relative;
@@ -1526,7 +1841,7 @@ const subViewStyle = computed(() => (bodyHeightPx.value ? { height: `${bodyHeigh
 .sw-opt__text { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1; }
 .sw-opt__brand { display: block; font-size: var(--fs-caption); font-weight: 600; line-height: 14px; color: var(--fg-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sw-opt:hover .sw-opt__brand, .sw-opt[aria-checked='true'] .sw-opt__brand { color: var(--fg-2); }
-.sw-opt__name { font-size: var(--fs-body); font-weight: 500; line-height: 1.3; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow-wrap: anywhere; }
+.sw-opt__name { font-size: var(--fs-body); font-weight: 500; line-height: 1.3; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow-wrap: anywhere; }
 .sw-opt__mm { flex: none; white-space: nowrap; font-size: var(--fs-label); color: var(--fg-2); font-variant-numeric: tabular-nums; }
 .sw-opt__mm small { font-size: var(--fs-caption); margin-left: 1px; }
 .sw-opt[aria-checked='true'] .sw-opt__mm { color: var(--fg-1); }
@@ -1536,13 +1851,17 @@ const subViewStyle = computed(() => (bodyHeightPx.value ? { height: `${bodyHeigh
   font-size: var(--fs-caption); font-weight: 600; line-height: 16px;
   color: var(--fg-2); background: var(--bg-2); border: 1px solid var(--line-2);
 }
+.sw-opt__tag.sw-opt__tag--warn { white-space: normal; } /* a long label wraps inside the tile */
 .sw-opt .csw-borrow { display: block; font-size: var(--fs-caption); line-height: 15px; color: var(--fg-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sw-opt:hover .csw-borrow, .sw-opt[aria-checked='true'] .csw-borrow { color: var(--fg-2); }
 .sw-opt[aria-disabled='true'] .csw-borrow { white-space: normal; color: var(--fg-2); }
 
-/* Summary & reserve heights (§7.4, §7.5, §7.7) */
-.swp__sum { display: flex; flex-direction: column; gap: var(--s-2); padding-top: var(--s-3); border-top: 1px solid var(--line-1); min-height: 112px; }
-.swp__sum--custom { min-height: 221px; }
+/* Summary takes its content height with a small one-line floor; the list above yields space when needed. */
+.swp__sum {
+  flex: 0 0 auto; display: flex; flex-direction: column; gap: var(--s-2);
+  padding-top: var(--s-3); border-top: 1px solid var(--line-1);
+  min-height: 44px; max-height: 45%; overflow-y: auto;
+}
 .swp__change { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; font-size: var(--fs-body); color: var(--fg-1); }
 .swp__change .nm { font-weight: 600; }
 .swp__change .mm { color: var(--fg-2); font-variant-numeric: tabular-nums; }

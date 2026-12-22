@@ -48,6 +48,7 @@ export const base = {
   'page.diagnostics': 'Chẩn đoán',
   'page.firmware': 'Firmware',
   'page.typing': 'Tốc độ gõ',
+  'page.switchList': 'Danh sách switch',
 
   // device card / connect
   'device.disconnected': 'Chưa kết nối',

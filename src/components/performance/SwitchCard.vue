@@ -9,6 +9,8 @@ import { formatMm } from '../ui/NumberField.vue';
 import SwitchSwatch from './SwitchSwatch.vue';
 import SwitchListEmpty from './SwitchListEmpty.vue';
 import SwitchPicker from './SwitchPicker.vue';
+import SwitchListImport from '../switch/SwitchListImport.vue';
+import SwitchListResult from '../switch/SwitchListResult.vue';
 import type { LearnSpec } from './CustomSwitchForm.vue';
 import { groupKeys, identityOrder, swatchForKeySwitch } from './switchGroups';
 import type { KeyGroup } from './switchGroups';
@@ -18,12 +20,14 @@ import { groupName, switchBrand, switchName } from '../../data/switchDisplay';
 import type { SwitchEntry } from '../../protocol/switches';
 import { useDeviceStore } from '../../stores/device';
 import { customSwitchName, usePerformanceStore } from '../../stores/performance';
+import { useSwitchListStore } from '../../stores/switchList';
 import { revealAboveToast } from '../ui/toast';
 import { t } from '../../i18n/vi';
 
 const props = defineProps<{ ids: number[] }>();
 const perf = usePerformanceStore();
 const device = useDeviceStore();
+const swl = useSwitchListStore();
 
 const open = ref(false);
 const pickerInitial = ref<{ uid: string } | null>(null);
@@ -93,7 +97,7 @@ async function onApplied() {
 }
 
 const groups = computed(() =>
-  groupKeys(props.ids, (id) => perf.keySwitch(id), (ks) => identityOrder(ks, perf.catalog)),
+  groupKeys(props.ids, (id) => perf.keySwitch(id), (ks) => identityOrder(ks, perf.catalog, perf.importedList?.rows ?? null)),
 );
 
 const learnTarget = computed<LearnSpec | null>(() => {
@@ -118,6 +122,7 @@ function swatchOf(g: KeyGroup) {
 
 function nameOf(g: KeyGroup): string {
   switch (g.identity.kind) {
+    case 'imported': return g.identity.row.name || t('sw.unknown');
     case 'catalog': return switchName(g.identity.entry);
     case 'custom': return customSwitchName(g.identity.custom);
     case 'unnamed': return t('csw.unnamed');
@@ -129,6 +134,11 @@ function nameOf(g: KeyGroup): string {
 function metaOf(g: KeyGroup): string {
   const n = g.ids.length;
   switch (g.identity.kind) {
+    case 'imported': {
+      const grp = g.identity.row.group;
+      const what = grp ? (grp === 'Other' ? t('sw.groupOther') : groupName(grp)) : t('sw.groupOther');
+      return `${what} · ${t('sw.keys', { n })}`;
+    }
     case 'catalog': {
       const e = g.identity.entry;
       const what = switchBrand(e.id) ?? groupLabel(e.group);
@@ -145,7 +155,7 @@ function metaOf(g: KeyGroup): string {
       return t('csw.lostMeta');
     case 'unknown': {
       const id = g.identity.triple.axisV2Id;
-      const what = perf.catalog ? t('sw.unknownMeta', { id }) : t('sw.idMeta', { id });
+      const what = perf.catalog || perf.importedList ? t('sw.unknownMeta', { id }) : t('sw.idMeta', { id });
       return `${what} · ${t('sw.keys', { n })}`;
     }
   }
@@ -153,6 +163,7 @@ function metaOf(g: KeyGroup): string {
 
 function rowName(g: KeyGroup): string {
   switch (g.identity.kind) {
+    case 'imported': return g.identity.row.name || t('sw.unknownRow', { id: g.identity.row.id });
     case 'catalog': return switchName(g.identity.entry);
     case 'custom': return customSwitchName(g.identity.custom);
     case 'unnamed': return t('csw.unnamed');
@@ -191,7 +202,13 @@ function rowName(g: KeyGroup): string {
         </ul>
         <span v-if="groups.length > 3" class="swc__more">{{ t('sw.more', { n: groups.length - 3 }) }}</span>
       </template>
-      <SwitchListEmpty v-if="isGeneric && !perf.catalog" />
+      <SwitchListEmpty v-if="isGeneric && !perf.catalog && !perf.importedList">
+        <SwitchListImport />
+        <template v-if="swl.result && !open" #result>
+          <SwitchListResult />
+        </template>
+      </SwitchListEmpty>
+      <SwitchListResult v-else-if="swl.result && !open" />
       <p v-if="ro" class="swc__note swc__note--warn" role="note" data-test="switch-read-only">
         <IconLock :size="14" aria-hidden="true" />{{ t('swp.readOnly') }}
       </p>

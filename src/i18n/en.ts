@@ -44,6 +44,7 @@ const baseEn: Record<keyof typeof base, string> = {
   'page.diagnostics': 'Diagnostics',
   'page.firmware': 'Firmware',
   'page.typing': 'Typing test',
+  'page.switchList': 'Switch list',
 
   // device card / connect
   'device.disconnected': 'Disconnected',

@@ -95,6 +95,8 @@ export const routes: RouteRecordRaw[] = [
   { path: '/diagnostics', component: () => import('./pages/DiagnosticsPage.vue'), meta: { title: 'page.diagnostics' } },
   // Behind the labs switch (installFirmwareGuard); its own chunk, never loaded while the switch is off.
   { path: '/firmware', component: () => import('./pages/FirmwarePage.vue'), meta: { title: 'page.firmware' } },
+  // Standalone switch-list helper page (not in sidebar; works without a connected keyboard).
+  { path: '/switch-list', component: () => import('./pages/SwitchListPage.vue'), meta: { title: 'page.switchList' } },
   { path: '/:pathMatch(.*)*', redirect: '/overview' },
 ];
 

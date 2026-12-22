@@ -251,7 +251,7 @@ describe('SWL on generic boards: switchKind reasons, empty state in both places,
     expect(w!.find('[data-test="switch-read-only"]').exists()).toBe(false);
     expect(w!.text()).not.toContain(t('swp.readOnly'));
     expect(w!.text()).not.toContain('0030000D');
-    expect(w!.find('[data-testid="switch-list-empty"]').text()).toBe(t('swl.emptyOwn', { name: device.displayName }));
+    expect(w!.find('[data-testid="switch-list-empty"] .swle__text').text()).toBe(t('swl.emptyOwn', { name: device.displayName }));
     const btns = w!.findAll('.swc__foot button');
     expect(btns[0].text()).toBe(t('swl.browse'));
     expect(btns[1].text()).toBe(t('csw.open'));
@@ -260,7 +260,7 @@ describe('SWL on generic boards: switchKind reasons, empty state in both places,
     (btns[0].element as HTMLElement).click();
     await flushPromises();
     expect(tabById('own').getAttribute('aria-selected')).toBe('true');
-    expect(body().querySelector('[role="dialog"] [data-testid="switch-list-empty"]')?.textContent)
+    expect(body().querySelector('[role="dialog"] [data-testid="switch-list-empty"] .swle__text')?.textContent)
       .toBe(t('swl.emptyOwn', { name: device.displayName }));
     expect(body().querySelector('.swp__for')?.textContent).not.toContain(t('sw.forBoard'));
 
@@ -500,7 +500,7 @@ describe('SWL SwitchTab on generic & SwitchListEmpty slots', () => {
 
     // Keeps genericRecord numbers line & SwitchListEmpty in SwitchCard
     expect(w.find('[data-testid="switch-generic-record"]').exists()).toBe(true);
-    expect(w.find('[data-testid="switch-list-empty"]').text()).toBe(t('swl.emptyOwn', { name: device.displayName }));
+    expect(w.find('[data-testid="switch-list-empty"] .swle__text').text()).toBe(t('swl.emptyOwn', { name: device.displayName }));
 
     // Photo/travel toggle switches cleanly with 0 HID
     const segBtns = w.findAll('.card__actions .seg__opt');
@@ -619,15 +619,16 @@ describe('SWL whole-picker search (one search across both tabs, 0 HID)', () => {
     await setInput(search, 'NoSuchSwitch999');
     expect(body().querySelector('.csw-packpanel')).toBeNull();
 
-    // Zero hits in both tabs: status line is empty (still present), no-match is the very first child in scroll & radiogroup
+    // Zero hits in both tabs: status line (role="status") carries the one no-match sentence, not repeated in the radiogroup
     const status = body().querySelector<HTMLElement>('[data-testid="search-status"]')!;
     expect(status).not.toBeNull();
-    expect(status.textContent?.trim()).toBe('');
-    const noMatch = body().querySelector<HTMLElement>('.csw-nomatch')!;
-    expect(noMatch).not.toBeNull();
-    expect(noMatch.textContent).toContain(t('csw.noMatch', { q: 'NoSuchSwitch999' }));
-    expect(body().querySelector('.csw-scroll')?.firstElementChild).toBe(body().querySelector('.csw-radios'));
-    expect(body().querySelector('.csw-radios')?.firstElementChild).toBe(noMatch);
+    expect(status.getAttribute('role')).toBe('status');
+    expect(status.textContent?.trim()).toBe(t('csw.noMatch', { q: 'NoSuchSwitch999' }));
+    const noMatchEls = [...body().querySelectorAll<HTMLElement>('.csw-nomatch')];
+    expect(noMatchEls).toHaveLength(1);
+    expect(status.contains(noMatchEls[0])).toBe(true);
+    expect(body().querySelector('.csw-radios .csw-nomatch')).toBeNull();
+    expect(body().querySelector('.csw-radios')?.textContent).not.toContain(t('csw.noMatch', { q: 'NoSuchSwitch999' }));
 
     // ArrowRight passes from the last own row directly to the first shared/ready row in one radiogroup
     // "jade" matches own catalog Gateron Jade entries AND ready-made/shared Jade entries

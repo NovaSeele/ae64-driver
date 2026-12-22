@@ -46,6 +46,7 @@ const baseZh: Record<keyof typeof base, string> = {
   'page.diagnostics': '诊断',
   'page.firmware': '固件',
   'page.typing': '打字测试',
+  'page.switchList': '轴体列表',
 
   // device card / connect
   'device.disconnected': '未连接',
