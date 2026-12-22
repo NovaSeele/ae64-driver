@@ -57,6 +57,14 @@ npm run typecheck
    hiển thị ở góc trên ("Đã lưu vào phím" / "Đang ghi…" / "Lỗi — thử lại").
 4. **Ctrl+Z / Ctrl+Y** để hoàn tác / làm lại trong phiên làm việc.
 
+### Bàn phím của bạn chưa được hỗ trợ?
+
+Bấm **Lấy thông tin bàn phím** ở màn hình kết nối. Nút này dùng được cho mọi bàn phím cắm cáp USB, kể cả phím cơ thường.
+Ứng dụng đọc mã USB, hãng, tên và các kênh giao tiếp của phím, lưu thành một file trên máy bạn và gửi đúng dữ liệu đó cho
+EverDriver để biết nên hỗ trợ thêm phím nào. Không gửi lệnh nào tới bàn phím và không thay đổi cài đặt nào của phím. Báo
+cáo không có số serial, không có phím bạn gõ, và chỉ được gửi khi bạn bấm nút gửi. Trên web cần Chrome hoặc Edge trên
+máy tính.
+
 ## Ứng dụng desktop (Windows)
 
 Một vỏ [Tauri 2](https://tauri.app) nhỏ bọc đúng trang web này, dùng WebView2 của hệ thống. Trang tự nói chuyện

@@ -58,6 +58,14 @@ npm run typecheck
    at the top ("Saved to keyboard" / "Writing…" / "Error — retry").
 4. **Ctrl+Z / Ctrl+Y** to undo / redo within the session.
 
+### Your keyboard is not supported?
+
+Click **Get keyboard info** on the connect screen. It works for any keyboard plugged in with a USB cable, including plain
+mechanical ones. The app reads the USB IDs, maker, name and communication channels, saves them to a file on your computer
+and sends the same data to EverDriver, which helps decide which keyboards to support next. No command is sent to the
+keyboard and no setting is changed. The report has no serial number and no key presses, and nothing is sent until you
+press the send button. On the web this needs desktop Chrome or Edge.
+
 ## Desktop app (Windows)
 
 A small [Tauri 2](https://tauri.app) shell around the same page, using the system WebView2. The page talks to the
