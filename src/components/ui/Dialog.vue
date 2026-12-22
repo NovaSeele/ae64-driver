@@ -1,6 +1,11 @@
+<script lang="ts">
+/** The panels of the open dialogs, the last one on top: only that one may take back a lost focus. */
+const openPanels: HTMLElement[] = [];
+</script>
+
 <script setup lang="ts">
-// Modal dialog: teleported, Esc / backdrop closes, focus moves in and returns to the opener.
-import { nextTick, onDeactivated, ref, useId, watch } from 'vue';
+// Modal dialog: teleported, Esc / backdrop closes, focus moves in, stays in and returns to the opener.
+import { nextTick, onBeforeUnmount, onDeactivated, ref, useId, watch } from 'vue';
 import { IconX } from '@tabler/icons-vue';
 import IconButton from './IconButton.vue';
 import { t } from '../../i18n/vi';
@@ -17,12 +22,42 @@ const titleId = useId();
 const bodyId = useId();
 let opener: HTMLElement | null = null;
 
+/**
+ * A focused button that goes away or is disabled (Check for updates) drops the focus to <body>: Esc and Tab would then act
+ * on the page behind. The panel takes it back. Focus that is anywhere else (InstallOverlay) is left alone.
+ */
+function keepFocus(): void {
+  const el = panel.value;
+  if (!el || openPanels.at(-1) !== el || el.closest('[inert]')) return;
+  const at = document.activeElement;
+  if (!at || at === document.body || (el.contains(at) && at.matches(':disabled'))) el.focus();
+}
+const contentWatch = new MutationObserver(keepFocus);
+
+let watched: HTMLElement | null = null;
+
+function unwatchContent(): void {
+  contentWatch.disconnect();
+  if (watched) openPanels.splice(openPanels.indexOf(watched), 1);
+  watched = null;
+}
+onBeforeUnmount(unwatchContent);
+
 watch(open, async (v) => {
   if (v) {
     opener = document.activeElement as HTMLElement | null;
     await nextTick();
+    if (!open.value || !panel.value) return;
+    unwatchContent();
+    watched = panel.value;
+    openPanels.push(watched);
+    contentWatch.observe(watched, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled'] });
     (panel.value?.querySelector<HTMLElement>('[autofocus], input, button:not(.dlg__close), [tabindex="0"]') ?? panel.value)?.focus();
-  } else opener?.focus?.();
+  } else {
+    unwatchContent();
+    opener?.focus?.();
+    if (document.activeElement !== opener) openPanels.at(-1)?.focus(); // the opener was in the dialog below and is gone
+  }
 });
 
 function trap(e: KeyboardEvent) {
@@ -32,7 +67,7 @@ function trap(e: KeyboardEvent) {
   if (!f.length) return;
   const first = f[0];
   const last = f[f.length - 1];
-  if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+  if (e.shiftKey && (document.activeElement === first || document.activeElement === panel.value)) { e.preventDefault(); last.focus(); }
   else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
 }
 </script>

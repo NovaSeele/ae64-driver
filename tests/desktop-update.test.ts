@@ -1320,6 +1320,54 @@ describe('3.3 & 3.4 desktop SidebarFooter dialog across vi, en, zh', () => {
 });
 
 describe('DUP-3 InstallOverlay & App.vue modal lock', () => {
+  it('DLG-1: the focus stays in the Update dialog after Check, Update and a failed install; Esc closes it', async () => {
+    desktopFlag.value = true;
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    let failInstall!: (e: Error) => void;
+    const rel = makeRelease({ install: vi.fn(() => new Promise<void>((_, no) => { failInstall = no; })) });
+    bridgeMock.checkDesktop = async () => rel;
+    bridgeMock.installKind = async () => 'installed';
+    bridgeMock.otherWindowOpen = async () => false;
+    const router = createRouter({ history: createMemoryHistory(), routes });
+    await router.push('/');
+    await router.isReady();
+    const w = mount(App, { global: { plugins: [router] }, attachTo: document.body });
+    try {
+      const store = useUpdateStore();
+      const opener = w.find('.side-foot__btn').element as HTMLButtonElement;
+      opener.focus();
+      opener.click();
+      await flushPromises();
+      const panel = document.querySelector('.dlg__panel') as HTMLElement;
+      const pressButton = async (label: string) => {
+        const b = [...panel.querySelectorAll('button')].find((x) => x.textContent?.trim() === label)!;
+        b.focus();
+        b.click();
+        await flushPromises();
+      };
+
+      await pressButton(tr('update.check'));
+      expect(store.state).toBe('available');
+      expect(document.activeElement).toBe(panel);
+
+      await pressButton(tr('update.apply'));
+      await vi.waitFor(() => expect(store.state).toBe('installing'));
+      await flushPromises();
+      expect(document.activeElement).toBe(document.querySelector('[role="alertdialog"]'));
+
+      failInstall(new DesktopUpdateError('install'));
+      await vi.waitFor(() => expect(store.state).toBe('error'));
+      await flushPromises();
+      expect(document.activeElement).toBe(panel);
+
+      panel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      await flushPromises();
+      expect(document.activeElement).toBe(opener);
+    } finally {
+      w.unmount();
+    }
+  });
+
   it('shows non-dismissible alertdialog, moves focus in, sets inert behind, ignores Esc/Tab/backdrop, and restores focus on close', async () => {
     const opener = document.createElement('button');
     opener.textContent = 'Trigger';
