@@ -8,6 +8,10 @@ const DEFAULT_MAX_DB_BYTES = 100 * 1024 * 1024;
 const DEFAULT_MAX_NEW_PER_DAY = 500;
 const DEFAULT_MAX_USER_TEXTS = 50;
 
+function cmpStr(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 /** How much a report says: channels not read < the user confirmed there are none < a channel list. */
 export function reportRank(hid) {
   if (hid === 'read' || hid === 'full') return 2;
@@ -34,6 +38,56 @@ export function canonicalHash(report) {
   return createHash('sha256').update(JSON.stringify(payload), 'utf8').digest('hex');
 }
 
+/**
+ * Canonical content identity for everdriver.switch-list/1 and everdriver.switch-shape/1.
+ * Lists hash board + kind + rows without colours and groups so shortened copies count as equal.
+ */
+export function switchCanonicalHash(report) {
+  if (report.schema === 'everdriver.switch-list/1') {
+    const stripped = report.rows
+      .map((r) => [r[0], r[1], r[2], r[3]])
+      .sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2] || cmpStr(a[3], b[3]));
+    return createHash('sha256')
+      .update(
+        JSON.stringify({
+          schema: report.schema,
+          board: report.board,
+          kind: report.kind,
+          rows: stripped,
+        }),
+        'utf8',
+      )
+      .digest('hex');
+  }
+  return createHash('sha256')
+    .update(
+      JSON.stringify({
+        schema: report.schema,
+        board: report.board,
+        kind: report.kind,
+        names: report.names,
+      }),
+      'utf8',
+    )
+    .digest('hex');
+}
+
+/**
+ * Richness score for choosing the fullest version when two switch submissions share an identity.
+ * Groups and colours always outweigh metadata tie-breakers (vidPid, from).
+ */
+export function switchRichness(report) {
+  let detailCount = 0;
+  if (report.schema === 'everdriver.switch-list/1') {
+    for (let i = 0; i < report.rows.length; i++) {
+      const r = report.rows[i];
+      if (r[4]) detailCount += 1;
+      if (r[5]) detailCount += 1;
+    }
+  }
+  return detailCount * 4 + (report.vidPid !== null ? 2 : 0) + (report.from !== '' ? 1 : 0);
+}
+
 function isSqliteFull(err) {
   if (!err || typeof err !== 'object') return false;
   if (err.errcode === 13) return true;
@@ -44,6 +98,7 @@ export function createStore({
   dbPath,
   maxDbBytes = DEFAULT_MAX_DB_BYTES,
   maxNewPerDay = DEFAULT_MAX_NEW_PER_DAY,
+  maxNewSwitchesPerDay = maxNewPerDay,
   maxUserTextsPerKeyboard = DEFAULT_MAX_USER_TEXTS,
   now = () => Date.now(),
 } = {}) {
@@ -87,6 +142,23 @@ export function createStore({
         UNIQUE(keyboard_id, model, software)
       );
       CREATE INDEX IF NOT EXISTS idx_user_texts_kbd ON user_texts (keyboard_id);
+
+      CREATE TABLE IF NOT EXISTS switch_reports (
+        hash TEXT PRIMARY KEY,
+        schema TEXT NOT NULL,
+        board TEXT NOT NULL,
+        vid_pid TEXT,
+        kind TEXT NOT NULL,
+        from_host TEXT NOT NULL,
+        source TEXT NOT NULL,
+        row_count INTEGER NOT NULL,
+        richness INTEGER NOT NULL,
+        report_json TEXT NOT NULL,
+        count INTEGER NOT NULL DEFAULT 1,
+        first_seen TEXT NOT NULL,
+        last_seen TEXT NOT NULL,
+        first_day TEXT NOT NULL
+      ) WITHOUT ROWID;
     `);
 
     pageSize = Number(db.prepare('PRAGMA page_size').get().page_size);
@@ -142,6 +214,26 @@ export function createStore({
     insertUserText: db.prepare(
       'INSERT INTO user_texts (keyboard_id, model, software, first_seen) VALUES (?, ?, ?, ?)',
     ),
+    findSwitchByHash: db.prepare('SELECT richness FROM switch_reports WHERE hash = ?'),
+    countNewSwitchesToday: db.prepare('SELECT COUNT(*) AS n FROM switch_reports WHERE first_day = ?'),
+    bumpSwitchCount: db.prepare('UPDATE switch_reports SET count = count + 1, last_seen = ? WHERE hash = ?'),
+    replaceSwitchRow: db.prepare(`
+      UPDATE switch_reports
+         SET vid_pid = ?,
+             from_host = ?,
+             source = ?,
+             richness = ?,
+             report_json = ?,
+             count = count + 1,
+             last_seen = ?
+       WHERE hash = ?
+    `),
+    insertSwitch: db.prepare(`
+      INSERT INTO switch_reports (
+        hash, schema, board, vid_pid, kind, from_host, source,
+        row_count, richness, report_json, count, first_seen, last_seen, first_day
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+    `),
   };
 
   function isAtSizeCap() {
@@ -239,6 +331,87 @@ export function createStore({
         stmts.commit.run();
         inTx = false;
         return { ok: true, verdict: report.verdict, known: false };
+      } catch (err) {
+        if (inTx) {
+          try {
+            stmts.rollback.run();
+          } catch {
+            // ignore rollback error
+          }
+        }
+        if (isSqliteFull(err)) {
+          return { ok: false, error: 'storage_full' };
+        }
+        throw err;
+      }
+    },
+
+    /**
+     * Store or deduplicate a validated switch-list/1 or switch-shape/1 report.
+     * Returns `{ ok: true, known }` or `{ ok: false, error: 'storage_full' | 'daily_cap' }`.
+     */
+    recordSwitch(report) {
+      if (isAtSizeCap()) {
+        return { ok: false, error: 'storage_full' };
+      }
+
+      const tsMs = now();
+      const nowIso = new Date(tsMs).toISOString();
+      const today = utcDayString(tsMs);
+      const hash = switchCanonicalHash(report);
+      const richness = switchRichness(report);
+      const rowCount = report.schema === 'everdriver.switch-list/1' ? report.rows.length : 0;
+
+      let inTx = false;
+      try {
+        stmts.begin.run();
+        inTx = true;
+
+        const existing = stmts.findSwitchByHash.get(hash);
+        if (existing) {
+          if (richness > Number(existing.richness)) {
+            stmts.replaceSwitchRow.run(
+              report.vidPid,
+              report.from,
+              report.source,
+              richness,
+              JSON.stringify(report),
+              nowIso,
+              hash,
+            );
+          } else {
+            stmts.bumpSwitchCount.run(nowIso, hash);
+          }
+          stmts.commit.run();
+          inTx = false;
+          return { ok: true, known: true };
+        }
+
+        const newToday = Number(stmts.countNewSwitchesToday.get(today).n);
+        if (newToday >= maxNewSwitchesPerDay) {
+          stmts.rollback.run();
+          inTx = false;
+          return { ok: false, error: 'daily_cap' };
+        }
+
+        stmts.insertSwitch.run(
+          hash,
+          report.schema,
+          report.board,
+          report.vidPid,
+          report.kind,
+          report.from,
+          report.source,
+          rowCount,
+          richness,
+          JSON.stringify(report),
+          nowIso,
+          nowIso,
+          today,
+        );
+        stmts.commit.run();
+        inTx = false;
+        return { ok: true, known: false };
       } catch (err) {
         if (inTx) {
           try {

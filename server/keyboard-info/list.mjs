@@ -3,6 +3,8 @@
 // Usage:
 //   node list.mjs [--db <path>]
 //   node list.mjs [--db <path>] --json <VID:PID>
+//   node list.mjs [--db <path>] --switches
+//   node list.mjs [--db <path>] --switches --json <board>
 
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -10,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { cleanText, sanitizeJsonStrings } from './lib/sanitize.mjs';
 
 const VID_PID_RE = /^([0-9a-fA-F]{1,4}):([0-9a-fA-F]{1,4})$/;
+const BOARD_RE = /^[0-9a-fA-F]{8}$/;
 
 // CONTRACT §6 C-3 best-verdict precedence (lower index wins).
 const VERDICT_RANK = new Map([
@@ -202,9 +205,107 @@ export function formatJsonReport(db, vidPid) {
   return { ok: true, output: JSON.stringify(variants, null, 2) };
 }
 
+function hasSwitchReportsTable(db) {
+  return Boolean(
+    db.prepare("SELECT 1 AS hit FROM sqlite_master WHERE type = 'table' AND name = 'switch_reports'").get(),
+  );
+}
+
+export function formatSwitchesTable(db) {
+  const headers = ['BOARD', 'KIND', 'ROWS', 'COUNT', 'FIRST', 'LAST', 'FROM'];
+  const grid = [headers];
+
+  if (hasSwitchReportsTable(db)) {
+    const rows = db
+      .prepare(
+        `SELECT schema, board, kind, row_count, count, first_seen, last_seen, from_host
+           FROM switch_reports
+          ORDER BY last_seen DESC, board ASC, hash ASC`,
+      )
+      .all();
+
+    for (const row of rows) {
+      const schema = cleanText(String(row.schema ?? ''), 64);
+      const board = cleanText(String(row.board ?? ''), 16);
+      const kind = cleanText(String(row.kind ?? ''), 60);
+      const rowsCol =
+        schema === 'everdriver.switch-shape/1' ? 'shape' : String(Number(row.row_count) || 0);
+      const count = String(Number(row.count) || 0);
+      const firstSeen = datePart(row.first_seen);
+      const lastSeen = datePart(row.last_seen);
+      const fromHost = cleanText(String(row.from_host ?? ''), 80);
+      grid.push([board, kind, rowsCol, count, firstSeen, lastSeen, fromHost]);
+    }
+  }
+
+  const widths = headers.map((_, col) =>
+    grid.reduce((max, r) => Math.max(max, r[col].length), 0),
+  );
+
+  return grid
+    .map((r) =>
+      r
+        .map((cell, col) => (col === r.length - 1 ? cell : cell.padEnd(widths[col])))
+        .join('  ')
+        .trimEnd(),
+    )
+    .join('\n');
+}
+
+export function formatSwitchesJson(db, boardArg) {
+  const trimmed = String(boardArg ?? '').trim();
+  if (!BOARD_RE.test(trimmed)) {
+    return { ok: false, error: 'invalid board id format (expected 8 hex digits like 0030000d)' };
+  }
+  const board = trimmed.toLowerCase();
+
+  if (!hasSwitchReportsTable(db)) {
+    return { ok: false, error: `no switch report found for ${board}` };
+  }
+
+  const rows = db
+    .prepare(
+      `SELECT count, first_seen, last_seen, report_json
+         FROM switch_reports
+        WHERE board = ?
+        ORDER BY CASE schema
+                   WHEN 'everdriver.switch-list/1' THEN 1
+                   ELSE 0
+                 END DESC,
+                 richness DESC,
+                 last_seen DESC,
+                 hash ASC`,
+    )
+    .all(board);
+
+  if (rows.length === 0) {
+    return { ok: false, error: `no switch report found for ${board}` };
+  }
+
+  const entries = [];
+  for (const row of rows) {
+    let parsed;
+    try {
+      parsed = JSON.parse(String(row.report_json));
+    } catch {
+      return { ok: false, error: 'stored switch report JSON is malformed' };
+    }
+
+    entries.push({
+      count: Number(row.count) || 0,
+      firstSeen: cleanText(String(row.first_seen ?? ''), 64),
+      lastSeen: cleanText(String(row.last_seen ?? ''), 64),
+      report: sanitizeJsonStrings(parsed),
+    });
+  }
+
+  return { ok: true, output: JSON.stringify(entries, null, 2) };
+}
+
 export function runList(argv, env = process.env) {
   let dbPath = env.KBI_DB || 'keyboard-info.sqlite';
   let jsonTarget = null;
+  let switchesMode = false;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -214,6 +315,8 @@ export function runList(argv, env = process.env) {
     } else if (arg === '--json') {
       if (i + 1 >= argv.length) return { exitCode: 1, stderr: 'missing value for --json\n' };
       jsonTarget = argv[++i];
+    } else if (arg === '--switches') {
+      switchesMode = true;
     } else {
       return { exitCode: 1, stderr: `unknown argument: ${cleanText(arg, 64)}\n` };
     }
@@ -233,6 +336,14 @@ export function runList(argv, env = process.env) {
   }
 
   try {
+    if (switchesMode) {
+      if (jsonTarget !== null) {
+        const res = formatSwitchesJson(db, jsonTarget);
+        if (!res.ok) return { exitCode: 1, stderr: `${res.error}\n` };
+        return { exitCode: 0, stdout: `${res.output}\n` };
+      }
+      return { exitCode: 0, stdout: `${formatSwitchesTable(db)}\n` };
+    }
     if (jsonTarget !== null) {
       const res = formatJsonReport(db, jsonTarget);
       if (!res.ok) return { exitCode: 1, stderr: `${res.error}\n` };

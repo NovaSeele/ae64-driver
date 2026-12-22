@@ -12,12 +12,14 @@ export function createApp(options?: {
   maxLimitEntries?: number;
   maxDbBytes?: number;
   maxNewPerDay?: number;
+  maxNewSwitchesPerDay?: number;
   maxUserTextsPerKeyboard?: number;
   logger?: { error: (...args: unknown[]) => void };
 }): {
   server: unknown;
   store: {
     record(report: unknown): { ok: true; verdict: string; known: boolean } | { ok: false; error: string };
+    recordSwitch(report: unknown): { ok: true; known: boolean } | { ok: false; error: string };
     dbSizeBytes(): number;
     close(): void;
   };

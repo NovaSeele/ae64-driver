@@ -1,12 +1,22 @@
 # EverDriver Keyboard Info Service (`server/keyboard-info`)
 
-Small Node 22 HTTP service (no npm packages, `node:sqlite`) that receives `kbi/1` keyboard info reports at `POST /api/keyboard-info` on `127.0.0.1:8791`.
+Small Node 22 HTTP service (no npm packages, `node:sqlite`) that receives `kbi/1`, `everdriver.switch-list/1`, and `everdriver.switch-shape/1` reports at `POST /api/keyboard-info` on `127.0.0.1:8791`.
+
+## Schemas
+
+All schemas share `POST /api/keyboard-info`, the 32 KB body cap, CORS allowlist, and per-address daily rate limit, told apart by the body's `schema` field:
+
+- `kbi/1` — USB/HID keyboard info reports, stored in `keyboards` and `user_texts` (`200 {"ok":true,"verdict":...,"known":...}`).
+- `everdriver.switch-list/1` — switch lists exported from the maker's page (`board`, `vidPid`, `kind`, `from`, `rows` of `[id, rangeUm, coefficient, name, group?, colour?]`), stored in `switch_reports` (`200 {"ok":true,"known":...}`). Deduplicated by `board + kind + rows` without colours and groups; the fullest version is kept.
+- `everdriver.switch-shape/1` — Pinia store/field name outlines (`board`, `vidPid`, `kind`, `from`, `names`) when a maker page layout is not yet recognized, stored in `switch_reports` (`200 {"ok":true,"known":...}`).
+
+`switch_reports` has its own daily new-entry cap (default 500/day, independent of `keyboards`) and shares the SQLite DB size cap (100 MB). Unknown or missing schemas are refused with `400 {"ok":false,"error":"invalid_report"}`.
 
 ## Files
 
 - `server.mjs` — entry point (`127.0.0.1:8791`; env: `KBI_PORT`, `KBI_DB`; clean `SIGTERM` shutdown).
 - `lib/` — validation (`validate.mjs`), text cleaning (`sanitize.mjs`), verdict (`verdict.mjs`), per-address daily HMAC rate limit (`limits.mjs`), SQLite store (`store.mjs`), HTTP app factory (`app.mjs`).
-- `list.mjs` — read-only CLI table and `--json <VID:PID>` inspector (sanitizes all output against control characters).
+- `list.mjs` — read-only CLI table, `--json <VID:PID>`, `--switches`, and `--switches --json <board>` inspector (sanitizes all output against control characters).
 - `keyboard-info.service` — hardened systemd unit (`MemoryMax=160M`, `--max-old-space-size=48`, loopback only, no capabilities, `ProtectSystem=strict`, `StateDirectory=keyboard-info`).
 - `nginx/kbi-http.conf`, `nginx/kbi-location.conf`, `nginx/NOTES.md` — nginx rate limiting, real-IP resolution, CORS-safe error pages, and location config.
 
@@ -90,7 +100,14 @@ Build and sign the desktop release from the same commit (signing password typed 
 ```sh
 sudo -u keyboard-info node /opt/everdriver/keyboard-info/list.mjs --db /var/lib/keyboard-info/reports.sqlite
 sudo -u keyboard-info node /opt/everdriver/keyboard-info/list.mjs --db /var/lib/keyboard-info/reports.sqlite --json 1CA6:300D
+sudo -u keyboard-info node /opt/everdriver/keyboard-info/list.mjs --db /var/lib/keyboard-info/reports.sqlite --switches
+sudo -u keyboard-info node /opt/everdriver/keyboard-info/list.mjs --db /var/lib/keyboard-info/reports.sqlite --switches --json 0030000d
 ```
+
+## Upgrade and rollback (switch schemas)
+
+- **Upgrade:** Back up `/var/lib/keyboard-info/reports.sqlite`, copy the updated `server.mjs`, `list.mjs`, and `lib/` files into `/opt/everdriver/keyboard-info/`, and restart `keyboard-info.service`. No nginx changes are needed. On startup, the service creates `switch_reports` (`CREATE TABLE IF NOT EXISTS`) without altering `keyboards` or `user_texts`.
+- **Service rollback to previous release:** Copy the previous release's files back and restart `keyboard-info.service` against the same database. The previous code ignores `switch_reports`, continues serving and listing `kbi/1` reports normally, and refuses switch schemas with `400 {"ok":false,"error":"invalid_report"}`.
 
 ## Rollback
 

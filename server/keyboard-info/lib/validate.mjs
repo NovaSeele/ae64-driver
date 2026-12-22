@@ -4,6 +4,8 @@ import { cleanText } from './sanitize.mjs';
 import { computeVerdict } from './verdict.mjs';
 
 const SCHEMA = 'kbi/1';
+export const SWITCH_LIST_SCHEMA = 'everdriver.switch-list/1';
+export const SWITCH_SHAPE_SCHEMA = 'everdriver.switch-shape/1';
 const SOURCES = new Set(['web', 'desktop']);
 const OS_LIST = new Set(['windows', 'macos', 'linux', 'other']);
 const HIDS = new Set(['full', 'read', 'empty', 'skipped']);
@@ -14,8 +16,14 @@ const ENDPOINT_TYPES = new Set(['bulk', 'interrupt', 'isochronous']);
 const APP_RE = /^[0-9A-Za-z.+-]{1,64}$/;
 const VERSION_RE = /^\d{1,3}\.\d{1,2}\.\d{1,2}$/;
 const ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+const BOARD_RE = /^[0-9a-f]{8}$/;
+const VID_PID_RE = /^[0-9a-fA-F]{4}:[0-9a-fA-F]{4}$/;
+const HOST_RE =
+  /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/;
 
 const ROOT_KEYS = ['schema', 'app', 'source', 'os', 'createdAt', 'device', 'interfaces', 'hid', 'collections', 'verdict', 'user'];
+const SWITCH_LIST_KEYS = ['schema', 'app', 'source', 'createdAt', 'board', 'vidPid', 'kind', 'from', 'rows'];
+const SWITCH_SHAPE_KEYS = ['schema', 'app', 'source', 'createdAt', 'board', 'vidPid', 'kind', 'from', 'names'];
 const DEVICE_KEYS = ['vendorId', 'productId', 'maker', 'product', 'deviceVersion', 'usbVersion'];
 const IFACE_KEYS = ['number', 'class', 'subclass', 'protocol', 'endpoints'];
 const ENDPOINT_KEYS = ['direction', 'type', 'packetSize'];
@@ -31,6 +39,16 @@ const MAX_INTERFACES = 32;
 const MAX_ENDPOINTS = 64;
 const MAX_COLLECTIONS = 64;
 const MAX_REPORT_SIZES = 512;
+
+const MAX_SWITCH_KIND = 60;
+const MAX_SWITCH_FROM = 80;
+const MAX_SWITCH_ROWS = 400;
+const MAX_SWITCH_NAME = 40;
+const MAX_SWITCH_GROUP = 60;
+const MAX_SWITCH_COLOUR = 60;
+const MAX_SHAPE_STORES = 60;
+const MAX_SHAPE_FIELDS = 60;
+const MAX_SHAPE_NAME = 80;
 
 function isPlainObjectWithExactKeys(val, expectedKeys) {
   if (val === null || typeof val !== 'object' || Array.isArray(val)) return false;
@@ -225,4 +243,144 @@ export function validateReport(input) {
   };
 
   return { ok: true, report, verdict };
+}
+
+function validateSwitchEnvelope(input) {
+  if (typeof input.app !== 'string' || !APP_RE.test(input.app)) return null;
+  if (typeof input.source !== 'string' || !SOURCES.has(input.source)) return null;
+  if (!isValidIsoDate(input.createdAt)) return null;
+  if (typeof input.board !== 'string' || !BOARD_RE.test(input.board)) return null;
+  if (input.vidPid !== null && (typeof input.vidPid !== 'string' || !VID_PID_RE.test(input.vidPid))) {
+    return null;
+  }
+  if (typeof input.kind !== 'string' || input.kind.length > MAX_SWITCH_KIND) return null;
+  if (
+    typeof input.from !== 'string' ||
+    input.from.length > MAX_SWITCH_FROM ||
+    (input.from !== '' && !HOST_RE.test(input.from))
+  ) {
+    return null;
+  }
+  return {
+    schema: input.schema,
+    app: input.app,
+    source: input.source,
+    createdAt: input.createdAt,
+    board: input.board,
+    vidPid: input.vidPid === null ? null : input.vidPid.toUpperCase(),
+    kind: cleanText(input.kind, MAX_SWITCH_KIND),
+    from: input.from.toLowerCase(),
+  };
+}
+
+/**
+ * Validate and normalize an `everdriver.switch-list/1` or `everdriver.switch-shape/1` payload.
+ * Returns `{ ok: true, report }` or `{ ok: false, error: 'invalid_report' }`.
+ */
+export function validateSwitchReport(input) {
+  if (input === null || typeof input !== 'object' || Array.isArray(input) || !Object.hasOwn(input, 'schema')) {
+    return { ok: false, error: 'invalid_report' };
+  }
+
+  if (input.schema === SWITCH_LIST_SCHEMA) {
+    if (!isPlainObjectWithExactKeys(input, SWITCH_LIST_KEYS)) {
+      return { ok: false, error: 'invalid_report' };
+    }
+    const env = validateSwitchEnvelope(input);
+    if (!env) return { ok: false, error: 'invalid_report' };
+
+    if (!Array.isArray(input.rows) || input.rows.length < 1 || input.rows.length > MAX_SWITCH_ROWS) {
+      return { ok: false, error: 'invalid_report' };
+    }
+
+    const rows = [];
+    for (let i = 0; i < input.rows.length; i++) {
+      const r = input.rows[i];
+      if (!Array.isArray(r) || r.length < 4 || r.length > 6) {
+        return { ok: false, error: 'invalid_report' };
+      }
+      if (
+        !isIntInRange(r[0], 0, 65535) ||
+        !isIntInRange(r[1], 0, 65535) ||
+        !isIntInRange(r[2], 0, 65535)
+      ) {
+        return { ok: false, error: 'invalid_report' };
+      }
+      if (typeof r[3] !== 'string' || r[3].length > MAX_SWITCH_NAME) {
+        return { ok: false, error: 'invalid_report' };
+      }
+      let group = '';
+      if (r.length >= 5) {
+        if (typeof r[4] !== 'string' || r[4].length > MAX_SWITCH_GROUP) {
+          return { ok: false, error: 'invalid_report' };
+        }
+        group = cleanText(r[4], MAX_SWITCH_GROUP);
+      }
+      let colour = '';
+      if (r.length === 6) {
+        if (typeof r[5] !== 'string' || r[5].length > MAX_SWITCH_COLOUR) {
+          return { ok: false, error: 'invalid_report' };
+        }
+        colour = cleanText(r[5], MAX_SWITCH_COLOUR);
+      }
+      rows.push([r[0] + 0, r[1] + 0, r[2] + 0, cleanText(r[3], MAX_SWITCH_NAME), group, colour]);
+    }
+
+    return { ok: true, report: { ...env, rows } };
+  }
+
+  if (input.schema === SWITCH_SHAPE_SCHEMA) {
+    if (!isPlainObjectWithExactKeys(input, SWITCH_SHAPE_KEYS)) {
+      return { ok: false, error: 'invalid_report' };
+    }
+    const env = validateSwitchEnvelope(input);
+    if (!env) return { ok: false, error: 'invalid_report' };
+
+    const rawNames = input.names;
+    if (rawNames === null || typeof rawNames !== 'object' || Array.isArray(rawNames)) {
+      return { ok: false, error: 'invalid_report' };
+    }
+    const storeKeys = Object.keys(rawNames);
+    if (storeKeys.length > MAX_SHAPE_STORES) {
+      return { ok: false, error: 'invalid_report' };
+    }
+
+    const storeMap = new Map();
+    for (let i = 0; i < storeKeys.length; i++) {
+      const rawStore = storeKeys[i];
+      if (rawStore.length > MAX_SHAPE_NAME) {
+        return { ok: false, error: 'invalid_report' };
+      }
+      const rawFields = rawNames[rawStore];
+      if (!Array.isArray(rawFields) || rawFields.length > MAX_SHAPE_FIELDS) {
+        return { ok: false, error: 'invalid_report' };
+      }
+      const cleanedFields = [];
+      for (let j = 0; j < rawFields.length; j++) {
+        const f = rawFields[j];
+        if (typeof f !== 'string' || f.length > MAX_SHAPE_NAME) {
+          return { ok: false, error: 'invalid_report' };
+        }
+        cleanedFields.push(cleanText(f, MAX_SHAPE_NAME));
+      }
+      const cleanStore = cleanText(rawStore, MAX_SHAPE_NAME);
+      const prev = storeMap.get(cleanStore);
+      if (prev) {
+        const merged = Array.from(new Set([...prev, ...cleanedFields]));
+        if (merged.length > MAX_SHAPE_FIELDS) merged.length = MAX_SHAPE_FIELDS;
+        storeMap.set(cleanStore, merged);
+      } else {
+        storeMap.set(cleanStore, cleanedFields);
+      }
+    }
+
+    const names = Object.create(null);
+    for (const storeName of [...storeMap.keys()].sort(cmpStr)) {
+      names[storeName] = storeMap.get(storeName).sort(cmpStr);
+    }
+
+    return { ok: true, report: { ...env, names } };
+  }
+
+  return { ok: false, error: 'invalid_report' };
 }

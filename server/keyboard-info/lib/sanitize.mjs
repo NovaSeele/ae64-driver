@@ -62,7 +62,7 @@ export function sanitizeJsonStrings(value) {
   if (typeof value === 'string') return cleanText(value);
   if (Array.isArray(value)) return value.map(sanitizeJsonStrings);
   if (value !== null && typeof value === 'object') {
-    const out = {};
+    const out = Object.create(null);
     for (const [k, v] of Object.entries(value)) {
       out[cleanText(k)] = sanitizeJsonStrings(v);
     }

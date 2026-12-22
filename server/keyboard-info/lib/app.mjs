@@ -3,7 +3,12 @@
 import http from 'node:http';
 import { createDailyLimiter, normalizeAddr } from './limits.mjs';
 import { createStore } from './store.mjs';
-import { validateReport } from './validate.mjs';
+import {
+  SWITCH_LIST_SCHEMA,
+  SWITCH_SHAPE_SCHEMA,
+  validateReport,
+  validateSwitchReport,
+} from './validate.mjs';
 
 export const ENDPOINT_PATH = '/api/keyboard-info';
 export const ALLOWED_ORIGINS = new Set([
@@ -133,6 +138,7 @@ export function createApp({
   maxLimitEntries = 10_000,
   maxDbBytes = 100 * 1024 * 1024,
   maxNewPerDay = 500,
+  maxNewSwitchesPerDay = maxNewPerDay,
   maxUserTextsPerKeyboard = 50,
   logger = console,
 } = {}) {
@@ -140,6 +146,7 @@ export function createApp({
     dbPath,
     maxDbBytes,
     maxNewPerDay,
+    maxNewSwitchesPerDay,
     maxUserTextsPerKeyboard,
     now,
   });
@@ -263,6 +270,26 @@ export function createApp({
         parsed = JSON.parse(rawText);
       } catch {
         sendJson(req, res, 400, { ok: false, error: 'invalid_json' }, { corsOrigin });
+        return;
+      }
+
+      const schema =
+        parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) && Object.hasOwn(parsed, 'schema')
+          ? parsed.schema
+          : null;
+
+      if (schema === SWITCH_LIST_SCHEMA || schema === SWITCH_SHAPE_SCHEMA) {
+        const checked = validateSwitchReport(parsed);
+        if (!checked.ok) {
+          sendJson(req, res, 400, { ok: false, error: checked.error }, { corsOrigin });
+          return;
+        }
+        const stored = store.recordSwitch(checked.report);
+        if (!stored.ok) {
+          sendJson(req, res, 503, { ok: false, error: stored.error }, { corsOrigin });
+          return;
+        }
+        sendJson(req, res, 200, { ok: true, known: stored.known }, { corsOrigin });
         return;
       }
 
