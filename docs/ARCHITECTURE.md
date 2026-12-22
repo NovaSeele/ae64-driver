@@ -31,6 +31,7 @@ src/
     keyboard/          KeyboardView, Keycap, SelectionBar
     shell/             Rail, Sidebar, DeviceCard, ProfileSelect, TopBar, ConnectScreen, PageLayout, EmptyState
     performance/       TravelEditor (switch illustration + vertical travel slider)
+  swl/                 a keyboard's own switch list from the maker's page: bookmark, address, parser, storage, send (section below)
   kbi/                 "Get keyboard info": read USB facts, build the report, save it, send it (section below)
   pages/               one file per route (XxxPage.vue); lazy-loaded by router.ts
   i18n/                vi.ts (every UI string, t('key', { params })), en.ts, zh.ts, one file per page area in en/ and zh/;
@@ -113,11 +114,24 @@ Updates run strictly on demand when requested by the user:
 
 `src-tauri/` wraps the same frontend (`vite build --mode desktop` -> `dist-desktop/`) in a Tauri 2 shell using the system WebView2. The page talks to the keyboard directly over WebHID. The shell has no code that sends anything to a device; its one piece of device code is `kbi.rs`, which reads USB facts for the keyboard info report (section below).
 
-- **Capabilities (`src-tauri/capabilities/default.json`):** `opener:allow-open-url` is scoped to `https://hub.xsyd.top/storage/firmware/*` (Firmware page maker link) and `https://github.com/NovaSeele/ae64-driver/releases/latest` (portable app download page), with automatic JS link handling disabled in `src-tauri/src/main.rs`. `updater:allow-check`, `updater:allow-download` and `updater:allow-install` are granted (not `download-and-install`, so the page runs its safety checks between download and install).
+- **Capabilities (`src-tauri/capabilities/default.json`):** `opener:allow-open-url` is scoped to `https://hub.xsyd.top/storage/firmware/*` (Firmware page maker link) `https://github.com/NovaSeele/ae64-driver/releases/latest` (portable app download page) and `https://everdriver.novaseele.com/#/switch-list` (the bookmark needs a real browser), with automatic JS link handling disabled in `src-tauri/src/main.rs`. `updater:allow-check`, `updater:allow-download` and `updater:allow-install` are granted (not `download-and-install`, so the page runs its safety checks between download and install).
 - **Close hold vs. updater exit:** `HOLD_CLOSE` in `src-tauri/src/main.rs` intercepts window close requests during a firmware session, but does not stop `tauri-plugin-updater` from exiting the process when `install()` runs. The page checks that no write, firmware session, or other EverDriver window is active before calling `install()`.
 - **Installed vs. portable (`install_kind`):** the shell command `install_kind` returns `"installed"` when `tauri::utils::platform::bundle_type()` is `Nsis`, else `"portable"`. Installed builds download, verify (minisign), and launch the NSIS setup in `passive` mode; portable builds only open the GitHub Releases page.
 - **Network, signing & proxy:** `tauri-plugin-updater` fetches `https://github.com/NovaSeele/ae64-driver/releases/latest/download/latest.json` (10 s after start, hourly while visible, or on click) and the signed `setup.exe` in Rust, so the updater needs nothing in `tauri.conf.json`'s CSP. With `requireSignedVersion: true` (and `--app-version` passed when signing), the signature's trusted comment binds the setup to its version, so a changed `latest.json` cannot offer an old setup under a higher number, and nobody can ship a file we did not sign. The plugin's `system-proxy` feature (`reqwest` -> `hyper-util/client-proxy-system`) checks `HTTP(S)_PROXY`/`ALL_PROXY`/`NO_PROXY` env vars first and otherwise reads `HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings` (`ProxyEnable`, `ProxyServer`, `ProxyOverride`); PAC/WPAD scripts are not supported.
 - **Release process:** Every web release is also a desktop release, from the same commit, with a new `version` in `package.json`. `bundle.createUpdaterArtifacts` stays `false` in `tauri.conf.json` so anyone can build without a signing key. `scripts/desktop/portable-zip.mjs` zips the release exe; `scripts/desktop/release-files.mjs` checks `tauri.conf.json`, bundle markers (`__TAURI_BUNDLE_TYPE_VAR_UNK`), and embedded endpoint/pubkey in both exes, signs the NSIS setup with `tauri signer sign --app-version`, verifies the minisign signature, writes the setup, portable zip, `latest.json` and `SHA256SUMS.txt`, and supports `--verify <dir> [--out <dir>]` to check downloaded draft assets before publishing.
+
+## Switches for every keyboard (SWL)
+
+The switch picker has two peer tabs on every keyboard, and one search over both: "This keyboard" (the built-in list on Max and Pro, the imported list elsewhere) and "Shared" (`src/data/sharedSwitches.ts`, plus ready-made and custom switches). A key gets a name only when id, travel and coefficient all match.
+
+**The keyboard's own list (`src/swl/`, `stores/switchList.ts`, `components/switch/`).** The app never calls the maker's API and never holds its key. The user drags a bookmark to the bookmarks bar, opens the maker's page in the same tab (`device.leaveForMaker` first flushes queued edits and releases the keyboard) and clicks the bookmark there. It reads the list that page already loaded and comes back with it in the address, after `#swl=`.
+
+- **Address:** `fragment.ts` runs at import time, before the router and the data move, takes the text out of the address at once and keeps it for 10 minutes. The limit is 64 KB after decoding.
+- **Token:** the bookmark carries a token kept in this browser. With the right one the list is used at once; without it (a link from elsewhere, or pasted text without a board id) the user is asked first.
+- **What is kept:** id, travel, coefficient, name, maker and colour, cleaned and bounded by `parse.ts`, under `ae64:switch-list:<board>` (at most 20 boards). A list the app cannot use never replaces one it can. Max and Pro take no imported list.
+- **What is sent:** a list the app cannot use yet goes to `/api/keyboard-info` (`everdriver.switch-list/1`, or `everdriver.switch-shape/1` with only the structure when no list was found) by itself, and the page says so beforehand; a usable one only when the user presses "send". No account, token, serial or key press.
+- **`#/switch-list`** is the same block without a connected keyboard. The desktop app opens it in the browser, because it has no bookmarks bar; the list is then copied and pasted.
+- `ae64:mkb-switch:<keyboard>` is another thing: the first switch values read from each key, for the way back (`src/lib/switchRecord.ts`).
 
 ## Keyboard info report (KBI)
 

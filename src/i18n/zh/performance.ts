@@ -298,9 +298,9 @@ export const performanceZh: Record<keyof typeof performanceVi, string> = {
   'swl.whyFixed': '{name} 使用键盘内固定的轴体列表，因此应用只能查看。',
   'swl.whyUnknown': '{name} 未说明轴体的存储方式，因此应用只能查看。',
   'swl.learn': '用此按键创建轴体',
-  'swl.learnHint': '使用 {key} 上现有的行程和系数，您只需填写名称。',
+  'swl.learnHint': '使用 {key} 上现有的行程和系数，你只需填写名称。',
   'swl.badHead': '磁铁方向可能相反',
-  'swl.badText': '这些轴体的 S 极朝下，您的键盘可能无法识别。',
+  'swl.badText': '这些轴体的 S 极朝下，你的键盘可能无法识别。',
   'swl.badMeta': 'S 极朝下',
   'swl.found': '找到 {n} 个轴体',
   // SWL step 3: keyboard's own switch list from the maker's page

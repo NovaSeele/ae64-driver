@@ -112,6 +112,6 @@ export const liveVi = {
   'live.watchCellShort': '{key}, đạt {mm} trên {range} mm, chưa đủ hành trình',
   'live.watchCellStuck': '{key}, dừng ở {mm} mm, không về 0',
   'live.watchOk': 'Cả {n} phím nhấn hết đúng hành trình và về 0: switch khớp.',
-  'live.watchBad': 'Có phím chưa đủ hành trình hoặc không về 0. Thử hiệu chuẩn lại và kiểm tra switch đã cắm chặt; nếu vẫn lệch, chọn đường cong khác trong Switch riêng.',
+  'live.watchBad': 'Có phím chưa đủ hành trình hoặc không về 0. Thử hiệu chuẩn lại và kiểm tra switch đã cắm chặt; nếu vẫn lệch, chọn đường cong khác trong tab Dùng chung.',
   'live.watchClose': 'Bỏ theo dõi',
 } as const;

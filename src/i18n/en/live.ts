@@ -114,6 +114,6 @@ export const liveEn: Record<keyof typeof liveVi, string> = {
   'live.watchCellShort': '{key}, reached {mm} of {range} mm, short travel',
   'live.watchCellStuck': '{key}, stuck at {mm} mm, not back to 0',
   'live.watchOk': '{n|The key reaches|All # keys reach} full travel and {n|returns|return} to 0: the switch fits.',
-  'live.watchBad': 'A key falls short or does not return to 0. Recalibrate and check that the switch is seated; if it is still off, choose another curve in Custom.',
+  'live.watchBad': 'A key falls short or does not return to 0. Recalibrate and check that the switch is seated; if it is still off, choose another curve in the Shared tab.',
   'live.watchClose': 'Stop watching',
 };

@@ -114,6 +114,6 @@ export const liveZh: Record<keyof typeof liveVi, string> = {
   'live.watchCellShort': '{key}，只达到 {range} mm 中的 {mm}，行程偏短',
   'live.watchCellStuck': '{key}，卡在 {mm} mm，未回零',
   'live.watchOk': '所选 {n|# 键|# 键}均达到完整行程并回到 0：轴体适配良好。',
-  'live.watchBad': '有按键行程不足或未回零。请重新校准并检查轴体是否安装到位；若仍不对，请在「自定义」中另选曲线。',
+  'live.watchBad': '有按键行程不足或未回零。请重新校准并检查轴体是否安装到位；若仍不对，请在「共享」标签页中另选曲线。',
   'live.watchClose': '停止观察',
 };
