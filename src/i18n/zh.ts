@@ -317,7 +317,6 @@ const baseZh: Record<keyof typeof base, string> = {
   'mkb.light.effect': '灯效 {n}',
   'mkb.light.strip': '灯带：{n} 颗 LED（位置未知）',
   'mkb.switch.current': '当前轴体：ID 0x{id} · 最大行程 {range} mm · 系数 {coef}',
-  'mkb.switch.catalogAe64Only': '轴体目录仅适用于 AE64。',
   'mkb.export.button': '导出键盘信息',
   'mkb.export.exporting': '正在导出键盘信息…',
   'mkb.export.savedDialog': '已保存 {file}。想帮助支持此键盘？请通过 GitHub Issues 发送该文件（自行附件）。Issue 和附件文件将公开。',

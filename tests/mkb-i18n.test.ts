@@ -32,7 +32,6 @@ const MKB_KEYS: MessageKey[] = [
   'mkb.light.effect',
   'mkb.light.strip',
   'mkb.switch.current',
-  'mkb.switch.catalogAe64Only',
   'mkb.export.button',
   'mkb.export.exporting',
   'mkb.export.savedDialog',

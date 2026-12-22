@@ -191,16 +191,16 @@ describe('CustomSwitchForm (DESIGN §19 Test 15)', () => {
     expect(body().querySelector('.csw-curve')?.textContent).toContain(t('csw.fCoefClamp', { used: 13300, min: 13300, max: 26800 }));
     expect(body().querySelector('.csw-curve')?.textContent).toContain(t('csw.fCoefNote', { min: 13300, max: 26800 }));
 
-    // Cancel back to custom tab, choose WS Flux and click "Tạo bản sao để sửa"
+    // Cancel back to custom tab, choose Akko AstroAim Magnetic (curveFrom 13472, in Max catalog) and click "Tạo bản sao để sửa"
     footBtn(t('csw.cancel'))!.click();
     await flushPromises();
-    const flux = READY_SWITCHES.find((r) => r.name === 'WS Flux')!;
-    tileByUid(flux.uid).click();
+    const astro = READY_SWITCHES.find((r) => r.uid === 'r-akko-astroaim')!;
+    tileByUid(astro.uid).click();
     await flushPromises();
     body().querySelector<HTMLButtonElement>('.csw-acts button')!.click();
     await flushPromises();
-    expect(body().querySelector<HTMLInputElement>('input[placeholder*="WS Flux"]')!.value).toBe('WS Flux (2)');
-    expect(body().querySelector<HTMLSelectElement>('.csw-select')!.value).toBe(String(flux.curveFrom.id));
+    expect(body().querySelector<HTMLInputElement>('input[placeholder*="WS Flux"]')!.value).toBe('AstroAim Magnetic (2)');
+    expect(body().querySelector<HTMLSelectElement>('.csw-select')!.value).toBe(String(astro.curveFrom.id));
     expect(ex).not.toHaveBeenCalled();
   });
 

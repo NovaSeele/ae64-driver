@@ -14,6 +14,7 @@ import { useToast } from '../src/components/ui/toast';
 import { CUSTOM_SWITCH_MAX, GENERIC_UID } from '../src/data/customSwitch';
 import type { CustomSwitch } from '../src/data/customSwitch';
 import { INCOMPATIBLE_SWITCHES, READY_SWITCHES } from '../src/data/readySwitches';
+import { sharedMissingFrom } from '../src/data/sharedSwitches';
 import { findSwitch } from '../src/protocol/switches';
 import { locale } from '../src/i18n/locale';
 import { t } from '../src/i18n/vi';
@@ -28,7 +29,6 @@ const WASD = [W.id, A.id, S.id, D.id];
 let w: VueWrapper | null = null;
 const body = () => document.body;
 const dialog = () => body().querySelector<HTMLElement>('[role="dialog"]')!;
-const tabs = () => [...body().querySelectorAll<HTMLElement>('[role="tab"]')];
 const tabById = (id: string) => body().querySelector<HTMLElement>(`[role="tab"][data-id="${id}"]`)!;
 const tileByUid = (uid: string) => body().querySelector<HTMLElement>(`.sw-opt[data-uid="${uid}"]`)!;
 const footBtns = () => [...body().querySelectorAll<HTMLButtonElement>('.dlg__foot button')];
@@ -81,8 +81,8 @@ describe('SwitchPicker & SwitchCard (DESIGN §19 Test 16)', () => {
     vi.restoreAllMocks();
   });
 
-  it('custom tab is last with icon and separator, counts ready + yours + generic (not incompatible), header says all 4 profiles', async () => {
-    const { mock } = await setup();
+  it('top-level peer tabs count own catalog and shared (missing shared + ready + yours + generic, not incompatible), maker sub-tabs have no custom tab, header says all 4 profiles', async () => {
+    const { mock, perf } = await setup();
     const ex = spyExchange(mock);
     await openDefault();
 
@@ -90,32 +90,35 @@ describe('SwitchPicker & SwitchCard (DESIGN §19 Test 16)', () => {
     expect(body().querySelector('.swp__for')?.textContent).toBe(`${t('sw.forKeys', { n: 4 })} · ${t('sw.forBoard')}`);
     expect(body().textContent).not.toContain('Chỉ đổi trong profile'); // sw.profileOnly is gone (§17.1)
 
-    // Custom tab last, with separator before it and icon inside
-    const list = tabs();
-    const last = list.at(-1)!;
-    expect(last.dataset.id).toBe('custom');
-    expect(last.querySelector('.tabs__icon')).not.toBeNull();
-    expect(last.previousElementSibling?.classList.contains('tabs__sep')).toBe(true);
-    expect(last.querySelector('.tabs__n')?.textContent).toBe(String(READY_SWITCHES.length + 1));
+    // Two top-level peer tabs: own + shared
+    const topTabs = [...body().querySelectorAll<HTMLElement>('.swp__toptabs [role="tab"]')];
+    expect(topTabs.map((x) => x.dataset.id)).toEqual(['own', 'shared']);
+    expect(topTabs[0].querySelector('.tabs__n')?.textContent).toBe(String(perf.catalog!.length));
+    expect(topTabs[1].querySelector('.tabs__n')?.textContent).toBe(
+      String(sharedMissingFrom(perf.catalog).length + READY_SWITCHES.length + 1),
+    );
+    // Maker sub-tabs hold only makers (no custom tab)
+    const subTabs = [...body().querySelectorAll<HTMLElement>('.swp__subtabs [role="tab"]')];
+    expect(subTabs.some((x) => x.dataset.id === 'custom')).toBe(false);
     expect(ex).not.toHaveBeenCalled();
   });
 
-  it('SwitchCard second button opens directly on the custom tab; one radiogroup with roving stop; disclosures sit outside radiogroup', async () => {
-    const { mock } = await setup();
+  it('SwitchCard second button opens directly on the shared tab; one radiogroup with roving stop; disclosures sit outside radiogroup', async () => {
+    const { mock, perf } = await setup();
     const ex = spyExchange(mock);
     const btns = w!.findAll('.swc__foot button');
     expect(btns).toHaveLength(2);
     expect(btns[1].text()).toBe(t('csw.open'));
 
     await openCustom();
-    expect(tabById('custom').getAttribute('aria-selected')).toBe('true');
+    expect(tabById('shared').getAttribute('aria-selected')).toBe('true');
 
     // One radiogroup over all sections, with exactly one tabindex=0 stop even when nothing is chosen
     const groups = body().querySelectorAll('.csw-scroll [role="radiogroup"]');
     expect(groups).toHaveLength(1);
     const stops = [...groups[0].querySelectorAll('[tabindex="0"]')];
     expect(stops).toHaveLength(1);
-    expect(stops[0]).toBe(tileByUid(READY_SWITCHES[0].uid));
+    expect(stops[0]).toBe(tileByUid(sharedMissingFrom(perf.catalog)[0].uid));
 
     // Disclosures open at the top of .csw-scroll, outside role=radiogroup, and close each other
     const whyBtn = body().querySelector<HTMLButtonElement>('.csw-why')!;
@@ -139,7 +142,7 @@ describe('SwitchPicker & SwitchCard (DESIGN §19 Test 16)', () => {
   });
 
   it('not-usable tiles are aria-disabled, skipped by arrow keys and cannot be selected or applied', async () => {
-    await setup();
+    const { perf } = await setup();
     await openCustom();
     const bad = [...body().querySelectorAll<HTMLElement>('.sw-opt[aria-disabled="true"]')];
     expect(bad).toHaveLength(INCOMPATIBLE_SWITCHES.length);
@@ -151,8 +154,8 @@ describe('SwitchPicker & SwitchCard (DESIGN §19 Test 16)', () => {
     expect(body().querySelector('.swp__idle')?.textContent).toBe(t('csw.idle'));
     expect(footBtn(t('sw.applyBare'))!.disabled).toBe(true);
 
-    // End lands on the generic switch (last usable tile), skipping all not-usable tiles; ArrowRight wraps to first ready-made
-    const first = tileByUid(READY_SWITCHES[0].uid);
+    // End lands on the generic switch (last usable tile), skipping all not-usable tiles; ArrowRight wraps to first shared row
+    const first = tileByUid(sharedMissingFrom(perf.catalog)[0].uid);
     first.focus();
     first.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
     await flushPromises();
@@ -211,9 +214,9 @@ describe('SwitchPicker & SwitchCard (DESIGN §19 Test 16)', () => {
     const flux = READY_SWITCHES.find((r) => r.name === 'WS Flux')!;
     tileByUid(flux.uid).click();
     await flushPromises();
-    // WS Flux shares 3500/17536 with Skyline V3 -> csw.sumSame
+    // WS Flux writes 3500/21888 (curve from WS Flux Pink Lotus)
     expect(body().querySelector('.swp__sum')?.textContent).toContain('3500 µm');
-    expect(body().querySelector('.swp__sum')?.textContent).toContain('17536');
+    expect(body().querySelector('.swp__sum')?.textContent).toContain('21888');
 
     // First click on Apply opens swap question with 0 HID
     footBtn(t('sw.apply', { n: 4 }))!.click();
@@ -234,10 +237,10 @@ describe('SwitchPicker & SwitchCard (DESIGN §19 Test 16)', () => {
     footBtn(t('sw.apply', { n: 4 }))!.click();
     await flushPromises();
     expect(body().querySelector('.csw-ask')).not.toBeNull();
-    tabById('Gateron').click();
+    tabById('own').click();
     await flushPromises();
     expect(body().querySelector('.csw-ask')).toBeNull();
-    tabById('custom').click();
+    tabById('shared').click();
     await flushPromises();
 
     // Open question again and press "Quay lại": 0 HID
@@ -260,9 +263,9 @@ describe('SwitchPicker & SwitchCard (DESIGN §19 Test 16)', () => {
     expect(perf.assignments[W.id]).toBe(flux.uid);
     expect(w!.find('.swc__name').text()).toBe('WS Flux');
 
-    // Reopening default picker when most-used switch is custom opens directly on custom tab with "Hiện tại" tag
+    // Reopening default picker when most-used switch is custom opens directly on shared tab with "Hiện tại" tag
     await openDefault();
-    expect(tabById('custom').getAttribute('aria-selected')).toBe('true');
+    expect(tabById('shared').getAttribute('aria-selected')).toBe('true');
     expect(tileByUid(flux.uid).querySelector('.sw-opt__tag')?.textContent).toBe(t('sw.inUse'));
   });
 
@@ -347,7 +350,7 @@ describe('SwitchPicker & SwitchCard (DESIGN §19 Test 16)', () => {
     const flux = READY_SWITCHES.find((r) => r.name === 'WS Flux')!;
     (w!.vm as unknown as { openPicker: (init?: { uid: string } | null) => void }).openPicker({ uid: flux.uid });
     await flushPromises();
-    expect(tabById('custom').getAttribute('aria-selected')).toBe('true');
+    expect(tabById('shared').getAttribute('aria-selected')).toBe('true');
     expect(tileByUid(flux.uid).getAttribute('aria-checked')).toBe('true');
     expect(ex).not.toHaveBeenCalled();
   });
@@ -356,7 +359,7 @@ describe('SwitchPicker & SwitchCard (DESIGN §19 Test 16)', () => {
     const src = readFileSync('src/components/performance/SwitchPicker.vue', 'utf8');
     expect(src).toContain('min-height: 112px;');
     expect(src).toContain('.swp__sum--custom { min-height: 221px; }');
-    expect(src).toContain('height: calc(clamp(160px, 100vh - 460px, 372px) + 112px - 221px);');
+    expect(src).toContain('height: calc(clamp(160px, 100vh - 506px, 372px) + 112px - 221px);');
     expect(src).toContain('min-height: min-content;');
     expect(src).toMatch(/\.csw-scroll\s*\{[^}]*flex:\s*1 1 0;[^}]*min-height:\s*150px;/);
   });

@@ -47,12 +47,15 @@ describe('switch selector UI', () => {
     expect(w!.find('.swc__foot button').attributes('disabled')).toBeUndefined();
   });
 
-  it('dialog opens on the in-use tab with counts 30/19/8/7/12 + Custom tab', async () => {
+  it('dialog opens on the in-use tab with top tabs 76/57 and maker sub-tabs 30/19/8/7/12', async () => {
     await setup();
     await openDialog();
-    const tabs = [...body().querySelectorAll('[role=tab]')];
-    expect(tabs.map((x) => x.querySelector('.tabs__n')?.textContent)).toEqual(['30', '19', '8', '7', '12', '54']);
-    expect(body().querySelector('[role=tab][aria-selected=true]')?.textContent).toContain('Khác');
+    const topTabs = [...body().querySelectorAll('.swp__toptabs [role=tab]')];
+    expect(topTabs.map((x) => x.querySelector('.tabs__n')?.textContent)).toEqual(['76', '57']);
+    expect(body().querySelector('.swp__toptabs [role=tab][aria-selected=true]')?.getAttribute('data-id')).toBe('own');
+    const subTabs = [...body().querySelectorAll('.swp__subtabs [role=tab]')];
+    expect(subTabs.map((x) => x.querySelector('.tabs__n')?.textContent)).toEqual(['30', '19', '8', '7', '12']);
+    expect(body().querySelector('.swp__subtabs [role=tab][aria-selected=true]')?.textContent).toContain('Khác');
     expect(opt('UR Ice HE-Ex').querySelector('.sw-opt__tag')?.textContent).toBe('Hiện tại');
   });
 
@@ -94,7 +97,7 @@ describe('switch selector UI', () => {
     perf.applySwitch({ kind: 'catalog', entry: findSwitch(perf.catalog!, 12464)! }, ALL);
     await useSyncStore().flush();
     await openDialog();
-    expect(body().querySelector('[role=tab][aria-selected=true]')?.textContent).toContain('Everglide');
+    expect(body().querySelector('.swp__subtabs [role=tab][aria-selected=true]')?.textContent).toContain('Everglide');
     expect(body().querySelector('[role=radiogroup]')?.getAttribute('aria-label')).toBe('Everglide');
     const o = opt('Wukong HE');
     expect(o.querySelector('.sw-opt__tag')?.textContent).toBe('Hiện tại');
@@ -144,8 +147,9 @@ describe('switch selector UI', () => {
     const change = w!.find('.swc__foot button');
     expect(change.attributes('disabled')).toBeDefined();
     expect(change.attributes('title')).toContain('0030000B');
-    expect(w!.find('.swc__name').text()).toBe('Không rõ');
-    expect(w!.find('.swc__meta').text()).toBe('id 12432 · 64 phím');
+    // SWL names switches from the shared list even without a board catalog, while keeping the card read-only.
+    expect(w!.find('.swc__name').text()).toBe('UR Ice HE-Ex');
+    expect(w!.find('.swc__meta').text()).toBe('Ur Studio · 64 phím');
     expect(w!.find('.swc__note').text()).toContain('0030000B');
   });
 });

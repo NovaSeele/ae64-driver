@@ -2,7 +2,7 @@
 // Create / edit / copy custom switch form, plus the generic switch declaration view (DESIGN CSW §5.7, §6.1–6.6).
 // Purely local storage edits via parent callbacks: 0 HID.
 import { computed, nextTick, onMounted, ref, useId, watch } from 'vue';
-import { IconAlertTriangle, IconChevronDown, IconInfoCircle } from '@tabler/icons-vue';
+import { IconAlertTriangle, IconChevronDown, IconInfoCircle, IconLock } from '@tabler/icons-vue';
 import NumberField, { formatMm } from '../ui/NumberField.vue';
 import SwitchSwatch from './SwitchSwatch.vue';
 import {
@@ -12,15 +12,23 @@ import {
 import type { CustomCurve, CustomSwitch } from '../../data/customSwitch';
 import { READY_BOUNDS } from '../../data/readySwitches';
 import type { ReadySwitch } from '../../data/readySwitches';
+import { SHARED_SWITCHES, sharedById, sharedMissingFrom } from '../../data/sharedSwitches';
 import { groupName, makerTabs, switchBrand, switchName } from '../../data/switchDisplay';
 import { coefBounds, findSwitch, rangeBounds } from '../../protocol/switches';
 import type { SwitchEntry } from '../../protocol/switches';
 import { t } from '../../i18n/vi';
 
+export interface LearnSpec {
+  rangeUm: number;
+  coefficient: number;
+  keyLabel: string;
+}
+
 const props = defineProps<{
-  mode: 'new' | 'edit' | 'copy' | 'generic';
+  mode: 'new' | 'edit' | 'copy' | 'generic' | 'learn';
   entry?: CustomSwitch | null;
   copyFrom?: ReadySwitch | null;
+  learn?: LearnSpec | null;
   catalog: readonly SwitchEntry[];
   existing: readonly CustomSwitch[];
   inUseCount: number;
@@ -39,6 +47,7 @@ const ids = {
   name: `${uid}-name`,
   nameErr: `${uid}-name-err`,
   maker: `${uid}-maker`,
+  travel: `${uid}-travel`,
   travelHint: `${uid}-travel-hint`,
   travelErr: `${uid}-travel-err`,
   note: `${uid}-note`,
@@ -52,9 +61,12 @@ const ids = {
   delTitle: `${uid}-del-title`,
 };
 
+const isLearn = computed(() => props.mode === 'learn' && Boolean(props.learn));
 const rb = computed(() => rangeBounds(props.catalog) ?? { min: READY_BOUNDS.rMin, max: READY_BOUNDS.rMax });
 const cb = computed(() => coefBounds(props.catalog) ?? { min: READY_BOUNDS.cMin, max: READY_BOUNDS.cMax });
 const catalogTabs = computed(() => makerTabs(props.catalog));
+const sharedExtraOptions = computed(() => sharedMissingFrom(props.catalog));
+const curvePool = computed(() => (props.catalog.length ? props.catalog : SHARED_SWITCHES));
 
 const clampInt = (v: number, b: { min: number; max: number }) => Math.min(b.max, Math.max(b.min, Math.round(v)));
 const mm = (um: number) => formatMm(um / 1000, 3);
@@ -118,6 +130,19 @@ function initForm() {
     return;
   }
 
+  if (props.mode === 'learn' && props.learn) {
+    name.value = '';
+    maker.value = '';
+    travelMm.value = props.learn.rangeUm / 1000;
+    note.value = '';
+    color.value = '';
+    curveKind.value = 'manual';
+    likeId.value = null;
+    userPickedCurve.value = true;
+    manualCoefText.value = String(props.learn.coefficient);
+    return;
+  }
+
   if (props.mode === 'edit' && props.entry) {
     const e = props.entry;
     name.value = e.name;
@@ -127,7 +152,7 @@ function initForm() {
     color.value = e.color;
     userPickedCurve.value = true;
     if (e.curve.kind === 'like') {
-      if (findSwitch(props.catalog, e.curve.id)) {
+      if (findSwitch(props.catalog, e.curve.id) ?? sharedById(e.curve.id)) {
         curveKind.value = 'like';
         likeId.value = e.curve.id;
         manualCoefText.value = '';
@@ -156,7 +181,7 @@ function initForm() {
     note.value = '';
     color.value = '';
     userPickedCurve.value = true;
-    if (findSwitch(props.catalog, r.curveFrom.id)) {
+    if (findSwitch(props.catalog, r.curveFrom.id) ?? sharedById(r.curveFrom.id)) {
       curveKind.value = 'like';
       likeId.value = r.curveFrom.id;
       manualCoefText.value = '';
@@ -182,13 +207,17 @@ function initForm() {
 
 initForm();
 
-onMounted(async () => {
-  await nextTick();
+function focusInitial() {
   if (props.mode === 'generic') {
     chipsRef.value?.querySelector<HTMLElement>('[tabindex="0"]')?.focus();
   } else {
     nameInput.value?.focus();
   }
+}
+
+onMounted(async () => {
+  await nextTick();
+  focusInitial();
 });
 
 // Clear field errors on edits
@@ -246,19 +275,25 @@ function resetGeneric() {
 }
 
 // ---- Derived values for custom mode
-const typedTravelUm = computed<number | null>(() => (travelMm.value === null ? null : Math.round(travelMm.value * 1000)));
-const clampedRangeUm = computed<number | null>(() =>
-  typedTravelUm.value === null ? null : clampInt(typedTravelUm.value, rb.value),
-);
+const typedTravelUm = computed<number | null>(() => {
+  if (isLearn.value && props.learn) return props.learn.rangeUm;
+  return travelMm.value === null ? null : Math.round(travelMm.value * 1000);
+});
+const clampedRangeUm = computed<number | null>(() => {
+  if (isLearn.value && props.learn) return props.learn.rangeUm;
+  return typedTravelUm.value === null ? null : clampInt(typedTravelUm.value, rb.value);
+});
 const suggested = computed<SwitchEntry | null>(() =>
-  clampedRangeUm.value === null ? null : suggestCurve(props.catalog, clampedRangeUm.value, maker.value),
+  clampedRangeUm.value === null ? null : suggestCurve(curvePool.value, clampedRangeUm.value, maker.value),
 );
 const effectiveLikeId = computed<number | null>(() => {
   if (!userPickedCurve.value) return suggested.value?.id ?? likeId.value;
   return likeId.value ?? suggested.value?.id ?? null;
 });
 const likeEntry = computed<SwitchEntry | null>(() =>
-  effectiveLikeId.value !== null ? (findSwitch(props.catalog, effectiveLikeId.value) ?? null) : null,
+  effectiveLikeId.value !== null
+    ? (findSwitch(props.catalog, effectiveLikeId.value) ?? sharedById(effectiveLikeId.value) ?? null)
+    : null,
 );
 const estCoef = computed<number | null>(() =>
   clampedRangeUm.value === null ? null : coefFromTravel(clampedRangeUm.value, cb.value),
@@ -272,6 +307,7 @@ function parseManualRaw(raw: string): number | null {
 }
 
 function normalizeManualCoef(): number | null {
+  if (isLearn.value && props.learn) return props.learn.coefficient;
   const raw = parseManualRaw(manualCoefText.value);
   if (raw === null) return null;
   const rounded = Math.round(raw);
@@ -287,6 +323,7 @@ function normalizeManualCoef(): number | null {
 
 const resolvedCoef = computed<number | null>(() => {
   if (props.mode === 'generic') return genericCoef.value;
+  if (isLearn.value && props.learn) return props.learn.coefficient;
   if (curveKind.value === 'like') return likeEntry.value?.coefficient ?? null;
   if (curveKind.value === 'travel') return estCoef.value;
   const raw = parseManualRaw(manualCoefText.value);
@@ -294,6 +331,7 @@ const resolvedCoef = computed<number | null>(() => {
 });
 
 function pickCurveKind(kind: CustomCurve['kind']) {
+  if (isLearn.value) return;
   userPickedCurve.value = true;
   if (kind === 'like' && likeId.value === null && suggested.value) likeId.value = suggested.value.id;
   curveKind.value = kind;
@@ -386,7 +424,7 @@ const coefDescribedBy = computed(() => {
   const list: string[] = [];
   if (coefErr.value) list.push(ids.coefErr);
   if (coefClampMsg.value) list.push(ids.coefClamp);
-  if (curveKind.value === 'manual') list.push(ids.coefNote);
+  if (curveKind.value === 'manual' && !isLearn.value) list.push(ids.coefNote);
   return list.length ? list.join(' ') : undefined;
 });
 
@@ -422,39 +460,49 @@ function submit(): boolean {
     return false;
   }
 
-  // Validate travel
-  if (travelMm.value === null || !Number.isFinite(travelMm.value) || travelMm.value < 1 || travelMm.value > 6 || fieldHasBadText(travelWrap.value)) {
-    travelErr.value = t('csw.travelRequired');
-    travelWrap.value?.querySelector<HTMLInputElement>('input')?.focus();
-    return false;
-  }
-  const travelUm = Math.round(travelMm.value * 1000);
-  const rangeUm = clampInt(travelUm, rb.value);
-
-  // Validate curve & coefficient
+  let travelUm: number;
+  let rangeUm: number;
   let curve: CustomCurve;
   let coefficient: number;
-  if (curveKind.value === 'like') {
-    const picked = likeEntry.value;
-    if (!picked) {
+
+  if (isLearn.value && props.learn) {
+    travelUm = props.learn.rangeUm;
+    rangeUm = props.learn.rangeUm;
+    curve = { kind: 'manual' };
+    coefficient = props.learn.coefficient;
+  } else {
+    // Validate travel
+    if (travelMm.value === null || !Number.isFinite(travelMm.value) || travelMm.value < 1 || travelMm.value > 6 || fieldHasBadText(travelWrap.value)) {
       travelErr.value = t('csw.travelRequired');
       travelWrap.value?.querySelector<HTMLInputElement>('input')?.focus();
       return false;
     }
-    curve = { kind: 'like', id: picked.id, name: switchName(picked) };
-    coefficient = clampInt(picked.coefficient, cb.value);
-  } else if (curveKind.value === 'travel') {
-    curve = { kind: 'travel' };
-    coefficient = coefFromTravel(rangeUm, cb.value);
-  } else {
-    const c = normalizeManualCoef();
-    if (c === null) {
-      coefErr.value = t('csw.coefRequired');
-      coefInput.value?.focus();
-      return false;
+    travelUm = Math.round(travelMm.value * 1000);
+    rangeUm = clampInt(travelUm, rb.value);
+
+    // Validate curve & coefficient
+    if (curveKind.value === 'like') {
+      const picked = likeEntry.value;
+      if (!picked) {
+        travelErr.value = t('csw.travelRequired');
+        travelWrap.value?.querySelector<HTMLInputElement>('input')?.focus();
+        return false;
+      }
+      curve = { kind: 'like', id: picked.id, name: switchName(picked) };
+      coefficient = clampInt(picked.coefficient, cb.value);
+    } else if (curveKind.value === 'travel') {
+      curve = { kind: 'travel' };
+      coefficient = coefFromTravel(rangeUm, cb.value);
+    } else {
+      const c = normalizeManualCoef();
+      if (c === null) {
+        coefErr.value = t('csw.coefRequired');
+        coefInput.value?.focus();
+        return false;
+      }
+      curve = { kind: 'manual' };
+      coefficient = c;
     }
-    curve = { kind: 'manual' };
-    coefficient = c;
   }
 
   const built: CustomSwitch = {
@@ -488,7 +536,7 @@ function confirmDelete() {
   emit('delete', props.entry.uid);
 }
 
-defineExpose({ submit, requestDelete, cancelDelete, confirmDelete, resetGeneric, deleting, genericCanReset });
+defineExpose({ submit, requestDelete, cancelDelete, confirmDelete, resetGeneric, focusInitial, deleting, genericCanReset });
 </script>
 
 <template>
@@ -560,8 +608,12 @@ defineExpose({ submit, requestDelete, cancelDelete, confirmDelete, resetGeneric,
       </div>
     </div>
 
-    <!-- Create / edit / copy custom switch (§6.1–6.4) -->
-    <div v-else class="csw-cols">
+    <!-- Create / edit / copy / learn custom switch (§6.1–6.4, SWL) -->
+    <template v-else>
+      <p v-if="isLearn && learn" class="csw-info csw-learnhint" data-testid="learn-hint">
+        <IconInfoCircle :size="15" aria-hidden="true" />{{ t('swl.learnHint', { key: learn.keyLabel }) }}
+      </p>
+      <div class="csw-cols">
       <div class="csw-col">
         <div class="csw-field">
           <label class="csw-label" :for="ids.name">{{ t('csw.fName') }}<span class="req" aria-hidden="true">*</span></label>
@@ -598,23 +650,39 @@ defineExpose({ submit, requestDelete, cancelDelete, confirmDelete, resetGeneric,
         </div>
 
         <div class="csw-field">
-          <span class="csw-label">{{ t('csw.fTravel') }}<span class="req" aria-hidden="true">*</span></span>
-          <div ref="travelWrap" class="csw-nf-wrap">
-            <NumberField
-              v-model="travelMm"
-              :min="1"
-              :max="6"
-              :step="0.01"
-              :decimals="3"
-              unit="mm"
-              placeholder=""
-              :label="t('csw.fTravel')"
-            />
-          </div>
-          <p :id="ids.travelHint" class="csw-hint">{{ t('csw.fTravelHint') }}</p>
-          <p v-if="travelErr" :id="ids.travelErr" class="csw-err" role="alert">
-            <IconAlertTriangle :size="14" aria-hidden="true" />{{ travelErr }}
-          </p>
+          <template v-if="isLearn && learn">
+            <label class="csw-label" :for="ids.travel">{{ t('csw.fTravel') }}</label>
+            <div class="csw-locked-wrap csw-nf-wrap">
+              <input
+                :id="ids.travel"
+                type="text"
+                readonly
+                class="csw-input csw-input--locked num"
+                :value="`${mm(learn.rangeUm)} mm`"
+                data-testid="learn-travel"
+              >
+              <IconLock class="csw-lock-ic" :size="14" aria-hidden="true" />
+            </div>
+          </template>
+          <template v-else>
+            <span class="csw-label">{{ t('csw.fTravel') }}<span class="req" aria-hidden="true">*</span></span>
+            <div ref="travelWrap" class="csw-nf-wrap">
+              <NumberField
+                v-model="travelMm"
+                :min="1"
+                :max="6"
+                :step="0.01"
+                :decimals="3"
+                unit="mm"
+                placeholder=""
+                :label="t('csw.fTravel')"
+              />
+            </div>
+            <p :id="ids.travelHint" class="csw-hint">{{ t('csw.fTravelHint') }}</p>
+            <p v-if="travelErr" :id="ids.travelErr" class="csw-err" role="alert">
+              <IconAlertTriangle :size="14" aria-hidden="true" />{{ travelErr }}
+            </p>
+          </template>
         </div>
 
         <div class="csw-field">
@@ -633,11 +701,11 @@ defineExpose({ submit, requestDelete, cancelDelete, confirmDelete, resetGeneric,
 
       <div class="csw-col">
         <fieldset class="csw-curve">
-          <legend class="csw-label">{{ t('csw.fCurve') }}<span class="req" aria-hidden="true">*</span></legend>
+          <legend class="csw-label">{{ t('csw.fCurve') }}<span v-if="!isLearn" class="req" aria-hidden="true">*</span></legend>
 
           <div class="csw-radio">
             <label class="csw-radio__lab">
-              <input type="radio" :name="`${uid}-curve`" value="like" :checked="curveKind === 'like'" @change="pickCurveKind('like')">
+              <input type="radio" :name="`${uid}-curve`" value="like" :checked="curveKind === 'like'" :disabled="isLearn" @change="pickCurveKind('like')">
               <span>{{ t('csw.fCurveLike') }}</span>
             </label>
             <div class="csw-select-wrap">
@@ -645,13 +713,18 @@ defineExpose({ submit, requestDelete, cancelDelete, confirmDelete, resetGeneric,
                 :id="ids.like"
                 class="csw-select"
                 :aria-label="t('csw.fCurveLike')"
-                :disabled="curveKind !== 'like'"
+                :disabled="isLearn || curveKind !== 'like'"
                 :value="effectiveLikeId ?? ''"
                 @change="onLikeSelect"
               >
                 <option v-if="effectiveLikeId === null" disabled value="">{{ t('csw.fBasePh') }}</option>
                 <optgroup v-for="g in catalogTabs" :key="g.id" :label="g.label ?? t('sw.groupOther')">
                   <option v-for="e in g.entries" :key="e.id" :value="e.id">
+                    {{ t('csw.fOption', { name: switchName(e), mm: mm(e.rangeMax), coef: e.coefficient }) }}{{ suggested && e.id === suggested.id ? ` (${t('csw.suggested')})` : '' }}
+                  </option>
+                </optgroup>
+                <optgroup v-if="sharedExtraOptions.length" :label="t('swl.sharedHead')">
+                  <option v-for="e in sharedExtraOptions" :key="e.id" :value="e.id">
                     {{ t('csw.fOption', { name: switchName(e), mm: mm(e.rangeMax), coef: e.coefficient }) }}{{ suggested && e.id === suggested.id ? ` (${t('csw.suggested')})` : '' }}
                   </option>
                 </optgroup>
@@ -662,7 +735,7 @@ defineExpose({ submit, requestDelete, cancelDelete, confirmDelete, resetGeneric,
 
           <div class="csw-radio">
             <label class="csw-radio__lab">
-              <input type="radio" :name="`${uid}-curve`" value="travel" :checked="curveKind === 'travel'" @change="pickCurveKind('travel')">
+              <input type="radio" :name="`${uid}-curve`" value="travel" :checked="curveKind === 'travel'" :disabled="isLearn" @change="pickCurveKind('travel')">
               <span>{{ t('csw.fCurveTravel') }}</span>
             </label>
             <span class="csw-coefval" aria-live="polite">
@@ -672,35 +745,40 @@ defineExpose({ submit, requestDelete, cancelDelete, confirmDelete, resetGeneric,
 
           <div class="csw-radio">
             <label class="csw-radio__lab">
-              <input type="radio" :name="`${uid}-curve`" value="manual" :checked="curveKind === 'manual'" @change="pickCurveKind('manual')">
+              <input type="radio" :name="`${uid}-curve`" value="manual" :checked="curveKind === 'manual'" :disabled="isLearn" @change="pickCurveKind('manual')">
               <span>{{ t('csw.fCurveManual') }}</span>
             </label>
-            <input
-              :id="ids.coef"
-              ref="coefInput"
-              v-model="manualCoefText"
-              type="text"
-              inputmode="numeric"
-              class="csw-input csw-coefin"
-              :aria-label="t('csw.fCoefLabel')"
-              :disabled="curveKind !== 'manual'"
-              :aria-invalid="coefErr ? 'true' : undefined"
-              :aria-describedby="coefDescribedBy"
-              @input="onManualCoefInput"
-              @blur="normalizeManualCoef"
-            >
+            <div class="csw-locked-wrap csw-coef-wrap">
+              <input
+                :id="ids.coef"
+                ref="coefInput"
+                v-model="manualCoefText"
+                type="text"
+                inputmode="numeric"
+                :readonly="isLearn"
+                :class="['csw-input', 'csw-coefin', isLearn && 'csw-input--locked']"
+                :aria-label="t('csw.fCoefLabel')"
+                :disabled="!isLearn && curveKind !== 'manual'"
+                :aria-invalid="coefErr ? 'true' : undefined"
+                :aria-describedby="coefDescribedBy"
+                data-testid="learn-coef"
+                @input="onManualCoefInput"
+                @blur="!isLearn && normalizeManualCoef()"
+              >
+              <IconLock v-if="isLearn" class="csw-lock-ic" :size="14" aria-hidden="true" />
+            </div>
             <p v-if="curveKind === 'manual' && coefErr" :id="ids.coefErr" class="csw-err csw-radio__note" role="alert">
               <IconAlertTriangle :size="14" aria-hidden="true" />{{ coefErr }}
             </p>
             <p v-if="curveKind === 'manual' && coefClampMsg" :id="ids.coefClamp" class="csw-warn csw-radio__note">
               <IconAlertTriangle :size="15" aria-hidden="true" />{{ coefClampMsg }}
             </p>
-            <p v-if="curveKind === 'manual'" :id="ids.coefNote" class="csw-hint csw-radio__note">
+            <p v-if="curveKind === 'manual' && !isLearn" :id="ids.coefNote" class="csw-hint csw-radio__note">
               {{ t('csw.fCoefNote', { min: cb.min, max: cb.max }) }}
             </p>
           </div>
 
-          <p class="csw-hint">{{ t('csw.fCurveHint') }}</p>
+          <p v-if="!isLearn" class="csw-hint">{{ t('csw.fCurveHint') }}</p>
         </fieldset>
 
         <div class="csw-field">
@@ -722,7 +800,8 @@ defineExpose({ submit, requestDelete, cancelDelete, confirmDelete, resetGeneric,
           </div>
         </div>
       </div>
-    </div>
+      </div>
+    </template>
 
     <!-- Preview + notes, or in-place delete confirmation (§6.5, §6.6) -->
     <div class="csw-preview">
@@ -787,6 +866,9 @@ defineExpose({ submit, requestDelete, cancelDelete, confirmDelete, resetGeneric,
 .csw-input::placeholder { color: var(--fg-3); }
 .csw-input:focus-visible, .csw-select:focus-visible { outline: none; border-color: var(--acc); box-shadow: var(--focus-ring); }
 .csw-input:disabled, .csw-select:disabled { opacity: 0.55; cursor: not-allowed; }
+.csw-input--locked { background: var(--bg-3); border-style: dashed; color: var(--fg-2); padding-right: 30px; cursor: default; }
+.csw-locked-wrap { position: relative; display: inline-flex; align-items: center; }
+.csw-lock-ic { position: absolute; right: 10px; color: var(--fg-3); pointer-events: none; }
 .csw-input[aria-invalid='true'] { border-color: var(--danger); }
 .csw-nf-wrap { width: 180px; }
 .csw-nf-wrap :deep(.nf) { width: 100%; }
@@ -800,7 +882,10 @@ defineExpose({ submit, requestDelete, cancelDelete, confirmDelete, resetGeneric,
 .csw-select { appearance: none; padding-right: 32px; text-overflow: ellipsis; color-scheme: inherit; }
 .csw-select-chev { position: absolute; right: 9px; top: 50%; transform: translateY(-50%); color: var(--fg-3); pointer-events: none; }
 .csw-coefval { margin-left: 24px; font-size: var(--fs-label); color: var(--fg-2); font-variant-numeric: tabular-nums; }
-.csw-coefin { margin-left: 24px; width: 120px; text-align: right; font-variant-numeric: tabular-nums; }
+.csw-coef-wrap { margin-left: 24px; width: 120px; }
+.csw-coefin { width: 100%; text-align: right; font-variant-numeric: tabular-nums; }
+.csw-coefin.csw-input--locked { padding-right: 28px; }
+.csw-learnhint { padding: 8px 10px; border: 1px solid var(--line-1); border-radius: var(--r-control); background: var(--bg-3); }
 .csw-radio__note { margin-left: 24px; }
 
 .csw-classrow { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-3); }

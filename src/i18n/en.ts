@@ -315,7 +315,6 @@ const baseEn: Record<keyof typeof base, string> = {
   'mkb.light.effect': 'Effect {n}',
   'mkb.light.strip': 'Light strip: {n|# LED|# LEDs} (positions unknown)',
   'mkb.switch.current': 'Current switch: ID 0x{id} · max travel {range} mm · coefficient {coef}',
-  'mkb.switch.catalogAe64Only': 'The switch catalog is for the AE64 only.',
   'mkb.export.button': 'Export keyboard info',
   'mkb.export.exporting': 'Exporting keyboard info…',
   'mkb.export.savedDialog': 'Saved {file}. Want to help support this keyboard? Send the file through GitHub Issues (attach it yourself). The issue and the attached file are public.',

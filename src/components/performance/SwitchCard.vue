@@ -2,14 +2,18 @@
 // Switch card of the Switch page: the switch fitted in the selected keys (DESIGN CSW §4.3, §9.5).
 // Picking happens in SwitchPicker. Exposes openPicker() for the Switch tab's check strip (§11.2).
 import { computed, nextTick, ref, watch } from 'vue';
-import { IconAlertTriangle, IconInfoCircle, IconLock, IconPencilPlus, IconReplace } from '@tabler/icons-vue';
+import { IconAlertTriangle, IconInfoCircle, IconLock, IconPencilPlus, IconPlus, IconReplace } from '@tabler/icons-vue';
 import Card from '../ui/Card.vue';
 import Button from '../ui/Button.vue';
 import { formatMm } from '../ui/NumberField.vue';
 import SwitchSwatch from './SwitchSwatch.vue';
+import SwitchListEmpty from './SwitchListEmpty.vue';
 import SwitchPicker from './SwitchPicker.vue';
+import type { LearnSpec } from './CustomSwitchForm.vue';
 import { groupKeys, identityOrder, swatchForKeySwitch } from './switchGroups';
 import type { KeyGroup } from './switchGroups';
+import { CUSTOM_SWITCH_MAX } from '../../data/customSwitch';
+import { findShared } from '../../data/sharedSwitches';
 import { groupName, switchBrand, switchName } from '../../data/switchDisplay';
 import type { SwitchEntry } from '../../protocol/switches';
 import { useDeviceStore } from '../../stores/device';
@@ -24,9 +28,12 @@ const device = useDeviceStore();
 const open = ref(false);
 const pickerInitial = ref<{ uid: string } | null>(null);
 const pickerDefaultCustom = ref(false);
-/** A board outside the write allow-list (WHOLE P3): the map shows, the switch cannot be changed. */
-const ro = computed(() => !device.boardAllowed);
-const disabled = computed(() => ro.value || !perf.catalog || !props.ids.length);
+const pickerLearn = ref<LearnSpec | null>(null);
+const isGeneric = computed(() => device.support === 'generic');
+/** A non-generic board outside the write allow-list (WHOLE P3): the map shows, the switch cannot be changed. */
+const ro = computed(() => !isGeneric.value && !device.boardAllowed);
+const disabled = computed(() => (isGeneric.value ? !props.ids.length : ro.value || !perf.catalog || !props.ids.length));
+const atMax = computed(() => perf.customSwitches.length >= CUSTOM_SWITCH_MAX);
 const foot = ref<HTMLElement | null>(null);
 const lastOpener = ref<HTMLButtonElement | null>(null);
 
@@ -34,6 +41,7 @@ watch(open, (v) => {
   if (!v) {
     pickerInitial.value = null;
     pickerDefaultCustom.value = false;
+    pickerLearn.value = null;
   }
 });
 
@@ -41,6 +49,7 @@ function openDefault(e: MouseEvent) {
   lastOpener.value = (e.currentTarget as HTMLButtonElement | null) ?? null;
   pickerInitial.value = null;
   pickerDefaultCustom.value = false;
+  pickerLearn.value = null;
   open.value = true;
 }
 
@@ -48,6 +57,16 @@ function openCustomTab(e: MouseEvent) {
   lastOpener.value = (e.currentTarget as HTMLButtonElement | null) ?? null;
   pickerInitial.value = null;
   pickerDefaultCustom.value = true;
+  pickerLearn.value = null;
+  open.value = true;
+}
+
+function openLearn(e: MouseEvent) {
+  if (!learnTarget.value || atMax.value) return;
+  lastOpener.value = (e.currentTarget as HTMLButtonElement | null) ?? null;
+  pickerInitial.value = null;
+  pickerDefaultCustom.value = false;
+  pickerLearn.value = learnTarget.value;
   open.value = true;
 }
 
@@ -57,6 +76,7 @@ function openPicker(initial: { uid: string } | null = null): void {
   lastOpener.value = null;
   pickerInitial.value = initial;
   pickerDefaultCustom.value = Boolean(initial);
+  pickerLearn.value = null;
   open.value = true;
 }
 
@@ -75,6 +95,16 @@ async function onApplied() {
 const groups = computed(() =>
   groupKeys(props.ids, (id) => perf.keySwitch(id), (ks) => identityOrder(ks, perf.catalog)),
 );
+
+const learnTarget = computed<LearnSpec | null>(() => {
+  if (groups.value.length !== 1) return null;
+  const id = groups.value[0].ids[0];
+  const pair = perf.learnable(id);
+  if (!pair) return null;
+  const key = device.keys[id];
+  if (!key) return null;
+  return { ...pair, keyLabel: device.legend(key) };
+});
 
 const unsupportedText = computed(() => t('sw.unsupported', { board: (device.info?.boardIdHex ?? '').toUpperCase() }));
 const normalisedN = computed(() => new Set(perf.switchNotices.map((x) => x.id)).size);
@@ -105,6 +135,9 @@ function metaOf(g: KeyGroup): string {
       return `${what} · ${t('sw.keys', { n })}`;
     }
     case 'custom':
+      if (findShared(g.identity.custom.uid)) {
+        return `${g.identity.custom.maker || t('sw.groupOther')} · ${t('sw.keys', { n })}`;
+      }
       return t('csw.cardMeta', { maker: g.identity.custom.maker || t('csw.kind'), n });
     case 'unnamed':
       return `${t('csw.metaUnnamed', { mm: mm(g.identity.triple.axisRangeMax), coef: g.identity.triple.axisCoefficient })} · ${t('sw.keys', { n })}`;
@@ -158,19 +191,21 @@ function rowName(g: KeyGroup): string {
         </ul>
         <span v-if="groups.length > 3" class="swc__more">{{ t('sw.more', { n: groups.length - 3 }) }}</span>
       </template>
+      <SwitchListEmpty v-if="isGeneric && !perf.catalog" />
       <p v-if="ro" class="swc__note swc__note--warn" role="note" data-test="switch-read-only">
         <IconLock :size="14" aria-hidden="true" />{{ t('swp.readOnly') }}
       </p>
-      <p v-if="!perf.catalog" class="swc__note"><IconInfoCircle :size="14" aria-hidden="true" />{{ unsupportedText }}</p>
-      <p v-if="perf.switchNotices.length" class="swc__note swc__note--warn" role="status">
+      <p v-if="!isGeneric && !perf.catalog" class="swc__note"><IconInfoCircle :size="14" aria-hidden="true" />{{ unsupportedText }}</p>
+      <p v-if="!isGeneric && perf.switchNotices.length" class="swc__note swc__note--warn" role="status">
         <IconAlertTriangle :size="14" aria-hidden="true" />{{ t('sw.normalised', { n: normalisedN }) }}
       </p>
     </div>
     <div ref="foot" class="swc__foot">
-      <Button variant="secondary" size="sm" :icon="IconReplace" :disabled="disabled" :title="perf.catalog ? undefined : unsupportedText" @click="openDefault">{{ t('sw.change') }}</Button>
-      <Button variant="secondary" size="sm" :icon="IconPencilPlus" :disabled="disabled" :title="perf.catalog ? undefined : unsupportedText" @click="openCustomTab">{{ t('csw.open') }}</Button>
+      <Button variant="secondary" size="sm" :icon="IconReplace" :disabled="disabled" :title="isGeneric || perf.catalog ? undefined : unsupportedText" @click="openDefault">{{ t(isGeneric ? 'swl.browse' : 'sw.change') }}</Button>
+      <Button variant="secondary" size="sm" :icon="IconPencilPlus" :disabled="disabled" :title="isGeneric || perf.catalog ? undefined : unsupportedText" @click="openCustomTab">{{ t('csw.open') }}</Button>
+      <Button v-if="learnTarget" variant="ghost" size="sm" :icon="IconPlus" :disabled="atMax" :title="atMax ? t('csw.full') : undefined" data-testid="switch-learn" @click="openLearn">{{ t('swl.learn') }}</Button>
     </div>
-    <SwitchPicker v-model:open="open" :ids="ids" :initial="pickerInitial" :default-custom="pickerDefaultCustom" @applied="onApplied" />
+    <SwitchPicker v-model:open="open" :ids="ids" :initial="pickerInitial" :default-custom="pickerDefaultCustom" :learn="pickerLearn" @applied="onApplied" />
   </Card>
 </template>
 

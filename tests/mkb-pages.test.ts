@@ -412,7 +412,7 @@ describe('S9 Per-page rules (DESIGN MKB §9.2, §7, §8, §11)', () => {
     expect(wOdd.text()).toContain('4.5 mm');
   });
 
-  it('Switch: hides picker/catalog (even on gspoof board 0030000D, kills M18) and shows read-only switch summary', async () => {
+  it('Switch: keeps board catalog null (even on gspoof board 0030000D, kills M18) and shows key map, genericRecord and SwitchListEmpty', async () => {
     const router = makeRouter();
     await connectGeneric('g75');
     await router.push('/performance?tab=switch');
@@ -421,17 +421,16 @@ describe('S9 Per-page rules (DESIGN MKB §9.2, §7, §8, §11)', () => {
     mounted.push(w75);
     await vi.waitFor(() => {
       expect(usePerformanceStore().loading).toBe(false);
-      expect(w75.find('[data-testid="switch-generic-readonly"]').exists()).toBe(true);
+      expect(w75.find('[data-testid="switch-generic-record"]').exists()).toBe(true);
     }, { timeout: 10000, interval: 10 });
     await flushPromises();
 
     expect(usePerformanceStore().catalog).toBeNull();
-    expect(w75.find('.sw-picker').exists()).toBe(false);
-    const ro = w75.find('[data-testid="switch-generic-readonly"]');
-    expect(ro.text()).toContain('ID 0x3001');
-    expect(ro.text()).toContain('3.50 mm');
-    expect(ro.text()).toContain('20000');
-    expect(ro.text()).toContain(t('mkb.switch.catalogAe64Only'));
+    const rec = w75.find('[data-testid="switch-generic-record"]');
+    expect(rec.text()).toContain('ID 0x3001');
+    expect(rec.text()).toContain('3.50 mm');
+    expect(rec.text()).toContain('20000');
+    expect(w75.find('[data-testid="switch-list-empty"]').text()).toContain(t('swl.emptyOwn', { name: 'Mock 75' }));
     w75.unmount();
     mounted.pop();
 
@@ -732,6 +731,7 @@ describe('S9 Per-page rules (DESIGN MKB §9.2, §7, §8, §11)', () => {
     const copied = writeText.mock.calls[0][0] as string;
     expect(copied).toContain('Keyboard: Mock Spoof');
     expect(copied).not.toContain('Keyboard: AE64');
+    expect(copied).toContain('Switch list: any switch (empty list)');
     dcSpoof.unmount();
     ciSpoof.unmount();
     mounted.splice(-2);

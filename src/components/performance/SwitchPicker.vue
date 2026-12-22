@@ -1,11 +1,12 @@
 <script setup lang="ts">
-// Switch picker dialog: maker tabs + Custom tab (ready-made, user switches, generic switch, not-usable),
-// create/edit/copy/generic form view, switch pack panel & import view, swap question, rename-only (DESIGN CSW §4–§7).
-// Choosing, searching, form, packs, rename-only and "Quay lại" write 0 HID. Only Apply writes.
+// Switch picker dialog: two peer tabs ("This keyboard" with maker sub-tabs or empty state, "Shared" with maker-confirmed
+// rows, ready-made, user switches, generic switch, not-usable), create/edit/copy/learn/generic form view, switch pack
+// panel & import view, swap question, rename-only (DESIGN CSW §4–§7, SWL).
+// Choosing, searching, form, packs, rename-only and "Quay lại" write 0 HID. Only Apply writes (never on generic).
 import { computed, nextTick, ref, useId, watch } from 'vue';
 import {
   IconAlertTriangle, IconArrowRight, IconChevronRight, IconCopy, IconFileImport,
-  IconInfoCircle, IconPencil, IconPencilPlus, IconPlus, IconRefresh, IconSearch, IconTrash,
+  IconInfoCircle, IconPencil, IconPlus, IconRefresh, IconSearch, IconTrash,
 } from '@tabler/icons-vue';
 import Dialog from '../ui/Dialog.vue';
 import Button from '../ui/Button.vue';
@@ -14,7 +15,9 @@ import type { TabItem } from '../ui/Tabs.vue';
 import { formatMm } from '../ui/NumberField.vue';
 import { useToast } from '../ui/toast';
 import SwitchSwatch from './SwitchSwatch.vue';
+import SwitchListEmpty from './SwitchListEmpty.vue';
 import CustomSwitchForm from './CustomSwitchForm.vue';
+import type { LearnSpec } from './CustomSwitchForm.vue';
 import SwitchPackPanel from './SwitchPackPanel.vue';
 import SwitchPackImport from './SwitchPackImport.vue';
 import { groupKeys, identityOrder, swatchForKeySwitch } from './switchGroups';
@@ -25,9 +28,11 @@ import {
 } from '../../data/customSwitch';
 import type { CustomLike, CustomSwitch } from '../../data/customSwitch';
 import { INCOMPATIBLE_SWITCHES, READY_BOUNDS, READY_SWITCHES, findReadySwitch } from '../../data/readySwitches';
-import type { ReadyNote, ReadySwitch } from '../../data/readySwitches';
+import type { IncompatibleSwitch, ReadyNote, ReadySwitch } from '../../data/readySwitches';
+import { findShared, sharedById, sharedMatches, sharedMissingFrom, sharedToCustomLike } from '../../data/sharedSwitches';
+import type { SharedSwitch } from '../../data/sharedSwitches';
 import type { ParsedPack } from '../../data/switchPack';
-import { makerTabOf, makerTabs, OTHER_TAB, switchBrand, switchName } from '../../data/switchDisplay';
+import { makerTabOf, makerTabs, OTHER_TAB, switchAka, switchBrand, switchName } from '../../data/switchDisplay';
 import { coefBounds, findSwitch, rangeBounds } from '../../protocol/switches';
 import type { SwitchEntry } from '../../protocol/switches';
 import { isRtMode } from '../../protocol';
@@ -36,46 +41,54 @@ import { usePerformanceStore } from '../../stores/performance';
 import type { ApplySwitchResult, SwitchChoice } from '../../stores/performance';
 import { t } from '../../i18n/vi';
 
-const CUSTOM_TAB = 'custom';
+const TOP_OWN = 'own';
+const TOP_SHARED = 'shared';
+type TopTab = typeof TOP_OWN | typeof TOP_SHARED;
 const NOTE_WARN = new Set<ReadyNote>(['multiMagnet', 'polarityUnknown']);
 
 const open = defineModel<boolean>('open', { required: true });
 const props = withDefaults(defineProps<{
   ids: number[];
-  /** When set on open, the picker opens on the custom tab with that entry chosen; nothing is written until Apply (§11.2). */
+  /** When set on open, the picker opens on the shared tab with that entry chosen; nothing is written until Apply (§11.2). */
   initial?: { uid: string } | null;
-  /** When true (and initial is not set), open on the custom tab with nothing chosen (§4.3). */
+  /** When true (and initial is not set), open on the shared tab with nothing chosen (§4.3). */
   defaultCustom?: boolean;
-}>(), { initial: null, defaultCustom: false });
+  /** When set on open, open straight in the own-switch form in 'learn' mode (SWL). */
+  learn?: LearnSpec | null;
+}>(), { initial: null, defaultCustom: false, learn: null });
 const emit = defineEmits<{ applied: [] }>();
 
 const perf = usePerformanceStore();
 const device = useDeviceStore();
+const isGeneric = computed(() => device.support === 'generic');
 const uid = useId();
 const whyId = `${uid}-why`;
 const packBtnId = `${uid}-pack-btn`;
 const packPanelId = `${uid}-pack-panel`;
 const askTitleId = `${uid}-ask-q`;
 const askBodyId = `${uid}-ask-b`;
+const applyWhyId = `${uid}-apply-why`;
 
 const entries = computed(() => perf.catalog ?? []);
 const grouped = computed(() => makerTabs(entries.value));
+const sharedMissing = computed(() => sharedMissingFrom(perf.catalog));
 const rb = computed(() => rangeBounds(perf.catalog) ?? { min: READY_BOUNDS.rMin, max: READY_BOUNDS.rMax });
 const cb = computed(() => coefBounds(perf.catalog) ?? { min: READY_BOUNDS.cMin, max: READY_BOUNDS.cMax });
 const clampInt = (v: number, b: { min: number; max: number }) => Math.min(b.max, Math.max(b.min, Math.round(v)));
 const mm = (um: number) => formatMm(um / 1000, 3);
 
-const tabs = computed<TabItem[]>(() => [
-  ...grouped.value.map((g) => ({ id: g.id, label: g.label ?? t('sw.groupOther'), count: g.entries.length })),
+const topTabs = computed<TabItem[]>(() => [
+  { id: TOP_OWN, label: t('swl.tabOwn'), ...(perf.catalog ? { count: entries.value.length } : {}) },
   {
-    id: CUSTOM_TAB,
-    label: t('csw.tab'),
-    count: READY_SWITCHES.length + perf.customSwitches.length + 1,
-    icon: IconPencilPlus,
-    apart: true,
+    id: TOP_SHARED,
+    label: t('swl.tabShared'),
+    count: sharedMissing.value.length + READY_SWITCHES.length + perf.customSwitches.length + 1,
   },
 ]);
-const tabLabel = (id: string) => tabs.value.find((x) => x.id === id)?.label ?? t('sw.groupOther');
+const makerTabItems = computed<TabItem[]>(() =>
+  grouped.value.map((g) => ({ id: g.id, label: g.label ?? t('sw.groupOther'), count: g.entries.length })),
+);
+const makerTabLabel = (id: string) => makerTabItems.value.find((x) => x.id === id)?.label ?? t('sw.groupOther');
 
 // ---- Selected keys grouped by identity (§9.3)
 const keyGroups = computed(() =>
@@ -84,27 +97,40 @@ const keyGroups = computed(() =>
 const single = computed(() => keyGroups.value.length === 1);
 const inUse = computed(() => new Map(keyGroups.value.map((g) => [g.key, g.ids.length] as const)));
 
-const tab = ref<string>(OTHER_TAB);
+const topTab = ref<TopTab>(TOP_OWN);
+const makerTab = ref<string>(OTHER_TAB);
 const chosen = ref<SwitchChoice | null>(null);
 const asking = ref(false);
 
 /** The maker eyebrow on catalog tiles, only where the active tab does not already name that maker; never Unknown. */
 const brandOf = (e: SwitchEntry) => {
   const b = switchBrand(e.id);
-  return b && b !== tab.value ? b : null;
+  return b && b !== makerTab.value ? b : null;
 };
 
-function defaultTab(): string {
+function defaultTabs(): { top: TopTab; maker: string } {
+  const firstMaker = grouped.value[0]?.id || OTHER_TAB;
   const firstKnown = keyGroups.value.find((g) => g.identity.kind === 'custom' || g.identity.kind === 'catalog');
-  if (firstKnown?.identity.kind === 'custom') return CUSTOM_TAB;
-  if (firstKnown?.identity.kind === 'catalog') {
-    return makerTabOf(grouped.value, firstKnown.identity.entry.id) || grouped.value[0]?.id || OTHER_TAB;
+  if (firstKnown?.identity.kind === 'custom') {
+    const sh = findShared(firstKnown.identity.custom.uid);
+    if (sh && findSwitch(perf.catalog, sh.id)) {
+      return { top: TOP_OWN, maker: makerTabOf(grouped.value, sh.id) || firstMaker };
+    }
+    return { top: TOP_SHARED, maker: firstMaker };
   }
-  return grouped.value[0]?.id || OTHER_TAB;
+  if (firstKnown?.identity.kind === 'catalog') {
+    if (findSwitch(perf.catalog, firstKnown.identity.entry.id)) {
+      return { top: TOP_OWN, maker: makerTabOf(grouped.value, firstKnown.identity.entry.id) || firstMaker };
+    }
+    return { top: TOP_SHARED, maker: firstMaker };
+  }
+  return { top: TOP_OWN, maker: firstMaker };
 }
 
 function customLikeByUid(targetUid: string): CustomLike | null {
   if (targetUid === GENERIC_UID) return perf.genericEntry;
+  const shared = findShared(targetUid);
+  if (shared) return sharedToCustomLike(shared);
   const ready = findReadySwitch(targetUid);
   if (ready) return readyToCustomLike(ready);
   const user = perf.customSwitches.find((u) => u.uid === targetUid);
@@ -117,9 +143,10 @@ type ViewMode = 'pick' | 'form' | 'import';
 const view = ref<ViewMode>('pick');
 const bodyHeightPx = ref<number | null>(null);
 const formState = ref<{
-  mode: 'new' | 'edit' | 'copy' | 'generic';
+  mode: 'new' | 'edit' | 'copy' | 'generic' | 'learn';
   entry?: CustomSwitch | null;
   copyFrom?: ReadySwitch | null;
+  learn?: LearnSpec | null;
 } | null>(null);
 const importState = ref<{ fileName: string; result: ParsedPack } | null>(null);
 const formDeleting = ref(false);
@@ -129,6 +156,7 @@ const dialogTitle = computed(() => {
   if (view.value === 'form' && formState.value) {
     if (formState.value.mode === 'generic') return t('csw.formGeneric');
     if (formState.value.mode === 'edit') return t('csw.formEdit');
+    if (formState.value.mode === 'learn') return t('swl.learn');
     return t('csw.formNew');
   }
   return t('sw.pickTitle');
@@ -161,15 +189,65 @@ const packOpen = ref(false);
 const atMax = computed(() => perf.customSwitches.length >= CUSTOM_SWITCH_MAX);
 
 const foldedQuery = computed(() => foldText(query.value));
+const searching = computed(() => Boolean(foldedQuery.value));
 const matchesQuery = (maker: string, name: string, aka?: string) =>
   !foldedQuery.value || foldText(`${maker} ${name} ${aka ?? ''}`).includes(foldedQuery.value);
+const catalogMatches = (e: SwitchEntry, q: string) => {
+  const sh = sharedById(e.id);
+  if (sh) return sharedMatches(sh, q);
+  return foldText(`${switchBrand(e.id) ?? ''} ${switchName(e)} ${switchAka(e.id)} ${e.name}`).includes(q);
+};
 
+const ownOrdered = computed(() => grouped.value.flatMap((g) => g.entries));
+const ownFiltered = computed(() =>
+  foldedQuery.value ? ownOrdered.value.filter((e) => catalogMatches(e, foldedQuery.value)) : [],
+);
+const sharedFiltered = computed(() =>
+  foldedQuery.value ? sharedMissing.value.filter((r) => sharedMatches(r, foldedQuery.value)) : sharedMissing.value,
+);
 const readyFiltered = computed(() => READY_SWITCHES.filter((r) => matchesQuery(r.maker, r.name, r.aka)));
 const mineFiltered = computed(() => perf.customSwitches.filter((u) => matchesQuery(u.maker, u.name)));
 const badFiltered = computed(() => INCOMPATIBLE_SWITCHES.filter((b) => matchesQuery(b.maker, b.name)));
-const noSearchMatch = computed(() =>
-  Boolean(foldedQuery.value) && !readyFiltered.value.length && !mineFiltered.value.length && !badFiltered.value.length,
+const foundCount = computed(() =>
+  ownFiltered.value.length + sharedFiltered.value.length + readyFiltered.value.length + mineFiltered.value.length,
 );
+const noSearchMatch = computed(() =>
+  searching.value
+  && !ownFiltered.value.length
+  && !sharedFiltered.value.length
+  && !readyFiltered.value.length
+  && !mineFiltered.value.length
+  && !badFiltered.value.length,
+);
+const sharedSec = (title: string) => (searching.value ? `${t('swl.tabShared')} · ${title}` : title);
+
+function sharedInUseCount(s: SharedSwitch): number {
+  return (inUse.value.get(`custom:${s.uid}`) ?? 0) + (inUse.value.get(`catalog:${s.id}`) ?? 0);
+}
+
+watch(query, (rawNext, rawPrev) => {
+  if (!open.value) return;
+  const next = foldText(rawNext);
+  const prev = foldText(rawPrev);
+  asking.value = false;
+  if (next) {
+    if (!prev) {
+      whyOpen.value = false;
+      packOpen.value = false;
+    }
+    void nextTick(() => {
+      if (customScrollRef.value) customScrollRef.value.scrollTop = 0;
+    });
+  } else if (prev) {
+    const c = chosen.value;
+    if (c?.kind === 'catalog' && findSwitch(perf.catalog, c.entry.id)) {
+      topTab.value = TOP_OWN;
+      makerTab.value = makerTabOf(grouped.value, c.entry.id) || grouped.value[0]?.id || OTHER_TAB;
+    } else if (c?.kind === 'custom') {
+      topTab.value = TOP_SHARED;
+    }
+  }
+});
 
 function toggleWhy() {
   whyOpen.value = !whyOpen.value;
@@ -195,8 +273,8 @@ function onSearchEsc(e: KeyboardEvent) {
   }
 }
 
-// ---- Maker tab & custom tab roving tabindex (§4.5)
-const shownCatalog = computed(() => grouped.value.find((g) => g.id === tab.value)?.entries ?? []);
+// ---- Maker tab & shared tab roving tabindex (§4.5)
+const shownCatalog = computed(() => grouped.value.find((g) => g.id === makerTab.value)?.entries ?? []);
 const rovingCatalogId = computed(() => {
   const s = shownCatalog.value;
   const c = chosen.value;
@@ -204,20 +282,33 @@ const rovingCatalogId = computed(() => {
   return (s.find((e) => inUse.value.has(`catalog:${e.id}`)) ?? s[0])?.id;
 });
 
-type UsableCustomItem = { uid: string; like: CustomLike };
-const usableCustomItems = computed<UsableCustomItem[]>(() => [
-  ...readyFiltered.value.map((r) => ({ uid: r.uid, like: readyToCustomLike(r) })),
-  ...mineFiltered.value.map((u) => ({ uid: u.uid, like: userToCustomLike(u) })),
-  { uid: GENERIC_UID, like: perf.genericEntry },
+type UsableRadioItem =
+  | { key: string; kind: 'catalog'; entry: SwitchEntry }
+  | { key: string; kind: 'custom'; uid: string; like: CustomLike };
+const usableCustomItems = computed<UsableRadioItem[]>(() => [
+  ...(searching.value ? ownFiltered.value.map((e) => ({ key: `catalog:${e.id}`, kind: 'catalog' as const, entry: e })) : []),
+  ...sharedFiltered.value.map((s) => ({ key: `custom:${s.uid}`, kind: 'custom' as const, uid: s.uid, like: sharedToCustomLike(s) })),
+  ...readyFiltered.value.map((r) => ({ key: `custom:${r.uid}`, kind: 'custom' as const, uid: r.uid, like: readyToCustomLike(r) })),
+  ...mineFiltered.value.map((u) => ({ key: `custom:${u.uid}`, kind: 'custom' as const, uid: u.uid, like: userToCustomLike(u) })),
+  { key: `custom:${GENERIC_UID}`, kind: 'custom' as const, uid: GENERIC_UID, like: perf.genericEntry },
 ]);
 
-const rovingCustomUid = computed(() => {
+const rovingCustomKey = computed<string | undefined>(() => {
   const items = usableCustomItems.value;
   const c = chosen.value;
-  if (c?.kind === 'custom' && items.some((x) => x.uid === c.custom.uid)) {
-    return c.custom.uid;
+  if (c) {
+    const chosenKey = c.kind === 'catalog' ? `catalog:${c.entry.id}` : `custom:${c.custom.uid}`;
+    if (items.some((x) => x.key === chosenKey)) return chosenKey;
   }
-  return (items.find((x) => inUse.value.has(`custom:${x.uid}`)) ?? items[0])?.uid;
+  const inUseMatch = items.find((x) => {
+    if (inUse.value.has(x.key)) return true;
+    if (x.kind === 'custom') {
+      const sh = findShared(x.uid);
+      return sh ? inUse.value.has(`catalog:${sh.id}`) : false;
+    }
+    return false;
+  });
+  return (inUseMatch ?? items[0])?.key;
 });
 
 function selectCatalog(e: SwitchEntry) {
@@ -230,10 +321,13 @@ function selectCustom(like: CustomLike) {
   chosen.value = { kind: 'custom', custom: like };
 }
 
-watch(tab, () => { asking.value = false; });
+watch([topTab, makerTab], () => { asking.value = false; });
 
 watch(open, async (v) => {
-  if (!v) return;
+  if (!v) {
+    query.value = '';
+    return;
+  }
   view.value = 'pick';
   asking.value = false;
   formState.value = null;
@@ -244,22 +338,40 @@ watch(open, async (v) => {
   whyOpen.value = false;
   packOpen.value = false;
 
-  if (props.initial?.uid) {
-    tab.value = CUSTOM_TAB;
+  const firstMaker = grouped.value[0]?.id || OTHER_TAB;
+  if (props.learn) {
+    topTab.value = TOP_SHARED;
+    makerTab.value = firstMaker;
+    chosen.value = null;
+    formState.value = { mode: 'learn', learn: props.learn };
+    view.value = 'form';
+  } else if (props.initial?.uid) {
+    topTab.value = TOP_SHARED;
+    makerTab.value = firstMaker;
     const found = customLikeByUid(props.initial.uid);
     chosen.value = found ? { kind: 'custom', custom: found } : null;
   } else if (props.defaultCustom) {
-    tab.value = CUSTOM_TAB;
+    topTab.value = TOP_SHARED;
+    makerTab.value = firstMaker;
     chosen.value = null;
   } else {
     chosen.value = null;
-    tab.value = defaultTab();
+    const d = defaultTabs();
+    topTab.value = d.top;
+    makerTab.value = d.maker;
   }
 
   await nextTick();
   await nextTick(); // after Dialog's own first-focus
-  const root = tab.value === CUSTOM_TAB ? customRadiosRef.value : listRef.value;
-  root?.querySelector<HTMLElement>('[tabindex="0"]')?.focus();
+  if (view.value === 'form') {
+    formRef.value?.focusInitial();
+    return;
+  }
+  if (topTab.value === TOP_SHARED) {
+    customRadiosRef.value?.querySelector<HTMLElement>('[tabindex="0"]')?.focus();
+  } else if (perf.catalog) {
+    listRef.value?.querySelector<HTMLElement>('[tabindex="0"]')?.focus();
+  }
 });
 
 watch(() => device.connection, () => { open.value = false; });
@@ -292,9 +404,9 @@ function onCustomKey(e: KeyboardEvent) {
   const items = usableCustomItems.value;
   const n = items.length;
   if (!n) return;
-  const targetUid = (e.currentTarget as HTMLElement | null)?.dataset.uid;
-  const i = targetUid ? items.findIndex((x) => x.uid === targetUid) : -1;
-  const from = i >= 0 ? i : Math.max(0, items.findIndex((x) => x.uid === rovingCustomUid.value));
+  const targetKey = (e.currentTarget as HTMLElement | null)?.dataset.rkey;
+  const i = targetKey ? items.findIndex((x) => x.key === targetKey) : -1;
+  const from = i >= 0 ? i : Math.max(0, items.findIndex((x) => x.key === rovingCustomKey.value));
   const grid = (e.currentTarget as HTMLElement | null)?.closest<HTMLElement>('.csw-grid');
   const cols = Math.max(1, (grid ? getComputedStyle(grid).gridTemplateColumns : '').split(' ').length);
   let to: number;
@@ -310,14 +422,29 @@ function onCustomKey(e: KeyboardEvent) {
   e.preventDefault();
   to = ((to % n) + n) % n;
   const next = items[to];
-  selectCustom(next.like);
-  customRadiosRef.value?.querySelector<HTMLElement>(`[data-uid="${next.uid}"]`)?.focus();
+  if (next.kind === 'catalog') selectCatalog(next.entry);
+  else selectCustom(next.like);
+  customRadiosRef.value?.querySelector<HTMLElement>(`[data-rkey="${next.key}"]`)?.focus();
 }
 
 // ---- Tile formatting helpers (§5.3, §5.7)
 function catalogNameOrFallback(id: number, fallback: string): string {
-  const e = findSwitch(perf.catalog, id);
+  const e = findSwitch(perf.catalog, id) ?? sharedById(id);
   return e ? switchName(e) : fallback;
+}
+
+function ownSearchAria(e: SwitchEntry): string {
+  return [switchName(e), switchBrand(e.id), `${mm(e.rangeMax)} mm`, t('swl.tabOwn')].filter(Boolean).join(', ');
+}
+
+function sharedAria(s: SharedSwitch): string {
+  return [switchName(s), switchBrand(s.id), `${mm(s.rangeMax)} mm`, t('swl.sharedHead')].filter(Boolean).join(', ');
+}
+
+function badAria(b: IncompatibleSwitch): string {
+  return isGeneric.value
+    ? [b.name, b.maker, t('swl.badMeta'), t('swl.badHead')].filter(Boolean).join(', ')
+    : [b.name, b.maker, t('csw.badMeta'), t('csw.badName')].filter(Boolean).join(', ');
 }
 
 function readySecondLine(r: ReadySwitch): string {
@@ -349,6 +476,9 @@ const genericAria = computed(() => [
 ].join(', '));
 
 // ---- Chosen entry metadata & plan (§7.2–7.6)
+const chosenShared = computed(() =>
+  chosen.value?.kind === 'custom' ? (findShared(chosen.value.custom.uid) ?? null) : null,
+);
 const chosenReady = computed(() =>
   chosen.value?.kind === 'custom' ? (findReadySwitch(chosen.value.custom.uid) ?? null) : null,
 );
@@ -367,15 +497,29 @@ const chosenDisplayName = computed(() => {
 });
 const chosenEffectivePair = computed(() => {
   if (!chosen.value || chosen.value.kind !== 'custom') return null;
+  if (!perf.catalog) {
+    return {
+      rangeUm: Math.round(chosen.value.custom.rangeUm),
+      coefficient: Math.round(chosen.value.custom.coefficient),
+    };
+  }
   return {
     rangeUm: clampInt(chosen.value.custom.rangeUm, rb.value),
     coefficient: clampInt(chosen.value.custom.coefficient, cb.value),
   };
 });
 
+const genericWhyText = computed(() => {
+  const name = device.displayName;
+  if (device.switchKind === 'free') return t('swl.whyLater', { name });
+  if (device.switchKind === 'fixed') return t('swl.whyFixed', { name });
+  return t('swl.whyUnknown', { name });
+});
+
 const plan = computed(() => (chosen.value ? perf.planSwitch(chosen.value, props.ids) : null));
-const hasAction = computed(() => Boolean(plan.value && (plan.value.write > 0 || plan.value.rename > 0)));
-const isRenameOnly = computed(() => Boolean(plan.value && plan.value.write === 0 && plan.value.rename > 0));
+const hasAction = computed(() => !isGeneric.value && Boolean(plan.value && (plan.value.write > 0 || plan.value.rename > 0)));
+const isRenameOnly = computed(() => !isGeneric.value && Boolean(plan.value && plan.value.write === 0 && plan.value.rename > 0));
+const applyDisabled = computed(() => isGeneric.value || !hasAction.value);
 
 /** sw.clampOther counts every key with a clamped field other than its actuation field (even if also in sw.clampAct). */
 const clampLines = computed(() => {
@@ -417,6 +561,9 @@ const customSummaryLines = computed<string[]>(() => {
   }
   const twin = entries.value.find((e) => e.rangeMax === pair.rangeUm && e.coefficient === pair.coefficient);
   if (twin) return [t('csw.sumSame', { ...v, name: switchName(twin) })];
+  if (chosenShared.value) {
+    return [t('swl.sharedHead'), t('csw.writes', v)];
+  }
   if (chosenReady.value) {
     return [t('csw.sumLike', { ...v, name: catalogNameOrFallback(chosenReady.value.curveFrom.id, chosenReady.value.curveFrom.name) })];
   }
@@ -427,6 +574,17 @@ const customSummaryLines = computed<string[]>(() => {
     return [t(chosenUser.value.curve.kind === 'travel' ? 'csw.sumTravel' : 'csw.sumManual', v)];
   }
   return [t('csw.sumManual', v)];
+});
+
+const genericChosenLines = computed<string[]>(() => {
+  const pair = chosenEffectivePair.value;
+  if (!chosen.value || chosen.value.kind !== 'custom' || !pair) return [];
+  const rc = t('csw.metaUnnamed', { mm: mm(pair.rangeUm), coef: pair.coefficient });
+  if (chosenShared.value) return [`${t('swl.sharedHead')} · ${rc}`];
+  if (chosenReady.value) return [`${readySecondLine(chosenReady.value)} · ${rc}`];
+  if (chosenUser.value) return [`${userSecondLine(chosenUser.value)} · ${rc}`];
+  if (chosenIsGeneric.value) return [rc, t('csw.genericNote')];
+  return [rc];
 });
 
 function readyNoteText(r: ReadySwitch, n: ReadyNote): string {
@@ -446,12 +604,12 @@ function readyNoteText(r: ReadySwitch, n: ReadyNote): string {
 const fallbackName = computed(() => {
   const id = plan.value?.fallbackId;
   if (id == null) return '';
-  const e = findSwitch(perf.catalog, id);
+  const e = findSwitch(perf.catalog, id) ?? sharedById(id);
   return e ? switchName(e) : String(id);
 });
 
 const applyLabel = computed(() => {
-  if (!plan.value || !hasAction.value) return t('sw.applyBare');
+  if (isGeneric.value || !plan.value || !hasAction.value) return t('sw.applyBare');
   if (isRenameOnly.value) return t('csw.renameApply', { n: plan.value.rename });
   return t('sw.apply', { n: plan.value.write });
 });
@@ -479,7 +637,7 @@ function finishApplyResult(res: ApplySwitchResult, alreadyUncal: boolean) {
 async function onApplyClick() {
   const choice = chosen.value;
   const p = plan.value;
-  if (!choice || !p || !hasAction.value || !device.boardAllowed) return;
+  if (isGeneric.value || !choice || !p || !hasAction.value || !device.boardAllowed) return;
   const alreadyUncal = p.keys.some((id) => perf.uncalibrated.includes(id));
   const res = perf.applySwitch(choice, props.ids);
   if (res.status === 'question') {
@@ -494,7 +652,7 @@ async function onApplyClick() {
 function answerAsk(answer: 'replaced' | 'notReplaced') {
   const choice = chosen.value;
   const p = plan.value;
-  if (!choice || !p || !device.boardAllowed) return;
+  if (isGeneric.value || !choice || !p || !device.boardAllowed) return;
   const alreadyUncal = p.keys.some((id) => perf.uncalibrated.includes(id));
   const res = perf.applySwitch(choice, props.ids, answer);
   asking.value = false;
@@ -563,6 +721,10 @@ function openGenericForm() {
 }
 
 async function closeForm() {
+  if (formState.value?.mode === 'learn') {
+    open.value = false;
+    return;
+  }
   view.value = 'pick';
   formState.value = null;
   formDeleting.value = false;
@@ -581,7 +743,7 @@ async function onSaveCustom(saved: CustomSwitch) {
   view.value = 'pick';
   formState.value = null;
   formDeleting.value = false;
-  tab.value = CUSTOM_TAB;
+  topTab.value = TOP_SHARED;
   chosen.value = { kind: 'custom', custom: userToCustomLike(saved) };
   await nextTick();
   const tile = customRadiosRef.value?.querySelector<HTMLElement>(`[data-uid="${saved.uid}"]`);
@@ -594,7 +756,7 @@ async function onSaveGeneric(rangeUm: number) {
   view.value = 'pick';
   formState.value = null;
   formDeleting.value = false;
-  tab.value = CUSTOM_TAB;
+  topTab.value = TOP_SHARED;
   chosen.value = { kind: 'custom', custom: perf.genericEntry };
   await nextTick();
   customRadiosRef.value?.querySelector<HTMLElement>(`[data-uid="${GENERIC_UID}"]`)?.focus();
@@ -660,7 +822,7 @@ async function confirmImport() {
   view.value = 'pick';
   importState.value = null;
   packOpen.value = false;
-  tab.value = CUSTOM_TAB;
+  topTab.value = TOP_SHARED;
   chosen.value = null;
   query.value = '';
   await nextTick();
@@ -695,13 +857,14 @@ const subViewStyle = computed(() => (bodyHeightPx.value ? { height: `${bodyHeigh
 
 <template>
   <Dialog v-model:open="open" :title="dialogTitle" :width="800">
-    <!-- Form view (§5.7, §6) -->
+    <!-- Form view (§5.7, §6, SWL) -->
     <div v-if="view === 'form' && formState" class="swp swp--sub" :style="subViewStyle" @keydown.escape="onInnerEscape">
       <CustomSwitchForm
         ref="formRef"
         :mode="formState.mode"
         :entry="formState.entry"
         :copy-from="formState.copyFrom"
+        :learn="formState.learn"
         :catalog="entries"
         :existing="perf.customSwitches"
         :in-use-count="formInUseCount"
@@ -720,52 +883,69 @@ const subViewStyle = computed(() => (bodyHeightPx.value ? { height: `${bodyHeigh
 
     <!-- Main picker view -->
     <div v-else ref="swpRef" class="swp" @keydown.escape="onInnerEscape">
-      <p class="swp__for"><b>{{ t('sw.forKeys', { n: ids.length }) }}</b> · {{ t('sw.forBoard') }}</p>
-      <Tabs v-model="tab" :items="tabs" :label="t('sw.groups')" />
-
-      <!-- Maker tabs list -->
-      <div v-if="tab !== CUSTOM_TAB" ref="listRef" class="swp__list" role="radiogroup" :aria-label="tabLabel(tab)">
-        <button
-          v-for="e in shownCatalog"
-          :key="e.id"
-          type="button"
-          role="radio"
-          class="sw-opt"
-          :aria-checked="chosen?.kind === 'catalog' && chosen.entry.id === e.id"
-          :tabindex="e.id === rovingCatalogId ? 0 : -1"
-          @click="selectCatalog(e)"
-          @keydown="onCatalogKey"
-        >
-          <SwitchSwatch :color="e.color" :id="e.id" />
-          <span class="sw-opt__text">
-            <span v-if="brandOf(e)" class="sw-opt__brand">{{ brandOf(e) }}</span>
-            <span class="sw-opt__name" :title="switchName(e)">{{ switchName(e) }}</span>
-            <span class="sw-opt__meta">
-              <span class="sw-opt__mm">{{ mm(e.rangeMax) }}<small>mm</small></span>
-              <span v-if="inUse.get(`catalog:${e.id}`)" class="sw-opt__tag">
-                {{ single ? t('sw.inUse') : t('sw.keys', { n: inUse.get(`catalog:${e.id}`)! }) }}
-              </span>
-            </span>
-          </span>
-        </button>
+      <p class="swp__for"><b>{{ t('sw.forKeys', { n: ids.length }) }}</b><template v-if="!isGeneric"> · {{ t('sw.forBoard') }}</template></p>
+      <div class="swp__search-row">
+        <label class="csw-search">
+          <IconSearch :size="15" aria-hidden="true" />
+          <input
+            v-model="query"
+            type="search"
+            class="csw-search__in"
+            :placeholder="t('csw.search')"
+            :aria-label="t('csw.search')"
+            autocomplete="off"
+            spellcheck="false"
+            @keydown.escape="onSearchEsc"
+          >
+        </label>
+      </div>
+      <div v-if="searching" class="swp__found" role="status" data-testid="search-status">
+        <template v-if="foundCount > 0">{{ t('swl.found', { n: foundCount }) }}</template>
+      </div>
+      <div v-else class="swp__toptabs">
+        <Tabs v-model="topTab" :items="topTabs" :label="t('sw.pickTitle')" />
       </div>
 
-      <!-- Custom tab (§4.4, §5) -->
-      <div v-else class="csw-box">
-        <div class="csw-head">
-          <label class="csw-search">
-            <IconSearch :size="15" aria-hidden="true" />
-            <input
-              v-model="query"
-              type="search"
-              class="csw-search__in"
-              :placeholder="t('csw.search')"
-              :aria-label="t('csw.search')"
-              autocomplete="off"
-              spellcheck="false"
-              @keydown.escape="onSearchEsc"
+      <!-- "This keyboard" tab -->
+      <template v-if="!searching && topTab === TOP_OWN">
+        <div v-if="perf.catalog" class="swp__ownbox">
+          <div class="swp__subtabs">
+            <Tabs v-model="makerTab" :items="makerTabItems" :label="t('sw.groups')" />
+          </div>
+          <div ref="listRef" class="swp__list" role="radiogroup" :aria-label="makerTabLabel(makerTab)">
+            <button
+              v-for="e in shownCatalog"
+              :key="e.id"
+              type="button"
+              role="radio"
+              class="sw-opt"
+              :aria-checked="chosen?.kind === 'catalog' && chosen.entry.id === e.id"
+              :tabindex="e.id === rovingCatalogId ? 0 : -1"
+              @click="selectCatalog(e)"
+              @keydown="onCatalogKey"
             >
-          </label>
+              <SwitchSwatch :color="e.color" :id="e.id" />
+              <span class="sw-opt__text">
+                <span v-if="brandOf(e)" class="sw-opt__brand">{{ brandOf(e) }}</span>
+                <span class="sw-opt__name" :title="switchName(e)">{{ switchName(e) }}</span>
+                <span class="sw-opt__meta">
+                  <span class="sw-opt__mm">{{ mm(e.rangeMax) }}<small>mm</small></span>
+                  <span v-if="inUse.get(`catalog:${e.id}`)" class="sw-opt__tag">
+                    {{ single ? t('sw.inUse') : t('sw.keys', { n: inUse.get(`catalog:${e.id}`)! }) }}
+                  </span>
+                </span>
+              </span>
+            </button>
+          </div>
+        </div>
+        <div v-else class="swp__empty">
+          <SwitchListEmpty />
+        </div>
+      </template>
+
+      <!-- "Shared" tab or whole-picker search results (§4.4, §5, SWL) -->
+      <div v-else class="csw-box">
+        <div v-if="!searching" class="csw-head">
           <button
             type="button"
             class="csw-why"
@@ -797,32 +977,100 @@ const subViewStyle = computed(() => (bodyHeightPx.value ? { height: `${bodyHeigh
         </div>
 
         <div ref="customScrollRef" class="csw-scroll">
-          <!-- Disclosures & cap note live at the top of the scroll area, outside the radiogroup (§4.4, §5.5, §6.7) -->
-          <p v-if="atMax" class="swp__info csw-full-note">
+          <!-- Disclosures & cap note live at the top of the scroll area, outside the radiogroup (§4.4, §5.5, §6.7); hidden while searching -->
+          <p v-if="!searching && atMax" class="swp__info csw-full-note">
             <IconInfoCircle :size="15" aria-hidden="true" />{{ t('csw.full') }}
           </p>
-          <div v-if="whyOpen" :id="whyId" class="csw-whybody">
+          <div v-if="!searching && whyOpen" :id="whyId" class="csw-whybody">
             <p>{{ t('csw.explain') }}</p>
-            <p>{{ t('csw.whyWrite') }}</p>
-            <p>{{ t('csw.whyEst') }}</p>
-            <p>{{ t('csw.whyCheck') }}</p>
+            <template v-if="!isGeneric">
+              <p>{{ t('csw.whyWrite') }}</p>
+              <p>{{ t('csw.whyEst') }}</p>
+              <p>{{ t('csw.whyCheck') }}</p>
+            </template>
           </div>
           <SwitchPackPanel
-            v-if="packOpen"
+            v-if="!searching && packOpen"
             :id="packPanelId"
             :labelled-by="packBtnId"
             :custom-switches="perf.customSwitches"
             @imported="onPackImported"
           />
 
-          <div ref="customRadiosRef" class="csw-radios" role="radiogroup" :aria-label="t('csw.tab')">
+          <div ref="customRadiosRef" class="csw-radios" role="radiogroup" :aria-label="searching ? t('csw.search') : t('swl.tabShared')">
             <p v-if="noSearchMatch" class="csw-nomatch">
               <IconSearch :size="15" aria-hidden="true" />{{ t('csw.noMatch', { q: query.trim() }) }}
             </p>
 
+            <!-- Own catalog matches while searching (SWL) -->
+            <template v-if="searching && ownFiltered.length">
+              <h3 class="csw-sec">{{ t('swl.tabOwn') }}</h3>
+              <div class="csw-grid">
+                <button
+                  v-for="e in ownFiltered"
+                  :key="e.id"
+                  type="button"
+                  role="radio"
+                  class="sw-opt"
+                  :data-id="e.id"
+                  :data-rkey="`catalog:${e.id}`"
+                  :aria-checked="chosen?.kind === 'catalog' && chosen.entry.id === e.id"
+                  :aria-label="ownSearchAria(e)"
+                  :tabindex="`catalog:${e.id}` === rovingCustomKey ? 0 : -1"
+                  @click="selectCatalog(e)"
+                  @keydown="onCustomKey"
+                >
+                  <SwitchSwatch :color="e.color" :id="e.id" />
+                  <span class="sw-opt__text">
+                    <span v-if="switchBrand(e.id)" class="sw-opt__brand">{{ switchBrand(e.id) }}</span>
+                    <span class="sw-opt__name" :title="switchName(e)">{{ switchName(e) }}</span>
+                    <span class="sw-opt__meta">
+                      <span class="sw-opt__mm">{{ mm(e.rangeMax) }}<small>mm</small></span>
+                      <span v-if="inUse.get(`catalog:${e.id}`)" class="sw-opt__tag">
+                        {{ single ? t('sw.inUse') : t('sw.keys', { n: inUse.get(`catalog:${e.id}`)! }) }}
+                      </span>
+                    </span>
+                  </span>
+                </button>
+              </div>
+            </template>
+
+            <!-- Maker-confirmed shared rows missing from this board's own list (SWL) -->
+            <template v-if="sharedFiltered.length">
+              <h3 class="csw-sec">{{ sharedSec(t('swl.sharedHead')) }}</h3>
+              <div class="csw-grid">
+                <button
+                  v-for="s in sharedFiltered"
+                  :key="s.uid"
+                  type="button"
+                  role="radio"
+                  class="sw-opt"
+                  :data-uid="s.uid"
+                  :data-rkey="`custom:${s.uid}`"
+                  :aria-checked="chosen?.kind === 'custom' && chosen.custom.uid === s.uid"
+                  :aria-label="sharedAria(s)"
+                  :tabindex="`custom:${s.uid}` === rovingCustomKey ? 0 : -1"
+                  @click="selectCustom(sharedToCustomLike(s))"
+                  @keydown="onCustomKey"
+                >
+                  <SwitchSwatch :color="s.color" :id="s.id" />
+                  <span class="sw-opt__text">
+                    <span v-if="switchBrand(s.id)" class="sw-opt__brand">{{ switchBrand(s.id) }}</span>
+                    <span class="sw-opt__name" :title="switchName(s)">{{ switchName(s) }}</span>
+                    <span class="sw-opt__meta">
+                      <span class="sw-opt__mm">{{ mm(s.rangeMax) }}<small>mm</small></span>
+                      <span v-if="sharedInUseCount(s)" class="sw-opt__tag">
+                        {{ single ? t('sw.inUse') : t('sw.keys', { n: sharedInUseCount(s) }) }}
+                      </span>
+                    </span>
+                  </span>
+                </button>
+              </div>
+            </template>
+
             <!-- Ready-made section -->
             <template v-if="readyFiltered.length">
-              <h3 class="csw-sec">{{ t('csw.ready') }}</h3>
+              <h3 class="csw-sec">{{ sharedSec(t('csw.ready')) }}</h3>
               <div class="csw-grid">
                 <button
                   v-for="r in readyFiltered"
@@ -831,9 +1079,10 @@ const subViewStyle = computed(() => (bodyHeightPx.value ? { height: `${bodyHeigh
                   role="radio"
                   class="sw-opt"
                   :data-uid="r.uid"
+                  :data-rkey="`custom:${r.uid}`"
                   :aria-checked="chosen?.kind === 'custom' && chosen.custom.uid === r.uid"
                   :aria-label="readyAria(r)"
-                  :tabindex="r.uid === rovingCustomUid ? 0 : -1"
+                  :tabindex="`custom:${r.uid}` === rovingCustomKey ? 0 : -1"
                   @click="selectCustom(readyToCustomLike(r))"
                   @keydown="onCustomKey"
                 >
@@ -854,8 +1103,8 @@ const subViewStyle = computed(() => (bodyHeightPx.value ? { height: `${bodyHeigh
             </template>
 
             <!-- User entries section -->
-            <template v-if="!foldedQuery || mineFiltered.length">
-              <h3 ref="mineHeadingRef" class="csw-sec">{{ t('csw.mine') }}</h3>
+            <template v-if="!searching || mineFiltered.length">
+              <h3 ref="mineHeadingRef" class="csw-sec">{{ sharedSec(t('csw.mine')) }}</h3>
               <div v-if="mineFiltered.length" class="csw-grid">
                 <button
                   v-for="u in mineFiltered"
@@ -864,9 +1113,10 @@ const subViewStyle = computed(() => (bodyHeightPx.value ? { height: `${bodyHeigh
                   role="radio"
                   class="sw-opt"
                   :data-uid="u.uid"
+                  :data-rkey="`custom:${u.uid}`"
                   :aria-checked="chosen?.kind === 'custom' && chosen.custom.uid === u.uid"
                   :aria-label="userAria(u)"
-                  :tabindex="u.uid === rovingCustomUid ? 0 : -1"
+                  :tabindex="`custom:${u.uid}` === rovingCustomKey ? 0 : -1"
                   @click="selectCustom(userToCustomLike(u))"
                   @keydown="onCustomKey"
                 >
@@ -888,7 +1138,7 @@ const subViewStyle = computed(() => (bodyHeightPx.value ? { height: `${bodyHeigh
             </template>
 
             <!-- Generic switch section (always shown, §5.7) -->
-            <h3 class="csw-sec">{{ t('csw.genericSec') }}</h3>
+            <h3 class="csw-sec">{{ sharedSec(t('csw.genericSec')) }}</h3>
             <p class="csw-intro">{{ t('csw.genericIntro') }}</p>
             <div class="csw-grid">
               <button
@@ -896,9 +1146,10 @@ const subViewStyle = computed(() => (bodyHeightPx.value ? { height: `${bodyHeigh
                 role="radio"
                 class="sw-opt"
                 :data-uid="GENERIC_UID"
+                :data-rkey="`custom:${GENERIC_UID}`"
                 :aria-checked="chosen?.kind === 'custom' && chosen.custom.uid === GENERIC_UID"
                 :aria-label="genericAria"
-                :tabindex="rovingCustomUid === GENERIC_UID ? 0 : -1"
+                :tabindex="rovingCustomKey === `custom:${GENERIC_UID}` ? 0 : -1"
                 @click="selectCustom(perf.genericEntry)"
                 @keydown="onCustomKey"
               >
@@ -917,10 +1168,10 @@ const subViewStyle = computed(() => (bodyHeightPx.value ? { height: `${bodyHeigh
               </button>
             </div>
 
-            <!-- Not-usable section (§5.1, §5.3) -->
+            <!-- Not-usable section (§5.1, §5.3, SWL) -->
             <template v-if="badFiltered.length">
-              <h3 class="csw-sec">{{ t('csw.bad') }}</h3>
-              <p class="csw-intro">{{ t('csw.badIntro') }}</p>
+              <h3 class="csw-sec">{{ sharedSec(t(isGeneric ? 'swl.badHead' : 'csw.bad')) }}</h3>
+              <p class="csw-intro">{{ t(isGeneric ? 'swl.badText' : 'csw.badIntro') }}</p>
               <div class="csw-grid">
                 <button
                   v-for="b in badFiltered"
@@ -931,13 +1182,13 @@ const subViewStyle = computed(() => (bodyHeightPx.value ? { height: `${bodyHeigh
                   aria-checked="false"
                   aria-disabled="true"
                   tabindex="-1"
-                  :aria-label="[b.name, b.maker, t('csw.badMeta'), t('csw.badName')].filter(Boolean).join(', ')"
+                  :aria-label="badAria(b)"
                 >
                   <SwitchSwatch color="" custom />
                   <span class="sw-opt__text">
                     <span class="sw-opt__brand">{{ b.maker }}</span>
                     <span class="sw-opt__name" :title="b.name">{{ b.name }}</span>
-                    <span class="csw-borrow" :title="t('csw.badMeta')">{{ t('csw.badMeta') }}</span>
+                    <span class="csw-borrow" :title="t(isGeneric ? 'swl.badMeta' : 'csw.badMeta')">{{ t(isGeneric ? 'swl.badMeta' : 'csw.badMeta') }}</span>
                   </span>
                 </button>
               </div>
@@ -946,68 +1197,26 @@ const subViewStyle = computed(() => (bodyHeightPx.value ? { height: `${bodyHeigh
         </div>
       </div>
 
-      <!-- Summary (§7.4, §7.5, §7.6, §7.7) -->
-      <div class="swp__sum" :class="{ 'swp__sum--custom': tab === CUSTOM_TAB }" aria-live="polite">
-        <p v-if="!chosen" class="swp__idle">{{ tab === CUSTOM_TAB ? t('csw.idle') : t('sw.idle') }}</p>
-
-        <template v-else-if="!hasAction">
-          <div v-if="chosen.kind === 'custom'" class="csw-changeline">
-            <p class="swp__idle">{{ t('sw.same') }}</p>
-            <div class="csw-acts">
-              <Button v-if="chosenReady" ref="entryActBtnRef" variant="ghost" size="sm" :icon="IconCopy" @click="openCopyForm(chosenReady)">{{ t('csw.copy') }}</Button>
-              <Button v-else-if="chosenUser" ref="entryActBtnRef" variant="ghost" size="sm" :icon="IconPencil" @click="openEditForm(chosenUser)">{{ t('csw.edit') }}</Button>
-              <Button v-else-if="chosenIsGeneric" ref="entryActBtnRef" variant="ghost" size="sm" :icon="IconPencil" @click="openGenericForm">{{ t('csw.genericEdit') }}</Button>
-            </div>
-          </div>
-          <p v-else class="swp__idle">{{ t('sw.same') }}</p>
-        </template>
-
-        <template v-else-if="plan">
-          <!-- Change row (+ entry actions for custom choices when not asking) -->
-          <div :class="chosen.kind === 'custom' ? 'csw-changeline' : undefined">
-            <div class="swp__change">
-              <template v-if="single && fromGroup">
-                <SwitchSwatch v-bind="fromSwatch" size="sm" />
-                <span class="nm">{{ fromName }}</span>
-                <span v-if="fromGroup.identity.kind !== 'lost'" class="mm">{{ mm(fromGroup.rangeMax) }} mm</span>
-              </template>
-              <span v-else class="nm">{{ t('sw.kinds', { n: keyGroups.length }) }}</span>
-              <IconArrowRight class="arrow" :size="16" aria-hidden="true" />
-              <template v-if="chosen.kind === 'catalog'">
-                <SwitchSwatch :color="chosen.entry.color" :id="chosen.entry.id" size="sm" />
-                <span class="nm">{{ chosenDisplayName }}</span>
-                <span class="mm">{{ mm(chosen.entry.rangeMax) }} mm</span>
-              </template>
-              <template v-else-if="chosenEffectivePair">
-                <SwitchSwatch :color="chosenColor" custom size="sm" />
+      <!-- Summary (§7.4, §7.5, §7.6, §7.7, SWL) -->
+      <div class="swp__sum" :class="{ 'swp__sum--custom': searching || topTab === TOP_SHARED }" aria-live="polite">
+        <!-- Generic board summary: browse/manage only, no sw.same / clamps / recal / swap question -->
+        <template v-if="isGeneric">
+          <p v-if="!chosen && (searching || topTab === TOP_SHARED)" class="swp__idle">{{ t('csw.idle') }}</p>
+          <template v-else-if="chosen && chosenEffectivePair">
+            <div class="csw-changeline">
+              <div class="swp__change">
+                <SwitchSwatch v-if="chosenShared" :color="chosenShared.color" :id="chosenShared.id" size="sm" />
+                <SwitchSwatch v-else :color="chosenColor" custom size="sm" />
                 <span class="nm">{{ chosenDisplayName }}</span>
                 <span class="mm">{{ mm(chosenEffectivePair.rangeUm) }} mm</span>
-              </template>
+              </div>
+              <div class="csw-acts">
+                <Button v-if="chosenReady" ref="entryActBtnRef" variant="ghost" size="sm" :icon="IconCopy" @click="openCopyForm(chosenReady)">{{ t('csw.copy') }}</Button>
+                <Button v-else-if="chosenUser" ref="entryActBtnRef" variant="ghost" size="sm" :icon="IconPencil" @click="openEditForm(chosenUser)">{{ t('csw.edit') }}</Button>
+                <Button v-else-if="chosenIsGeneric" ref="entryActBtnRef" variant="ghost" size="sm" :icon="IconPencil" @click="openGenericForm">{{ t('csw.genericEdit') }}</Button>
+              </div>
             </div>
-            <div v-if="chosen.kind === 'custom' && !asking" class="csw-acts">
-              <Button v-if="chosenReady" ref="entryActBtnRef" variant="ghost" size="sm" :icon="IconCopy" @click="openCopyForm(chosenReady)">{{ t('csw.copy') }}</Button>
-              <Button v-else-if="chosenUser" ref="entryActBtnRef" variant="ghost" size="sm" :icon="IconPencil" @click="openEditForm(chosenUser)">{{ t('csw.edit') }}</Button>
-              <Button v-else-if="chosenIsGeneric" ref="entryActBtnRef" variant="ghost" size="sm" :icon="IconPencil" @click="openGenericForm">{{ t('csw.genericEdit') }}</Button>
-            </div>
-          </div>
-
-          <!-- Swap question in the summary's place (§7.5) -->
-          <div v-if="asking" class="csw-ask" role="group" :aria-labelledby="askTitleId" :aria-describedby="askBodyId">
-            <IconAlertTriangle :size="16" aria-hidden="true" />
-            <div class="csw-ask__text">
-              <b :id="askTitleId">{{ t('sw.askTitle', { n: plan.write }) }}</b>
-              <span :id="askBodyId">{{ t('sw.askBody') }}</span>
-            </div>
-          </div>
-
-          <!-- Rename-only (§7.6) -->
-          <p v-else-if="isRenameOnly" class="swp__info">
-            <IconInfoCircle :size="15" aria-hidden="true" />{{ t('csw.renameOnly') }}
-          </p>
-
-          <!-- Custom choice summary lines 2–6 (§7.4) -->
-          <template v-else-if="chosen.kind === 'custom'">
-            <p v-for="(line, i) in customSummaryLines" :key="i" class="swp__info">
+            <p v-for="(line, i) in genericChosenLines" :key="i" class="swp__info">
               <IconInfoCircle :size="15" aria-hidden="true" />{{ line }}
             </p>
             <template v-if="chosenReady">
@@ -1024,37 +1233,126 @@ const subViewStyle = computed(() => (bodyHeightPx.value ? { height: `${bodyHeigh
             <p v-if="chosenUser?.note" class="swp__info csw-noteline" :title="chosenUser.note">
               <IconInfoCircle :size="15" aria-hidden="true" />{{ t('csw.noteLine', { note: chosenUser.note }) }}
             </p>
-            <p v-if="plan.rename > 0" class="swp__info">
-              <IconInfoCircle :size="15" aria-hidden="true" />{{ t('csw.renameAlso', { n: plan.rename }) }}
-            </p>
-            <p v-if="clampLines.act" class="swp__warn">
-              <IconAlertTriangle :size="15" aria-hidden="true" />{{ t('sw.clampAct', { n: clampLines.act, max: limit }) }}
-            </p>
-            <p v-if="clampLines.other" class="swp__warn">
-              <IconAlertTriangle :size="15" aria-hidden="true" />{{ t('sw.clampOther', { n: clampLines.other, max: limit }) }}
-            </p>
-            <p v-if="plan.idNew > 0" class="swp__warn">
-              <IconAlertTriangle :size="15" aria-hidden="true" />{{ t('csw.idNew', { n: plan.idNew, name: fallbackName }) }}
-            </p>
-            <p v-if="plan.deeper" class="swp__info">
-              <IconInfoCircle :size="15" aria-hidden="true" />{{ t('sw.otherProfiles', { max: limit }) }}
-            </p>
+          </template>
+          <p :id="applyWhyId" class="swp__info swp__why" data-testid="apply-disabled-why">
+            <IconInfoCircle :size="15" aria-hidden="true" />{{ genericWhyText }}
+          </p>
+        </template>
+
+        <template v-else>
+          <p v-if="!chosen" class="swp__idle">{{ !searching && topTab === TOP_SHARED ? t('csw.idle') : t('sw.idle') }}</p>
+
+          <template v-else-if="!hasAction">
+            <div v-if="chosen.kind === 'custom'" class="csw-changeline">
+              <p class="swp__idle">{{ t('sw.same') }}</p>
+              <div class="csw-acts">
+                <Button v-if="chosenReady" ref="entryActBtnRef" variant="ghost" size="sm" :icon="IconCopy" @click="openCopyForm(chosenReady)">{{ t('csw.copy') }}</Button>
+                <Button v-else-if="chosenUser" ref="entryActBtnRef" variant="ghost" size="sm" :icon="IconPencil" @click="openEditForm(chosenUser)">{{ t('csw.edit') }}</Button>
+                <Button v-else-if="chosenIsGeneric" ref="entryActBtnRef" variant="ghost" size="sm" :icon="IconPencil" @click="openGenericForm">{{ t('csw.genericEdit') }}</Button>
+              </div>
+            </div>
+            <p v-else class="swp__idle">{{ t('sw.same') }}</p>
           </template>
 
-          <!-- Listed choice summary (§7.4, §8) -->
-          <template v-else>
-            <p v-if="clampLines.act" class="swp__warn">
-              <IconAlertTriangle :size="15" aria-hidden="true" />{{ t('sw.clampAct', { n: clampLines.act, max: limit }) }}
+          <template v-else-if="plan">
+            <!-- Change row (+ entry actions for custom choices when not asking) -->
+            <div :class="chosen.kind === 'custom' ? 'csw-changeline' : undefined">
+              <div class="swp__change">
+                <template v-if="single && fromGroup">
+                  <SwitchSwatch v-bind="fromSwatch" size="sm" />
+                  <span class="nm">{{ fromName }}</span>
+                  <span v-if="fromGroup.identity.kind !== 'lost'" class="mm">{{ mm(fromGroup.rangeMax) }} mm</span>
+                </template>
+                <span v-else class="nm">{{ t('sw.kinds', { n: keyGroups.length }) }}</span>
+                <IconArrowRight class="arrow" :size="16" aria-hidden="true" />
+                <template v-if="chosen.kind === 'catalog'">
+                  <SwitchSwatch :color="chosen.entry.color" :id="chosen.entry.id" size="sm" />
+                  <span class="nm">{{ chosenDisplayName }}</span>
+                  <span class="mm">{{ mm(chosen.entry.rangeMax) }} mm</span>
+                </template>
+                <template v-else-if="chosenShared && chosenEffectivePair">
+                  <SwitchSwatch :color="chosenShared.color" :id="chosenShared.id" size="sm" />
+                  <span class="nm">{{ chosenDisplayName }}</span>
+                  <span class="mm">{{ mm(chosenEffectivePair.rangeUm) }} mm</span>
+                </template>
+                <template v-else-if="chosenEffectivePair">
+                  <SwitchSwatch :color="chosenColor" custom size="sm" />
+                  <span class="nm">{{ chosenDisplayName }}</span>
+                  <span class="mm">{{ mm(chosenEffectivePair.rangeUm) }} mm</span>
+                </template>
+              </div>
+              <div v-if="chosen.kind === 'custom' && !asking" class="csw-acts">
+                <Button v-if="chosenReady" ref="entryActBtnRef" variant="ghost" size="sm" :icon="IconCopy" @click="openCopyForm(chosenReady)">{{ t('csw.copy') }}</Button>
+                <Button v-else-if="chosenUser" ref="entryActBtnRef" variant="ghost" size="sm" :icon="IconPencil" @click="openEditForm(chosenUser)">{{ t('csw.edit') }}</Button>
+                <Button v-else-if="chosenIsGeneric" ref="entryActBtnRef" variant="ghost" size="sm" :icon="IconPencil" @click="openGenericForm">{{ t('csw.genericEdit') }}</Button>
+              </div>
+            </div>
+
+            <!-- Swap question in the summary's place (§7.5) -->
+            <div v-if="asking" class="csw-ask" role="group" :aria-labelledby="askTitleId" :aria-describedby="askBodyId">
+              <IconAlertTriangle :size="16" aria-hidden="true" />
+              <div class="csw-ask__text">
+                <b :id="askTitleId">{{ t('sw.askTitle', { n: plan.write }) }}</b>
+                <span :id="askBodyId">{{ t('sw.askBody') }}</span>
+              </div>
+            </div>
+
+            <!-- Rename-only (§7.6) -->
+            <p v-else-if="isRenameOnly" class="swp__info">
+              <IconInfoCircle :size="15" aria-hidden="true" />{{ t('csw.renameOnly') }}
             </p>
-            <p v-if="clampLines.other" class="swp__warn">
-              <IconAlertTriangle :size="15" aria-hidden="true" />{{ t('sw.clampOther', { n: clampLines.other, max: limit }) }}
-            </p>
-            <p v-if="plan.idNew > 0" class="swp__warn">
-              <IconAlertTriangle :size="15" aria-hidden="true" />{{ t('sw.clearsCal', { n: plan.idNew }) }}
-            </p>
-            <p v-if="plan.deeper" class="swp__info">
-              <IconInfoCircle :size="15" aria-hidden="true" />{{ t('sw.otherProfiles', { max: limit }) }}
-            </p>
+
+            <!-- Custom choice summary lines 2–6 (§7.4) -->
+            <template v-else-if="chosen.kind === 'custom'">
+              <p v-for="(line, i) in customSummaryLines" :key="i" class="swp__info">
+                <IconInfoCircle :size="15" aria-hidden="true" />{{ line }}
+              </p>
+              <template v-if="chosenReady">
+                <p
+                  v-for="n in chosenReady.notes"
+                  :key="n"
+                  :class="NOTE_WARN.has(n) ? 'swp__warn' : 'swp__info'"
+                >
+                  <IconAlertTriangle v-if="NOTE_WARN.has(n)" :size="15" aria-hidden="true" />
+                  <IconInfoCircle v-else :size="15" aria-hidden="true" />
+                  {{ readyNoteText(chosenReady, n) }}
+                </p>
+              </template>
+              <p v-if="chosenUser?.note" class="swp__info csw-noteline" :title="chosenUser.note">
+                <IconInfoCircle :size="15" aria-hidden="true" />{{ t('csw.noteLine', { note: chosenUser.note }) }}
+              </p>
+              <p v-if="plan.rename > 0" class="swp__info">
+                <IconInfoCircle :size="15" aria-hidden="true" />{{ t('csw.renameAlso', { n: plan.rename }) }}
+              </p>
+              <p v-if="clampLines.act" class="swp__warn">
+                <IconAlertTriangle :size="15" aria-hidden="true" />{{ t('sw.clampAct', { n: clampLines.act, max: limit }) }}
+              </p>
+              <p v-if="clampLines.other" class="swp__warn">
+                <IconAlertTriangle :size="15" aria-hidden="true" />{{ t('sw.clampOther', { n: clampLines.other, max: limit }) }}
+              </p>
+              <p v-if="plan.idNew > 0" class="swp__warn">
+                <IconAlertTriangle :size="15" aria-hidden="true" />{{ t('csw.idNew', { n: plan.idNew, name: fallbackName }) }}
+              </p>
+              <p v-if="plan.deeper" class="swp__info">
+                <IconInfoCircle :size="15" aria-hidden="true" />{{ t('sw.otherProfiles', { max: limit }) }}
+              </p>
+            </template>
+
+            <!-- Listed choice summary (§7.4, §8) -->
+            <template v-else>
+              <p v-if="clampLines.act" class="swp__warn">
+                <IconAlertTriangle :size="15" aria-hidden="true" />{{ t('sw.clampAct', { n: clampLines.act, max: limit }) }}
+              </p>
+              <p v-if="clampLines.other" class="swp__warn">
+                <IconAlertTriangle :size="15" aria-hidden="true" />{{ t('sw.clampOther', { n: clampLines.other, max: limit }) }}
+              </p>
+              <p v-if="plan.idNew > 0" class="swp__warn">
+                <IconAlertTriangle :size="15" aria-hidden="true" />{{ t('sw.clearsCal', { n: plan.idNew }) }}
+              </p>
+              <p v-if="plan.deeper" class="swp__info">
+                <IconInfoCircle :size="15" aria-hidden="true" />{{ t('sw.otherProfiles', { max: limit }) }}
+              </p>
+            </template>
           </template>
         </template>
       </div>
@@ -1112,7 +1410,13 @@ const subViewStyle = computed(() => (bodyHeightPx.value ? { height: `${bodyHeigh
         <!-- Default picker footer -->
         <template v-else>
           <Button variant="secondary" @click="open = false">{{ t('sw.cancel') }}</Button>
-          <Button ref="applyBtnRef" variant="primary" :disabled="!hasAction" @click="onApplyClick">{{ applyLabel }}</Button>
+          <Button
+            ref="applyBtnRef"
+            variant="primary"
+            :disabled="applyDisabled"
+            :aria-describedby="isGeneric ? applyWhyId : undefined"
+            @click="onApplyClick"
+          >{{ applyLabel }}</Button>
         </template>
       </div>
     </template>
@@ -1125,10 +1429,27 @@ const subViewStyle = computed(() => (bodyHeightPx.value ? { height: `${bodyHeigh
 .swp__foot-wrap { display: contents; }
 .swp__for { margin: 0; font-size: var(--fs-label); color: var(--fg-3); }
 .swp__for b { color: var(--fg-1); font-weight: 600; }
+.swp__search-row { display: flex; align-items: center; }
+.swp__toptabs, .swp__found { box-sizing: border-box; min-height: 39px; }
+.swp__toptabs :deep(.tabs__tab) { font-size: var(--fs-body); font-weight: 600; }
+.swp__found {
+  display: flex; align-items: center; border-bottom: 1px solid var(--line-1);
+  font-size: var(--fs-label); color: var(--fg-2); font-variant-numeric: tabular-nums;
+}
+.swp__ownbox {
+  display: flex; flex-direction: column; gap: var(--s-2); flex: none;
+  height: clamp(160px, calc(100vh - 506px), 372px);
+}
+.swp__subtabs { flex: none; margin-top: calc(var(--s-1) * -1); }
+.swp__subtabs :deep(.tabs__tab) { padding-top: 6px; padding-bottom: 8px; }
+.swp__empty {
+  flex: none; height: clamp(160px, calc(100vh - 506px), 372px); overflow-y: auto;
+  display: flex; flex-direction: column; justify-content: flex-start;
+}
 .swp__list {
   display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: var(--s-2); align-content: start;
   grid-auto-rows: max-content; /* with a fixed height, auto rows would shrink below their content */
-  flex: none; height: clamp(160px, calc(100vh - 460px), 372px); overflow-y: auto;
+  flex: 1 1 0; min-height: 0; overflow-y: auto;
   padding: 2px; margin: -2px; /* room for the focus ring */
   scrollbar-gutter: stable;
 }
@@ -1136,7 +1457,7 @@ const subViewStyle = computed(() => (bodyHeightPx.value ? { height: `${bodyHeigh
 /* Custom tab box & scroll area: exact §7.7 heights so box + summary stay constant across tabs */
 .csw-box {
   display: flex; flex-direction: column; flex: none;
-  height: calc(clamp(160px, 100vh - 460px, 372px) + 112px - 221px);
+  height: calc(clamp(160px, 100vh - 506px, 372px) + 112px - 221px);
   min-height: min-content;
 }
 .csw-head {
@@ -1145,7 +1466,7 @@ const subViewStyle = computed(() => (bodyHeightPx.value ? { height: `${bodyHeigh
 }
 .csw-head__btns { display: flex; flex-wrap: wrap; gap: var(--s-2); margin-left: auto; }
 .csw-search {
-  box-sizing: border-box; display: flex; align-items: center; gap: 6px; width: 260px; max-width: 100%; height: 34px; padding: 0 10px;
+  box-sizing: border-box; display: flex; align-items: center; gap: 6px; width: 100%; height: 34px; padding: 0 10px;
   border: 1px solid var(--line-2); border-radius: var(--r-control); background: var(--bg-1); color: var(--fg-3);
 }
 .csw-search:focus-within { border-color: var(--acc); box-shadow: var(--focus-ring); }
@@ -1154,6 +1475,8 @@ const subViewStyle = computed(() => (bodyHeightPx.value ? { height: `${bodyHeigh
   flex: 1; min-width: 0; height: 100%; border: 0; padding: 0;
   background: transparent; color: var(--fg-1); font: inherit; font-size: var(--fs-body); outline: none;
 }
+/* The ring is on the whole field, never a second one around the text. */
+.csw-search__in:focus-visible { outline: none; box-shadow: none; }
 .csw-search__in::placeholder { color: var(--fg-3); }
 .csw-search__in::-webkit-search-cancel-button { filter: grayscale(1); }
 .csw-why {

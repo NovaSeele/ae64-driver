@@ -19,6 +19,7 @@ import { groupKeys, identityOrder, switchRangeUm, swatchForKeySwitch } from '../
 import type { KeyGroup } from '../performance/switchGroups';
 import { GENERIC_UID, switchCaps, writeSwitchCaps } from '../../data/customSwitch';
 import type { SwitchCapsView } from '../../data/customSwitch';
+import { findShared } from '../../data/sharedSwitches';
 import { groupName, switchBrand, switchName } from '../../data/switchDisplay';
 import { useDeviceStore } from '../../stores/device';
 import { useSelectionStore } from '../../stores/selection';
@@ -98,7 +99,11 @@ const GROUP_TONES = ['var(--hue-blue)', 'var(--hue-orange)', 'var(--hue-green)',
 const toneOf = (i: number) => GROUP_TONES[i] ?? 'var(--fg-3)';
 
 const loaded = computed(() => device.keys.map((k) => k.id).filter((id) => perf.values[id]));
-const ids = computed(() => sel.ids.filter((id) => perf.values[id] && isKnownMode(perf.values[id].mode)));
+const ids = computed(() => (
+  isGeneric.value
+    ? sel.ids.filter((id) => perf.values[id])
+    : sel.ids.filter((id) => perf.values[id] && isKnownMode(perf.values[id].mode))
+));
 const canEdit = computed(() => device.boardAllowed && !!perf.catalog);
 
 const groups = computed(() =>
@@ -140,6 +145,9 @@ function metaOf(g: KeyGroup): string {
       return `${what} · ${mm(e.rangeMax)} mm`;
     }
     case 'custom':
+      if (findShared(g.identity.custom.uid)) {
+        return `${g.identity.custom.maker || t('sw.groupOther')} · ${mm(g.rangeMax)} mm`;
+      }
       return t('csw.metaCustom', { maker: g.identity.custom.maker || t('csw.kind'), mm: mm(g.rangeMax) });
     case 'unnamed':
       return t('csw.metaUnnamed', { mm: mm(g.identity.triple.axisRangeMax), coef: g.identity.triple.axisCoefficient });
@@ -147,8 +155,8 @@ function metaOf(g: KeyGroup): string {
       return t('csw.lostMeta');
     case 'unknown': {
       const id = g.identity.triple.axisV2Id;
-      const what = perf.catalog ? t('sw.unknownMeta', { id }) : t('sw.idMeta', { id });
-      return `${what} · ${mm(g.rangeMax)} mm`;
+      // Without a list of its own the row already says the id; say it once.
+      return perf.catalog ? `${t('sw.unknownMeta', { id })} · ${mm(g.rangeMax)} mm` : `${mm(g.rangeMax)} mm`;
     }
   }
 }
@@ -190,7 +198,7 @@ function nameOfKey(k: PhysicalKey): string | undefined {
 function legendFor(view: SwitchCapsView): LegendItem[] {
   const items: LegendItem[] = [{ text: t(view === 'travel' ? 'swp.showsTravel' : 'swp.shows') }];
   if (multi.value) items.push({ sample: 'bar', colors: groups.value.map((_, i) => toneOf(i)), label: t('swp.showsGroupsGlyph'), text: t('swp.showsGroups') });
-  if (perf.needsCal.length) items.push({ sample: 'flag', label: t('sel.flaggedGlyph'), text: t('sel.flagged') });
+  if (!isGeneric.value && perf.needsCal.length) items.push({ sample: 'flag', label: t('sel.flaggedGlyph'), text: t('sel.flagged') });
   return items;
 }
 
@@ -336,28 +344,6 @@ const verifyMm = computed(() => (perf.verify ? mm(perf.verify.rangeUm) : ''));
 
 <template>
   <div class="swtab">
-    <template v-if="isGeneric">
-      <TabKeyboard>
-        <KeyboardView
-          :keys="device.keys"
-          :legend="device.legend"
-          :sublabel="travelSublabel"
-          :sublabel-aria="travelAria"
-          :loading="perf.loading"
-          selectable
-        />
-      </TabKeyboard>
-      <Card v-if="perf.loadError" :title="t('perf.loadFailed')" :subtitle="perf.loadError" data-test="switch-load-error">
-        <div><Button :icon="IconRefresh" :loading="perf.loading" @click="perf.load(true)">{{ t('perf.reload') }}</Button></div>
-      </Card>
-      <Card v-else :title="t('swp.tabSwitch')" data-testid="switch-generic-readonly">
-        <p v-if="genericRecord" class="swp__generic-rec num" data-testid="switch-generic-record">
-          <strong>{{ genericRecord.keyLabel }}</strong> · {{ genericRecord.text }}
-        </p>
-        <p class="swp__generic-note" data-testid="switch-generic-note">{{ t('mkb.switch.catalogAe64Only') }}</p>
-      </Card>
-    </template>
-    <template v-else>
     <TabKeyboard :shows="shows" :shows-alt="showsAlt">
       <KeyboardView
         :keys="device.keys"
@@ -367,7 +353,7 @@ const verifyMm = computed(() => (perf.verify ? mm(perf.verify.rangeUm) : ''));
         :sublabel="capView === 'travel' ? travelSublabel : undefined"
         :sublabel-aria="travelAria"
         :status="nameOfKey"
-        :flag="uncalFlag"
+        :flag="isGeneric ? undefined : uncalFlag"
         :loading="perf.loading"
         selectable
       >
@@ -382,13 +368,13 @@ const verifyMm = computed(() => (perf.verify ? mm(perf.verify.rangeUm) : ''));
     </Card>
     <div v-else class="swp-wrap">
       <div class="swp">
-        <Card :title="t('swp.mapTitle')" :subtitle="t('swp.mapSub')">
+        <Card :title="t('swp.mapTitle')" :subtitle="isGeneric ? undefined : t('swp.mapSub')">
           <template #actions>
             <span :id="capViewId" class="swp__capview-k">{{ t('swp.capView') }}</span>
             <Segmented v-model="capViewModel" size="sm" :label="t('swp.capView')" :labelledby="capViewId" :options="capViewOptions" />
           </template>
 
-          <div v-if="perf.needsCal.length" class="swp__recal" role="status">
+          <div v-if="!isGeneric && perf.needsCal.length" class="swp__recal" role="status">
             <IconAlertTriangle :size="16" aria-hidden="true" />
             <span class="swp__recal-text">
               {{ t('sw.uncalStatus', { n: perf.needsCal.length, keys: uncalKeys }) }}
@@ -396,8 +382,8 @@ const verifyMm = computed(() => (perf.verify ? mm(perf.verify.rangeUm) : ''));
             </span>
           </div>
 
-          <!-- Check strip (§11.2) -->
-          <div v-if="checkRows.length" class="swp__chk" role="region" :aria-label="t('sw.checkTitle')">
+          <!-- Check strip (§11.2, AE64 only) -->
+          <div v-if="!isGeneric && checkRows.length" class="swp__chk" role="region" :aria-label="t('sw.checkTitle')">
             <IconAlertTriangle :size="16" aria-hidden="true" />
             <div class="swp__chk-body">
               <b class="swp__chk-title">{{ t('sw.checkTitle') }}</b>
@@ -423,8 +409,8 @@ const verifyMm = computed(() => (perf.verify ? mm(perf.verify.rangeUm) : ''));
             </div>
           </div>
 
-          <!-- Post-Apply check line (§7.9) -->
-          <div v-if="perf.verify && perf.verify.keys.length" class="swp__verify" :class="{ 'swp__verify--ok': perf.verify.passed }" role="status">
+          <!-- Post-Apply check line (§7.9, AE64 only) -->
+          <div v-if="!isGeneric && perf.verify && perf.verify.keys.length" class="swp__verify" :class="{ 'swp__verify--ok': perf.verify.passed }" role="status">
             <IconCircleCheck v-if="perf.verify.passed" :size="16" aria-hidden="true" />
             <IconInfoCircle v-else :size="16" aria-hidden="true" />
             <span class="swp__verify-text">
@@ -451,11 +437,13 @@ const verifyMm = computed(() => (perf.verify ? mm(perf.verify.rangeUm) : ''));
             </li>
           </ul>
           <p class="swp__hint">{{ t('swp.mapHint') }}</p>
+          <p v-if="genericRecord" class="swp__generic-rec num" data-testid="switch-generic-record">
+            <strong>{{ genericRecord.keyLabel }}</strong> · {{ genericRecord.text }}
+          </p>
         </Card>
         <SwitchCard ref="switchCardRef" :ids="ids" />
       </div>
     </div>
-    </template>
   </div>
 </template>
 
@@ -521,6 +509,6 @@ const verifyMm = computed(() => (perf.verify ? mm(perf.verify.rangeUm) : ''));
 .swp__verify-text { flex: 1; min-width: 0; }
 .swp__verify-x { width: 24px; height: 24px; margin: -3px -3px 0 0; }
 .swp__hint { margin: var(--s-3) 0 0; font-size: var(--fs-label); color: var(--fg-3); }
-.swp__generic-rec { margin: 0 0 var(--s-2); font-size: var(--fs-body); color: var(--fg-1); }
-.swp__generic-note { margin: 0; font-size: var(--fs-label); color: var(--fg-3); }
+.swp__generic-rec { margin: var(--s-3) 0 0; padding-top: var(--s-3); border-top: 1px solid var(--line-1); font-size: var(--fs-label); color: var(--fg-2); }
+.swp__generic-rec strong { color: var(--fg-1); }
 </style>

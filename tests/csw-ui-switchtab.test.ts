@@ -128,7 +128,7 @@ describe('SwitchTab check strip (DESIGN §19 Test 12 & Test 17 staleGeneric, kil
     expect(ex).not.toHaveBeenCalled();
     expect(useSelectionStore().ids).toEqual([W.id]);
     expect(body().querySelector('[role="dialog"]')).not.toBeNull();
-    expect(body().querySelector('[role="tab"][data-id="custom"]')?.getAttribute('aria-selected')).toBe('true');
+    expect(body().querySelector('[role="tab"][data-id="shared"]')?.getAttribute('aria-selected')).toBe('true');
     expect(body().querySelector(`.sw-opt[data-uid="${mine.uid}"]`)?.getAttribute('aria-checked')).toBe('true');
 
     // Close dialog, click "Quên" on generic row -> 0 HID, assignment gone, toast sw.forgot
@@ -147,7 +147,7 @@ describe('SwitchTab check strip (DESIGN §19 Test 12 & Test 17 staleGeneric, kil
     expect(ex).not.toHaveBeenCalled();
     expect(useSelectionStore().ids).toEqual([D.id]);
     expect(body().querySelector('[role="dialog"]')).not.toBeNull();
-    expect(body().querySelector('[role="tab"][data-id="custom"]')?.getAttribute('aria-selected')).toBe('false');
+    expect(body().querySelector('[role="tab"][data-id="shared"]')?.getAttribute('aria-selected')).toBe('false');
   });
 
   it('wipeAxis() marks all keys lost with unassigned lostRow and lost swatch; mixed stale keys show sw.staleRowMixed', async () => {

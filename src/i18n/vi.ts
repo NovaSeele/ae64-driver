@@ -319,7 +319,6 @@ export const base = {
   'mkb.light.effect': 'Hiệu ứng {n}',
   'mkb.light.strip': 'Dải đèn: {n} LED (vị trí chưa rõ)',
   'mkb.switch.current': 'Switch hiện tại: ID 0x{id} · hành trình tối đa {range} mm · hệ số {coef}',
-  'mkb.switch.catalogAe64Only': 'Danh mục switch chỉ có cho AE64.',
   'mkb.export.button': 'Xuất thông tin bàn phím',
   'mkb.export.exporting': 'Đang xuất thông tin bàn phím…',
   'mkb.export.savedDialog': 'Đã lưu {file}. Muốn giúp hỗ trợ bàn phím này? Gửi file qua GitHub Issues (đính kèm thủ công). Issue và file đính kèm sẽ công khai.',
