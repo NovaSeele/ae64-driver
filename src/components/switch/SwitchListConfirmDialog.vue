@@ -5,6 +5,7 @@ import { computed } from 'vue';
 import Dialog from '../ui/Dialog.vue';
 import Button from '../ui/Button.vue';
 import { useSwitchListStore } from '../../stores/switchList';
+import { listResult } from '../../swl';
 import { t } from '../../i18n/vi';
 
 const swl = useSwitchListStore();
@@ -35,6 +36,9 @@ const countText = computed(() => {
   return p.kind === 'list' ? String(p.rows.length) : t('swl.confirm.shapeKind');
 });
 
+/** A list the app cannot use goes to the developer as soon as it is accepted: say so before the press. */
+const willSend = computed(() => pending.value !== null && listResult(pending.value.parsed) !== 'used');
+
 function onOpenChange(v: boolean): void {
   if (!v) swl.dismissPending();
 }
@@ -50,6 +54,7 @@ function onOpenChange(v: boolean): void {
   >
     <div v-if="pending" class="swlc" data-testid="swl-confirm-dialog">
       <p class="swlc__body">{{ bodyText }}</p>
+      <p v-if="willSend" class="swlc__body" data-testid="swl-confirm-send-note">{{ t('swl.import.sendNote') }}</p>
       <dl class="swlc__meta">
         <div class="swlc__row">
           <dt>{{ t('swl.confirm.board') }}</dt>

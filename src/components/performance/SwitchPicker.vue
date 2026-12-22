@@ -94,10 +94,14 @@ const importedList = computed(() => perf.importedList);
 const importedItems = computed<ImportedItem[]>(() => {
   const list = importedList.value;
   if (!list) return [];
+  const idOfLabel = new Map<string, string>();
   return list.rows.map((row, idx) => {
-    const grp = row.group;
-    const groupId = grp || OTHER_TAB;
-    const groupLabel = grp ? (grp === 'Other' ? t('sw.groupOther') : groupName(grp)) : t('sw.groupOther');
+    const grp = row.group.trim();
+    const groupLabel = !grp || grp.toLowerCase() === 'other' ? t('sw.groupOther') : groupName(grp);
+    // One tab per shown name: "GATERON" and "Gateron", or "Other" and no maker, are the same tab.
+    const shown = groupLabel.toLowerCase();
+    const groupId = idOfLabel.get(shown) ?? (grp || OTHER_TAB);
+    idOfLabel.set(shown, groupId);
     return {
       key: `imported:${row.id}:${row.rangeUm}:${row.coefficient}:${idx}`,
       row,
@@ -582,6 +586,19 @@ function onCustomKey(e: KeyboardEvent) {
   customRadiosRef.value?.querySelector<HTMLElement>(`[data-rkey="${next.key}"]`)?.focus();
 }
 
+const removeBtnRef = ref<InstanceType<typeof Button> | null>(null);
+const removeCancelRef = ref<InstanceType<typeof Button> | null>(null);
+async function askRemove() {
+  confirmingRemove.value = true;
+  await nextTick();
+  (removeCancelRef.value?.$el as HTMLElement | undefined)?.focus();
+}
+async function cancelRemove() {
+  confirmingRemove.value = false;
+  await nextTick();
+  (removeBtnRef.value?.$el as HTMLElement | undefined)?.focus();
+}
+
 function confirmRemoveList() {
   const board = device.info?.boardIdHex;
   if (!board) return;
@@ -1031,7 +1048,7 @@ function onInnerEscape(e: KeyboardEvent) {
   }
   if (confirmingRemove.value) {
     e.stopPropagation();
-    confirmingRemove.value = false;
+    void cancelRemove();
     return;
   }
   if (asking.value) {
@@ -1134,12 +1151,13 @@ function onInnerEscape(e: KeyboardEvent) {
             </div>
             <Button
               v-if="!confirmingRemove"
+              ref="removeBtnRef"
               variant="ghost"
               size="sm"
               :icon="IconTrash"
               class="csw-danger-ghost"
               data-testid="swl-remove-btn"
-              @click="confirmingRemove = true"
+              @click="askRemove"
             >{{ t('swl.removeList') }}</Button>
           </div>
           <div
@@ -1155,7 +1173,7 @@ function onInnerEscape(e: KeyboardEvent) {
               <span :id="removeBodyId">{{ t('swl.removeBody') }}</span>
             </div>
             <div class="swp__remove-btns">
-              <Button variant="secondary" size="sm" data-testid="swl-remove-cancel" @click="confirmingRemove = false">{{ t('sw.cancel') }}</Button>
+              <Button ref="removeCancelRef" variant="secondary" size="sm" data-testid="swl-remove-cancel" @click="cancelRemove">{{ t('sw.cancel') }}</Button>
               <Button variant="danger" size="sm" data-testid="swl-remove-confirm-btn" @click="confirmRemoveList">{{ t('csw.delete') }}</Button>
             </div>
           </div>
@@ -1739,8 +1757,10 @@ function onInnerEscape(e: KeyboardEvent) {
 }
 .swp__ownbox {
   display: flex; flex-direction: column; gap: var(--s-2);
-  flex: 1 1 0; min-height: 0;
+  flex: 1 1 0; min-height: 0; overflow-y: auto; padding: 0 2px 2px; margin: 0 -2px -2px;
 }
+.swp__ownbox > * { flex-shrink: 0; }
+.swp__ownbox > .swp__list { min-height: 136px; }
 .swp__subtabs { flex: none; margin-top: calc(var(--s-1) * -1); }
 .swp__subtabs--grow { flex: 1 1 auto; min-width: 0; }
 .swp__subtabs :deep(.tabs__tab) { padding-top: 6px; padding-bottom: 8px; }

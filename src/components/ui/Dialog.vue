@@ -81,7 +81,7 @@ watch(open, async (v) => {
       if (!back || document.activeElement !== back) openPanels.at(-1)?.focus(); // the opener was in the dialog below and is gone
     }
   }
-});
+}, { immediate: true }); // a dialog that is open from its first render (a list in the address) takes the focus too
 
 function trap(e: KeyboardEvent) {
   if (e.key === 'Escape') { e.stopPropagation(); open.value = false; return; }
