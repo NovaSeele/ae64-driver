@@ -1,0 +1,168 @@
+[
+  {
+    "name": "plain keyboard desktop full",
+    "vendorId": 1133,
+    "hid": "full",
+    "collections": [{ "usagePage": 1, "usage": 6 }],
+    "verdict": "none"
+  },
+  {
+    "name": "plain keyboard web empty",
+    "vendorId": 1133,
+    "hid": "empty",
+    "collections": [],
+    "verdict": "none"
+  },
+  {
+    "name": "plain keyboard web read consumer only",
+    "vendorId": 1133,
+    "hid": "read",
+    "collections": [{ "usagePage": 12, "usage": 1 }],
+    "verdict": "none"
+  },
+  {
+    "name": "web skipped channels",
+    "vendorId": 7334,
+    "hid": "skipped",
+    "collections": [],
+    "verdict": "unknown"
+  },
+  {
+    "name": "platform AE64 1CA6",
+    "vendorId": 7334,
+    "hid": "read",
+    "collections": [{ "usagePage": 65456, "usage": 1 }],
+    "verdict": "platform"
+  },
+  {
+    "name": "platform AULA 38A6 desktop full",
+    "vendorId": 14502,
+    "hid": "full",
+    "collections": [
+      { "usagePage": 1, "usage": 6 },
+      { "usagePage": 65456, "usage": 1 }
+    ],
+    "verdict": "platform"
+  },
+  {
+    "name": "platform Wuque 36B5",
+    "vendorId": 14005,
+    "hid": "read",
+    "collections": [{ "usagePage": 65456, "usage": 1 }],
+    "verdict": "platform"
+  },
+  {
+    "name": "platform new VID with FFB0:01",
+    "vendorId": 11836,
+    "hid": "read",
+    "collections": [{ "usagePage": 65456, "usage": 1 }],
+    "verdict": "platform-new"
+  },
+  {
+    "name": "receiver on 1CA6",
+    "vendorId": 7334,
+    "hid": "read",
+    "collections": [{ "usagePage": 65408, "usage": 1 }],
+    "verdict": "receiver"
+  },
+  {
+    "name": "receiver beats platform when both present on 38A6",
+    "vendorId": 14502,
+    "hid": "read",
+    "collections": [
+      { "usagePage": 65456, "usage": 1 },
+      { "usagePage": 65408, "usage": 2 }
+    ],
+    "verdict": "receiver"
+  },
+  {
+    "name": "receiver on 36B5 any usage",
+    "vendorId": 14005,
+    "hid": "full",
+    "collections": [{ "usagePage": 65408, "usage": 0 }],
+    "verdict": "receiver"
+  },
+  {
+    "name": "FF80 on non-platform VID is vendor not receiver",
+    "vendorId": 8738,
+    "hid": "read",
+    "collections": [{ "usagePage": 65408, "usage": 1 }],
+    "verdict": "vendor"
+  },
+  {
+    "name": "VIA board FF60:61",
+    "vendorId": 13364,
+    "hid": "read",
+    "collections": [{ "usagePage": 65376, "usage": 97 }],
+    "verdict": "via"
+  },
+  {
+    "name": "VIA beats generic vendor regardless of order",
+    "vendorId": 13364,
+    "hid": "read",
+    "collections": [
+      { "usagePage": 65280, "usage": 1 },
+      { "usagePage": 65376, "usage": 97 }
+    ],
+    "verdict": "via"
+  },
+  {
+    "name": "platform-new beats VIA when both present",
+    "vendorId": 21845,
+    "hid": "read",
+    "collections": [
+      { "usagePage": 65376, "usage": 97 },
+      { "usagePage": 65456, "usage": 1 }
+    ],
+    "verdict": "platform-new"
+  },
+  {
+    "name": "FF60 with wrong usage is vendor not via",
+    "vendorId": 13364,
+    "hid": "read",
+    "collections": [{ "usagePage": 65376, "usage": 98 }],
+    "verdict": "vendor"
+  },
+  {
+    "name": "FFB0 with wrong usage on platform VID is vendor not platform",
+    "vendorId": 7334,
+    "hid": "read",
+    "collections": [{ "usagePage": 65456, "usage": 2 }],
+    "verdict": "vendor"
+  },
+  {
+    "name": "vendor page lower boundary FF00",
+    "vendorId": 1133,
+    "hid": "read",
+    "collections": [{ "usagePage": 65280, "usage": 1 }],
+    "verdict": "vendor"
+  },
+  {
+    "name": "non-vendor page FEFF is none",
+    "vendorId": 1133,
+    "hid": "read",
+    "collections": [{ "usagePage": 65279, "usage": 1 }],
+    "verdict": "none"
+  },
+  {
+    "name": "mouse receiver with vendor page",
+    "vendorId": 14139,
+    "hid": "full",
+    "collections": [
+      { "usagePage": 1, "usage": 6 },
+      { "usagePage": 1, "usage": 2 },
+      { "usagePage": 65440, "usage": 1 }
+    ],
+    "verdict": "vendor"
+  },
+  {
+    "name": "mouse receiver without vendor page",
+    "vendorId": 14139,
+    "hid": "full",
+    "collections": [
+      { "usagePage": 1, "usage": 6 },
+      { "usagePage": 1, "usage": 2 }
+    ],
+    "verdict": "none"
+  }
+]
