@@ -229,7 +229,7 @@ function makeFakeRepo({
   pubkey,
   conf,
   frontendRel = '../dist-desktop',
-  setupBytes = Buffer.from('MZ-fake-setup-installer'),
+  setupBytes = makeExeBytes({ version, pubkey }),
   exeBytes,
   zipExeBytes,
   zipBytes,
@@ -292,7 +292,9 @@ function makeFakeRepo({
     fs.utimesSync(p, inputTime, inputTime);
   }
   fs.utimesSync(exePath, exeTime, exeTime);
-  fs.utimesSync(setupPath, bundleTime, bundleTime);
+  // As in a real build: the bundler writes the exe back after it has made the setup.
+  const setupTime = new Date(exeTime.getTime() - 55);
+  fs.utimesSync(setupPath, setupTime, setupTime);
   fs.utimesSync(zipPath, bundleTime, bundleTime);
 
   const keyPath = path.join(makeTempDir('ae64-release-key-'), 'dummy.key');
@@ -752,14 +754,28 @@ describe('prepareReleaseFiles', () => {
     fs.utimesSync(staleSetup.setupPath, older, older);
     expect(() =>
       prepareReleaseFiles({ root: staleSetup.root, keyPath: staleSetup.keyPath, targetDir: staleSetup.targetDir, signFile }),
-    ).toThrow(/setup is older/i);
+    ).toThrow(/NSIS setup .*is older than frontend asset/i);
+
+    // Setup built before the last frontend build, however close to the exe it is
+    const setupBeforeFrontend = makeFakeRepo({ pubkey: kp.pubkeyBase64 });
+    const between = new Date('2026-12-21T00:59:59.980Z'); // setup at .945, exe at 01:00:00
+    fs.utimesSync(setupBeforeFrontend.frontendAsset, between, between);
+    expect(() =>
+      prepareReleaseFiles({ root: setupBeforeFrontend.root, keyPath: setupBeforeFrontend.keyPath, targetDir: setupBeforeFrontend.targetDir, signFile }),
+    ).toThrow(/NSIS setup .*is older than frontend asset/i);
+
+    // Setup of another version under this version's file name
+    const wrongSetupVer = makeFakeRepo({ pubkey: kp.pubkeyBase64, setupBytes: makeExeBytes({ version: '0.3.9', pubkey: kp.pubkeyBase64 }) });
+    expect(() =>
+      prepareReleaseFiles({ root: wrongSetupVer.root, keyPath: wrongSetupVer.keyPath, targetDir: wrongSetupVer.targetDir, signFile }),
+    ).toThrow(/setup\.exe ProductVersion \(0\.3\.9\) does not match/i);
 
     // NSIS setup older than installer-hooks.nsh
     const staleHooks = makeFakeRepo({ pubkey: kp.pubkeyBase64 });
     fs.utimesSync(staleHooks.hooksPath, newer, newer);
     expect(() =>
       prepareReleaseFiles({ root: staleHooks.root, keyPath: staleHooks.keyPath, targetDir: staleHooks.targetDir, signFile }),
-    ).toThrow(/setup is older.*installer-hooks\.nsh/i);
+    ).toThrow(/NSIS setup .*is older.*installer-hooks\.nsh/i);
 
     const staleZip = makeFakeRepo({ pubkey: kp.pubkeyBase64 });
     fs.utimesSync(staleZip.zipPath, older, older);
@@ -867,7 +883,7 @@ describe('prepareReleaseFiles', () => {
 
   it('writes setup, zip, latest.json and SHA256SUMS.txt (including latest.json) when all checks pass', () => {
     const kp = makeMinisignKeyPair();
-    const setupBytes = Buffer.from('MZ-real-setup-0.4.0');
+    const setupBytes = makeExeBytes({ version: '0.4.0', pubkey: kp.pubkeyBase64 });
     const { root, targetDir, keyPath, actualZip } = makeFakeRepo({
       version: '0.4.0',
       pubkey: kp.pubkeyBase64,
@@ -912,7 +928,7 @@ describe('prepareReleaseFiles', () => {
 describe('verifyReleaseDir (DUP-6 --verify)', () => {
   function buildPreparedRelease() {
     const kp = makeMinisignKeyPair();
-    const setupBytes = Buffer.from('MZ-real-setup-0.4.0');
+    const setupBytes = makeExeBytes({ version: '0.4.0', pubkey: kp.pubkeyBase64 });
     const repo = makeFakeRepo({ version: '0.4.0', pubkey: kp.pubkeyBase64, setupBytes });
     const outDir = makeTempDir('ae64-release-out-');
     prepareReleaseFiles({

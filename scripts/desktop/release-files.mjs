@@ -130,7 +130,11 @@ function newestFileInTree(rootDir) {
 }
 
 export function assertExeFresh({ root, exePath, tauriConf }) {
-  const exeMtime = statSync(exePath).mtimeMs;
+  assertBuiltAfterSources({ root, builtPath: exePath, label: 'Release exe', tauriConf });
+}
+
+function assertBuiltAfterSources({ root, builtPath, label, tauriConf }) {
+  const builtMtime = statSync(builtPath).mtimeMs;
   const tauriDir = join(root, 'src-tauri');
 
   // Embedded frontend (tauri-codegen emits include_bytes! for every file in frontendDist,
@@ -146,9 +150,9 @@ export function assertExeFresh({ root, exePath, tauriConf }) {
   if (!newestFrontend) {
     throw new Error(`Frontend build directory is empty: ${frontendDir}`);
   }
-  if (exeMtime < newestFrontend.mtimeMs) {
+  if (builtMtime < newestFrontend.mtimeMs) {
     throw new Error(
-      `Release exe (${exePath}) is older than frontend asset (${newestFrontend.path}); rebuild first`,
+      `${label} (${builtPath}) is older than frontend asset (${newestFrontend.path}); rebuild first`,
     );
   }
 
@@ -159,15 +163,15 @@ export function assertExeFresh({ root, exePath, tauriConf }) {
     join(tauriDir, 'Cargo.toml'),
     join(tauriDir, 'build.rs'),
   ]) {
-    if (existsSync(file) && exeMtime < statSync(file).mtimeMs) {
-      throw new Error(`Release exe (${exePath}) is older than ${file}; rebuild first`);
+    if (existsSync(file) && builtMtime < statSync(file).mtimeMs) {
+      throw new Error(`${label} (${builtPath}) is older than ${file}; rebuild first`);
     }
   }
   for (const dir of [join(tauriDir, 'src'), join(tauriDir, 'capabilities'), join(tauriDir, 'icons')]) {
     if (!existsSync(dir)) continue;
     const newest = newestFileInTree(dir);
-    if (newest && exeMtime < newest.mtimeMs) {
-      throw new Error(`Release exe (${exePath}) is older than ${newest.path}; rebuild first`);
+    if (newest && builtMtime < newest.mtimeMs) {
+      throw new Error(`${label} (${builtPath}) is older than ${newest.path}; rebuild first`);
     }
   }
 }
@@ -632,14 +636,15 @@ export function prepareReleaseFiles({
 
   const exeMtime = statSync(exePath).mtimeMs;
   const setupMtime = statSync(setupPath).mtimeMs;
-  if (setupMtime < exeMtime) {
-    throw new Error(`NSIS setup is older than ${exePath}; rebuild first`);
-  }
+  // Not compared with the exe: the Tauri bundler marks the exe for NSIS, packs it, then writes the unmarked exe back,
+  // so the exe of every good build is a few ms newer than its setup. Every build rewrites frontendDist first, so a
+  // setup left from an earlier build is older than the sources.
+  assertBuiltAfterSources({ root, builtPath: setupPath, label: 'NSIS setup', tauriConf });
   const hooksRel = tauriConf?.bundle?.windows?.nsis?.installerHooks;
   if (typeof hooksRel === 'string' && hooksRel) {
     const hooksPath = resolve(join(root, 'src-tauri'), hooksRel);
     if (existsSync(hooksPath) && setupMtime < statSync(hooksPath).mtimeMs) {
-      throw new Error(`NSIS setup is older than ${hooksPath}; rebuild first`);
+      throw new Error(`NSIS setup (${setupPath}) is older than ${hooksPath}; rebuild first`);
     }
   }
   if (statSync(zipPath).mtimeMs < exeMtime) {
@@ -650,6 +655,7 @@ export function prepareReleaseFiles({
   const zipBytes = readFileSync(zipPath);
   const zipEntry = readSingleFileZip(zipBytes, 'ae64-control.exe');
 
+  assertExeVersion(readFileSync(setupPath), version, setupName);
   assertExeVersion(exeBytes, version, 'target/release/ae64-control.exe');
   assertExeVersion(zipEntry.data, version, `${zipName}:ae64-control.exe`);
   assertPortableBundleMarker(exeBytes, 'target/release/ae64-control.exe');
