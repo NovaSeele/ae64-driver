@@ -883,4 +883,30 @@ describe('KBI Web UI — reading the channels is the main step (DESIGN §4b)', (
     await mouse('.dlg');
     expect(dialogPanel()).toBeNull();
   });
+
+  it('closing with Esc right after a send gives the mouse back to the page at once (G-7)', async () => {
+    await openDialog();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise(() => {}));
+    const outside = document.createElement('button');
+    document.body.append(outside);
+    const got: string[] = [];
+    for (const type of ['pointerdown', 'click']) outside.addEventListener(type, () => got.push(type));
+    const press = (): boolean[] => ['pointerdown', 'click'].map((type) => {
+      const e = new MouseEvent(type, { bubbles: true, cancelable: true, detail: 1 });
+      outside.dispatchEvent(e);
+      return e.defaultPrevented;
+    });
+
+    q('[data-test="kbi-skip-send"]').click();
+    await flushPromises();
+    // While the dialog is open the guard is on.
+    expect(press()).toEqual([true, true]);
+    expect(got).toEqual([]);
+
+    dialogPanel()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await flushPromises();
+    expect(dialogPanel()).toBeNull();
+    expect(press()).toEqual([false, false]);
+    expect(got).toEqual(['pointerdown', 'click']);
+  });
 });
