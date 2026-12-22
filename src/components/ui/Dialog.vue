@@ -121,7 +121,7 @@ function trap(e: KeyboardEvent) {
 .dlg__head { display: flex; align-items: center; justify-content: space-between; padding: 18px 20px 0; }
 .dlg__title { font-size: var(--fs-section); }
 .dlg__body { padding: 16px 20px 20px; color: var(--fg-2); }
-.dlg__foot { display: flex; justify-content: flex-end; gap: var(--s-2); padding: 0 20px 20px; }
+.dlg__foot { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--s-2); padding: 0 20px 20px; }
 .dlg-enter-active, .dlg-leave-active { transition: opacity var(--t-med) var(--ease); }
 .dlg-enter-active .dlg__panel, .dlg-leave-active .dlg__panel { transition: transform var(--t-med) var(--ease); }
 .dlg-enter-from, .dlg-leave-to { opacity: 0; }

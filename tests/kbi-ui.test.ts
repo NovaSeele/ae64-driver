@@ -88,6 +88,12 @@ function q<T extends HTMLElement = HTMLElement>(sel: string): T {
   return el;
 }
 
+/** The buttons of the dialog's footer; a primary one is marked with "*". */
+function footer(): string[] {
+  return [...dialogPanel()!.querySelectorAll<HTMLElement>('footer button')]
+    .map((b) => (b.classList.contains('btn--primary') ? '*' : '') + b.dataset.test);
+}
+
 beforeEach(() => {
   setActivePinia(createPinia());
   setLocale('vi');
@@ -127,7 +133,7 @@ describe('KBI Web UI — ConnectScreen block', () => {
       await flushPromises();
       q('[data-test="kbi-read-channels"]').click();
       await flushPromises();
-      q('[data-test="kbi-send"]').click();
+      q('[data-test="kbi-skip-send"]').click();
       await flushPromises();
       settle([]);
       await flushPromises();
@@ -152,7 +158,7 @@ describe('KBI Web UI — ConnectScreen block', () => {
     await flushPromises();
     q('[data-test="kbi-read-channels"]').click();
     await flushPromises();
-    q('[data-test="kbi-send"]').click();
+    q('[data-test="kbi-skip-send"]').click();
     await flushPromises();
     const before = dialogPanel()!.textContent;
     settle();
@@ -345,7 +351,7 @@ describe('KBI Web UI — Dialog, channels, F2, save-before-send, failures, abort
     expect(q('[data-test="kbi-f2-box"]')).not.toBeNull();
 
     // Sending while F2 question is still unanswered sends hid: 'skipped'.
-    q('[data-test="kbi-send"]').click();
+    q('[data-test="kbi-skip-send"]').click();
     await flushPromises();
     const sentBody = fetchSpy.mock.calls[0][1]?.body as string;
     const parsed = JSON.parse(sentBody) as KbiReport;
@@ -430,8 +436,8 @@ describe('KBI Web UI — Dialog, channels, F2, save-before-send, failures, abort
     softwareInput.dispatchEvent(new Event('input'));
     await nextTick();
 
-    // Double click "Gửi và tải file"
-    const sendBtn = q<HTMLButtonElement>('[data-test="kbi-send"]');
+    // Double click "Bỏ qua, gửi luôn"
+    const sendBtn = q<HTMLButtonElement>('[data-test="kbi-skip-send"]');
     sendBtn.click();
     sendBtn.click();
     await nextTick();
@@ -468,8 +474,7 @@ describe('KBI Web UI — Dialog, channels, F2, save-before-send, failures, abort
     expect(q('[data-test="kbi-verdict"]').textContent).toBe(t('kbi.verdict.platformNew'));
     expect(q('[data-test="kbi-known"]').textContent).toBe(t('kbi.send.known'));
     // Only Close button remains in footer
-    expect(document.body.querySelector('[data-test="kbi-send"]')).toBeNull();
-    expect(document.body.querySelector('[data-test="kbi-retry-send"]')).toBeNull();
+    expect(footer()).toEqual(['kbi-close']);
     expect(document.body.querySelector('[data-test="kbi-close"]')).not.toBeNull();
   });
 
@@ -490,7 +495,7 @@ describe('KBI Web UI — Dialog, channels, F2, save-before-send, failures, abort
     await w.find('[data-test="kbi-button"]').trigger('click');
     await flushPromises();
 
-    q('[data-test="kbi-send"]').click();
+    q('[data-test="kbi-skip-send"]').click();
     await flushPromises();
 
     expect(saveSpy).toHaveBeenCalledTimes(1);
@@ -531,7 +536,7 @@ describe('KBI Web UI — Dialog, channels, F2, save-before-send, failures, abort
     await w.find('[data-test="kbi-button"]').trigger('click');
     await flushPromises();
 
-    q('[data-test="kbi-send"]').click();
+    q('[data-test="kbi-skip-send"]').click();
     await nextTick();
     expect(saveSpy).toHaveBeenCalledTimes(1);
 
@@ -552,7 +557,7 @@ describe('KBI Web UI — Dialog, channels, F2, save-before-send, failures, abort
     await w.find('[data-test="kbi-button"]').trigger('click');
     await flushPromises();
 
-    q('[data-test="kbi-send"]').click();
+    q('[data-test="kbi-skip-send"]').click();
     await flushPromises();
 
     expect(fetchSpy).toHaveBeenCalledTimes(1);
@@ -571,7 +576,7 @@ describe('KBI Web UI — Dialog, channels, F2, save-before-send, failures, abort
     const w = await mountConnect();
     await w.find('[data-test="kbi-button"]').trigger('click');
     await flushPromises();
-    q('[data-test="kbi-send"]').click();
+    q('[data-test="kbi-skip-send"]').click();
     await flushPromises();
     expect(q('[data-test="kbi-save-error"]').textContent).toBe(t('kbi.err.saveFailed'));
     expect(q('[data-test="kbi-send-error"]').textContent).toContain(t('kbi.send.failedUnsaved'));
@@ -609,7 +614,7 @@ describe('KBI Web UI — Dialog, channels, F2, save-before-send, failures, abort
     await w.find('[data-test="kbi-button"]').trigger('click');
     await flushPromises();
 
-    q('[data-test="kbi-send"]').click();
+    q('[data-test="kbi-skip-send"]').click();
     await nextTick();
     expect(capturedSignal?.aborted).toBe(false);
 
@@ -748,5 +753,134 @@ describe('KBI Web UI — Dialog, channels, F2, save-before-send, failures, abort
     await flushPromises();
     expect(dialogPanel()).toBeNull();
     expect(document.activeElement).toBe(opener);
+  });
+});
+
+describe('KBI Web UI — reading the channels is the main step (DESIGN §4b)', () => {
+  const NOT_READ = ['kbi-close', 'kbi-skip-send', '*kbi-read-channels'];
+  const focused = (): string | undefined => (document.activeElement as HTMLElement | null)?.dataset.test;
+
+  async function openDialog(hidDevices: FakeHidDevice[] = []): Promise<FakeWebHidApi> {
+    const { hidApi } = setupUsbHid({ usb: FAKE_PRESETS.heBoard().usb, hidDevices });
+    const w = await mountConnect();
+    await w.find('[data-test="kbi-button"]').trigger('click');
+    await flushPromises();
+    return hidApi;
+  }
+
+  /** Never two main buttons, in the footer or in the body. */
+  function primaries(): number {
+    return dialogPanel()!.querySelectorAll('.btn--primary').length;
+  }
+
+  it('footer and body in every state', async () => {
+    const hidApi = await openDialog();
+    let settle!: (d: FakeHidDevice[]) => void;
+    let fail!: (e: Error) => void;
+    hidApi.requestDevice = vi.fn(() => new Promise<FakeHidDevice[]>((res, rej) => { settle = res; fail = rej; }));
+
+    // Not read yet
+    expect(footer()).toEqual(NOT_READ);
+    expect(primaries()).toBe(1);
+    expect(q('[data-test="kbi-channels-why"]').textContent).toBe(t('kbi.channels.why'));
+    expect(q('[data-test="kbi-skip-send"]').textContent).toContain(t('kbi.channels.skip'));
+    expect(document.body.querySelector('[data-test="kbi-verdict"]')).toBeNull();
+
+    // Reading. The chooser follows the click with nothing between them but the one look at the permissions given before
+    // (hid.getDevices); the click's activation lasts far longer than that.
+    q('[data-test="kbi-read-channels"]').click();
+    expect(hidApi.getDevices).toHaveBeenCalledTimes(1);
+    await flushPromises();
+    expect(hidApi.requestDevice).toHaveBeenCalledTimes(1);
+    expect(footer()).toEqual(NOT_READ);
+    expect(q('[data-test="kbi-read-channels"]').getAttribute('aria-busy')).toBe('true');
+    expect(q<HTMLButtonElement>('[data-test="kbi-skip-send"]').disabled).toBe(false);
+
+    // Failed read
+    fail(new Error('blocked'));
+    await flushPromises();
+    expect(footer()).toEqual(NOT_READ);
+    expect(q('[data-test="kbi-channels-why"]')).not.toBeNull();
+    expect(focused()).toBe('kbi-channel-error');
+
+    // Empty answer: the question has no main button
+    q('[data-test="kbi-read-channels"]').click();
+    await flushPromises();
+    settle([]);
+    await flushPromises();
+    expect(footer()).toEqual(['kbi-close', 'kbi-skip-send']);
+    expect(primaries()).toBe(0);
+    expect(document.body.querySelector('[data-test="kbi-channels-why"]')).toBeNull();
+    expect(focused()).toBe('kbi-f2-box');
+
+    // "Thử lại": the chooser opens inside the click itself
+    q('[data-test="kbi-f2-retry"]').click();
+    expect(hidApi.requestDevice).toHaveBeenCalledTimes(3);
+    await flushPromises();
+    expect(footer()).toEqual(NOT_READ);
+    settle([]);
+    await flushPromises();
+
+    // "Đã chọn"
+    q('[data-test="kbi-f2-confirmed"]').focus();
+    q('[data-test="kbi-f2-confirmed"]').click();
+    await flushPromises();
+    expect(footer()).toEqual(['kbi-close', '*kbi-send']);
+    expect(primaries()).toBe(1);
+    expect(focused()).toBe('kbi-presend-status');
+  });
+
+  it('after a read: the result has the focus, "Gửi và tải file" is the main button; then sending, failed and sent', async () => {
+    await openDialog(FAKE_PRESETS.heBoard().hidDevices);
+    let reply!: (r: Response) => void;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise((res) => { reply = res; }));
+    q('[data-test="kbi-read-channels"]').focus();
+    q('[data-test="kbi-read-channels"]').click();
+    await flushPromises();
+    expect(focused()).toBe('kbi-presend-status');
+    expect(footer()).toEqual(['kbi-close', '*kbi-send']);
+    expect(q('[data-test="kbi-verdict"]').textContent).toBe(t('kbi.verdict.platform'));
+
+    q('[data-test="kbi-send"]').click();
+    await flushPromises();
+    expect(footer()).toEqual(['kbi-close', '*kbi-send']);
+    expect((JSON.parse(String(fetchSpy.mock.calls[0][1]?.body)) as KbiReport).hid).toBe('read');
+    reply(mockResponse(502, ''));
+    await flushPromises();
+    expect(footer()).toEqual(['kbi-close', '*kbi-retry-send']);
+    q('[data-test="kbi-retry-send"]').click();
+    await flushPromises();
+    reply(mockResponse(200, JSON.stringify({ ok: true, verdict: 'platform', known: false })));
+    await flushPromises();
+    expect(footer()).toEqual(['kbi-close']);
+  });
+
+  it('a double click on "Bỏ qua, gửi luôn" sends once, and its second click does not close the dialog', async () => {
+    await openDialog();
+    const saveSpy = vi.mocked(saveMod.saveFile);
+    let signal: AbortSignal | null | undefined;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((_u, init) => { signal = init?.signal; return new Promise(() => {}); });
+    const skip = q('[data-test="kbi-skip-send"]');
+    skip.click();
+    skip.click();
+    await flushPromises();
+    // The dialog is shorter now: "Đóng" or the backdrop may lie under the pointer.
+    const mouse = async (sel: string): Promise<void> => {
+      q(sel).dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true }));
+      q(sel).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 2 }));
+      await flushPromises();
+    };
+    await mouse('[data-test="kbi-close"]');
+    await mouse('.dlg');
+    expect(dialogPanel()).not.toBeNull();
+    expect(signal?.aborted).toBe(false);
+    expect(saveSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect((JSON.parse(String(fetchSpy.mock.calls[0][1]?.body)) as KbiReport).hid).toBe('skipped');
+
+    // After the double-click time the mouse works again.
+    await new Promise((r) => setTimeout(r, 550));
+    await mouse('.dlg');
+    expect(dialogPanel()).toBeNull();
   });
 });

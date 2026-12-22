@@ -258,7 +258,9 @@ describe('KBI Desktop UI — polling, empty/single/multi list, readKeyboard & di
     await flushPromises();
     await nextTick();
 
-    // Dialog open, NO channel step, pre-send verdict shown from collections
+    // Dialog open, NO channel step, pre-send verdict shown from collections; sending is the one main button
+    expect([...document.body.querySelectorAll<HTMLElement>('[role="dialog"] footer button')].map((b) => b.dataset.test)).toEqual(['kbi-close', 'kbi-send']);
+    expect([...document.body.querySelectorAll<HTMLElement>('[role="dialog"] .btn--primary')].map((b) => b.dataset.test)).toEqual(['kbi-send']);
     expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
     expect(document.body.querySelector('[data-test="kbi-channels-section"]')).toBeNull();
     expect(q('[data-test="kbi-verdict"]').textContent).toBe(t('kbi.verdict.platform'));

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, useId, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue';
 import Dialog from '../ui/Dialog.vue';
 import Button from '../ui/Button.vue';
 import { GITHUB_KEYBOARD_INFO_ISSUE_URL } from '../../data/keyboardExport';
@@ -51,6 +51,10 @@ const REASON_KEY: Record<FailReason, MessageKey> = {
 const modelId = useId();
 const softwareId = useId();
 const issueUrlId = useId();
+const f2QuestionId = useId();
+
+const channelsEl = ref<HTMLElement | null>(null);
+const resultEl = ref<HTMLElement | null>(null);
 
 const model = ref('');
 const software = ref('');
@@ -78,6 +82,10 @@ const vidPidText = computed(() => `${hex4(props.device.vendorId)}:${hex4(props.d
 const versionText = computed(() =>
   props.device.usbVersion ? `${props.device.deviceVersion} (USB ${props.device.usbVersion})` : props.device.deviceVersion,
 );
+
+/** Web: the channels are not read yet. Reading them is then the main step, and sending without them is "skip" (DESIGN §4b). */
+const channelsPending = computed(() =>
+  props.source === 'web' && !locked.value && channelStep.value !== 'read' && channelStep.value !== 'confirmed-empty');
 
 const showPreSendVerdict = computed(() => {
   if (sendResult.value?.status === 'sent') return false;
@@ -114,6 +122,7 @@ function resetState(): void {
 }
 
 function cleanup(notifyClosed: boolean): void {
+  stopIgnoringMouse?.();
   dialogRunId += 1;
   if (abortCtrl) {
     abortCtrl.abort();
@@ -148,6 +157,12 @@ onBeforeUnmount(() => {
   }
 });
 
+/** After a read, focus goes to what it found. Never to a send button: an Enter meant for the browser's list must not send. */
+async function focusOutcome(): Promise<void> {
+  await nextTick();
+  (resultEl.value ?? channelsEl.value?.querySelector<HTMLElement>('[tabindex="-1"]'))?.focus();
+}
+
 async function handleReadChannels(): Promise<void> {
   if (locked.value || channelStep.value === 'reading' || !props.session) return;
   const runId = dialogRunId;
@@ -166,6 +181,7 @@ async function handleReadChannels(): Promise<void> {
       hidState.value = 'skipped';
       channelStep.value = 'ask-f2';
     }
+    void focusOutcome();
   } catch {
     if (runId !== dialogRunId) return;
     if (locked.value) { channelStep.value = 'idle'; return; }
@@ -173,6 +189,7 @@ async function handleReadChannels(): Promise<void> {
     hidState.value = 'skipped';
     channelStep.value = 'idle';
     channelError.value = t('kbi.err.channels');
+    void focusOutcome();
   }
 }
 
@@ -181,9 +198,37 @@ function confirmEmptyChannels(): void {
   collections.value = [];
   hidState.value = 'empty';
   channelStep.value = 'confirmed-empty';
+  void focusOutcome();
+}
+
+/**
+ * The dialog gets shorter when sending starts, so the second click of a double click on a send button lands on "Close" or
+ * on the backdrop: it would close the dialog and cancel the report. The mouse is ignored for one double-click time; keys
+ * and clicks made by a key (detail 0) are not.
+ */
+const DOUBLE_CLICK_MS = 500;
+let stopIgnoringMouse: (() => void) | null = null;
+
+function ignoreSecondClick(): void {
+  stopIgnoringMouse?.();
+  const swallow = (e: Event): void => {
+    if (e.type === 'click' && (e as MouseEvent).detail === 0) return;
+    e.stopPropagation();
+    e.preventDefault();
+  };
+  window.addEventListener('pointerdown', swallow, true);
+  window.addEventListener('click', swallow, true);
+  const timer = setTimeout(() => stopIgnoringMouse?.(), DOUBLE_CLICK_MS);
+  stopIgnoringMouse = () => {
+    clearTimeout(timer);
+    window.removeEventListener('pointerdown', swallow, true);
+    window.removeEventListener('click', swallow, true);
+    stopIgnoringMouse = null;
+  };
 }
 
 async function performSend(body: string): Promise<void> {
+  ignoreSecondClick();
   const runId = dialogRunId;
   const ctrl = new AbortController();
   abortCtrl = ctrl;
@@ -300,20 +345,11 @@ function selectAll(e: FocusEvent): void {
         <p class="kbi-dlg__privacy">{{ t('kbi.field.privacyNote') }}</p>
       </div>
 
-      <div v-if="source === 'web' && !locked && (channelStep !== 'read' && channelStep !== 'confirmed-empty')" class="kbi-dlg__channels" data-test="kbi-channels-section">
-        <Button
-          v-if="channelStep === 'idle' || channelStep === 'reading'"
-          variant="secondary"
-          size="md"
-          :loading="channelStep === 'reading'"
-          data-test="kbi-read-channels"
-          @click="handleReadChannels"
-        >
-          {{ channelStep === 'reading' ? t('kbi.channels.reading') : t('kbi.channels.button') }}
-        </Button>
+      <div v-if="channelsPending" ref="channelsEl" class="kbi-dlg__channels" data-test="kbi-channels-section">
+        <p v-if="channelStep !== 'ask-f2'" class="kbi-dlg__why" data-test="kbi-channels-why">{{ t('kbi.channels.why') }}</p>
 
-        <div v-else-if="channelStep === 'ask-f2'" class="kbi-dlg__f2" data-test="kbi-f2-box">
-          <p class="kbi-dlg__f2-q">{{ t('kbi.channels.f2Question') }}</p>
+        <div v-else class="kbi-dlg__f2" role="group" :aria-labelledby="f2QuestionId" tabindex="-1" data-test="kbi-f2-box">
+          <p :id="f2QuestionId" class="kbi-dlg__f2-q">{{ t('kbi.channels.f2Question') }}</p>
           <div class="kbi-dlg__f2-actions">
             <Button
               variant="secondary"
@@ -334,7 +370,7 @@ function selectAll(e: FocusEvent): void {
           </div>
         </div>
 
-        <p v-if="channelError" class="kbi-dlg__err" role="alert" data-test="kbi-channel-error">
+        <p v-if="channelError" class="kbi-dlg__err" role="alert" tabindex="-1" data-test="kbi-channel-error">
           {{ channelError }}
         </p>
       </div>
@@ -344,7 +380,7 @@ function selectAll(e: FocusEvent): void {
       </p>
 
       <div class="kbi-dlg__live" role="status" aria-live="polite">
-        <div v-if="showPreSendVerdict" class="kbi-dlg__box" data-test="kbi-presend-status">
+        <div v-if="showPreSendVerdict" ref="resultEl" class="kbi-dlg__box" tabindex="-1" data-test="kbi-presend-status">
           <p v-if="collections.length > 0" class="kbi-dlg__count" data-test="kbi-channel-count">
             {{ t('kbi.channels.found', { n: collections.length }) }}
           </p>
@@ -392,8 +428,22 @@ function selectAll(e: FocusEvent): void {
       <Button variant="ghost" data-test="kbi-close" @click="open = false">
         {{ t('ui.close') }}
       </Button>
+      <template v-if="channelsPending">
+        <Button variant="secondary" data-test="kbi-skip-send" @click="handleSendAndSave">
+          {{ t('kbi.channels.skip') }}
+        </Button>
+        <Button
+          v-if="channelStep !== 'ask-f2'"
+          variant="primary"
+          :loading="channelStep === 'reading'"
+          data-test="kbi-read-channels"
+          @click="handleReadChannels"
+        >
+          {{ channelStep === 'reading' ? t('kbi.channels.reading') : t('kbi.channels.button') }}
+        </Button>
+      </template>
       <Button
-        v-if="sendResult?.status === 'failed'"
+        v-else-if="sendResult?.status === 'failed'"
         variant="primary"
         :loading="sending"
         data-test="kbi-retry-send"
@@ -486,6 +536,10 @@ function selectAll(e: FocusEvent): void {
   flex-direction: column;
   align-items: flex-start;
   gap: var(--s-2);
+}
+.kbi-dlg__why {
+  font-size: var(--fs-label);
+  color: var(--fg-2);
 }
 .kbi-dlg__f2 {
   width: 100%;
