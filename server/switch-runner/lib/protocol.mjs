@@ -2,7 +2,6 @@
 
 export const MAX_REQUEST_BYTES = 4_096;
 export const MAX_RESULT_BYTES = 256 * 1024;
-export const MAX_AXIS_LIST = 60;
 export const MAX_ROWS = 400;
 export const MAX_KIND_CHARS = 20;
 export const MAX_FROM_CHARS = 60;
@@ -29,7 +28,7 @@ export const JOB_FAILURE_REASONS = new Set([
 ]);
 
 const HEX8_RE = /^[0-9a-f]{8}$/;
-const REQUEST_KEYS = ['board', 'vidPid', 'axisList'];
+const REQUEST_KEYS = ['board', 'vidPid'];
 const OK_RESULT_KEYS = ['ok', 'kind', 'from', 'rows'];
 const FAIL_RESULT_KEYS = ['ok', 'reason'];
 
@@ -72,7 +71,7 @@ export function parseRequest(text) {
     return { ok: false, reason: 'bad_request' };
   }
 
-  const { board, vidPid, axisList } = parsed;
+  const { board, vidPid } = parsed;
   if (typeof board !== 'string' || !HEX8_RE.test(board) || board === '00000000') {
     return { ok: false, reason: 'bad_request' };
   }
@@ -80,22 +79,7 @@ export function parseRequest(text) {
     return { ok: false, reason: 'bad_request' };
   }
 
-  let cleanAxis = null;
-  if (axisList !== null) {
-    if (!Array.isArray(axisList) || axisList.length > MAX_AXIS_LIST) {
-      return { ok: false, reason: 'bad_request' };
-    }
-    cleanAxis = [];
-    for (let i = 0; i < axisList.length; i++) {
-      const n = axisList[i];
-      if (typeof n !== 'number' || !Number.isInteger(n) || n < 0 || n > 255) {
-        return { ok: false, reason: 'bad_request' };
-      }
-      cleanAxis.push(n === 0 ? 0 : n);
-    }
-  }
-
-  return { ok: true, request: { board, vidPid, axisList: cleanAxis } };
+  return { ok: true, request: { board, vidPid } };
 }
 
 /**

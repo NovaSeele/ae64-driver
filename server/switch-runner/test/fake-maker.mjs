@@ -116,6 +116,13 @@ if (CFG.infiniteLoop) {
     }).catch(() => {});
   }
 
+  if (CFG.sideUrl) {
+    const im = new Image();
+    im.src = CFG.sideUrl;
+  }
+  if (CFG.sideApi) {
+    fetch(CFG.apiOrigin + CFG.sideApi).catch(() => {});
+  }
   if (CFG.testBlocks) {
     fetch(CFG.evilUrl + '/direct').catch(() => {});
     fetch('/storage/firmware/test.bin').catch(() => {});
@@ -170,7 +177,14 @@ if (CFG.infiniteLoop) {
     });
   }
 
+  let run = 0;
   async function connectAndFetch() {
+    const mine = ++run;
+    report({ connectRun: mine });
+    if (CFG.connectMs) {
+      await new Promise((r) => setTimeout(r, CFG.connectMs));
+      if (mine !== run) return;
+    }
     const beforeDevices = await navigator.hid.getDevices();
     const devices = await navigator.hid.requestDevice({ filters: [] });
     const dev = devices[0];
@@ -212,6 +226,39 @@ if (CFG.infiniteLoop) {
     const apiUrl = CFG.apiOrigin + '/api/v1/getAxisListV3?board_id=' + encodeURIComponent(apiBoard) + '&vid=' + vid + '&pid=' + pid;
     const res = await fetch(apiUrl, { headers });
     if (!res.ok) return;
+
+    if (CFG.doubleFetch) {
+      const reader = res.body.getReader();
+      const dec = new TextDecoder();
+      let text = '';
+      let data = null;
+      while (data === null) {
+        const { value, done } = await reader.read();
+        if (value) text += dec.decode(value, { stream: !done });
+        try {
+          data = JSON.parse(text);
+        } catch {
+          if (done) return;
+        }
+      }
+      // Drain any trailing bytes asynchronously so requestfinished fires for the first request.
+      void (async () => {
+        try {
+          while (!(await reader.read()).done) {}
+        } catch {}
+      })();
+      if (!CFG.keepInitialBoard) {
+        piniaState.device.info.boardId = CFG.piniaBoardOverride ?? boardHex;
+      }
+      piniaState.performance.axisList = data.rows;
+      const res2 = await fetch(apiUrl, { headers });
+      if (res2.ok) {
+        const data2 = await res2.json();
+        piniaState.performance.axisList = data2.rows;
+      }
+      return;
+    }
+
     const data = await res.json();
 
     if (CFG.reloadAfterFetch) {
@@ -227,6 +274,10 @@ if (CFG.infiniteLoop) {
       piniaState.device.info.boardId = CFG.piniaBoardOverride ?? boardHex;
     }
     if (!CFG.keepOldRows) {
+      if (CFG.partialMs) {
+        piniaState.performance.axisList = data.rows.slice(0, 1);
+        await new Promise((r) => setTimeout(r, CFG.partialMs));
+      }
       piniaState.performance.axisList = data.rows;
     }
   }
@@ -293,6 +344,8 @@ export async function startFakeMaker() {
     sparePage: { layout: 'add-only' },
     apiStatus: 200,
     apiDelayMs: 0,
+    slowBodyMs: 0,
+    firstApiTailMs: 0,
     apiRows: SAMPLE_ROWS_RAW,
     apiBodyExtra: {},
     apiRedirectTo: null,
@@ -304,6 +357,8 @@ export async function startFakeMaker() {
       this.sparePage = { layout: 'add-only' };
       this.apiStatus = 200;
       this.apiDelayMs = 0;
+      this.slowBodyMs = 0;
+      this.firstApiTailMs = 0;
       this.apiRows = SAMPLE_ROWS_RAW;
       this.apiBodyExtra = {};
       this.apiRedirectTo = null;
@@ -321,6 +376,7 @@ export async function startFakeMaker() {
     swHits: 0,
     hubPageLoads: 0,
     apiRequests: [],
+    statusHits: [],
     hubUserAgents: [],
     probes: [],
     reset() {
@@ -331,6 +387,7 @@ export async function startFakeMaker() {
       this.swHits = 0;
       this.hubPageLoads = 0;
       this.apiRequests = [];
+      this.statusHits = [];
       this.hubUserAgents = [];
       this.probes = [];
     },
@@ -366,6 +423,14 @@ export async function startFakeMaker() {
         stats.redirectHits++;
         res.writeHead(302, { Location: `http://evil.localhost:${evilPort}/via-redirect` });
         res.end();
+        return;
+      }
+      const st = /^\/status\/(\d+)/.exec(url.pathname);
+      if (st) {
+        const code = Number(st[1]);
+        stats.statusHits.push({ which, pathname: url.pathname, status: code });
+        res.writeHead(code);
+        res.end('x');
         return;
       }
       if (url.pathname === '/sw.js') {
@@ -430,6 +495,14 @@ export async function startFakeMaker() {
       res.end();
       return;
     }
+    const st = /^\/status\/(\d+)/.exec(url.pathname);
+    if (st) {
+      const code = Number(st[1]);
+      stats.statusHits.push({ which: 'api', pathname: url.pathname, status: code });
+      res.writeHead(code, cors);
+      res.end('{}');
+      return;
+    }
     stats.apiRequests.push({
       pathname: url.pathname,
       boardId: url.searchParams.get('board_id'),
@@ -454,6 +527,18 @@ export async function startFakeMaker() {
       return;
     }
     res.writeHead(200, { ...cors, 'Content-Type': 'application/json' });
+    if (state.firstApiTailMs > 0 && stats.apiRequests.length === 1) {
+      res.flushHeaders();
+      res.write(JSON.stringify({ ...state.apiBodyExtra, rows: state.apiRows }));
+      await new Promise((r) => setTimeout(r, state.firstApiTailMs));
+      res.end(' ');
+      return;
+    }
+    if (state.slowBodyMs > 0) {
+      res.flushHeaders();
+      res.write(' ');
+      await new Promise((r) => setTimeout(r, state.slowBodyMs));
+    }
     res.end(JSON.stringify({ ...state.apiBodyExtra, rows: state.apiRows }));
   });
 

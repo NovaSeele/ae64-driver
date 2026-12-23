@@ -3,30 +3,35 @@ import { describe, expect, it } from 'vitest';
 import { cleanResult, MAX_REQUEST_BYTES, MAX_RESULT_BYTES, parseRequest } from '../server/switch-runner/lib/protocol.mjs';
 
 describe('switch-runner protocol: parseRequest', () => {
-  it('accepts valid requests with axisList null, empty, and up to 60 bytes', () => {
-    expect(parseRequest('{"board":"00300009","vidPid":"1ca63009","axisList":null}\n')).toEqual({
+  it('accepts valid requests with exact keys board and vidPid', () => {
+    expect(parseRequest('{"board":"00300009","vidPid":"1ca63009"}\n')).toEqual({
       ok: true,
-      request: { board: '00300009', vidPid: '1ca63009', axisList: null },
+      request: { board: '00300009', vidPid: '1ca63009' },
     });
 
-    const sixty = Array.from({ length: 60 }, (_, i) => i);
-    expect(parseRequest(JSON.stringify({ board: '0030000a', vidPid: '1ca6300a', axisList: sixty }) + '\r\n')).toEqual({
+    expect(parseRequest(JSON.stringify({ board: '0030000a', vidPid: '1ca6300a' }) + '\r\n')).toEqual({
       ok: true,
-      request: { board: '0030000a', vidPid: '1ca6300a', axisList: sixty },
+      request: { board: '0030000a', vidPid: '1ca6300a' },
     });
 
-    expect(parseRequest(JSON.stringify({ board: 'deadbeef', vidPid: '00000000', axisList: [] }))).toEqual({
+    expect(parseRequest(JSON.stringify({ board: 'deadbeef', vidPid: '00000000' }))).toEqual({
       ok: true,
-      request: { board: 'deadbeef', vidPid: '00000000', axisList: [] },
-    });
-
-    expect(parseRequest('{"board":"00300009","vidPid":"1ca63009","axisList":[-0,255]}')).toEqual({
-      ok: true,
-      request: { board: '00300009', vidPid: '1ca63009', axisList: [0, 255] },
+      request: { board: 'deadbeef', vidPid: '00000000' },
     });
   });
 
-  it('rejects hostile inputs: extra keys, __proto__, wrong types, bad hex, all-zero board', () => {
+  it('rejects requests containing the removed axisList key', () => {
+    const withAxis = [
+      '{"board":"00300009","vidPid":"1ca63009","axisList":null}',
+      '{"board":"00300009","vidPid":"1ca63009","axisList":[]}',
+      '{"board":"00300009","vidPid":"1ca63009","axisList":[1,2,3]}',
+    ];
+    for (const input of withAxis) {
+      expect(parseRequest(input), input).toEqual({ ok: false, reason: 'bad_request' });
+    }
+  });
+
+  it('rejects hostile inputs: extra keys, __proto__, missing keys, wrong types, bad hex, all-zero board', () => {
     const cases: unknown[] = [
       null,
       123,
@@ -35,17 +40,17 @@ describe('switch-runner protocol: parseRequest', () => {
       'not-json',
       '[]',
       'null',
-      '{"board":"00300009","vidPid":"1ca63009","axisList":null,"extra":1}',
-      '{"board":"00300009","vidPid":"1ca63009","axisList":null,"__proto__":{"polluted":true}}',
-      '{"board":"00300009","vidPid":"1ca63009"}',
-      '{"board":"00000000","vidPid":"1ca63009","axisList":null}',
-      '{"board":"0030000A","vidPid":"1ca63009","axisList":null}',
-      '{"board":"00300009","vidPid":"1CA63009","axisList":null}',
-      '{"board":"0030009","vidPid":"1ca63009","axisList":null}',
-      '{"board":12345678,"vidPid":"1ca63009","axisList":null}',
-      '{"board":"00300009","vidPid":123,"axisList":null}',
-      '{"board":"00300009","vidPid":"1ca63009","axisList":"01"}',
-      '{"board":"00300009","vidPid":"1ca63009","axisList":{}}',
+      '{}',
+      '{"board":"00300009"}',
+      '{"vidPid":"1ca63009"}',
+      '{"board":"00300009","vidPid":"1ca63009","extra":1}',
+      '{"board":"00300009","vidPid":"1ca63009","__proto__":{"polluted":true}}',
+      '{"board":"00000000","vidPid":"1ca63009"}',
+      '{"board":"0030000A","vidPid":"1ca63009"}',
+      '{"board":"00300009","vidPid":"1CA63009"}',
+      '{"board":"0030009","vidPid":"1ca63009"}',
+      '{"board":12345678,"vidPid":"1ca63009"}',
+      '{"board":"00300009","vidPid":123}',
     ];
     for (const input of cases) {
       expect(parseRequest(input), String(input)).toEqual({ ok: false, reason: 'bad_request' });
@@ -53,19 +58,9 @@ describe('switch-runner protocol: parseRequest', () => {
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
   });
 
-  it('rejects invalid axisList values: 61 ids, 256, -1, 1.5, non-numbers', () => {
-    const base = { board: '00300009', vidPid: '1ca63009' };
-    expect(parseRequest(JSON.stringify({ ...base, axisList: Array(61).fill(1) }))).toEqual({ ok: false, reason: 'bad_request' });
-    expect(parseRequest(JSON.stringify({ ...base, axisList: [256] }))).toEqual({ ok: false, reason: 'bad_request' });
-    expect(parseRequest(JSON.stringify({ ...base, axisList: [-1] }))).toEqual({ ok: false, reason: 'bad_request' });
-    expect(parseRequest(JSON.stringify({ ...base, axisList: [1.5] }))).toEqual({ ok: false, reason: 'bad_request' });
-    expect(parseRequest(JSON.stringify({ ...base, axisList: ['1'] }))).toEqual({ ok: false, reason: 'bad_request' });
-    expect(parseRequest(JSON.stringify({ ...base, axisList: [null] }))).toEqual({ ok: false, reason: 'bad_request' });
-  });
-
   it('rejects requests over 4 KB and multi-line inputs', () => {
     const utf8Bytes = (s: string) => Buffer.from(s, 'utf8').length;
-    const valid = '{"board":"00300009","vidPid":"1ca63009","axisList":null}';
+    const valid = '{"board":"00300009","vidPid":"1ca63009"}';
     const exact4k = ' '.repeat(MAX_REQUEST_BYTES - valid.length - 1) + valid + '\n';
     expect(utf8Bytes(exact4k)).toBe(MAX_REQUEST_BYTES);
     expect(parseRequest(exact4k).ok).toBe(true);

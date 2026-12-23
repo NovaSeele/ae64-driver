@@ -42,7 +42,7 @@ interface FakeHid extends EventTarget {
   requestDevice(opts?: unknown): Promise<FakeHidDevice[]>;
 }
 
-function runStandinInVm(job: { board: string; vidPid: string; axisList: number[] | null }) {
+function runStandinInVm(job: { board: string; vidPid: string }) {
   class Navigator {}
   const navigator = new Navigator() as { hid?: FakeHid };
   const sandbox: Record<string, unknown> = {
@@ -93,7 +93,6 @@ describe('switch-runner stand-in (node:vm without document)', () => {
     const { navigator, keysBefore, keysAfter } = runStandinInVm({
       board: '00300009',
       vidPid: '1ca63009',
-      axisList: [10, 20, 30],
     });
     expect(keysAfter).toEqual(keysBefore);
     expect(navigator.hid).toBeInstanceOf(EventTarget);
@@ -130,9 +129,9 @@ describe('switch-runner stand-in (node:vm without document)', () => {
     expect(r01!.slice(17, 29)).toEqual(new Array(12).fill(0));
     dev.oninputreport = null;
 
-    // 02 07 00 answers with asked axisList.
+    // 02 07 00 always answers with an empty list (02 07 00 00).
     const r0207 = await exchange(dev, [0x02, 0x07, 0x00]);
-    expect(r0207!.slice(0, 8)).toEqual([0x02, 0x07, 0x00, 3, 10, 20, 30, 0]);
+    expect(r0207).toEqual([0x02, 0x07, 0x00, 0x00, ...new Array(60).fill(0)]);
 
     // Writes echo first 4 bytes and keep no state.
     const rWrite = await exchange(dev, [0x02, 0x03, 0x02, 0x02, 0xaa]);
@@ -152,16 +151,15 @@ describe('switch-runner stand-in (node:vm without document)', () => {
     expect(await navigator.hid!.getDevices()).toEqual([]);
   });
 
-  it('gives no answer to 02 07 00 when axisList is null', async () => {
+  it('always answers 02 07 00 with 02 07 00 00 regardless of trailing request bytes', async () => {
     const { navigator } = runStandinInVm({
       board: '00300009',
       vidPid: '1ca63009',
-      axisList: null,
     });
     const [dev] = await navigator.hid!.requestDevice();
     await dev.open();
-    const reply = await exchange(dev, [0x02, 0x07, 0x00], 50);
-    expect(reply).toBeNull();
+    const reply = await exchange(dev, [0x02, 0x07, 0x00, 0x05, 0xff]);
+    expect(reply).toEqual([0x02, 0x07, 0x00, 0x00, ...new Array(60).fill(0)]);
   });
 });
 

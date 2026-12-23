@@ -142,7 +142,12 @@ export function createRunner({
       if (jobAbort.signal.aborted) return { ok: false, reason: 'failed' };
 
       // 2. Fresh 0700 temp directory under OS temp.
-      const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'swr-job-'));
+      let tempDir;
+      try {
+        tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'swr-job-'));
+      } catch {
+        return { ok: false, reason: 'failed' };
+      }
       try {
         fs.chmodSync(tempDir, 0o700);
       } catch {
@@ -341,6 +346,8 @@ export function createSocketServer({
       try {
         const res = await runner.runJob(parsed.request, { signal: ac.signal });
         replyAndClose(res);
+      } catch {
+        replyAndClose({ ok: false, reason: 'failed' });
       } finally {
         socket.removeListener('close', onGone);
         socket.removeListener('error', onGone);

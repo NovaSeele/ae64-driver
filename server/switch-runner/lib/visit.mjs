@@ -28,7 +28,6 @@ export function buildStandinInitScript(job, standinSource, tableJson) {
     vid,
     pid,
     board: job.board,
-    axisList: job.axisList,
   };
   const cfgJson = escapeJsonForScript(JSON.stringify(cfg));
   const tbl = typeof tableJson === 'string' ? escapeJsonForScript(tableJson) : escapeJsonForScript(JSON.stringify(tableJson));
@@ -158,8 +157,12 @@ function buildResolverRules(allowedOrigins) {
 function newPageState() {
   return {
     answered: false,
+    baselineTaken: false,
+    baselinePending: null,
     baseline: null,
     emptySince: null,
+    rowsJson: null,
+    rowsSince: null,
     otherApiBoard: null,
     lastSeenWrongBoard: false,
     connectClicks: 0,
@@ -171,8 +174,12 @@ function newPageState() {
 
 function resetDocumentState(state) {
   state.answered = false;
+  state.baselineTaken = false;
+  state.baselinePending = null;
   state.baseline = null;
   state.emptySince = null;
+  state.rowsJson = null;
+  state.rowsSince = null;
   state.otherApiBoard = null;
   state.lastSeenWrongBoard = false;
 }
@@ -285,6 +292,7 @@ export async function runVisit(job, config, { chromium, executablePath, onResult
     let pageEpoch = 0;
     let pageState = newPageState();
     let refused = false;
+    let softRefused = false; // 401/403 for another document/script/data call: a refusal only when no list is answered
     const requestEpochs = new WeakMap();
     let primaryPage = null;
 
@@ -312,9 +320,22 @@ export async function runVisit(job, config, { chromium, executablePath, onResult
       if (req.method() === 'GET' && !pageState.answered) {
         const bid = axisListBoardId(rawUrl);
         if (bid === askedBoard && primaryPage) {
-          const snap = await readPageWithTimeout(primaryPage, readScript, config.baselineTimeoutMs);
-          if (epoch === pageEpoch && !pageState.answered) {
-            pageState.baseline = snap?.list?.rows ? JSON.stringify(snap.list.rows) : null;
+          if (!pageState.baselineTaken) {
+            pageState.baselineTaken = true;
+            const p = (async () => {
+              const snap = await readPageWithTimeout(primaryPage, readScript, config.baselineTimeoutMs);
+              if (epoch === pageEpoch && !pageState.answered) {
+                pageState.baseline = snap?.list?.rows ? JSON.stringify(snap.list.rows) : null;
+              }
+            })();
+            pageState.baselinePending = p;
+            try {
+              await p;
+            } finally {
+              if (pageState.baselinePending === p) pageState.baselinePending = null;
+            }
+          } else if (pageState.baselinePending) {
+            await pageState.baselinePending;
           }
         }
       }
@@ -331,12 +352,29 @@ export async function runVisit(job, config, { chromium, executablePath, onResult
       if (!allowedOriginSet.has(u.origin)) return;
       const status = res.status();
       if (status === 401 || status === 403 || status === 429) {
-        refused = true;
+        const req = res.request();
+        const decisive = status === 429
+          || (req.isNavigationRequest() && isPrimaryMainFrame(req, primaryPage))
+          || lastPathSegment(u) === 'getAxisListV3';
+        if (decisive) refused = true;
+        else if (/^(document|script|xhr|fetch)$/.test(req.resourceType())) softRefused = true;
+      }
+    });
+
+    // Finished, not only answered: the rows cannot be on the page before the whole body is here.
+    context.on('requestfinished', async (req) => {
+      let u;
+      try {
+        u = new URL(req.url());
+      } catch {
         return;
       }
-      if (res.request().method() !== 'GET' || status !== 200) return;
-      if (lastPathSegment(u) !== 'getAxisListV3') return;
-      const epoch = requestEpochs.get(res.request());
+      if (!allowedOriginSet.has(u.origin)) return;
+      if (req.method() !== 'GET' || lastPathSegment(u) !== 'getAxisListV3') return;
+      const epoch = requestEpochs.get(req);
+      if (epoch !== pageEpoch) return;
+      const res = await req.response().catch(() => null);
+      if (!res || res.status() !== 200) return;
       if (epoch !== pageEpoch) return;
       const bid = (u.searchParams.get('board_id') || '').toLowerCase();
       if (bid === askedBoard) {
@@ -401,7 +439,12 @@ export async function runVisit(job, config, { chromium, executablePath, onResult
       }
 
       if (pageState.answered) {
-        if (piniaBoard === askedBoard && list && rowsJson !== null && rowsJson !== pageState.baseline) {
+        const fresh = piniaBoard === askedBoard && list && rowsJson !== null && rowsJson !== pageState.baseline;
+        if (!fresh || rowsJson !== pageState.rowsJson) {
+          pageState.rowsJson = fresh ? rowsJson : null;
+          pageState.rowsSince = now();
+        }
+        if (fresh && now() - pageState.rowsSince >= config.settleMs) {
           return emitResult({
             ok: true,
             kind: list.kind,
@@ -409,10 +452,11 @@ export async function runVisit(job, config, { chromium, executablePath, onResult
             rows: list.rows,
           });
         }
-        if (piniaBoard === askedBoard) {
+        if (piniaBoard === askedBoard && !fresh) {
           if (pageState.emptySince === null) pageState.emptySince = now();
           if (now() - pageState.emptySince >= config.emptyWaitMs) {
-            return emitResult({ ok: false, reason: 'maker_has_none' });
+            // Rows that were there before the answer say nothing about what the maker has.
+            return emitResult({ ok: false, reason: rowsJson === null ? 'maker_has_none' : 'failed' });
           }
         } else {
           pageState.emptySince = null;
@@ -428,6 +472,7 @@ export async function runVisit(job, config, { chromium, executablePath, onResult
     }
 
     if (refused) return emitResult({ ok: false, reason: 'maker_refused' });
+    if (softRefused && !pageState.answered) return emitResult({ ok: false, reason: 'maker_refused' });
     if (pageState.lastSeenWrongBoard) return emitResult({ ok: false, reason: 'wrong_board' });
     return emitResult({ ok: false, reason: 'timeout' });
   } catch {

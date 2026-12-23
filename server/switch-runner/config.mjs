@@ -21,7 +21,9 @@ export const PRODUCTION_CONFIG = Object.freeze({
   spareAfterMs: 35_000,
   emptyWaitMs: 5_000,
   pollMs: 250,
-  clickCooldownMs: 3_000,
+  settleMs: 500,
+  // The real page took 8.3 s from the click to the list (2026-12-23) and may keep its button meanwhile.
+  clickCooldownMs: 10_000,
   clickTimeoutMs: 1_000,
   maxClicksPerButton: 3,
   baselineTimeoutMs: 2_000,

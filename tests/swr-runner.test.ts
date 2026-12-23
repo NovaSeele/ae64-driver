@@ -11,7 +11,8 @@ import {
   createSocketServer,
   readMemAvailableMb,
 } from '../server/switch-runner/lib/runner.mjs';
-import type { ChildProcessLike } from '../server/switch-runner/lib/runner.mjs';
+import type { JobResult } from '../server/switch-runner/lib/protocol.mjs';
+import type { ChildProcessLike, Runner } from '../server/switch-runner/lib/runner.mjs';
 import { packRunner } from '../server/switch-runner/pack.mjs';
 
 interface NetSocket {
@@ -28,8 +29,8 @@ interface NetModule {
 const nodeNet = (await import('node:net' as string)) as NetModule;
 const procInfo = process as unknown as { pid: number; platform: string };
 
-const JOB = { board: '00300009', vidPid: '1ca63009', axisList: [1, 2] };
-const GOOD_MSG = {
+const JOB = { board: '00300009', vidPid: '1ca63009' };
+const GOOD_MSG: JobResult = {
   ok: true,
   kind: 'v2',
   from: 'hub.xsyd.top',
@@ -350,9 +351,11 @@ describe('switch-runner socket server', () => {
     activeServers.push(srv);
     await srv.start();
 
-    // Bad request (extra key)
-    const bad = await sendLine(socketPath, '{"board":"00300009","vidPid":"1ca63009","axisList":null,"x":1}\n');
+    // Bad request (extra key / removed axisList key)
+    const bad = await sendLine(socketPath, '{"board":"00300009","vidPid":"1ca63009","x":1}\n');
     expect(JSON.parse(bad)).toEqual({ ok: false, reason: 'bad_request' });
+    const withAxis = await sendLine(socketPath, '{"board":"00300009","vidPid":"1ca63009","axisList":null}\n');
+    expect(JSON.parse(withAxis)).toEqual({ ok: false, reason: 'bad_request' });
 
     // Two lines in one write -> bad_request
     const line = JSON.stringify(JOB);
@@ -403,5 +406,31 @@ describe('switch-runner socket server', () => {
     await new Promise((r) => setTimeout(r, 60));
     expect(killed).toEqual([31337]);
     expect(runner.isBusy()).toBe(false);
+  });
+
+  it('catches a rejecting runner.runJob and replies with failed without crashing', async () => {
+    let calls = 0;
+    const rejectingRunner: Runner = {
+      async runJob() {
+        calls++;
+        if (calls === 1) throw new Error('unexpected runner crash');
+        return GOOD_MSG;
+      },
+      async shutdown() {},
+      isBusy: () => false,
+    };
+
+    const socketPath = makeSocketPath();
+    const srv = createSocketServer({ runner: rejectingRunner, socketPath, config: PRODUCTION_CONFIG });
+    activeServers.push(srv);
+    await srv.start();
+
+    const line = `${JSON.stringify(JOB)}\n`;
+    const first = await sendLine(socketPath, line);
+    expect(JSON.parse(first)).toEqual({ ok: false, reason: 'failed' });
+
+    // Server keeps serving subsequent requests cleanly.
+    const second = await sendLine(socketPath, line);
+    expect(JSON.parse(second)).toEqual(GOOD_MSG);
   });
 });

@@ -122,6 +122,8 @@ describe('switch-runner static source guards', () => {
     expect(PRODUCTION_CONFIG.spareAfterMs).toBe(35_000);
     expect(PRODUCTION_CONFIG.emptyWaitMs).toBe(5_000);
     expect(PRODUCTION_CONFIG.pollMs).toBe(250);
+    expect(PRODUCTION_CONFIG.settleMs).toBe(500);
+    expect(PRODUCTION_CONFIG.clickCooldownMs).toBe(10_000);
   });
 
   it('enforces required systemd unit hardening, limits, DNS mount, and AppArmor profile values', () => {

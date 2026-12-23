@@ -12,7 +12,6 @@ export type SwitchRow = [number, number, number, string, string, string];
 export interface JobRequest {
   board: string;
   vidPid: string;
-  axisList: number[] | null;
 }
 
 export type ParseResult =

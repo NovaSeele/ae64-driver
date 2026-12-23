@@ -97,7 +97,7 @@ const EXPECTED_ROWS = [
   [12432, 3310, 20500, 'Amber Pro', 'Tactile', '#ffaa22'],
 ];
 
-const JOB = { board: '00300009', vidPid: '1ca63009', axisList: [12, 34, 56] };
+const JOB = { board: '00300009', vidPid: '1ca63009' };
 
 describe('switch-runner real browser tests', () => {
   let fake;
@@ -197,18 +197,18 @@ describe('switch-runner real browser tests', () => {
     assert.equal(probe.device.productName, 'Keyboard');
     assert.equal(probe.device.serialAllZero, true);
     assert.equal(probe.boardHex, '00300009');
-    assert.deepEqual(probe.axisReply, [0x02, 0x07, 0x00, 3, 12, 34, 56]);
+    assert.deepEqual(probe.axisReply, [0x02, 0x07, 0x00, 0]);
     assert.equal(logs.length, 2);
   });
 
-  it('layout 2 (Add Device only) works and axisList null gives no answer to 02 07 00', async () => {
+  it('layout 2 (Add Device only) works and 02 07 00 always answers with an empty list', async () => {
     fake.state.hubPage = { layout: 'add-only' };
-    const { result } = await runOne({ board: '00300009', vidPid: '1ca63009', axisList: null });
+    const { result } = await runOne(JOB);
     assert.equal(result.ok, true);
     assert.deepEqual(result.rows, EXPECTED_ROWS);
     const probe = fake.stats.probes.find((p) => p.data.device)?.data;
     assert.ok(probe);
-    assert.equal(probe.axisReply, null, '02 07 00 must stay silent when axisList is null');
+    assert.deepEqual(probe.axisReply, [0x02, 0x07, 0x00, 0]);
   });
 
   it('switches to spare page when first page never gives a list', async () => {
@@ -252,7 +252,7 @@ describe('switch-runner real browser tests', () => {
       keepOldRows: true,
     };
     const { result } = await runOne(JOB, { emptyWaitMs: 700, visitTimeoutMs: 5_000 });
-    assert.deepEqual(result, { ok: false, reason: 'maker_has_none' });
+    assert.deepEqual(result, { ok: false, reason: 'failed' });
   });
 
   it('counts an old list once replaced after the answer', async () => {
@@ -402,5 +402,132 @@ describe('switch-runner real browser tests', () => {
       'redirected getAxisListV3 should have reached the API and returned rows to the page',
     );
     assert.deepEqual(result, { ok: false, reason: 'timeout' });
+  });
+
+  it('ignores a 403 for a picture when a good list arrives', async () => {
+    fake.state.hubPage = { layout: 'add-only', sideUrl: '/status/403.png' };
+    const { result } = await runOne(JOB);
+    assert.deepEqual(result, {
+      ok: true,
+      kind: 'v2',
+      from: new URL(fake.urls.startUrl).host,
+      rows: EXPECTED_ROWS,
+    });
+    assert.ok(fake.stats.statusHits.some((h) => h.pathname === '/status/403.png' && h.status === 403));
+  });
+
+  it('ignores a 401 for an account call when a good list arrives', async () => {
+    fake.state.hubPage = { layout: 'add-only', sideApi: '/status/401/user' };
+    const { result } = await runOne(JOB);
+    assert.deepEqual(result, {
+      ok: true,
+      kind: 'v2',
+      from: new URL(fake.urls.startUrl).host,
+      rows: EXPECTED_ROWS,
+    });
+    assert.ok(fake.stats.statusHits.some((h) => h.pathname === '/status/401/user' && h.status === 401));
+  });
+
+  it('returns maker_refused immediately on 403 for the page itself', async () => {
+    fake.state.hubStatus = 403;
+    fake.state.sparePage = { layout: 'none' };
+    const { result } = await runOne(JOB, { spareAfterMs: 900, visitTimeoutMs: 2_000 });
+    assert.deepEqual(result, { ok: false, reason: 'maker_refused' });
+  });
+
+  it('waits for rows to settle so a list written in two portions comes back whole', async () => {
+    fake.state.hubPage = { layout: 'add-only', partialMs: 120 };
+    const { result } = await runOne(JOB, { pollMs: 50 });
+    assert.deepEqual(result, {
+      ok: true,
+      kind: 'v2',
+      from: new URL(fake.urls.startUrl).host,
+      rows: EXPECTED_ROWS,
+    });
+  });
+
+  it('waits for the full response body before starting the empty-list timer', async () => {
+    fake.state.hubPage = { layout: 'add-only' };
+    fake.state.slowBodyMs = 1_800;
+    const { result } = await runOne(JOB, { emptyWaitMs: 900, spareAfterMs: 6_000, visitTimeoutMs: 8_000 });
+    assert.deepEqual(result, {
+      ok: true,
+      kind: 'v2',
+      from: new URL(fake.urls.startUrl).host,
+      rows: EXPECTED_ROWS,
+    });
+  });
+
+  it('returns failed instead of maker_has_none when the same rows were already on the page before the answer', async () => {
+    fake.state.hubPage = { layout: 'add-only', initialBoardId: '00300009', initialRows: SAMPLE_ROWS_RAW };
+    const { result } = await runOne(JOB, { emptyWaitMs: 700, visitTimeoutMs: 5_000 });
+    assert.deepEqual(result, { ok: false, reason: 'failed' });
+  });
+
+  it('respects production click cooldown so a slow connect with a visible button is not started twice', async () => {
+    fake.state.hubPage = { layout: 'connect-direct', connectMs: 4_000 };
+    const { result } = await runOne(JOB, {
+      clickCooldownMs: PRODUCTION_CONFIG.clickCooldownMs,
+      spareAfterMs: 9_000,
+      visitTimeoutMs: 10_000,
+    });
+    const runs = fake.stats.probes.filter((p) => p.data.connectRun).length;
+    assert.equal(runs, 1, `connect started ${runs} times, result ${JSON.stringify(result).slice(0, 80)}`);
+    assert.deepEqual(result, {
+      ok: true,
+      kind: 'v2',
+      from: new URL(fake.urls.startUrl).host,
+      rows: EXPECTED_ROWS,
+    });
+  });
+
+  it('returns failed and stays usable when the temp folder cannot be created', async () => {
+    const keep = { TMP: process.env.TMP, TEMP: process.env.TEMP, TMPDIR: process.env.TMPDIR };
+    const runner = createRunner({ config: makeConfig(), readMem: () => null, log: () => {} });
+    process.env.TMP = process.env.TEMP = process.env.TMPDIR = path.join(os.tmpdir(), 'no-such-folder-here');
+    let res;
+    try {
+      res = await runner.runJob(JOB);
+    } finally {
+      for (const k of Object.keys(keep)) {
+        if (keep[k] === undefined) delete process.env[k];
+        else process.env[k] = keep[k];
+      }
+    }
+    assert.deepEqual(res, { ok: false, reason: 'failed' });
+    assert.equal(runner.isBusy(), false);
+  });
+
+  it('turns a 403 on another page API call into maker_refused when no list arrives', async () => {
+    fake.state.hubPage = { layout: 'none', sideApi: '/status/403/devices' };
+    fake.state.sparePage = { layout: 'none' };
+    const { result } = await runOne(JOB, { spareAfterMs: 900, visitTimeoutMs: 2_000 });
+    assert.deepEqual(result, { ok: false, reason: 'maker_refused' });
+    assert.ok(fake.stats.statusHits.some((h) => h.pathname === '/status/403/devices' && h.status === 403));
+  });
+
+  it('takes baseline only once per document when the page asks twice for the same board after writing rows', async () => {
+    fake.state.hubPage = { layout: 'add-only', doubleFetch: true };
+    fake.state.firstApiTailMs = 300;
+    const { result } = await runOne(JOB, {
+      clickCooldownMs: PRODUCTION_CONFIG.clickCooldownMs,
+      emptyWaitMs: 900,
+      visitTimeoutMs: 6_000,
+    });
+    assert.equal(fake.stats.apiRequests.length, 2, 'expected two getAxisListV3 requests for the same board');
+    assert.deepEqual(result, {
+      ok: true,
+      kind: 'v2',
+      from: new URL(fake.urls.startUrl).host,
+      rows: EXPECTED_ROWS,
+    });
+  });
+
+  it('returns maker_has_none instead of maker_refused when an account call returns 401 and getAxisListV3 returns an empty list', async () => {
+    fake.state.hubPage = { layout: 'add-only', sideApi: '/status/401/user' };
+    fake.state.apiRows = [];
+    const { result } = await runOne(JOB, { emptyWaitMs: 700, visitTimeoutMs: 5_000 });
+    assert.ok(fake.stats.statusHits.some((h) => h.pathname === '/status/401/user' && h.status === 401));
+    assert.deepEqual(result, { ok: false, reason: 'maker_has_none' });
   });
 });

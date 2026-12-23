@@ -16,7 +16,7 @@ function trimReply(bytes) {
 }
 
 /**
- * Every read command the app knows across families 01–07, excluding 02 07 00 (answered dynamically from axisList).
+ * Every read command the app knows across families 01–07, excluding 02 07 00 (answered with an empty list by the stand-in).
  * Family 08 and 0x10 are intentionally excluded.
  */
 export function buildReadCommands() {

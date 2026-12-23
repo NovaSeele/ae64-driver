@@ -15,6 +15,7 @@ export interface RunnerConfig {
   readonly spareAfterMs: number;
   readonly emptyWaitMs: number;
   readonly pollMs: number;
+  readonly settleMs: number;
   readonly clickCooldownMs: number;
   readonly clickTimeoutMs: number;
   readonly maxClicksPerButton: number;

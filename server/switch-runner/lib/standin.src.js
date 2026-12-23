@@ -75,17 +75,13 @@
       const f = new Uint8Array(64);
       f.set(src.subarray(0, 64));
 
-      // 02 07 00: asked axisList, or silent when null.
+      // 02 07 00: always answer with an empty list (count 0).
       if (f[0] === 0x02 && f[1] === 0x07 && f[2] === 0x00) {
-        if (cfg.axisList === null) return;
         const out = new Uint8Array(64);
         out[0] = 0x02;
         out[1] = 0x07;
         out[2] = 0x00;
-        const list = Array.isArray(cfg.axisList) ? cfg.axisList : [];
-        const n = list.length < 60 ? list.length : 60;
-        out[3] = n;
-        for (let i = 0; i < n; i++) out[4 + i] = list[i] & 0xff;
+        out[3] = 0x00;
         this._dispatchReply(out);
         return;
       }
