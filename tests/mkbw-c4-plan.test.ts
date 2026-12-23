@@ -806,6 +806,7 @@ describe('plan builders: Phase 1, Plan A, Plan B, RGB sleep, RestoreSource & pha
       differs: 1,
       axisDiffers: false,
       sensorDiffers: false,
+      switchDiffers: 0,
     });
 
     // Even when another cell DOES have a reread record and differs, the missing cell still emits no job
@@ -1413,7 +1414,7 @@ describe('compareAfterRestore (DESIGN §14.12 sensor block exceptions)', () => {
       (after.ledPages as Map<string, LedRecord[]>).set(
         '0,0', after.ledPages.get('0,0')!.map((r) => (r.custom ? r : { ...r, r: (r.r + 7) & 0xff })),
       );
-      expect(compareAfterRestore(src, before, after)).toEqual({ differs: 0, axisDiffers: false, sensorDiffers: false });
+      expect(compareAfterRestore(src, before, after)).toEqual({ differs: 0, axisDiffers: false, sensorDiffers: false, switchDiffers: 0 });
     }
 
     // 2. axis differs from source (and before) alone -> axisDiffers: true, differs: 0
@@ -1423,7 +1424,7 @@ describe('compareAfterRestore (DESIGN §14.12 sensor block exceptions)', () => {
       const after = normalizeBackupSource(backup);
       const p0 = after.perf.get(c0)!;
       (after.perf as Map<string, Performance>).set(c0, { ...p0, axis: (p0.axis + 3) & 0xff });
-      expect(compareAfterRestore(src, before, after)).toEqual({ differs: 0, axisDiffers: true, sensorDiffers: false });
+      expect(compareAfterRestore(src, before, after)).toEqual({ differs: 0, axisDiffers: true, sensorDiffers: false, switchDiffers: 0 });
     }
 
     // 3. calibrate & triple differ from source, but equal before -> sensorDiffers: true, differs: 0
@@ -1438,7 +1439,7 @@ describe('compareAfterRestore (DESIGN §14.12 sensor block exceptions)', () => {
       };
       (before.perf as Map<string, Performance>).set(c0, changedSensor);
       (after.perf as Map<string, Performance>).set(c0, { ...changedSensor });
-      expect(compareAfterRestore(src, before, after)).toEqual({ differs: 0, axisDiffers: false, sensorDiffers: true });
+      expect(compareAfterRestore(src, before, after)).toEqual({ differs: 0, axisDiffers: false, sensorDiffers: true, switchDiffers: 0 });
     }
 
     // 4. calibrate changed from before during restore (EVEN IF it happens to equal source!) -> differs: 1
@@ -1450,7 +1451,7 @@ describe('compareAfterRestore (DESIGN §14.12 sensor block exceptions)', () => {
       (before.perf as Map<string, Performance>).set(c0, { ...before.perf.get(c0)!, calibrate: origCal ^ 1 });
       // after has origCal (equals source, differs from before!)
       (after.perf as Map<string, Performance>).set(c0, { ...after.perf.get(c0)!, calibrate: origCal });
-      expect(compareAfterRestore(src, before, after)).toEqual({ differs: 1, axisDiffers: false, sensorDiffers: false });
+      expect(compareAfterRestore(src, before, after)).toEqual({ differs: 1, axisDiffers: false, sensorDiffers: false, switchDiffers: 0 });
     }
 
     // 5. triple changed from before during restore -> differs: 1
@@ -1459,7 +1460,7 @@ describe('compareAfterRestore (DESIGN §14.12 sensor block exceptions)', () => {
       const before = normalizeBackupSource(backup);
       const after = normalizeBackupSource(backup);
       (after.perf as Map<string, Performance>).set(c1, { ...after.perf.get(c1)!, axisRangeMax: 3999 });
-      expect(compareAfterRestore(src, before, after)).toEqual({ differs: 1, axisDiffers: false, sensorDiffers: false });
+      expect(compareAfterRestore(src, before, after)).toEqual({ differs: 1, axisDiffers: false, sensorDiffers: false, switchDiffers: 0 });
     }
 
     // 6. Both axis diff AND calibrate/triple equal-to-before diff + 2 real record diffs (keymap + rgbSleep)
@@ -1472,7 +1473,7 @@ describe('compareAfterRestore (DESIGN §14.12 sensor block exceptions)', () => {
       (after.perf as Map<string, Performance>).set(c0, { ...p0, calibrate: p0.calibrate ^ 1, axis: (p0.axis + 2) & 0xff });
       (after.keymap as Map<string, number>).set(`0,${c1}`, (after.keymap.get(`0,${c1}`)! ^ 0x01));
       const afterWithSleep = { ...after, rgbSleep: (after.rgbSleep ?? 0) + 5 };
-      expect(compareAfterRestore(src, before, afterWithSleep)).toEqual({ differs: 2, axisDiffers: true, sensorDiffers: true });
+      expect(compareAfterRestore(src, before, afterWithSleep)).toEqual({ differs: 2, axisDiffers: true, sensorDiffers: true, switchDiffers: 0 });
     }
   });
 

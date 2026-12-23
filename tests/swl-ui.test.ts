@@ -236,24 +236,24 @@ describe('SWL on AE64 Max: peer tabs, shared section, apply, default open & copy
 
 describe('SWL on generic boards: switchKind reasons, empty state in both places, search, bad texts, defaults & 0 HID', () => {
   it.each([
-    ['free', 'free', 'swl.whyLater'],
-    ['fixed', 'fixed', 'swl.whyFixed'],
-    ['unknown', 'silent', 'swl.whyUnknown'],
-    ['null', 'free', 'swl.whyUnknown'],
-  ] as const)('switchKind %s disables Apply with aria-describedby pointing to %s and sends 0 HID', async (kindLabel, quirk, expectedKey) => {
+    ['free', 'free', 'swl.whyBlocked', 'sw.change'],
+    ['fixed', 'fixed', 'swl.whyFixed', 'swl.browse'],
+    ['unknown', 'silent', 'swl.whyUnknown', 'swl.browse'],
+    ['null', 'free', 'swl.whyUnknown', 'swl.browse'],
+  ] as const)('switchKind %s disables Apply with aria-describedby pointing to %s and sends 0 HID', async (kindLabel, quirk, expectedKey, primaryBtnKey) => {
     const { device, mock } = await setupGeneric({ switchList: quirk });
     if (kindLabel === 'null') device.switchList = null;
     await flushPromises();
 
     const ex = spyExchange(mock);
 
-    // SwitchCard: no swp.readOnly or sw.unsupported; shows SwitchListEmpty; first button is swl.browse
+    // SwitchCard: no swp.readOnly or sw.unsupported; shows SwitchListEmpty; primary button matches switchKind
     expect(w!.find('[data-test="switch-read-only"]').exists()).toBe(false);
     expect(w!.text()).not.toContain(t('swp.readOnly'));
     expect(w!.text()).not.toContain('0030000D');
     expect(w!.find('[data-testid="switch-list-empty"] .swle__text').text()).toBe(t('swl.emptyOwn', { name: device.displayName }));
     const btns = w!.findAll('.swc__foot button');
-    expect(btns[0].text()).toBe(t('swl.browse'));
+    expect(btns[0].text()).toBe(t(primaryBtnKey));
     expect(btns[1].text()).toBe(t('csw.open'));
 
     // First button opens picker on "Của phím này" showing SwitchListEmpty
@@ -270,7 +270,11 @@ describe('SWL on generic boards: switchKind reasons, empty state in both places,
     const descId = apply.getAttribute('aria-describedby')!;
     expect(descId).toBeTruthy();
     const whyEl = document.getElementById(descId)!;
-    expect(whyEl.textContent).toContain(t(expectedKey, { name: device.displayName }));
+    expect(whyEl.textContent).toContain(t(expectedKey, {
+      name: device.displayName,
+      card: t('mkbw.card.title'),
+      page: t('page.settings'),
+    }));
 
     // Switch to Shared tab: all 83 shared rows, only csw.explain in why panel, choosing a switch never shows sw.same
     tabById('shared').click();

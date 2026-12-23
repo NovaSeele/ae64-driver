@@ -143,6 +143,7 @@ export interface RestoreCompareResult {
   differs: number;
   axisDiffers: boolean;
   sensorDiffers: boolean;
+  switchDiffers: number;
 }
 
 // ------------------------------------------------------------------ Local equalizers (semantics match stores/mkbw.ts)
@@ -1482,7 +1483,8 @@ export async function settleAfterRestoreLedPages(
  *   - for cells in `switchTriples` (journal switch restore, SWL-2): the switch triple must equal `source` (`before` in
  *     the journal) and `switchTriples`'s target (otherwise counts in `differs`), while `calibrate` keeps the pre-restore rule;
  *   - for every other cell: `calibrate` + switch triple are compared against `before` (if changed from `before`, counts
- *     in `differs`; if equal to `before` but different from `source`, sets `sensorDiffers: true` and does not count).
+ *     in `differs`; if equal to `before` but different from `source`, counts differing R/c in `switchDiffers` and
+ *     differing `calibrate`/`axisV2Id` in `sensorDiffers`, and does not count in `differs`).
  */
 export function compareAfterRestore(
   source: RestoreProfileData,
@@ -1493,6 +1495,7 @@ export function compareAfterRestore(
   let differs = 0;
   let axisDiffers = false;
   let sensorDiffers = false;
+  let switchDiffers = 0;
 
   if (source.profile !== null && after.profile !== source.profile) differs++;
 
@@ -1538,10 +1541,17 @@ export function compareAfterRestore(
     }
 
     const sensorChangedFromBefore = !beforePerf || !perfSensorEqual(afterPerf, beforePerf);
-    if (!sensorChangedFromBefore && !perfSensorEqual(afterPerf, srcPerf)) sensorDiffers = true;
+    if (!sensorChangedFromBefore) {
+      if (afterPerf.axisRangeMax !== srcPerf.axisRangeMax || afterPerf.axisCoefficient !== srcPerf.axisCoefficient) {
+        switchDiffers++;
+      }
+      if (afterPerf.calibrate !== srcPerf.calibrate || afterPerf.axisV2Id !== srcPerf.axisV2Id) {
+        sensorDiffers = true;
+      }
+    }
     if (!perfTuningEqual(srcPerf, afterPerf) || sensorChangedFromBefore) differs++;
   }
   if (source.rgbSleep !== null && after.rgbSleep !== source.rgbSleep) differs++;
 
-  return { differs, axisDiffers, sensorDiffers };
+  return { differs, axisDiffers, sensorDiffers, switchDiffers };
 }

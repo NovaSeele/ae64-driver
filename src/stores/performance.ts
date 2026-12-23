@@ -1143,7 +1143,13 @@ export const usePerformanceStore = defineStore('performance', () => {
     if (sharedEntry && sharedEntry.rangeMax === lookup.axisRangeMax && sharedEntry.coefficient === lookup.axisCoefficient) {
       return { kind: 'catalog', entry: sharedEntry };
     }
-    // 4. Exactly one known entry (shared + ready-made + own; not generic) has this R and c (works on every board, before bounds)
+    // 4. Exactly one known entry (on generic: imported list first, then shared + ready-made + own; not generic) has this R and c (before bounds)
+    if (device.support === 'generic' && imp) {
+      const impMatches = imp.rows.filter(
+        (r) => r.rangeUm === triple.axisRangeMax && r.coefficient === triple.axisCoefficient,
+      );
+      if (impMatches.length === 1) return { kind: 'imported', row: impMatches[0] };
+    }
     const matches = matchingKnownEntries(triple.axisRangeMax, triple.axisCoefficient, cat);
     if (matches.length === 1) return { kind: 'custom', custom: matches[0], triple, assigned: false };
     // 5. Inside board list's bounds -> unnamed; otherwise (including no list) -> unknown

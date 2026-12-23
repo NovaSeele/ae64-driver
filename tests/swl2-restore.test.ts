@@ -324,12 +324,13 @@ describe('pure switch restore door helpers', () => {
     const source = makeProfileData({ perf: new Map([['1,0', srcPerf]]) });
     const before = makeProfileData({ perf: new Map([['1,0', prePerf]]) });
 
-    // Restored triple with pre-restore calibrate=0 (calDrops): differs === 0, sensorDiffers === true
+    // Restored triple with pre-restore calibrate=0 (calDrops): differs === 0, sensorDiffers === true, switchDiffers === 0
     const afterOk = makeProfileData({ perf: new Map([['1,0', { ...srcPerf, calibrate: 0 }]]) });
     expect(compareAfterRestore(source, before, afterOk, triples)).toEqual({
       differs: 0,
       axisDiffers: false,
       sensorDiffers: true,
+      switchDiffers: 0,
     });
 
     // Triple failed to restore (stayed at 3500/19000): differs === 1
@@ -340,11 +341,12 @@ describe('pure switch restore door helpers', () => {
     const beforeCal1 = makeProfileData({ perf: new Map([['1,0', { ...prePerf, calibrate: 1 }]]) });
     expect(compareAfterRestore(source, beforeCal1, afterOk, triples).differs).toBe(1);
 
-    // Cell NOT in switchTriples: present triple differs from source and stays equal to pre-restore read -> differs === 0, sensorDiffers === true
+    // Cell NOT in switchTriples: present R/c and calibrate both differ from source and stay equal to pre-restore read -> differs === 0, sensorDiffers === true, switchDiffers === 1
     expect(compareAfterRestore(source, before, afterWrongTriple)).toEqual({
       differs: 0,
       axisDiffers: false,
       sensorDiffers: true,
+      switchDiffers: 1,
     });
   });
 });
@@ -722,7 +724,7 @@ describe('end-to-end switch restore via useMkbwStore', () => {
       expect(after.normalPress).toBe(orig0.normalPress);
       expect(after.axisRangeMax).toBe(3500);
       expect(after.axisCoefficient).toBe(19000);
-      expect(res.message).toContain(tr('mkbw.restore.sensorDiffers'));
+      expect(res.message).toContain(tr('mkbw.restore.switchDiffers', { k: 1 }));
       expect(mkbw.journal).toHaveLength(0);
       await device.disconnect({ flush: false });
     }

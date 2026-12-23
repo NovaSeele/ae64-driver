@@ -2,10 +2,11 @@
 // Switch picker dialog: two peer tabs ("This keyboard" with maker sub-tabs or empty state, "Shared" with maker-confirmed
 // rows, ready-made, user switches, generic switch, not-usable), create/edit/copy/learn/generic form view, switch pack
 // panel & import view, swap question, rename-only (DESIGN CSW §4–§7, SWL).
-// Choosing, searching, form, packs, rename-only and "Quay lại" write 0 HID. Only Apply writes (never on generic).
-import { computed, nextTick, ref, useId, watch } from 'vue';
+// Choosing, searching, form, packs, rename-only and "Quay lại" write 0 HID. Only Apply writes.
+import { computed, nextTick, ref, shallowRef, useId, watch } from 'vue';
+import { useRouter } from 'vue-router';
 import {
-  IconAlertTriangle, IconArrowRight, IconChevronRight, IconCopy, IconFileImport,
+  IconAlertTriangle, IconArrowRight, IconChevronRight, IconCopy, IconDownload, IconFileImport,
   IconInfoCircle, IconPencil, IconPlus, IconRefresh, IconSearch, IconTrash,
 } from '@tabler/icons-vue';
 import Dialog from '../ui/Dialog.vue';
@@ -35,14 +36,30 @@ import { findShared, sharedById, sharedMatches, sharedMissingFrom, sharedToCusto
 import type { SharedSwitch } from '../../data/sharedSwitches';
 import type { ParsedPack } from '../../data/switchPack';
 import { makerTabOf, makerTabs, OTHER_TAB, switchAka, switchBrand, switchName } from '../../data/switchDisplay';
-import { coefBounds, findSwitch, rangeBounds } from '../../protocol/switches';
+import { FW_AXIS, coefBounds, findSwitch, rangeBounds } from '../../protocol/switches';
 import type { SwitchEntry } from '../../protocol/switches';
 import { isRtMode } from '../../protocol';
+import type { Performance } from '../../protocol';
+import { serialReadable } from '../../protocol/firmware';
+import { SWITCH_BOUNDS } from '../../protocol/genericWrite';
+import type { KnownSwitchRow } from '../../protocol/genericWrite';
 import { differsFromShared, removeSwitchList, rowState } from '../../swl';
 import type { RowState, SwlRow } from '../../swl';
+import { SETTINGS_MKBW_ROUTE, downloadBaselineBackup } from '../../lib/mkbwUi';
+import { msg } from '../../lib/readErrorText';
+import type { StoredMessage } from '../../lib/readErrorText';
+import { hasKnownSwitchTriple } from '../../lib/switchRecord';
+import {
+  formatUmMm3, genericPlanRefusalText, summarizeLeftOut, summarizeLowered, switchOpText,
+} from '../../lib/switchOpText';
+import type { SwitchOpTextResult } from '../../lib/switchOpText';
 import { useDeviceStore } from '../../stores/device';
-import { usePerformanceStore } from '../../stores/performance';
-import type { ApplySwitchResult, SwitchChoice } from '../../stores/performance';
+import { useHistoryStore } from '../../stores/history';
+import { useMkbwStore } from '../../stores/mkbw';
+import { customSwitchName, isKnownMode, usePerformanceStore } from '../../stores/performance';
+import type {
+  ApplySwitchResult, GenericSwitchGoal, GenericSwitchPlan, GenericSwitchPlanRefusal, SwitchChoice,
+} from '../../stores/performance';
 import { useSwitchListStore } from '../../stores/switchList';
 import { t } from '../../i18n/vi';
 
@@ -65,8 +82,11 @@ const emit = defineEmits<{ applied: [] }>();
 
 const perf = usePerformanceStore();
 const device = useDeviceStore();
+const history = useHistoryStore();
 const swl = useSwitchListStore();
+const router = useRouter() as ReturnType<typeof useRouter> | undefined;
 const isGeneric = computed(() => device.support === 'generic');
+const mkbw = computed(() => (isGeneric.value ? useMkbwStore() : null));
 const uid = useId();
 const whyId = `${uid}-why`;
 const packBtnId = `${uid}-pack-btn`;
@@ -174,6 +194,13 @@ const makerTab = ref<string>(OTHER_TAB);
 const chosen = ref<PickerChoice | null>(null);
 const asking = ref(false);
 const confirmingRemove = ref(false);
+const running = ref(false);
+const runningWhich = ref<'replaced' | 'notReplaced' | null>(null);
+const keptPlan = shallowRef<GenericSwitchPlan | null>(null);
+const opError = ref<SwitchOpTextResult | null>(null);
+let askedIdsKey = '';
+let askedProfile = -1;
+let askedValuesRef: Record<number, Performance> | null = null;
 
 /** The maker eyebrow on catalog tiles, only where the active tab does not already name that maker; never Unknown. */
 const brandOf = (e: SwitchEntry) => {
@@ -346,6 +373,7 @@ watch(query, (rawNext, rawPrev) => {
 });
 
 function toggleWhy() {
+  if (running.value) return;
   whyOpen.value = !whyOpen.value;
   if (whyOpen.value) {
     packOpen.value = false;
@@ -354,6 +382,7 @@ function toggleWhy() {
 }
 
 function togglePack() {
+  if (running.value) return;
   asking.value = false;
   packOpen.value = !packOpen.value;
   if (packOpen.value) {
@@ -363,6 +392,7 @@ function togglePack() {
 }
 
 function onSearchEsc(e: KeyboardEvent) {
+  if (running.value) return;
   if (query.value !== '') {
     e.stopPropagation();
     query.value = '';
@@ -424,23 +454,33 @@ const rovingCustomKey = computed<string | undefined>(() => {
 });
 
 function selectImported(item: ImportedItem) {
-  if (item.state !== 'ok') return;
+  if (running.value || item.state !== 'ok') return;
   asking.value = false;
+  keptPlan.value = null;
+  opError.value = null;
   chosen.value = { kind: 'imported', row: item.row, key: item.key };
 }
 
 function selectCatalog(e: SwitchEntry) {
+  if (running.value) return;
   asking.value = false;
+  keptPlan.value = null;
+  opError.value = null;
   chosen.value = { kind: 'catalog', entry: e };
 }
 
 function selectCustom(like: CustomLike) {
+  if (running.value) return;
   asking.value = false;
+  keptPlan.value = null;
+  opError.value = null;
   chosen.value = { kind: 'custom', custom: like };
 }
 
 watch([topTab, makerTab], () => {
+  if (running.value) return;
   asking.value = false;
+  keptPlan.value = null;
   confirmingRemove.value = false;
 });
 
@@ -463,6 +503,10 @@ watch(open, async (v) => {
   }
   view.value = 'pick';
   asking.value = false;
+  keptPlan.value = null;
+  opError.value = null;
+  running.value = false;
+  runningWhich.value = null;
   confirmingRemove.value = false;
   formState.value = null;
   importState.value = null;
@@ -509,8 +553,22 @@ watch(open, async (v) => {
 
 watch(() => device.connection, () => { open.value = false; });
 
+// On generic boards, if selected keys, active profile, or key values change while the question is open (before running),
+// return to the summary so the user reviews the updated plan (SWL-2d §1).
+watch(
+  () => [props.ids.join(','), device.activeProfile, perf.values] as const,
+  ([idsKey, prof, vals]) => {
+    if (!isGeneric.value || !asking.value || running.value) return;
+    if (idsKey !== askedIdsKey || prof !== askedProfile || vals !== askedValuesRef) {
+      asking.value = false;
+      keptPlan.value = null;
+    }
+  },
+);
+
 // ---- Keyboard navigation inside maker and custom radiogroups
 function onCatalogKey(e: KeyboardEvent) {
+  if (running.value) return;
   const n = shownCatalog.value.length;
   if (!n) return;
   const c = chosen.value;
@@ -534,6 +592,7 @@ function onCatalogKey(e: KeyboardEvent) {
 }
 
 function onImportedKey(e: KeyboardEvent) {
+  if (running.value) return;
   const items = selectableImported.value;
   const n = items.length;
   if (!n) return;
@@ -559,6 +618,7 @@ function onImportedKey(e: KeyboardEvent) {
 }
 
 function onCustomKey(e: KeyboardEvent) {
+  if (running.value) return;
   const items = usableCustomItems.value;
   const n = items.length;
   if (!n) return;
@@ -589,6 +649,7 @@ function onCustomKey(e: KeyboardEvent) {
 const removeBtnRef = ref<InstanceType<typeof Button> | null>(null);
 const removeCancelRef = ref<InstanceType<typeof Button> | null>(null);
 async function askRemove() {
+  if (running.value) return;
   confirmingRemove.value = true;
   await nextTick();
   (removeCancelRef.value?.$el as HTMLElement | undefined)?.focus();
@@ -708,17 +769,170 @@ const chosenEffectivePair = computed(() => {
   };
 });
 
-const genericWhyText = computed(() => {
-  const name = device.displayName;
-  if (device.switchKind === 'free') return t('swl.whyLater', { name });
-  if (device.switchKind === 'fixed') return t('swl.whyFixed', { name });
-  return t('swl.whyUnknown', { name });
+const chosenToastName = computed(() => {
+  if (!chosen.value) return '';
+  if (chosen.value.kind === 'custom') return customSwitchName(chosen.value.custom);
+  return chosenDisplayName.value;
 });
 
-const plan = computed(() => (chosen.value && chosen.value.kind !== 'imported' ? perf.planSwitch(chosen.value, props.ids) : null));
-const hasAction = computed(() => !isGeneric.value && Boolean(plan.value && (plan.value.write > 0 || plan.value.rename > 0)));
-const isRenameOnly = computed(() => !isGeneric.value && Boolean(plan.value && plan.value.write === 0 && plan.value.rename > 0));
-const applyDisabled = computed(() => isGeneric.value || !hasAction.value);
+function isValidFwTripleVal(p: Performance): boolean {
+  return Number.isInteger(p.axisV2Id) && p.axisV2Id >= FW_AXIS.idMin && p.axisV2Id <= 0xffff
+    && Number.isInteger(p.axisRangeMax) && p.axisRangeMax >= FW_AXIS.rangeMin && p.axisRangeMax <= FW_AXIS.rangeMax
+    && Number.isInteger(p.axisCoefficient) && p.axisCoefficient >= FW_AXIS.coefMin && p.axisCoefficient <= 0xffff;
+}
+
+function isValidListRCVal(r: number, c: number): boolean {
+  return Number.isInteger(r) && r >= SWITCH_BOUNDS.rangeMin && r <= SWITCH_BOUNDS.rangeMax
+    && Number.isInteger(c) && c >= SWITCH_BOUNDS.coefMin && c <= SWITCH_BOUNDS.coefMax;
+}
+
+function alreadyNamedWith(id: number, targetUid: string): boolean {
+  if (perf.assignments[id] === targetUid) return true;
+  const ks = perf.keySwitch(id);
+  if (!ks) return false;
+  if (ks.kind === 'custom' && ks.custom.uid === targetUid) return true;
+  if (ks.kind === 'catalog') {
+    const sh = findShared(targetUid);
+    if (sh && sh.id === ks.entry.id) return true;
+  }
+  return false;
+}
+
+const genericGoal = computed<GenericSwitchGoal | null>(() => {
+  if (!isGeneric.value || !chosen.value) return null;
+  if (chosen.value.kind === 'custom') {
+    return {
+      origin: 'list',
+      rangeUm: Math.round(chosen.value.custom.rangeUm),
+      coefficient: Math.round(chosen.value.custom.coefficient),
+      assign: chosen.value.custom.uid,
+    };
+  }
+  if (chosen.value.kind === 'imported') {
+    const row = chosen.value.row;
+    const sh = sharedById(row.id);
+    const assign = sh && sh.rangeMax === row.rangeUm && sh.coefficient === row.coefficient ? sh.uid : null;
+    return { origin: 'list', rangeUm: row.rangeUm, coefficient: row.coefficient, assign };
+  }
+  return null;
+});
+
+const genericPlan = computed<GenericSwitchPlan | null>(() => {
+  if (!isGeneric.value || !genericGoal.value) return null;
+  return perf.planGenericSwitch(props.ids, genericGoal.value);
+});
+
+const genericGlobalRefusal = computed<GenericSwitchPlanRefusal | null>(() => {
+  if (!isGeneric.value) return null;
+  if (device.switchKind !== 'free') return 'switchKind';
+  if (genericPlan.value) return genericPlan.value.refusal;
+  const probe = perf.planGenericSwitch(props.ids, {
+    origin: 'list',
+    rangeUm: SWITCH_BOUNDS.rangeMin,
+    coefficient: SWITCH_BOUNDS.coefMin,
+    assign: null,
+  });
+  return probe.refusal && probe.refusal !== 'noKeys' ? probe.refusal : null;
+});
+
+/** Rename-only on generic: every chosen key is `same` and goal has an `assign` not on all of them (0 HID, works even when writes are off/refused). */
+const genericRenameIds = computed<number[]>(() => {
+  if (!isGeneric.value) return [];
+  const goal = genericGoal.value;
+  if (!goal || goal.origin !== 'list' || !goal.assign) return [];
+  if (!serialReadable(device.info?.serialHex)) return [];
+  const uniqueIds = [...new Set(props.ids)].filter((id) => Number.isInteger(id)).sort((a, b) => a - b);
+  if (!uniqueIds.length) return [];
+  if (!isValidListRCVal(goal.rangeUm, goal.coefficient)) return [];
+  for (const id of uniqueIds) {
+    const cur = perf.values[id];
+    if (!cur || !isValidFwTripleVal(cur) || !isKnownMode(cur.mode)) return [];
+    if (cur.axisRangeMax !== goal.rangeUm || cur.axisCoefficient !== goal.coefficient) return [];
+  }
+  return uniqueIds.filter((id) => !alreadyNamedWith(id, goal.assign!));
+});
+const isGenericRenameOnly = computed(() => genericRenameIds.value.length > 0);
+const genericApplyOn = computed(() =>
+  isGeneric.value
+  && device.switchKind === 'free'
+  && !isGenericRenameOnly.value
+  && Boolean(genericPlan.value && genericPlan.value.refusal === null && genericPlan.value.keys.length > 0),
+);
+const genericShownPlan = computed(() =>
+  asking.value || running.value ? (keptPlan.value ?? genericPlan.value) : genericPlan.value,
+);
+const genericRefusal = computed<GenericSwitchPlanRefusal | null>(() => {
+  if (!isGeneric.value || isGenericRenameOnly.value || genericApplyOn.value) return null;
+  if (device.switchKind !== 'free') return 'switchKind';
+  if (genericPlan.value) return genericPlan.value.refusal;
+  return genericGlobalRefusal.value;
+});
+const genericWhyText = computed<string | null>(() => {
+  const r = genericRefusal.value;
+  if (!r) return null;
+  return genericPlanRefusalText(r, {
+    boardName: device.displayName,
+    switchKind: device.switchKind,
+    switchName: chosenDisplayName.value,
+    leftOut: genericPlan.value?.leftOut,
+  });
+});
+const genericNoKeysLeftOut = computed(() => {
+  if (genericRefusal.value !== 'noKeys' || !genericPlan.value) return [];
+  const lo = genericPlan.value.leftOut;
+  if (lo.length > 0 && (lo.every((x) => x.why === 'same') || lo.every((x) => x.why === 'range'))) return [];
+  return summarizeLeftOut(lo);
+});
+const genericLowered = computed(() =>
+  genericShownPlan.value ? summarizeLowered(genericShownPlan.value.keys) : { act: 0, other: 0, maxMm: '' },
+);
+const genericDeeper = computed(() => {
+  const keys = genericShownPlan.value?.keys ?? [];
+  const deeper = keys.filter((k) => k.deeper);
+  if (!deeper.length) return null;
+  return { n: deeper.length, mm: formatUmMm3(Math.min(...deeper.map((k) => k.to.rangeUm))) };
+});
+const genericLeftOut = computed(() =>
+  genericShownPlan.value ? summarizeLeftOut(genericShownPlan.value.leftOut) : [],
+);
+const activeBaseline = computed(() =>
+  isGeneric.value && mkbw.value ? mkbw.value.getBaseline(device.activeProfile) : null,
+);
+const genericNoSerialAllUnknown = computed(() => {
+  const p = genericShownPlan.value;
+  if (!isGeneric.value || !p || !p.noSerial || p.refusal !== null || !p.keys.length) return false;
+  const knownRows: KnownSwitchRow[] = (perf.importedList?.rows ?? [])
+    .map((r) => ({ id: r.id, rangeMax: r.rangeUm, coefficient: r.coefficient }));
+  const afterByCell = new Map<string, Performance>();
+  for (const k of device.keys) {
+    const cur = perf.values[k.id] ?? perf.boardValueOf(k.id) ?? mkbw.value?.profilePerfOf(p.profile, k.row, k.col);
+    if (cur) afterByCell.set(`${k.row},${k.col}`, cur);
+  }
+  for (const pk of p.keys) {
+    const k = device.keys[pk.id];
+    if (!k) continue;
+    afterByCell.set(`${k.row},${k.col}`, {
+      ...pk.expected,
+      axisV2Id: pk.to.axisV2Id,
+      axisRangeMax: pk.to.rangeUm,
+      axisCoefficient: pk.to.coefficient,
+    });
+  }
+  return !hasKnownSwitchTriple(afterByCell, knownRows);
+});
+
+const plan = computed(() => (!isGeneric.value && chosen.value && chosen.value.kind !== 'imported' ? perf.planSwitch(chosen.value, props.ids) : null));
+const hasAction = computed(() =>
+  isGeneric.value
+    ? (isGenericRenameOnly.value || genericApplyOn.value)
+    : Boolean(plan.value && (plan.value.write > 0 || plan.value.rename > 0)),
+);
+const isRenameOnly = computed(() =>
+  isGeneric.value
+    ? isGenericRenameOnly.value
+    : Boolean(plan.value && plan.value.write === 0 && plan.value.rename > 0),
+);
+const applyDisabled = computed(() => running.value || !hasAction.value);
 
 /** sw.clampOther counts every key with a clamped field other than its actuation field (even if also in sw.clampAct). */
 const clampLines = computed(() => {
@@ -815,12 +1029,27 @@ const fallbackName = computed(() => {
 });
 
 const applyLabel = computed(() => {
-  if (isGeneric.value || !plan.value || !hasAction.value) return t('sw.applyBare');
+  if (!hasAction.value) return t('sw.applyBare');
+  if (isGeneric.value) {
+    if (isGenericRenameOnly.value) return t('csw.renameApply', { n: genericRenameIds.value.length });
+    return t('sw.apply', { n: genericPlan.value?.keys.length ?? 0 });
+  }
+  if (!plan.value) return t('sw.applyBare');
   if (isRenameOnly.value) return t('csw.renameApply', { n: plan.value.rename });
   return t('sw.apply', { n: plan.value.write });
 });
 
-// ---- Apply & swap question (§7.5, §7.6, §7.8)
+function onDownloadBackup() {
+  const b = activeBaseline.value;
+  if (b) downloadBaselineBackup(device.activeProfile, b);
+}
+
+function goRecovery() {
+  open.value = false;
+  void router?.push(SETTINGS_MKBW_ROUTE);
+}
+
+// ---- Apply & swap question (§7.5, §7.6, §7.8, SWL-2d §1)
 function finishApplyResult(res: ApplySwitchResult, alreadyUncal: boolean) {
   if (res.status === 'renamed') {
     open.value = false;
@@ -830,20 +1059,57 @@ function finishApplyResult(res: ApplySwitchResult, alreadyUncal: boolean) {
   }
   if (res.status === 'applied') {
     open.value = false;
-    const msg = res.marked
+    const msgText = res.marked
       ? t('sw.appliedMarked', { n: res.written, name: res.name })
       : res.idNew > 0 || alreadyUncal
         ? t('sw.appliedUncal', { n: res.written, name: res.name })
         : t('sw.applied', { n: res.written, name: res.name });
-    useToast().show(msg, 'success');
+    useToast().show(msgText, 'success');
     emit('applied');
   }
 }
 
 async function onApplyClick() {
+  if (isGeneric.value) {
+    if (running.value) return;
+    if (isGenericRenameOnly.value && genericGoal.value?.origin === 'list' && genericGoal.value.assign) {
+      const renameIds = [...genericRenameIds.value];
+      const assign = genericGoal.value.assign;
+      const beforeMap: Record<number, string | null> = {};
+      const afterMap: Record<number, string | null> = {};
+      for (const id of renameIds) {
+        beforeMap[id] = perf.assignments[id] ?? null;
+        afterMap[id] = assign;
+      }
+      const name = chosenToastName.value;
+      const nameMsg: StoredMessage = chosenIsGeneric.value && chosen.value?.kind === 'custom'
+        ? msg('csw.genericLabel', { mm: formatUmMm3(chosen.value.custom.rangeUm) })
+        : { raw: name };
+      perf.updateBoardAssignments(afterMap);
+      history.push({
+        labelMsg: msg('perf.switchLabel', { name: nameMsg, n: renameIds.length }),
+        undo: () => perf.updateBoardAssignments(beforeMap),
+        redo: () => perf.updateBoardAssignments(afterMap),
+      });
+      open.value = false;
+      useToast().show(t('csw.renamed', { n: renameIds.length, name }), 'success');
+      emit('applied');
+      return;
+    }
+    if (!genericApplyOn.value || !genericPlan.value) return;
+    opError.value = null;
+    keptPlan.value = genericPlan.value;
+    askedIdsKey = props.ids.join(',');
+    askedProfile = device.activeProfile;
+    askedValuesRef = perf.values;
+    asking.value = true;
+    await nextTick();
+    (askYesBtnRef.value?.$el as HTMLElement | undefined)?.focus();
+    return;
+  }
   const choice = chosen.value;
   const p = plan.value;
-  if (isGeneric.value || !choice || choice.kind === 'imported' || !p || !hasAction.value || !device.boardAllowed) return;
+  if (!choice || choice.kind === 'imported' || !p || !hasAction.value || !device.boardAllowed) return;
   const alreadyUncal = p.keys.some((id) => perf.uncalibrated.includes(id));
   const res = perf.applySwitch(choice, props.ids);
   if (res.status === 'question') {
@@ -855,10 +1121,63 @@ async function onApplyClick() {
   finishApplyResult(res, alreadyUncal);
 }
 
-function answerAsk(answer: 'replaced' | 'notReplaced') {
+async function answerAsk(answer: 'replaced' | 'notReplaced') {
+  if (isGeneric.value) {
+    if (running.value) return;
+    const planToRun = keptPlan.value;
+    if (!planToRun) return;
+    const hadPriorWrote = Object.values(mkbw.value?.switchRecord ?? {}).some((c) => c.wrote.length > 0);
+    const toastName = chosenToastName.value;
+    running.value = true;
+    runningWhich.value = answer;
+    opError.value = null;
+    try {
+      const res = await perf.applyGenericSwitch(planToRun, { replaced: answer === 'replaced' });
+      if (res.ok) {
+        if (
+          planToRun.goal.origin === 'list'
+          && planToRun.goal.assign
+          && serialReadable(device.info?.serialHex)
+        ) {
+          const sameChanges: Record<number, string | null> = {};
+          for (const lo of planToRun.leftOut) {
+            if (lo.why === 'same' && !alreadyNamedWith(lo.id, planToRun.goal.assign)) {
+              sameChanges[lo.id] = planToRun.goal.assign;
+            }
+          }
+          if (Object.keys(sameChanges).length) perf.updateBoardAssignments(sameChanges);
+        }
+        const out = switchOpText(res, {
+          kind: 'change',
+          switchName: toastName,
+          firstWriteForBoard: !hadPriorWrote,
+        });
+        asking.value = false;
+        keptPlan.value = null;
+        open.value = false;
+        useToast().show(out.text, 'success');
+        emit('applied');
+      } else {
+        const stopped = Boolean(mkbw.value && (mkbw.value.boardStop !== null || mkbw.value.sessionStop !== null));
+        opError.value = switchOpText(res, {
+          kind: 'change',
+          switchName: toastName,
+          boardName: device.displayName,
+          switchKind: device.switchKind,
+          stopped,
+        });
+        asking.value = false;
+        keptPlan.value = null;
+      }
+    } finally {
+      running.value = false;
+      runningWhich.value = null;
+    }
+    return;
+  }
   const choice = chosen.value;
   const p = plan.value;
-  if (isGeneric.value || !choice || choice.kind === 'imported' || !p || !device.boardAllowed) return;
+  if (!choice || choice.kind === 'imported' || !p || !device.boardAllowed) return;
   const alreadyUncal = p.keys.some((id) => perf.uncalibrated.includes(id));
   const res = perf.applySwitch(choice, props.ids, answer);
   asking.value = false;
@@ -866,7 +1185,9 @@ function answerAsk(answer: 'replaced' | 'notReplaced') {
 }
 
 async function cancelAsk() {
+  if (running.value) return;
   asking.value = false;
+  keptPlan.value = null;
   await nextTick();
   (applyBtnRef.value?.$el as HTMLElement | undefined)?.focus();
 }
@@ -885,7 +1206,7 @@ const formInUseCount = computed(() => {
 });
 
 function openNewForm() {
-  if (atMax.value) return;
+  if (running.value || atMax.value) return;
   asking.value = false;
   returnFocusKind = 'create';
   formDeleting.value = false;
@@ -894,6 +1215,7 @@ function openNewForm() {
 }
 
 function openEditForm(u: CustomSwitch) {
+  if (running.value) return;
   asking.value = false;
   returnFocusKind = 'entry';
   formDeleting.value = false;
@@ -902,6 +1224,7 @@ function openEditForm(u: CustomSwitch) {
 }
 
 function openCopyForm(r: ReadySwitch) {
+  if (running.value) return;
   asking.value = false;
   returnFocusKind = 'entry';
   formDeleting.value = false;
@@ -910,6 +1233,7 @@ function openCopyForm(r: ReadySwitch) {
 }
 
 function openGenericForm() {
+  if (running.value) return;
   asking.value = false;
   returnFocusKind = 'entry';
   formDeleting.value = false;
@@ -1033,6 +1357,10 @@ async function confirmImport() {
 // ---- Esc interception inside sub-views and swap question (stops Dialog from closing, §6.6, §6.7, §7.5)
 function onInnerEscape(e: KeyboardEvent) {
   if (e.defaultPrevented) return;
+  if (running.value) {
+    e.stopPropagation();
+    return;
+  }
   if (view.value === 'form') {
     e.stopPropagation();
     if (formDeleting.value) formRef.value?.cancelDelete();
@@ -1057,7 +1385,7 @@ function onInnerEscape(e: KeyboardEvent) {
 </script>
 
 <template>
-  <Dialog v-model:open="open" :title="dialogTitle" :width="800">
+  <Dialog v-model:open="open" :title="dialogTitle" :width="800" :locked="running">
     <!-- Form view (§5.7, §6, SWL) -->
     <div v-if="view === 'form' && formState" class="swp swp--sub" @keydown.escape="onInnerEscape">
       <CustomSwitchForm
@@ -1092,6 +1420,7 @@ function onInnerEscape(e: KeyboardEvent) {
             v-model="query"
             type="search"
             class="csw-search__in"
+            :disabled="running"
             :placeholder="t('csw.search')"
             :aria-label="t('csw.search')"
             autocomplete="off"
@@ -1510,45 +1839,182 @@ function onInnerEscape(e: KeyboardEvent) {
 
       <!-- Summary (§7.4, §7.5, §7.6, SWL) -->
       <div class="swp__sum" aria-live="polite">
-        <!-- Generic board summary: browse/manage only, no sw.same / clamps / recal / swap question -->
+        <!-- Generic board summary (SWL-2d §1) -->
         <template v-if="isGeneric">
-          <p v-if="!chosen && (searching || topTab === TOP_SHARED || importedList)" class="swp__idle">{{ t('csw.idle') }}</p>
+          <div v-if="opError && !running" class="swp__alert" role="alert" data-testid="switch-op-error">
+            <IconAlertTriangle :size="15" aria-hidden="true" />
+            <div class="swp__alert-body">
+              <span>{{ opError.text }}</span>
+              <Button
+                v-if="opError.showRecovery"
+                variant="secondary"
+                size="sm"
+                data-testid="switch-op-recover"
+                @click="goRecovery"
+              >{{ t('mkbw.stop.howToRecover') }}</Button>
+            </div>
+          </div>
+
+          <p v-if="!chosen && (!genericWhyText || searching || topTab === TOP_SHARED || importedList)" class="swp__idle">{{ t('csw.idle') }}</p>
+
           <template v-else-if="chosen && chosenEffectivePair">
+            <!-- Change row: from -> to when Apply is on or rename-only, else chosen switch header -->
             <div class="csw-changeline">
               <div class="swp__change">
+                <template v-if="genericApplyOn || isGenericRenameOnly || asking || running">
+                  <template v-if="single && fromGroup">
+                    <SwitchSwatch v-bind="fromSwatch" size="sm" />
+                    <span class="nm">{{ fromName }}</span>
+                    <span v-if="fromGroup.identity.kind !== 'lost'" class="mm">{{ mm(fromGroup.rangeMax) }} mm</span>
+                  </template>
+                  <span v-else class="nm">{{ t('sw.kinds', { n: keyGroups.length }) }}</span>
+                  <IconArrowRight class="arrow" :size="16" aria-hidden="true" />
+                </template>
                 <SwitchSwatch v-if="chosen.kind === 'imported'" :color="chosen.row.color" :id="chosen.row.id" size="sm" />
                 <SwitchSwatch v-else-if="chosenShared" :color="chosenShared.color" :id="chosenShared.id" size="sm" />
                 <SwitchSwatch v-else :color="chosenColor" custom size="sm" />
                 <span class="nm">{{ chosenDisplayName }}</span>
                 <span class="mm">{{ mm(chosenEffectivePair.rangeUm) }} mm</span>
               </div>
-              <div class="csw-acts">
+              <div v-if="!asking && !running" class="csw-acts">
                 <Button v-if="chosenReady" ref="entryActBtnRef" variant="ghost" size="sm" :icon="IconCopy" @click="openCopyForm(chosenReady)">{{ t('csw.copy') }}</Button>
                 <Button v-else-if="chosenUser" ref="entryActBtnRef" variant="ghost" size="sm" :icon="IconPencil" @click="openEditForm(chosenUser)">{{ t('csw.edit') }}</Button>
                 <Button v-else-if="chosenIsGeneric" ref="entryActBtnRef" variant="ghost" size="sm" :icon="IconPencil" @click="openGenericForm">{{ t('csw.genericEdit') }}</Button>
               </div>
             </div>
-            <p v-for="(line, i) in genericChosenLines" :key="i" class="swp__info">
-              <IconInfoCircle :size="15" aria-hidden="true" />{{ line }}
-            </p>
-            <template v-if="chosenReady">
-              <p
-                v-for="n in chosenReady.notes"
-                :key="n"
-                :class="NOTE_WARN.has(n) ? 'swp__warn' : 'swp__info'"
-              >
-                <IconAlertTriangle v-if="NOTE_WARN.has(n)" :size="15" aria-hidden="true" />
-                <IconInfoCircle v-else :size="15" aria-hidden="true" />
-                {{ readyNoteText(chosenReady, n) }}
+
+            <!-- Question view (always asked on generic Apply) -->
+            <template v-if="asking && genericShownPlan">
+              <div class="csw-ask" role="group" :aria-labelledby="askTitleId" :aria-describedby="askBodyId">
+                <IconAlertTriangle :size="16" aria-hidden="true" />
+                <div class="csw-ask__text">
+                  <b :id="askTitleId">{{ t('swl.askTitle', { n: genericShownPlan.keys.length }) }}</b>
+                  <span :id="askBodyId">{{ t('swl.askBody', { name: device.displayName }) }}</span>
+                </div>
+              </div>
+              <p v-if="running" class="swp__info" role="status" data-testid="switch-op-running">
+                <IconInfoCircle :size="15" aria-hidden="true" />{{ t('swl.op.running') }}
               </p>
             </template>
-            <p v-if="chosenUser?.note" class="swp__info csw-noteline" :title="chosenUser.note">
-              <IconInfoCircle :size="15" aria-hidden="true" />{{ t('csw.noteLine', { note: chosenUser.note }) }}
+
+            <!-- Rename-only (0 HID, works even when writes are off/refused) -->
+            <p v-else-if="isGenericRenameOnly" class="swp__info">
+              <IconInfoCircle :size="15" aria-hidden="true" />{{ t('csw.renameOnly') }}
             </p>
+
+            <!-- Summary when Apply is on (items 1–7 in exact order) -->
+            <template v-else-if="genericApplyOn && genericShownPlan">
+              <!-- 1. Choice lines, ready notes, own note -->
+              <p v-for="(line, i) in genericChosenLines" :key="i" class="swp__info">
+                <IconInfoCircle :size="15" aria-hidden="true" />{{ line }}
+              </p>
+              <template v-if="chosenReady">
+                <p
+                  v-for="n in chosenReady.notes"
+                  :key="n"
+                  :class="NOTE_WARN.has(n) ? 'swp__warn' : 'swp__info'"
+                >
+                  <IconAlertTriangle v-if="NOTE_WARN.has(n)" :size="15" aria-hidden="true" />
+                  <IconInfoCircle v-else :size="15" aria-hidden="true" />
+                  {{ readyNoteText(chosenReady, n) }}
+                </p>
+              </template>
+              <p v-if="chosenUser?.note" class="swp__info csw-noteline" :title="chosenUser.note">
+                <IconInfoCircle :size="15" aria-hidden="true" />{{ t('csw.noteLine', { note: chosenUser.note }) }}
+              </p>
+
+              <!-- 2. Lowered distances -->
+              <p v-if="genericLowered.act" class="swp__warn" data-testid="generic-clamp-act">
+                <IconAlertTriangle :size="15" aria-hidden="true" />{{ t('sw.clampAct', { n: genericLowered.act, max: genericLowered.maxMm }) }}
+              </p>
+              <p v-if="genericLowered.other" class="swp__warn" data-testid="generic-clamp-other">
+                <IconAlertTriangle :size="15" aria-hidden="true" />{{ t('sw.clampOther', { n: genericLowered.other, max: genericLowered.maxMm }) }}
+              </p>
+
+              <!-- 3. Deeper DKS / MPT -->
+              <p v-if="genericDeeper" class="swp__warn" data-testid="generic-deeper">
+                <IconAlertTriangle :size="15" aria-hidden="true" />{{ t('swl.deeper', { n: genericDeeper.n, mm: genericDeeper.mm, page: t('page.advanced') }) }}
+              </p>
+
+              <!-- 4. Left out -->
+              <p
+                v-for="item in genericLeftOut"
+                :key="item.why"
+                :class="item.warn ? 'swp__warn' : 'swp__info'"
+                :data-testid="`generic-leftout-${item.why}`"
+              >
+                <IconAlertTriangle v-if="item.warn" :size="15" aria-hidden="true" />
+                <IconInfoCircle v-else :size="15" aria-hidden="true" />
+                {{ item.text }}
+              </p>
+
+              <!-- 5. Profile scope + maker web note -->
+              <p class="swp__info" data-testid="generic-profile-note">
+                <IconInfoCircle :size="15" aria-hidden="true" />{{ t('swl.profileNote', { n: genericShownPlan.profile + 1 }) }}
+              </p>
+
+              <!-- 6. Two or more keys -->
+              <p v-if="genericShownPlan.keys.length >= 2" class="swp__info" data-testid="generic-first-key-note">
+                <IconInfoCircle :size="15" aria-hidden="true" />{{ t('swl.firstKeyNote', { n: genericShownPlan.keys.length - 1 }) }}
+              </p>
+
+              <!-- 7. No serial -->
+              <template v-if="genericShownPlan.noSerial">
+                <div class="swp__warn swp__noserial" data-testid="generic-noserial-note">
+                  <IconAlertTriangle :size="15" aria-hidden="true" />
+                  <span class="swp__noserial-text">{{ t('swl.noSerialNote') }}</span>
+                  <Button
+                    v-if="activeBaseline"
+                    variant="secondary"
+                    size="sm"
+                    :icon="IconDownload"
+                    data-testid="generic-noserial-download"
+                    @click="onDownloadBackup"
+                  >{{ t('swl.downloadBackup') }}</Button>
+                </div>
+                <p v-if="genericNoSerialAllUnknown" class="swp__warn" data-testid="generic-noserial-unknown">
+                  <IconAlertTriangle :size="15" aria-hidden="true" />{{ t('swl.noSerialAllUnknown', { name: device.displayName }) }}
+                </p>
+              </template>
+            </template>
+
+            <!-- Refused with a choice selected: keep choice details -->
+            <template v-else>
+              <p v-for="(line, i) in genericChosenLines" :key="i" class="swp__info">
+                <IconInfoCircle :size="15" aria-hidden="true" />{{ line }}
+              </p>
+              <template v-if="chosenReady">
+                <p
+                  v-for="n in chosenReady.notes"
+                  :key="n"
+                  :class="NOTE_WARN.has(n) ? 'swp__warn' : 'swp__info'"
+                >
+                  <IconAlertTriangle v-if="NOTE_WARN.has(n)" :size="15" aria-hidden="true" />
+                  <IconInfoCircle v-else :size="15" aria-hidden="true" />
+                  {{ readyNoteText(chosenReady, n) }}
+                </p>
+              </template>
+              <p v-if="chosenUser?.note" class="swp__info csw-noteline" :title="chosenUser.note">
+                <IconInfoCircle :size="15" aria-hidden="true" />{{ t('csw.noteLine', { note: chosenUser.note }) }}
+              </p>
+            </template>
           </template>
-          <p :id="applyWhyId" class="swp__info swp__why" data-testid="apply-disabled-why">
+
+          <p v-if="!asking && genericWhyText" :id="applyWhyId" class="swp__info swp__why" data-testid="apply-disabled-why">
             <IconInfoCircle :size="15" aria-hidden="true" />{{ genericWhyText }}
           </p>
+          <template v-if="!asking && genericNoKeysLeftOut.length">
+            <p
+              v-for="item in genericNoKeysLeftOut"
+              :key="item.why"
+              :class="item.warn ? 'swp__warn' : 'swp__info'"
+              :data-testid="`generic-leftout-${item.why}`"
+            >
+              <IconAlertTriangle v-if="item.warn" :size="15" aria-hidden="true" />
+              <IconInfoCircle v-else :size="15" aria-hidden="true" />
+              {{ item.text }}
+            </p>
+          </template>
         </template>
 
         <template v-else>
@@ -1712,21 +2178,32 @@ function onInnerEscape(e: KeyboardEvent) {
           </template>
         </template>
 
-        <!-- Swap question footer (§7.5) -->
+        <!-- Swap question footer (§7.5, SWL-2d §1) -->
         <template v-else-if="asking">
-          <Button variant="ghost" @click="cancelAsk">{{ t('sw.askBack') }}</Button>
-          <Button variant="secondary" @click="answerAsk('notReplaced')">{{ t('sw.askNo') }}</Button>
-          <Button ref="askYesBtnRef" variant="primary" @click="answerAsk('replaced')">{{ t('sw.askYes') }}</Button>
+          <Button variant="ghost" :disabled="running" @click="cancelAsk">{{ t('sw.askBack') }}</Button>
+          <Button
+            variant="secondary"
+            :disabled="running"
+            :loading="running && runningWhich === 'notReplaced'"
+            @click="answerAsk('notReplaced')"
+          >{{ t(isGeneric ? 'swl.askNo' : 'sw.askNo') }}</Button>
+          <Button
+            ref="askYesBtnRef"
+            variant="primary"
+            :disabled="running"
+            :loading="running && runningWhich === 'replaced'"
+            @click="answerAsk('replaced')"
+          >{{ t('sw.askYes') }}</Button>
         </template>
 
         <!-- Default picker footer -->
         <template v-else>
-          <Button variant="secondary" @click="open = false">{{ t('sw.cancel') }}</Button>
+          <Button variant="secondary" :disabled="running" @click="open = false">{{ t('sw.cancel') }}</Button>
           <Button
             ref="applyBtnRef"
             variant="primary"
             :disabled="applyDisabled"
-            :aria-describedby="isGeneric ? applyWhyId : undefined"
+            :aria-describedby="isGeneric && applyDisabled && genericWhyText ? applyWhyId : undefined"
             @click="onApplyClick"
           >{{ applyLabel }}</Button>
         </template>
@@ -1906,6 +2383,17 @@ function onInnerEscape(e: KeyboardEvent) {
 .csw-ask__text { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: var(--fs-label); line-height: 1.45; color: var(--fg-1); }
 .csw-ask__text b { font-size: var(--fs-body); font-weight: 600; }
 
+.swp__alert {
+  display: flex; align-items: flex-start; gap: var(--s-2); padding: var(--s-2) var(--s-3);
+  border-radius: var(--r-control);
+  border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent);
+  background: color-mix(in srgb, var(--warn) var(--soft-pct), var(--bg-2));
+  color: var(--fg-1); font-size: var(--fs-label); line-height: 1.45;
+}
+.swp__alert > svg { color: var(--warn); flex: none; margin-top: 2px; }
+.swp__alert-body { display: flex; flex-direction: column; align-items: flex-start; gap: var(--s-2); min-width: 0; flex: 1; }
+.swp__noserial { align-items: center; flex-wrap: wrap; }
+.swp__noserial-text { flex: 1 1 220px; min-width: 0; }
 .csw-foot-left { margin-right: auto; }
 .csw-danger-ghost { color: var(--danger); }
 </style>

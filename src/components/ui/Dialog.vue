@@ -16,8 +16,13 @@ const open = defineModel<boolean>('open', { required: true });
 // A page or tab kept alive and hidden (KeepAlive) closes what it had open: no overlay of a hidden tab (DESIGN E §3.6).
 onDeactivated(() => { open.value = false; });
 /** `describe`: the body is the dialog's description (aria-describedby), so a screen reader reads it after the title; off
- *  by default (a body with a form would be read whole on every open). DESIGN L §3.1. */
-withDefaults(defineProps<{ title: string; width?: number; describe?: boolean }>(), { width: 460, describe: false });
+ *  by default (a body with a form would be read whole on every open). DESIGN L §3.1.
+ *  `locked`: disables closing via Esc, X button and backdrop click while an in-flight operation runs. */
+const props = withDefaults(defineProps<{ title: string; width?: number; describe?: boolean; locked?: boolean }>(), {
+  width: 460,
+  describe: false,
+  locked: false,
+});
 
 const panel = ref<HTMLElement | null>(null);
 const zLayer = ref(0);
@@ -84,7 +89,7 @@ watch(open, async (v) => {
 }, { immediate: true }); // a dialog that is open from its first render (a list in the address) takes the focus too
 
 function trap(e: KeyboardEvent) {
-  if (e.key === 'Escape') { e.stopPropagation(); open.value = false; return; }
+  if (e.key === 'Escape') { e.stopPropagation(); if (!props.locked) open.value = false; return; }
   if (e.key !== 'Tab' || !panel.value) return;
   const f = [...panel.value.querySelectorAll<HTMLElement>('button, input, select, textarea, [tabindex="0"]')].filter((el) => !el.hasAttribute('disabled'));
   if (!f.length) return;
@@ -98,7 +103,7 @@ function trap(e: KeyboardEvent) {
 <template>
   <Teleport to="body">
     <Transition name="dlg">
-      <div v-if="open" class="dlg" :style="{ zIndex: 100 + zLayer }" @pointerdown.self="open = false">
+      <div v-if="open" class="dlg" :style="{ zIndex: 100 + zLayer }" @pointerdown.self="!locked && (open = false)">
         <div
           ref="panel"
           class="dlg__panel"
@@ -112,7 +117,7 @@ function trap(e: KeyboardEvent) {
         >
           <header class="dlg__head">
             <h2 :id="titleId" class="dlg__title">{{ title }}</h2>
-            <IconButton class="dlg__close" :icon="IconX" :label="t('ui.close')" size="sm" @click="open = false" />
+            <IconButton class="dlg__close" :icon="IconX" :label="t('ui.close')" size="sm" :disabled="locked" @click="!locked && (open = false)" />
           </header>
           <div :id="describe ? bodyId : undefined" class="dlg__body"><slot /></div>
           <footer v-if="$slots.footer" class="dlg__foot"><slot name="footer" /></footer>

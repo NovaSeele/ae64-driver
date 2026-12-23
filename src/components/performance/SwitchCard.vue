@@ -1,14 +1,15 @@
 <script setup lang="ts">
 // Switch card of the Switch page: the switch fitted in the selected keys (DESIGN CSW §4.3, §9.5).
 // Picking happens in SwitchPicker. Exposes openPicker() for the Switch tab's check strip (§11.2).
-import { computed, nextTick, ref, watch } from 'vue';
-import { IconAlertTriangle, IconInfoCircle, IconLock, IconPencilPlus, IconPlus, IconReplace } from '@tabler/icons-vue';
+import { computed, nextTick, ref, useId, watch } from 'vue';
+import { IconAlertTriangle, IconCheck, IconInfoCircle, IconLock, IconPencilPlus, IconPlus, IconReplace, IconRotate } from '@tabler/icons-vue';
 import Card from '../ui/Card.vue';
 import Button from '../ui/Button.vue';
 import { formatMm } from '../ui/NumberField.vue';
 import SwitchSwatch from './SwitchSwatch.vue';
 import SwitchListEmpty from './SwitchListEmpty.vue';
 import SwitchPicker from './SwitchPicker.vue';
+import SwitchReturnDialog from './SwitchReturnDialog.vue';
 import SwitchListImport from '../switch/SwitchListImport.vue';
 import SwitchListResult from '../switch/SwitchListResult.vue';
 import type { LearnSpec } from './CustomSwitchForm.vue';
@@ -17,7 +18,10 @@ import type { KeyGroup } from './switchGroups';
 import { CUSTOM_SWITCH_MAX } from '../../data/customSwitch';
 import { findShared } from '../../data/sharedSwitches';
 import { switchBrand, switchName } from '../../data/switchDisplay';
+import { switchCellKey } from '../../lib/switchRecord';
+import { genericPlanRefusalText } from '../../lib/switchOpText';
 import { useDeviceStore } from '../../stores/device';
+import { useMkbwStore } from '../../stores/mkbw';
 import { customSwitchName, usePerformanceStore } from '../../stores/performance';
 import { useSwitchListStore } from '../../stores/switchList';
 import { revealAboveToast } from '../ui/toast';
@@ -29,16 +33,70 @@ const device = useDeviceStore();
 const swl = useSwitchListStore();
 
 const open = ref(false);
+const returnOpen = ref(false);
 const pickerInitial = ref<{ uid: string } | null>(null);
 const pickerDefaultCustom = ref(false);
 const pickerLearn = ref<LearnSpec | null>(null);
 const isGeneric = computed(() => device.support === 'generic');
+const mkbw = computed(() => (isGeneric.value ? useMkbwStore() : null));
+const returnWhyId = useId();
 /** A non-generic board outside the write allow-list (WHOLE P3): the map shows, the switch cannot be changed. */
 const ro = computed(() => !isGeneric.value && !device.boardAllowed);
 const disabled = computed(() => (isGeneric.value ? !props.ids.length : ro.value || !perf.catalog || !props.ids.length));
 const atMax = computed(() => perf.customSwitches.length >= CUSTOM_SWITCH_MAX);
 const foot = ref<HTMLElement | null>(null);
 const lastOpener = ref<HTMLButtonElement | null>(null);
+
+// Generic "Return to original switch" button state (SWL-2d §2)
+const returnPlan = computed(() =>
+  isGeneric.value && props.ids.length ? perf.planGenericSwitch(props.ids, { origin: 'first' }) : null,
+);
+const hasReturnableRecord = computed(() => {
+  if (!isGeneric.value || !mkbw.value || !props.ids.length) return false;
+  if (device.switchKind !== 'free' || mkbw.value.switchRecordState === 'unreadable') return false;
+  const cells = mkbw.value.switchRecord;
+  const prof = device.activeProfile;
+  for (const id of props.ids) {
+    const k = device.keys[id];
+    const cur = perf.values[id];
+    if (!k || !cur) continue;
+    const rec = cells[switchCellKey(prof, `${k.row},${k.col}`)];
+    if (!rec || rec.wrote.length === 0 || rec.id !== cur.axisV2Id) continue;
+    if (cur.axisRangeMax !== rec.first.r || cur.axisCoefficient !== rec.first.c) return true;
+  }
+  return false;
+});
+const returnDisabledWhy = computed<string | null>(() => {
+  const p = returnPlan.value;
+  if (!p || p.refusal === null) return null;
+  if (
+    (p.refusal === 'writesOff' || p.refusal === 'blocked' || p.refusal === 'busy')
+    && hasReturnableRecord.value
+  ) {
+    return genericPlanRefusalText(p.refusal, { boardName: device.displayName, switchKind: device.switchKind });
+  }
+  return null;
+});
+const showReturnBtn = computed(() =>
+  isGeneric.value
+  && (Boolean(returnPlan.value && returnPlan.value.refusal === null && returnPlan.value.keys.length > 0) || returnDisabledWhy.value !== null),
+);
+
+// Generic partial recalibration clear button (SWL-2d §3)
+const selectedRecalIds = computed(() => {
+  if (!isGeneric.value || !perf.needsCal.length) return [];
+  const set = new Set(perf.needsCal);
+  return props.ids.filter((id) => set.has(id));
+});
+const showClearSelectedRecal = computed(() =>
+  selectedRecalIds.value.length > 0 && selectedRecalIds.value.length < perf.needsCal.length,
+);
+
+function openReturn(e: MouseEvent) {
+  if (returnDisabledWhy.value !== null) return;
+  lastOpener.value = (e.currentTarget as HTMLButtonElement | null) ?? null;
+  returnOpen.value = true;
+}
 
 watch(open, (v) => {
   if (!v) {
@@ -73,9 +131,9 @@ function openLearn(e: MouseEvent) {
   open.value = true;
 }
 
-/** Programmatic open used by SwitchTab's check strip (§11.2). Writes nothing until Apply. */
+/** Programmatic open used by SwitchTab's check strip (§11.2, SWL-2d §3). Writes nothing until Apply. */
 function openPicker(initial: { uid: string } | null = null): void {
-  if (ro.value || !perf.catalog) return;
+  if (!isGeneric.value && (ro.value || !perf.catalog)) return;
   lastOpener.value = null;
   pickerInitial.value = initial;
   pickerDefaultCustom.value = Boolean(initial);
@@ -212,13 +270,36 @@ function rowName(g: KeyGroup): string {
       <p v-if="!isGeneric && perf.switchNotices.length" class="swc__note swc__note--warn" role="status">
         <IconAlertTriangle :size="14" aria-hidden="true" />{{ t('sw.normalised', { n: normalisedN }) }}
       </p>
+      <p v-if="returnDisabledWhy" :id="returnWhyId" class="swc__note" data-testid="switch-return-why">
+        <IconInfoCircle :size="14" aria-hidden="true" />{{ returnDisabledWhy }}
+      </p>
     </div>
     <div ref="foot" class="swc__foot">
-      <Button variant="secondary" size="sm" :icon="IconReplace" :disabled="disabled" :title="isGeneric || perf.catalog ? undefined : unsupportedText" @click="openDefault">{{ t(isGeneric ? 'swl.browse' : 'sw.change') }}</Button>
+      <Button variant="secondary" size="sm" :icon="IconReplace" :disabled="disabled" :title="isGeneric || perf.catalog ? undefined : unsupportedText" @click="openDefault">{{ t(isGeneric && device.switchKind !== 'free' ? 'swl.browse' : 'sw.change') }}</Button>
       <Button variant="secondary" size="sm" :icon="IconPencilPlus" :disabled="disabled" :title="isGeneric || perf.catalog ? undefined : unsupportedText" @click="openCustomTab">{{ t('csw.open') }}</Button>
+      <Button
+        v-if="showReturnBtn"
+        variant="secondary"
+        size="sm"
+        :icon="IconRotate"
+        :disabled="returnDisabledWhy !== null"
+        :title="returnDisabledWhy ?? undefined"
+        :aria-describedby="returnDisabledWhy ? returnWhyId : undefined"
+        data-testid="switch-return-btn"
+        @click="openReturn"
+      >{{ t('swl.ret.btn') }}</Button>
+      <Button
+        v-if="showClearSelectedRecal"
+        variant="ghost"
+        size="sm"
+        :icon="IconCheck"
+        data-testid="switch-recal-clear-sel"
+        @click="perf.clearRecal(selectedRecalIds)"
+      >{{ t('swl.recalDoneSel', { n: selectedRecalIds.length }) }}</Button>
       <Button v-if="learnTarget" variant="ghost" size="sm" :icon="IconPlus" :disabled="atMax" :title="atMax ? t('csw.full') : undefined" data-testid="switch-learn" @click="openLearn">{{ t('swl.learn') }}</Button>
     </div>
     <SwitchPicker v-model:open="open" :ids="ids" :initial="pickerInitial" :default-custom="pickerDefaultCustom" :learn="pickerLearn" @applied="onApplied" />
+    <SwitchReturnDialog v-if="isGeneric" v-model:open="returnOpen" :ids="ids" @applied="onApplied" />
   </Card>
 </template>
 

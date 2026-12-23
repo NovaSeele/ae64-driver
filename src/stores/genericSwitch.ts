@@ -14,8 +14,11 @@ import { FW_AXIS } from '../protocol/switches';
 import { t as tr } from '../i18n/vi';
 import { fitPerfToRange } from '../lib/genericFit';
 import { perfRecordEqual } from '../lib/mkbwRestore';
+import { recoveryToastAction } from '../lib/mkbwRoute';
 import { formatMessage, msg, readErrorText } from '../lib/readErrorText';
+import { switchOpText } from '../lib/switchOpText';
 import { hasKnownSwitchTriple, pickWitness, switchCellKey } from '../lib/switchRecord';
+import { useToast } from '../components/ui/toast';
 import { useAdvancedStore } from './advanced';
 import { useDeviceStore } from './device';
 import { useHistoryStore } from './history';
@@ -614,9 +617,9 @@ export const useGenericSwitchStore = defineStore('genericSwitch', () => {
         }));
       if (snapshot.length === 0) return;
       history.push({
-        labelMsg: msg('perf.editLabel', { what: msg('perf.travel'), n: snapshot.length }),
-        undo: () => { lastReplay = replayHistory(snapshot, profile, startConn, 'undo'); },
-        redo: () => { lastReplay = replayHistory(snapshot, profile, startConn, 'redo'); },
+        labelMsg: msg('swl.historyLabel', { n: snapshot.length }),
+        undo: () => { lastReplay = runReplayWithToast(snapshot, profile, startConn, 'undo'); },
+        redo: () => { lastReplay = runReplayWithToast(snapshot, profile, startConn, 'redo'); },
       });
     };
 
@@ -1150,6 +1153,35 @@ export const useGenericSwitchStore = defineStore('genericSwitch', () => {
       resumeHistory();
       releaseSwitchOp();
     }
+  }
+
+  async function runReplayWithToast(
+    entries: readonly GenericSwitchHistoryKey[],
+    profile: number,
+    entryConn: number,
+    dir: 'undo' | 'redo',
+  ): Promise<GenericSwitchApplyResult> {
+    const res = await replayHistory(entries, profile, entryConn, dir);
+    // A stop has shown its own toast, with the way to the recovery card.
+    const told = !res.ok && res.reason?.reported === true;
+    if (device.connection === entryConn && !told && (!res.ok || (res.leftOut && res.leftOut.length > 0))) {
+      const stopped = mkbw.boardStop !== null || mkbw.sessionStop !== null;
+      const out = switchOpText(res, {
+        kind: dir,
+        boardName: device.displayName,
+        switchKind: device.switchKind,
+        stopped,
+      });
+      if (out.text) {
+        useToast().show(
+          out.text,
+          res.ok ? 'warn' : 'error',
+          undefined,
+          out.showRecovery ? recoveryToastAction() : undefined,
+        );
+      }
+    }
+    return res;
   }
 
   /** Awaits the most recent undo/redo switch replay (if any) and returns its result. */

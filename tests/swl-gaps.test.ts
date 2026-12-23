@@ -107,7 +107,7 @@ describe('SWL gaps', () => {
     await flushPromises();
     useSelectionStore().selectMany([id]);
     await flushPromises();
-    const browse = w.findAll('button').find((b) => b.text() === t('swl.browse'))!;
+    const browse = w.findAll('button').find((b) => b.text() === t('sw.change'))!;
     expect(browse.attributes('disabled')).toBeUndefined();
   });
 

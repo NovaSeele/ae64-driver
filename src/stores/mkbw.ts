@@ -2191,6 +2191,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
   function refusalReason(kind?: WriteKind): string {
     // §14.12 (v6.27, V44-4, DESIGN v6.49 D-1): while this session's restore owns the keyboard, every edit is refused with mkbw.restore.running.
     if (restoreRunning.value) return tr('mkbw.restore.running');
+    if (switchOpRunning.value) return tr('mkbw.refusal.switching');
     // 1. An E check fails: E1–E7 (board stop and unreadable record are in E7; session stop is NOT E7, V14-4).
     for (const c of globalChecks.value) {
       if (!c.ok && c.reason) return c.reason;
@@ -5420,6 +5421,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
       return tr('error.notConnected');
     }
     if (restoreRunning.value) return tr('mkbw.restore.running');
+    if (switchOpRunning.value) return tr('mkbw.refusal.switching');
     const un = unreadableRecord.value;
     if (un !== null) return un.kind === 'newerVersion' ? tr('mkbw.e7.newerVersion') : tr('mkbw.e7.unreadable');
     if (denyEntry.value !== null) return deniedText(denyEntry.value);
@@ -5922,6 +5924,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     const parts: StoredMessage[] = [msg('mkbw.restore.done', { n: restoredTargets.size })];
     if (loweredKeys.size > 0) parts.push(msg('mkbw.restore.fitted', { k: loweredKeys.size }));
     if (cmp.axisDiffers) parts.push(msg('mkbw.restore.axisDiffers'));
+    if (cmp.switchDiffers > 0) parts.push(msg('mkbw.restore.switchDiffers', { k: cmp.switchDiffers }));
     if (cmp.sensorDiffers) parts.push(msg('mkbw.restore.sensorDiffers'));
     if (unusableTargets.size > 0) parts.push(msg('mkbw.restore.journalUnusable', { m: unusableTargets.size }));
     return restoreResultOf(true, ...parts);
@@ -5934,7 +5937,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
   async function runRestore(req: RestoreRequest): Promise<RestoreResult> {
     // Step 0: refuse a second restore or restore during a switch operation with 0 frames and no state change (kills MW7-21).
     if (restoreRunning.value || switchOpRunning.value) {
-      const res = restoreResultOf(false, msg('mkbw.restore.running'));
+      const res = restoreResultOf(false, msg(switchOpRunning.value ? 'mkbw.refusal.switching' : 'mkbw.restore.running'));
       useToast().show(res.message, 'error');
       return res;
     }
@@ -6198,7 +6201,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     },
     enqueueRefusal: (kind?: WriteKind) => {
       if (restoreRunning.value) return tr('mkbw.restore.running');
-      if (switchOpRunning.value) return tr('mkbw.refusal.blocked');
+      if (switchOpRunning.value) return tr('mkbw.refusal.switching');
       // DESIGN v6.49 P2 / P3: refuse edits while a pending backup read covers them; never leave them queued.
       if (backupReading.value) {
         const needsProfile = kind === undefined || PROFILE_KIND_SET.has(kind);

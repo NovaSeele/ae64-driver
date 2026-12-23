@@ -59,6 +59,7 @@ export const mkbwVi = {
   'mkbw.refusal.sessionStopped': 'Đã dừng ghi cho lần kết nối này.',
   'mkbw.refusal.journalBlocking': '{k} giá trị có thể khác bản sao lưu.',
   'mkbw.refusal.blocked': 'Ứng dụng đã chặn lần ghi này để giữ an toàn cho bàn phím.',
+  'mkbw.refusal.switching': 'Đang đổi switch. Sửa tiếp khi xong.',
 
   // §14.10, §14.11 stops, timeouts, F4 & replug check
   'mkbw.stop.boardToast': '{name} trả về giá trị khác giá trị vừa ghi ({what}). Đã dừng ghi.',
@@ -141,6 +142,7 @@ export const mkbwVi = {
   'mkbw.restore.fileTooLarge': 'File này quá lớn để là bản sao lưu (trên 1 MB).',
   'mkbw.restore.outOfLimit': 'Không khôi phục được: {what} trong file vượt giới hạn ({limit}).',
   'mkbw.restore.axisDiffers': 'Giá trị trục khác bản sao lưu; ứng dụng không bao giờ ghi giá trị này.',
+  'mkbw.restore.switchDiffers': '{k} phím đang mang switch khác với bản sao lưu; bản sao lưu không đổi switch.',
   'mkbw.restore.sensorDiffers': 'Thông số cảm biến hoặc hiệu chuẩn khác bản sao lưu; ứng dụng giữ nguyên giá trị hiện tại trên bàn phím.',
   'mkbw.restore.journalUnusable': '{m} giá trị trong nhật ký không đọc được nên ứng dụng không dùng và vẫn giữ trong nhật ký; nếu phím đang đúng, chọn “Giữ giá trị hiện tại”.',
   'mkbw.restore.done': 'Đã khôi phục {n} giá trị.',

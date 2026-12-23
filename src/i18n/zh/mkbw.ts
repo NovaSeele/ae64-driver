@@ -61,6 +61,7 @@ export const mkbwZh: Record<keyof typeof mkbwVi, string> = {
   'mkbw.refusal.sessionStopped': '本次连接的写入已停止。',
   'mkbw.refusal.journalBlocking': '{k|# 个数值|# 个数值}可能与备份不同。',
   'mkbw.refusal.blocked': '应用已阻止此次写入，以保证键盘安全。',
+  'mkbw.refusal.switching': '正在更换轴体。完成后可继续编辑。',
 
   // §14.10, §14.11 stops, timeouts, F4 & replug check
   'mkbw.stop.boardToast': '{name} 返回的值与写入的值不同（{what}）。写入已停止。',
@@ -143,6 +144,7 @@ export const mkbwZh: Record<keyof typeof mkbwVi, string> = {
   'mkbw.restore.fileTooLarge': '此文件过大，不是备份文件（超过 1 MB）。',
   'mkbw.restore.outOfLimit': '无法恢复：文件中的{what}超出限制（{limit}）。',
   'mkbw.restore.axisDiffers': '轴体值与备份不同；应用从不写入此值。',
+  'mkbw.restore.switchDiffers': '{k|# 个按键|# 个按键}当前使用的轴体与备份不同；备份不会更改轴体。',
   'mkbw.restore.sensorDiffers': '传感器或校准值与备份不同；应用保留了键盘当前的数值。',
   'mkbw.restore.journalUnusable': '日志中有 {m|# 个数值|# 个数值}无法读取，因此应用未使用，仍保留在日志中；如果键盘当前正常，请选择「保留键盘当前值」。',
   'mkbw.restore.done': '已恢复 {n|# 个数值|# 个数值}。',

@@ -1,6 +1,8 @@
 // Shared UI helpers for MKB-W (DESIGN MKB §14.1, §14.3.3, §14.16, PLAN-3b-ui §2.1).
 import { downloadKeyboardExport } from '../data/keyboardExport';
 import type { ProtocolVersion, SupportLevel } from '../protocol/types';
+import { backupFileName } from '../stores/mkbw';
+import type { MkbwBackup } from '../stores/mkbw';
 
 export { SETTINGS_MKBW_ROUTE } from './mkbwRoute';
 
@@ -27,4 +29,12 @@ export function isMkbwUnlistedCardShown(device: MkbwUiDevice): boolean {
 /** Saves a JSON string as a local file download via the shared keyboard-export helper. */
 export function downloadJsonFile(fileName: string, json: string): void {
   downloadKeyboardExport(fileName, json);
+}
+
+/** Downloads a stored profile backup JSON file (shared by GenericWriteCard and SwitchPicker). */
+export function downloadBaselineBackup(profile: number, backup: MkbwBackup): void {
+  downloadJsonFile(
+    backupFileName(backup.identity.boardIdHex, profile),
+    `${JSON.stringify(backup, null, 2)}\n`,
+  );
 }

@@ -21,7 +21,9 @@ import { GENERIC_UID, switchCaps, writeSwitchCaps } from '../../data/customSwitc
 import type { SwitchCapsView } from '../../data/customSwitch';
 import { findShared } from '../../data/sharedSwitches';
 import { switchBrand, switchName } from '../../data/switchDisplay';
+import { switchCellKey } from '../../lib/switchRecord';
 import { useDeviceStore } from '../../stores/device';
+import { useMkbwStore } from '../../stores/mkbw';
 import { useSelectionStore } from '../../stores/selection';
 import { customSwitchName, isKnownMode, usePerformanceStore } from '../../stores/performance';
 import type { LostKey, StaleKey } from '../../stores/performance';
@@ -35,6 +37,7 @@ const perf = usePerformanceStore();
 const sel = useSelectionStore();
 const router = useRouter();
 const isGeneric = computed(() => device.support === 'generic');
+const mkbw = computed(() => (isGeneric.value ? useMkbwStore() : null));
 const capViewId = useId();
 const switchCardRef = ref<InstanceType<typeof SwitchCard> | null>(null);
 
@@ -203,7 +206,7 @@ function nameOfKey(k: PhysicalKey): string | undefined {
 function legendFor(view: SwitchCapsView): LegendItem[] {
   const items: LegendItem[] = [{ text: t(view === 'travel' ? 'swp.showsTravel' : 'swp.shows') }];
   if (multi.value) items.push({ sample: 'bar', colors: groups.value.map((_, i) => toneOf(i)), label: t('swp.showsGroupsGlyph'), text: t('swp.showsGroups') });
-  if (!isGeneric.value && perf.needsCal.length) items.push({ sample: 'flag', label: t('sel.flaggedGlyph'), text: t('sel.flagged') });
+  if (perf.needsCal.length) items.push({ sample: 'flag', label: t('sel.flaggedGlyph'), text: t('sel.flagged') });
   return items;
 }
 
@@ -229,10 +232,10 @@ function formatKeyList(keyIds: readonly number[]): string {
 
 const uncalKeys = computed(() => formatKeyList(perf.needsCal));
 
-// ---- Check strip rows (§11.2): stale assigned groups, lost assigned groups, unassigned lost keys
+// ---- Check strip rows (§11.2 on AE64; SWL-2d §3 forgotten-by-keyboard on generic)
 interface CheckRow {
   key: string;
-  kind: 'stale' | 'lostNamed' | 'lost';
+  kind: 'stale' | 'lostNamed' | 'lost' | 'forgotten';
   ids: number[];
   uid?: string;
   forgetName?: string;
@@ -241,6 +244,37 @@ interface CheckRow {
 
 const checkRows = computed<CheckRow[]>(() => {
   const rows: CheckRow[] = [];
+
+  if (isGeneric.value) {
+    const cells = mkbw.value?.switchRecord;
+    if (!cells) return rows;
+    const prof = device.activeProfile;
+    const forgottenByUid = new Map<string, StaleKey[]>();
+    for (const s of perf.staleKeys) {
+      const k = device.keys[s.id];
+      if (!k) continue;
+      const rec = cells[switchCellKey(prof, `${k.row},${k.col}`)];
+      if (!rec || rec.wrote.length === 0) continue;
+      if (s.actual.axisRangeMax !== rec.first.r || s.actual.axisCoefficient !== rec.first.c) continue;
+      const arr = forgottenByUid.get(s.uid);
+      if (arr) arr.push(s);
+      else forgottenByUid.set(s.uid, [s]);
+    }
+    for (const [uid, list] of forgottenByUid) {
+      const first = list[0];
+      const keyIds = list.map((x) => x.id);
+      const forgetName = first.isGeneric ? t('csw.generic') : first.custom.name;
+      rows.push({
+        key: `forgotten:${uid}`,
+        kind: 'forgotten',
+        ids: keyIds,
+        uid,
+        forgetName,
+        text: t('swl.forgottenRow', { n: keyIds.length, keys: formatKeyList(keyIds) }),
+      });
+    }
+    return rows;
+  }
 
   // Stale assigned entries, grouped by uid in board order
   const staleByUid = new Map<string, StaleKey[]>();
@@ -317,9 +351,9 @@ const checkRows = computed<CheckRow[]>(() => {
   return rows;
 });
 
-/** "Áp dụng lại": selects the keys and opens SwitchPicker on the custom tab with the entry chosen. 0 HID (§11.2, M15). */
+/** "Áp dụng lại": selects the keys and opens SwitchPicker on the custom tab with the entry chosen. 0 HID (§11.2, M15, SWL-2d §3). */
 async function reapplyRow(row: CheckRow) {
-  if (!row.uid || !canEdit.value) return;
+  if (!row.uid || (!isGeneric.value && !canEdit.value)) return;
   sel.selectMany(row.ids);
   await nextTick();
   switchCardRef.value?.openPicker({ uid: row.uid });
@@ -358,7 +392,7 @@ const verifyMm = computed(() => (perf.verify ? mm(perf.verify.rangeUm) : ''));
         :sublabel="capView === 'travel' ? travelSublabel : undefined"
         :sublabel-aria="travelAria"
         :status="nameOfKey"
-        :flag="isGeneric ? undefined : uncalFlag"
+        :flag="uncalFlag"
         :loading="perf.loading"
         selectable
       >
@@ -386,9 +420,16 @@ const verifyMm = computed(() => (perf.verify ? mm(perf.verify.rangeUm) : ''));
               <button type="button" class="swp__recal-go" @click="recalibrate">{{ t('sw.recalGo') }}</button>
             </span>
           </div>
+          <div v-else-if="isGeneric && perf.needsCal.length" class="swp__recal" role="status" data-testid="switch-generic-recal">
+            <IconAlertTriangle :size="16" aria-hidden="true" />
+            <span class="swp__recal-text">
+              {{ t('swl.recalStatus', { n: perf.needsCal.length, keys: uncalKeys, name: device.displayName }) }}
+              <Button variant="secondary" size="sm" data-testid="switch-recal-clear-all" @click="perf.clearRecal([...perf.needsCal])">{{ t('swl.recalDone') }}</Button>
+            </span>
+          </div>
 
-          <!-- Check strip (§11.2, AE64 only) -->
-          <div v-if="!isGeneric && checkRows.length" class="swp__chk" role="region" :aria-label="t('sw.checkTitle')">
+          <!-- Check strip (§11.2 on AE64; forgotten-by-keyboard on generic) -->
+          <div v-if="checkRows.length" class="swp__chk" role="region" :aria-label="t('sw.checkTitle')">
             <IconAlertTriangle :size="16" aria-hidden="true" />
             <div class="swp__chk-body">
               <b class="swp__chk-title">{{ t('sw.checkTitle') }}</b>
@@ -405,12 +446,12 @@ const verifyMm = computed(() => (perf.verify ? mm(perf.verify.rangeUm) : ''));
                     <Button variant="secondary" size="sm" :disabled="!canEdit" @click="pickForLost(row)">{{ t('sw.pickFor') }}</Button>
                   </template>
                   <template v-else>
-                    <Button variant="secondary" size="sm" :disabled="!canEdit" @click="reapplyRow(row)">{{ t('sw.reapply') }}</Button>
-                    <Button variant="ghost" size="sm" :title="t('sw.forgetTitle', { name: row.forgetName ?? '' })" @click="forgetRow(row)">{{ t('sw.forget') }}</Button>
+                    <Button variant="secondary" size="sm" :disabled="!isGeneric && !canEdit" @click="reapplyRow(row)">{{ t('sw.reapply') }}</Button>
+                    <Button variant="ghost" size="sm" :title="t('sw.forgetTitle', { name: row.forgetName ?? '' })" @click="forgetRow(row)">{{ t(row.kind === 'forgotten' ? 'swl.forgetBtn' : 'sw.forget') }}</Button>
                   </template>
                 </div>
               </div>
-              <p v-if="perf.lostKeys.length" class="swp__chk-why">{{ t('sw.lostWhy') }}</p>
+              <p v-if="!isGeneric && perf.lostKeys.length" class="swp__chk-why">{{ t('sw.lostWhy') }}</p>
             </div>
           </div>
 

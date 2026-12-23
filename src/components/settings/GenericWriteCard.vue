@@ -12,7 +12,6 @@ import {
   ALL_WRITE_KINDS,
   MKBW_BACKUP_FILE_MAX_BYTES,
   appBuildVersion,
-  backupFileName,
   restoreResultOf,
   useMkbwStore,
 } from '../../stores/mkbw';
@@ -25,6 +24,7 @@ import type {
 import { ReportedError, isReported } from '../../stores/sync';
 import type { WriteKind } from '../../protocol/genericWrite';
 import {
+  downloadBaselineBackup,
   downloadJsonFile,
   GITHUB_WRITE_ERROR_ISSUE_URL,
   isMkbwUiShown,
@@ -467,10 +467,7 @@ async function onConfirmRebackup() {
 }
 
 function onDownloadBaseline(profile: number, backup: MkbwBackup) {
-  downloadJsonFile(
-    backupFileName(backup.identity.boardIdHex, profile),
-    `${JSON.stringify(backup, null, 2)}\n`,
-  );
+  downloadBaselineBackup(profile, backup);
 }
 
 async function runRestoreAction(fn: () => Promise<RestoreResult>, returnTestId: string) {
