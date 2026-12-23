@@ -72,9 +72,10 @@ lắp, ứng dụng sẽ ghi hành trình và hệ số của switch đó. Ứng
 còn lại. Giá trị ban đầu của từng phím được giữ lại để bạn trả switch về như cũ. Việc này mới chỉ được thử với bàn phím giả lập.
 
 Bạn có thể mang danh sách switch riêng của bàn phím từ trang của hãng sang bằng một dấu trang. **Nếu ứng dụng chưa dùng được
-danh sách đó, ứng dụng tự gửi nó cho EverDriver** để bổ sung hỗ trợ: chỉ có dữ liệu switch và mã bảng mạch, hoặc chỉ có tên
-các trường dữ liệu của trang khi không tìm thấy danh sách. Không có tài khoản, số serial hay phím bạn gõ. Danh sách dùng được
-thì chỉ gửi khi bạn bấm nút gửi.
+danh sách đó, ứng dụng tự gửi nó cho EverDriver** để bổ sung hỗ trợ. Những gì được gửi: danh sách switch, hoặc chỉ có tên
+các trường dữ liệu của trang khi không tìm thấy danh sách; mã bảng mạch; mã USB của bàn phím đang kết nối; tên miền trang của
+hãng; phiên bản ứng dụng và đó là bản web hay desktop; và thời điểm gửi. Không có tài khoản, số serial hay phím bạn gõ. Danh
+sách dùng được thì chỉ gửi khi bạn bấm nút gửi, kèm cùng các thông tin trên.
 
 ## Ứng dụng desktop (Windows)
 

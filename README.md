@@ -74,9 +74,10 @@ on with the rest. The first values of every key are kept, so you can return to t
 tested with simulated keyboards.
 
 You can bring over your keyboard's own switch list from the maker's page with a bookmark. **If the app cannot use that list
-yet, it sends it to EverDriver by itself**, to help add support: only switch data and the board id, or only the names of the
-page's data fields when no list was found. No account, no serial number and no key presses. A list the app can use is sent
-only when you press the send button.
+yet, it sends it to EverDriver by itself**, to help add support. What is sent: the switch list, or only the names of the
+page's data fields when no list was found; the board id; the USB id of the connected keyboard; the host name of the maker's
+page; the app version, and whether it is the web or the desktop app; and the time. No account, no serial number and no key
+presses. A list the app can use is sent only when you press the send button, with the same details.
 
 ## Desktop app (Windows)
 
