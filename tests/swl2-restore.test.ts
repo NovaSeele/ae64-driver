@@ -724,7 +724,7 @@ describe('end-to-end switch restore via useMkbwStore', () => {
       expect(after.normalPress).toBe(orig0.normalPress);
       expect(after.axisRangeMax).toBe(3500);
       expect(after.axisCoefficient).toBe(19000);
-      expect(res.message).toContain(tr('mkbw.restore.switchDiffers', { k: 1 }));
+      expect(res.message).toContain(tr('mkbw.restore.switchKept', { k: 1 }));
       expect(mkbw.journal).toHaveLength(0);
       await device.disconnect({ flush: false });
     }

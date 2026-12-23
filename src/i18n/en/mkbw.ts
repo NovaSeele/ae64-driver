@@ -145,6 +145,7 @@ export const mkbwEn: Record<keyof typeof mkbwVi, string> = {
   'mkbw.restore.outOfLimit': 'Cannot restore: {what} in the file is outside the limit ({limit}).',
   'mkbw.restore.axisDiffers': 'The axis value differs from the backup; the app never writes this value.',
   'mkbw.restore.switchDiffers': '{k|# key uses|# keys use} a different switch from the backup; a backup does not change switches.',
+  'mkbw.restore.switchKept': '{k|# key keeps|# keys keep} the present switch: the switch values on the keyboard no longer match what the app saved.',
   'mkbw.restore.sensorDiffers': 'The sensor or calibration values differ from the backup; the app kept the keyboard\'s current values.',
   'mkbw.restore.journalUnusable': '{m|# value in the journal could not be read, so the app did not use it and kept it|# values in the journal could not be read, so the app did not use them and kept them} in the journal; if the keyboard is right, choose “Keep the keyboard\'s values”.',
   'mkbw.restore.done': 'Restored {n|# value|# values}.',

@@ -5936,7 +5936,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     const parts: StoredMessage[] = [msg('mkbw.restore.done', { n: restoredTargets.size })];
     if (loweredKeys.size > 0) parts.push(msg('mkbw.restore.fitted', { k: loweredKeys.size }));
     if (cmp.axisDiffers) parts.push(msg('mkbw.restore.axisDiffers'));
-    if (cmp.switchDiffers > 0) parts.push(msg('mkbw.restore.switchDiffers', { k: cmp.switchDiffers }));
+    if (cmp.switchDiffers > 0) parts.push(msg(req.kind === 'journal' ? 'mkbw.restore.switchKept' : 'mkbw.restore.switchDiffers', { k: cmp.switchDiffers }));
     if (cmp.sensorDiffers) parts.push(msg('mkbw.restore.sensorDiffers'));
     if (unusableTargets.size > 0) parts.push(msg('mkbw.restore.journalUnusable', { m: unusableTargets.size }));
     return restoreResultOf(true, ...parts);

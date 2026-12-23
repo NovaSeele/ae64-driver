@@ -12,6 +12,7 @@ import { switchIdentityKey, swatchForKeySwitch } from './switchGroups';
 import type { SwatchProps } from './switchGroups';
 import { switchName } from '../../data/switchDisplay';
 import { SETTINGS_MKBW_ROUTE } from '../../lib/mkbwUi';
+import { recoveryToastAction } from '../../lib/mkbwRoute';
 import {
   formatUmMm3, genericPlanRefusalText, summarizeLeftOut, summarizeLowered, switchOpText,
 } from '../../lib/switchOpText';
@@ -187,13 +188,16 @@ async function runReturn(replaced: boolean) {
       emit('applied');
     } else {
       const stopped = Boolean(mkbw.value && (mkbw.value.boardStop !== null || mkbw.value.sessionStop !== null));
-      opError.value = switchOpText(res, {
+      const out = switchOpText(res, {
         kind: 'return',
         boardName: device.displayName,
         switchKind: device.switchKind,
         stopped,
       });
-      if (opError.value.showRecovery) dropStopToast(res);
+      if (out.showRecovery) dropStopToast(res);
+      if (open.value) opError.value = out;
+      // The page was left (browser Back) and took the dialog with it: the toast tells it.
+      else useToast().show(out.text, 'error', undefined, out.showRecovery ? recoveryToastAction() : undefined);
     }
   } finally {
     running.value = false;

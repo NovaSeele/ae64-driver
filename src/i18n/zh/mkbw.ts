@@ -145,6 +145,7 @@ export const mkbwZh: Record<keyof typeof mkbwVi, string> = {
   'mkbw.restore.outOfLimit': '无法恢复：文件中的{what}超出限制（{limit}）。',
   'mkbw.restore.axisDiffers': '轴体值与备份不同；应用从不写入此值。',
   'mkbw.restore.switchDiffers': '{k|# 个按键|# 个按键}当前使用的轴体与备份不同；备份不会更改轴体。',
+  'mkbw.restore.switchKept': '{k|# 个按键|# 个按键}未能恢复原轴体，因为键盘上的轴体参数已与应用保存时不同。',
   'mkbw.restore.sensorDiffers': '传感器或校准值与备份不同；应用保留了键盘当前的数值。',
   'mkbw.restore.journalUnusable': '日志中有 {m|# 个数值|# 个数值}无法读取，因此应用未使用，仍保留在日志中；如果键盘当前正常，请选择「保留键盘当前值」。',
   'mkbw.restore.done': '已恢复 {n|# 个数值|# 个数值}。',

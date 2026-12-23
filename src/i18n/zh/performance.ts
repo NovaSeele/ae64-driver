@@ -331,7 +331,7 @@ export const performanceZh: Record<keyof typeof performanceVi, string> = {
   'swl.op.storageFailed': '无法在本电脑上保存原轴体记录，因此应用未写入。',
   'swl.op.armRefused': '应用的安全锁拒绝写入这些数值。',
   'swl.op.stopped': '从键盘读回的数值不正确，或键盘未响应。写入已停止；请前往「{page}」中的「{card}」恢复旧值。',
-  'swl.op.stoppedAfter': '已写入，但读回时有按键的数值不同。写入已停止；请前往「{page}」中的「{card}」恢复正确的数值。',
+  'swl.op.stoppedAfter': '已写入，但最后一次读回时有按键的数值不同，或键盘没有响应。写入已停止；请前往「{page}」中的「{card}」恢复正确的数值。',
   'swl.op.undoLeftOut': '{n|# 个按键|# 个按键}无法撤销，因为键盘上的数值已改变。',
   'swl.historyLabel': '更换轴体 · {n|# 键|# 键}',
   'swl.ret.btn': '恢复原轴体',

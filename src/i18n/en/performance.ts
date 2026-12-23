@@ -331,7 +331,7 @@ export const performanceEn: Record<keyof typeof performanceVi, string> = {
   'swl.op.storageFailed': 'Could not save the original switches on this computer, so the app did not write.',
   'swl.op.armRefused': 'The app’s safety lock refused to write these values.',
   'swl.op.stopped': 'The values read back from the keyboard are not right, or it did not answer. Writes stopped; open “{card}” in {page} to restore the previous values.',
-  'swl.op.stoppedAfter': 'The change was written, but a key read back different values. Writes stopped; open “{card}” in {page} to put the right values back.',
+  'swl.op.stoppedAfter': 'The change was written, but at the last check a key held different values or the keyboard did not answer. Writes stopped; open “{card}” in {page} to put the right values back.',
   'swl.op.undoLeftOut': '{n|# key could|# keys could} not be undone because the values on the keyboard changed.',
   'swl.historyLabel': 'Change switch · {n|# key|# keys}',
   'swl.ret.btn': 'Return to original switch',

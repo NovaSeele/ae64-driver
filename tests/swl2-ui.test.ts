@@ -53,6 +53,11 @@ import { waitForAutoWrites } from './helpers/mkbwAuto';
 
 vi.setConfig({ testTimeout: 30_000 });
 
+/** An operation on two keys can take over a second on a busy PC (the default limit of `vi.waitFor`). */
+function settled(check: () => void): Promise<void> {
+  return vi.waitFor(check, { timeout: 15_000, interval: 10 });
+}
+
 const SHARED_0 = SHARED_SWITCHES[0]; // 3310 / 20500 (or first shared row)
 const SHARED_1 = SHARED_SWITCHES.find((s) => s.rangeMax !== SHARED_0.rangeMax && s.coefficient !== SHARED_0.coefficient)!;
 const SHARED_SHORT = SHARED_SWITCHES.reduce((min, r) => (r.rangeMax < min.rangeMax ? r : min), SHARED_SWITCHES[0]);
@@ -434,7 +439,7 @@ describe('SwitchPicker generic choices, exact frame counts, identity, and ok toa
 
     const frameStart = mock.frameLog.length;
     footBtn(t('sw.askYes'))!.click();
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(body().querySelector('[role="dialog"]')).toBeNull();
     });
     await flushPromises();
@@ -471,7 +476,7 @@ describe('SwitchPicker generic choices, exact frame counts, identity, and ok toa
     footBtn(t('sw.apply', { n: 1 }))!.click();
     await flushPromises();
     footBtn(t('swl.askNo'))!.click();
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(body().querySelector('[role="dialog"]')).toBeNull();
     });
     await flushPromises();
@@ -517,7 +522,7 @@ describe('SwitchPicker generic choices, exact frame counts, identity, and ok toa
       await flushPromises();
       const start = mock.frameLog.length;
       footBtn(t('swl.askNo'))!.click();
-      await vi.waitFor(() => {
+      await settled(() => {
         expect(body().querySelector('[role="dialog"]')).toBeNull();
       });
       await flushPromises();
@@ -617,7 +622,7 @@ describe('Generic rename-only and mixed same + written', () => {
 
     const start = mock.frameLog.length;
     footBtn(t('swl.askNo'))!.click();
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(body().querySelector('[role="dialog"]')).toBeNull();
     });
     await flushPromises();
@@ -826,7 +831,7 @@ describe('SwitchPicker question view, kept plan, double click, and running lock'
     const yes2 = footBtn(t('sw.askYes'))!;
     yes2.click();
     yes2.click();
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(body().querySelector('[role="dialog"]')).toBeNull();
     });
     await flushPromises();
@@ -846,7 +851,7 @@ describe('SwitchPicker question view, kept plan, double click, and running lock'
     footBtn(t('sw.apply', { n: 2 }))!.click();
     await flushPromises();
     footBtn(t('swl.askNo'))!.click();
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(body().querySelector('[role="dialog"]')).toBeNull();
     });
     await flushPromises();
@@ -923,7 +928,7 @@ describe('SwitchPicker question view, kept plan, double click, and running lock'
 
     // Release write -> dialog closes
     releaseWrite();
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(body().querySelector('[role="dialog"]')).toBeNull();
     });
     expect(origApply).toBeTypeOf('function');
@@ -998,11 +1003,11 @@ describe('SwitchPicker not-ok texts and stop -> recovery flow', () => {
     expect(unreported.text).not.toContain(devNoise);
   });
 
-  it('shows real alert texts for changed, profileChanged, flushFailed, storageFailed, and stop -> navigates to settings card where Khôi phục restores original switch', async () => {
+  it('shows real alert texts for changed and profileChanged', async () => {
     const router = makeRouter();
     await router.push('/performance');
     await router.isReady();
-    const { device, mkbw, perf, mock } = await connectGenericReady('g60');
+    const { device, perf, mock } = await connectGenericReady('g60');
     const k0 = device.keys[0];
     const k1 = device.keys[1];
     const orig0 = await mock.getPerformance(k0);
@@ -1019,7 +1024,7 @@ describe('SwitchPicker not-ok texts and stop -> recovery flow', () => {
     await flushPromises();
     setPerfInMock(mock, k0, { ...orig0, normalPress: 1.7, normalRelease: 1.7 });
     footBtn(t('swl.askNo'))!.click();
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(body().querySelector('[data-testid="switch-op-error"]')?.textContent).toContain(t('swl.op.changed'));
     });
     await perf.load(true);
@@ -1037,15 +1042,27 @@ describe('SwitchPicker not-ok texts and stop -> recovery flow', () => {
       return undefined;
     });
     footBtn(t('swl.askNo'))!.click();
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(body().querySelector('[data-testid="switch-op-error"]')?.textContent).toContain(
         `${t('swl.op.noneSaved')} ${t('swl.op.profileChanged')}`,
       );
     });
-    mock.setReplyOverride(undefined);
-    await device.switchProfile(0);
-    await mkbw.waitForFactsRead();
-    await perf.load(true);
+    // The app now reads the other profile. The test ends here, so nothing goes on while that read runs.
+  });
+
+  it('shows real alert texts for flushFailed, storageFailed, and stop -> navigates to settings card where Khôi phục restores original switch', async () => {
+    const router = makeRouter();
+    await router.push('/performance');
+    await router.isReady();
+    const { device, mkbw, perf, mock } = await connectGenericReady('g60');
+    const k0 = device.keys[0];
+    const k1 = device.keys[1];
+
+    w = mount(SwitchCard, { props: { ids: [k0.id, k1.id] }, global: { plugins: [router] }, attachTo: document.body });
+    await flushPromises();
+    (w.findAll('.swc__foot button')[1].element as HTMLElement).click();
+    await flushPromises();
+    tileByUid(SHARED_1.uid).click();
     await flushPromises();
 
     // 3. flushFailed (pending queued edit fails pre-flush via reply override -> flushFailed, 0 armed frames)
@@ -1058,7 +1075,7 @@ describe('SwitchPicker not-ok texts and stop -> recovery flow', () => {
     footBtn(t('sw.apply', { n: 2 }))!.click();
     await flushPromises();
     footBtn(t('swl.askNo'))!.click();
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(body().querySelector('[data-testid="switch-op-error"]')?.textContent).toContain(t('swl.op.flushFailed'));
     });
     mock.setReplyOverride(undefined);
@@ -1084,7 +1101,7 @@ describe('SwitchPicker not-ok texts and stop -> recovery flow', () => {
     footBtn(t('sw.apply', { n: 2 }))!.click();
     await flushPromises();
     footBtn(t('swl.askNo'))!.click();
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(body().querySelector('[data-testid="switch-op-error"]')?.textContent).toContain(t('swl.op.storageFailed'));
     });
     expect(body().querySelector('[data-testid="switch-op-error"]')?.textContent).not.toContain('QuotaExceeded');
@@ -1125,7 +1142,7 @@ describe('SwitchPicker not-ok texts and stop -> recovery flow', () => {
     });
     footBtn(t('swl.askNo'))!.click();
 
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(body().querySelector('[data-testid="switch-op-error"]')).not.toBeNull();
     });
     s2.mock.setReplyOverride(undefined);
@@ -1153,7 +1170,7 @@ describe('SwitchPicker not-ok texts and stop -> recovery flow', () => {
     await s2.device.connectGenericMock('g60', { latencyMs: 0 });
     const mockRec = s2.device.transport as GenericMockTransport;
     await s2.mkbw.waitForFactsRead();
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(s2.mkbw.replugChecking).toBe(false);
     });
     setAllKeysTripleInMock(mockRec, s2.device.keys, { id: SHARED_0.id, r: SHARED_0.rangeMax, c: SHARED_0.coefficient });
@@ -1175,7 +1192,7 @@ describe('SwitchPicker not-ok texts and stop -> recovery flow', () => {
     const restoreBtn = w.find<HTMLButtonElement>('[data-testid="mkbw-restore-journal"]');
     expect(restoreBtn.exists()).toBe(true);
     await restoreBtn.trigger('click');
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(s2.mkbw.restoreRunning).toBe(false);
       expect(s2.mkbw.journal).toHaveLength(0);
     });
@@ -1269,7 +1286,7 @@ describe('SwitchReturnDialog and SwitchCard return button', () => {
     // Apply return -> ok toast & original R/c restored
     clearToasts();
     footBtn(t('swl.ret.askYes'))!.click();
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(body().querySelector('[data-testid="switch-return-dialog"]')).toBeNull();
     });
     await flushPromises();
@@ -1304,7 +1321,7 @@ describe('SwitchReturnDialog and SwitchCard return button', () => {
       return undefined;
     });
     footBtn(t('swl.askNo'))!.click();
-    await vi.waitFor(() => {
+    await settled(() => {
       expect(body().querySelector('[data-testid="switch-op-error"]')).not.toBeNull();
     });
     mock.setReplyOverride(undefined);

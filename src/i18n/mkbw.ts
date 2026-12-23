@@ -143,6 +143,7 @@ export const mkbwVi = {
   'mkbw.restore.outOfLimit': 'Không khôi phục được: {what} trong file vượt giới hạn ({limit}).',
   'mkbw.restore.axisDiffers': 'Giá trị trục khác bản sao lưu; ứng dụng không bao giờ ghi giá trị này.',
   'mkbw.restore.switchDiffers': '{k} phím đang mang switch khác với bản sao lưu; bản sao lưu không đổi switch.',
+  'mkbw.restore.switchKept': '{k} phím chưa trả lại được switch cũ, vì thông số switch trên phím đã khác lúc ứng dụng lưu.',
   'mkbw.restore.sensorDiffers': 'Thông số cảm biến hoặc hiệu chuẩn khác bản sao lưu; ứng dụng giữ nguyên giá trị hiện tại trên bàn phím.',
   'mkbw.restore.journalUnusable': '{m} giá trị trong nhật ký không đọc được nên ứng dụng không dùng và vẫn giữ trong nhật ký; nếu phím đang đúng, chọn “Giữ giá trị hiện tại”.',
   'mkbw.restore.done': 'Đã khôi phục {n} giá trị.',

@@ -46,6 +46,7 @@ import type { KnownSwitchRow } from '../../protocol/genericWrite';
 import { differsFromShared, removeSwitchList, rowState } from '../../swl';
 import type { RowState, SwlRow } from '../../swl';
 import { SETTINGS_MKBW_ROUTE, downloadBaselineBackup } from '../../lib/mkbwUi';
+import { recoveryToastAction } from '../../lib/mkbwRoute';
 import { msg } from '../../lib/readErrorText';
 import type { StoredMessage } from '../../lib/readErrorText';
 import { hasKnownSwitchTriple } from '../../lib/switchRecord';
@@ -795,6 +796,11 @@ function alreadyNamedWith(id: number, targetUid: string): boolean {
     const sh = findShared(targetUid);
     if (sh && sh.id === ks.entry.id) return true;
   }
+  // The row of the own list is this switch under the maker's name for this keyboard.
+  if (ks.kind === 'imported') {
+    const sh = findShared(targetUid);
+    if (sh && sh.id === ks.row.id && sh.rangeMax === ks.row.rangeUm && sh.coefficient === ks.row.coefficient) return true;
+  }
   return false;
 }
 
@@ -1167,14 +1173,17 @@ async function answerAsk(answer: 'replaced' | 'notReplaced') {
         emit('applied');
       } else {
         const stopped = Boolean(mkbw.value && (mkbw.value.boardStop !== null || mkbw.value.sessionStop !== null));
-        opError.value = switchOpText(res, {
+        const out = switchOpText(res, {
           kind: 'change',
           switchName: toastName,
           boardName: device.displayName,
           switchKind: device.switchKind,
           stopped,
         });
-        if (opError.value.showRecovery) dropStopToast(res);
+        if (out.showRecovery) dropStopToast(res);
+        if (open.value) opError.value = out;
+        // The page was left (browser Back) and took the dialog with it: the toast tells it.
+        else useToast().show(out.text, 'error', undefined, out.showRecovery ? recoveryToastAction() : undefined);
         asking.value = false;
         keptPlan.value = null;
       }
