@@ -19,7 +19,10 @@ export const SWL_STORE_PREFIX = 'ae64:switch-list:';
 export const SWL_MAX_BOARDS = 20;
 
 const STORE_KEY_RE = /^ae64:switch-list:([0-9a-f]{8})$/;
-const STORE_KEYS = ['schema', 'at', 'from', 'kind', 'rows'] as const;
+const STORE_REQUIRED_KEYS = ['schema', 'at', 'from', 'kind', 'rows'] as const;
+const STORE_ALLOWED_KEYS: ReadonlySet<string> = new Set([...STORE_REQUIRED_KEYS, 'source']);
+
+export type SwitchListSource = 'server';
 
 export interface StoredSwitchList {
   schema: typeof SWL_STORE_SCHEMA;
@@ -27,6 +30,7 @@ export interface StoredSwitchList {
   from: string;
   kind: string;
   rows: SwlRow[];
+  source?: SwitchListSource;
 }
 
 export interface SaveSwitchListInput {
@@ -34,6 +38,7 @@ export interface SaveSwitchListInput {
   kind: string;
   rows: readonly SwlRow[];
   at?: number;
+  source?: SwitchListSource;
 }
 
 const subscribers = new Set<(board: string) => void>();
@@ -54,8 +59,10 @@ export function switchListKey(boardIdHex: string): string {
 
 function exactStoreKeys(obj: Record<string, unknown>): boolean {
   const keys = Object.keys(obj);
-  if (keys.length !== STORE_KEYS.length) return false;
-  for (const k of STORE_KEYS) {
+  for (const k of keys) {
+    if (!STORE_ALLOWED_KEYS.has(k)) return false;
+  }
+  for (const k of STORE_REQUIRED_KEYS) {
     if (!Object.prototype.hasOwnProperty.call(obj, k)) return false;
   }
   return true;
@@ -86,6 +93,11 @@ function parseStoredRecord(raw: string): StoredSwitchList | null {
   if (typeof parsed.kind !== 'string' || parsed.kind.length > SWL_KIND_MAX || cleanSwlText(parsed.kind, SWL_KIND_MAX) !== parsed.kind) {
     return null;
   }
+  let source: SwitchListSource | undefined;
+  if (Object.prototype.hasOwnProperty.call(parsed, 'source')) {
+    if (parsed.source !== 'server') return null;
+    source = 'server';
+  }
   if (!Array.isArray(parsed.rows) || parsed.rows.length > SWL_MAX_ROWS) return null;
   const rows: SwlRow[] = [];
   for (const item of parsed.rows) {
@@ -93,13 +105,15 @@ function parseStoredRecord(raw: string): StoredSwitchList | null {
     if (!row) return null;
     rows.push(row);
   }
-  return {
+  const rec: StoredSwitchList = {
     schema: SWL_STORE_SCHEMA,
     at: parsed.at + 0,
     from: parsed.from,
     kind: parsed.kind,
     rows,
   };
+  if (source !== undefined) rec.source = source;
+  return rec;
 }
 
 /** Reads and strictly validates the stored switch list for `boardIdHex`, or null if missing/corrupt. */
@@ -157,13 +171,17 @@ export function saveSwitchList(boardIdHex: string, input: SaveSwitchListInput): 
     });
   }
 
-  const serialized = JSON.stringify({
+  if (input.source !== undefined && input.source !== 'server') return false;
+
+  const record: Record<string, unknown> = {
     schema: SWL_STORE_SCHEMA,
     at,
     from,
     kind,
     rows: rows.map(rowToTuple),
-  });
+  };
+  if (input.source === 'server') record.source = 'server';
+  const serialized = JSON.stringify(record);
 
   const targetKey = switchListKey(board);
   const evicted: Array<{ key: string; raw: string }> = [];

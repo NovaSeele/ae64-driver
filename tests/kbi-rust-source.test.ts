@@ -32,7 +32,7 @@ const FORBIDDEN_RUST_NAMES = [
 ];
 
 const EXPECTED_CSP =
-  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https://hub.xsyd.top/storage/firmware/ https://everdriver.novaseele.com/api/keyboard-info ipc: http://ipc.localhost; worker-src 'self'; manifest-src 'self'; base-uri 'self'; form-action 'none'";
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https://hub.xsyd.top/storage/firmware/ https://everdriver.novaseele.com/api/keyboard-info https://everdriver.novaseele.com/api/switch-lists https://everdriver.novaseele.com/api/switch-lists/ ipc: http://ipc.localhost; worker-src 'self'; manifest-src 'self'; base-uri 'self'; form-action 'none'";
 
 function extractCallArgs(src: string, openParenIdx: number): string[] {
   let depth = 0;

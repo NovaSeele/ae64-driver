@@ -23,6 +23,7 @@ import { useHistoryStore } from './stores/history';
 import { useSettingsStore } from './stores/settings';
 import { useFirmwareStore } from './stores/firmware';
 import { useSwitchListStore } from './stores/switchList';
+import { useSwitchFetchStore } from './stores/switchFetch';
 import { t } from './i18n/vi';
 
 const SIDEBAR_KEY = 'ae64.sidebarCollapsed';
@@ -36,6 +37,7 @@ const gamepad = useGamepadStore();
 // A firmware session (and rescue mode) keeps the page while the keyboard is off USB or in its bootloader (DESIGN FW §3.3).
 const firmware = useFirmwareStore();
 const switchList = useSwitchListStore();
+useSwitchFetchStore();
 const keepPage = computed(() => usbRestarting.value || gamepad.usbBusy || firmware.active);
 const route = useRoute();
 const showRoute = computed(() => device.connected || keepPage.value || route.path === '/switch-list');

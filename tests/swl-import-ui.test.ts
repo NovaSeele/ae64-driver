@@ -612,9 +612,10 @@ describe('SWL-3C paste & HAR privacy (list, plain response, HAR with secret mark
     expect(swl.result?.kind).toBe('sent');
   });
 
-  it('A4: stacked paste and confirm dialogs above SwitchPicker paint on top, take focus, handle Esc/mouse/keyboard, and return focus', async () => {
+  it('A4: stacked confirm dialog above SwitchPicker and paste dialog on SwitchListImport paint on top, take focus, handle Esc/mouse/keyboard, and return focus', async () => {
     const { device } = await setupGeneric();
     const board = device.info!.boardIdHex.toLowerCase();
+    const swl = useSwitchListStore();
 
     // Mount SwitchListConfirmDialog BEFORE SwitchCard (same DOM order as App.vue!) to prove z-index stacking
     const Host = defineComponent({
@@ -635,46 +636,19 @@ describe('SWL-3C paste & HAR privacy (list, plain response, HAR with secret mark
     expect(pickerOverlay).not.toBeNull();
     const pickerZ = Number(pickerOverlay.style.zIndex);
 
-    // 1) Open Paste dialog inside SwitchPicker -> higher z-index, takes focus, Esc closes ONLY Paste dialog and returns focus
-    const pasteOpenBtn = document.body.querySelector<HTMLButtonElement>('[role="dialog"] [data-testid="swl-paste-open"]')!;
-    pasteOpenBtn.focus();
-    pasteOpenBtn.click();
-    await flushPromises();
-
-    const overlays1 = [...document.body.querySelectorAll<HTMLElement>('.dlg')];
-    expect(overlays1).toHaveLength(2);
-    const pasteOverlay = overlays1.find((o) => o.querySelector('[data-testid="swl-paste-dialog"]'))!;
-    expect(Number(pasteOverlay.style.zIndex)).toBeGreaterThan(pickerZ);
-    const pastePanel = pasteOverlay.querySelector<HTMLElement>('[role="dialog"]')!;
-    expect(pastePanel.contains(document.activeElement)).toBe(true);
-
-    // Escape closes ONLY Paste dialog; SwitchPicker stays open and focus returns to pasteOpenBtn
-    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
-    await flushPromises();
-    expect(document.body.querySelector('[data-testid="swl-paste-dialog"]')).toBeNull();
-    expect(document.body.querySelectorAll('.dlg')).toHaveLength(1);
-    expect(document.activeElement).toBe(pasteOpenBtn);
-
-    // 2) Re-open Paste dialog and submit a plain response -> SwitchListConfirmDialog stacks ON TOP of SwitchPicker
+    // 1) SwitchListConfirmDialog stacks ON TOP of SwitchPicker (e.g. from incoming #swl= or paste)
+    const manualLink = document.body.querySelector<HTMLElement>('[role="dialog"] [data-testid="swl-fetch-manual"]')!;
     const plainResp = JSON.stringify({
       axisList: [{ axis_name: 'Stacked Switch', type_name_en: 'TTC', axis_color: '#88c0d0', aixsDetail: [{ axis_id: 16800, axis_range_max: 3400, axis_coefficient: 20000 }] }],
     });
-    const submitPlain = async () => {
-      pasteOpenBtn.focus();
-      pasteOpenBtn.click();
-      await flushPromises();
-      const area = document.body.querySelector<HTMLTextAreaElement>('[data-testid="swl-paste-input"]')!;
-      area.value = plainResp;
-      area.dispatchEvent(new Event('input', { bubbles: true }));
-      await flushPromises();
-      const submitBtn = document.body.querySelector<HTMLButtonElement>('[data-testid="swl-paste-submit"]')!;
-      submitBtn.focus();
-      submitBtn.click();
+    const triggerConfirm = async () => {
+      manualLink.focus();
+      swl.paste(plainResp);
       await flushPromises();
       await nextTick();
     };
 
-    await submitPlain();
+    await triggerConfirm();
     const confirmOverlay = [...document.body.querySelectorAll<HTMLElement>('.dlg')]
       .find((o) => o.querySelector('[data-testid="swl-confirm-dialog"]'))!;
     expect(confirmOverlay).not.toBeNull();
@@ -682,23 +656,23 @@ describe('SWL-3C paste & HAR privacy (list, plain response, HAR with secret mark
     const confirmPanel = confirmOverlay.querySelector<HTMLElement>('[role="dialog"]')!;
     expect(confirmPanel.contains(document.activeElement)).toBe(true);
 
-    // Esc closes ONLY confirm dialog; SwitchPicker stays open; focus returns to pasteOpenBtn; nothing stored
+    // Esc closes ONLY confirm dialog; SwitchPicker stays open; focus returns to manualLink; nothing stored
     document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
     await flushPromises();
     expect(document.body.querySelector('[data-testid="swl-confirm-dialog"]')).toBeNull();
     expect(document.body.querySelectorAll('.dlg')).toHaveLength(1);
-    expect(document.activeElement).toBe(pasteOpenBtn);
+    expect(document.activeElement).toBe(manualLink);
     expect(getSwitchList(board)).toBeNull();
 
-    // 3) Re-open confirm dialog -> Discard button works via click, then re-open -> Use button works via keyboard focus + click
-    await submitPlain();
+    // 2) Re-open confirm dialog -> Discard button works via click, then re-open -> Use button works via keyboard focus + click
+    await triggerConfirm();
     document.body.querySelector<HTMLButtonElement>('[data-testid="swl-confirm-discard"]')!.click();
     await flushPromises();
     expect(document.body.querySelector('[data-testid="swl-confirm-dialog"]')).toBeNull();
     expect(getSwitchList(board)).toBeNull();
-    expect(document.activeElement).toBe(pasteOpenBtn);
+    expect(document.activeElement).toBe(manualLink);
 
-    await submitPlain();
+    await triggerConfirm();
     const useBtn = document.body.querySelector<HTMLButtonElement>('[data-testid="swl-confirm-use"]')!;
     useBtn.focus();
     expect(document.activeElement).toBe(useBtn);
@@ -709,6 +683,24 @@ describe('SWL-3C paste & HAR privacy (list, plain response, HAR with secret mark
     // SwitchPicker stayed open and updated to the imported list; focus stays inside SwitchPicker
     const pickerPanel = pickerOverlay.querySelector<HTMLElement>('[role="dialog"]')!;
     expect(pickerPanel.contains(document.activeElement)).toBe(true);
+
+    // 3) On SwitchListImport (#/switch-list), Paste dialog takes focus and Esc returns focus to swl-paste-open
+    hostW.unmount();
+    await flushPromises();
+    const impW = keep(mount(SwitchListImport, {
+      global: { plugins: [activePinia], stubs: { transition: true } },
+      attachTo: document.body,
+    }));
+    const pasteOpenBtn = impW.find('[data-testid="swl-paste-open"]').element as HTMLButtonElement;
+    pasteOpenBtn.focus();
+    pasteOpenBtn.click();
+    await flushPromises();
+    const pastePanel = document.body.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(pastePanel.contains(document.activeElement)).toBe(true);
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await flushPromises();
+    expect(document.body.querySelector('[data-testid="swl-paste-dialog"]')).toBeNull();
+    expect(document.activeElement).toBe(pasteOpenBtn);
   });
 });
 
@@ -965,7 +957,8 @@ describe('SWL-3C stored list on generic board: picker, live updates, key names, 
 
     expect(tabW.find('.swp__name').text()).toBe('UR Ice HE-Ex');
     expect(tabW.find('[data-testid="switch-list-empty"]').exists()).toBe(true);
-    expect(tabW.find('[data-testid="switch-list-import"]').exists()).toBe(true);
+    expect(tabW.find('[data-testid="switch-list-fetch"]').exists()).toBe(true);
+    expect(tabW.find('[data-testid="switch-list-import"]').exists()).toBe(false);
 
     // Import a list for this board:
     // - row 0: exact UR Ice triple with board's OWN name ("Board Own Ice") -> must win over shared!
@@ -1167,7 +1160,7 @@ describe('SWL-3C route #/switch-list & ConnectScreen without keyboard', () => {
     expect(copied).toBe(serializeForCopy((swl.result as { parsed: Parameters<typeof serializeForCopy>[0] }).parsed));
   });
 
-  it('ConnectScreen shows link under KeyboardInfoBlock and shows SwitchListResult when disconnected', async () => {
+  it('ConnectScreen omits the old switch-list link and shows SwitchListResult when disconnected', async () => {
     const router = makeRouter();
     await router.push('/overview');
     await router.isReady();
@@ -1178,16 +1171,7 @@ describe('SWL-3C route #/switch-list & ConnectScreen without keyboard', () => {
     }));
     await flushPromises();
 
-    const link = w.find('[data-test="connect-switch-list"]');
-    expect(link.exists()).toBe(true);
-    expect(link.attributes('href')).toBe('#/switch-list');
-    expect(link.text()).toBe(t('swl.connectLink'));
-
-    // Link appears after KeyboardInfoBlock in DOM order
-    const kbi = w.find('[data-test="kbi-block"]');
-    if (kbi.exists()) {
-      expect(kbi.element.compareDocumentPosition(link.element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    }
+    expect(w.find('[data-test="connect-switch-list"]').exists()).toBe(false);
 
     // Result shows on ConnectScreen when no keyboard is connected
     const swl = useSwitchListStore();
@@ -1271,7 +1255,6 @@ describe('SWL-3C i18n: all keys exist and are non-empty in vi, en, zh, and every
     'swl.removeTitle',
     'swl.removeBody',
     'swl.removed',
-    'swl.connectLink',
     'swl.pageBack',
     'swl.pageSub',
   ] as const;

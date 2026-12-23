@@ -10,7 +10,7 @@ import SwitchSwatch from './SwitchSwatch.vue';
 import SwitchListEmpty from './SwitchListEmpty.vue';
 import SwitchPicker from './SwitchPicker.vue';
 import SwitchReturnDialog from './SwitchReturnDialog.vue';
-import SwitchListImport from '../switch/SwitchListImport.vue';
+import SwitchListFetch from '../switch/SwitchListFetch.vue';
 import SwitchListResult from '../switch/SwitchListResult.vue';
 import type { LearnSpec } from './CustomSwitchForm.vue';
 import { groupKeys, identityOrder, shownMaker, swatchForKeySwitch } from './switchGroups';
@@ -20,10 +20,12 @@ import { findShared } from '../../data/sharedSwitches';
 import { switchBrand, switchName } from '../../data/switchDisplay';
 import { switchCellKey } from '../../lib/switchRecord';
 import { genericPlanRefusalText } from '../../lib/switchOpText';
+import { usableRowCount } from '../../swl';
 import { useDeviceStore } from '../../stores/device';
 import { useMkbwStore } from '../../stores/mkbw';
 import { customSwitchName, usePerformanceStore } from '../../stores/performance';
 import { useSwitchListStore } from '../../stores/switchList';
+import { useSwitchFetchStore } from '../../stores/switchFetch';
 import { revealAboveToast } from '../ui/toast';
 import { t } from '../../i18n/vi';
 
@@ -31,6 +33,7 @@ const props = defineProps<{ ids: number[] }>();
 const perf = usePerformanceStore();
 const device = useDeviceStore();
 const swl = useSwitchListStore();
+const fetchStore = useSwitchFetchStore();
 
 const open = ref(false);
 const returnOpen = ref(false);
@@ -44,8 +47,43 @@ const returnWhyId = useId();
 const ro = computed(() => !isGeneric.value && !device.boardAllowed);
 const disabled = computed(() => (isGeneric.value ? !props.ids.length : ro.value || !perf.catalog || !props.ids.length));
 const atMax = computed(() => perf.customSwitches.length >= CUSTOM_SWITCH_MAX);
+const cardBodyRef = ref<HTMLElement | null>(null);
+const fetchHostRef = ref<HTMLElement | null>(null);
 const foot = ref<HTMLElement | null>(null);
 const lastOpener = ref<HTMLButtonElement | null>(null);
+
+const hasUsableList = computed(() =>
+  Boolean(perf.importedList && usableRowCount(perf.importedList.rows, perf.importedList.kind) > 0),
+);
+const storedFromServer = computed(() => hasUsableList.value && perf.importedList?.source === 'server');
+const showEmptyOwn = computed(() => isGeneric.value && !perf.catalog && !perf.importedList);
+const showReplaceFetch = computed(() =>
+  isGeneric.value && !perf.catalog && Boolean(perf.importedList) && fetchStore.eligible && !storedFromServer.value,
+);
+
+// When the fetch block disappears (a server list arrived), keep focus in the card instead of dropping to body.
+watch(
+  [showEmptyOwn, showReplaceFetch],
+  async ([nowEmpty, nowReplace], [prevEmpty, prevReplace]) => {
+    if (open.value) return;
+    const prevShown = prevEmpty || prevReplace;
+    const nowShown = nowEmpty || nowReplace;
+    if (!prevShown) return;
+    if (nowShown && nowEmpty === prevEmpty && nowReplace === prevReplace) return;
+    const wasInFetch = Boolean(fetchHostRef.value?.contains(document.activeElement));
+    if (!wasInFetch) return;
+    await nextTick();
+    if (open.value) return;
+    if (!nowShown) {
+      const btn = foot.value?.querySelector<HTMLButtonElement>('button:not(:disabled)') ?? null;
+      (btn ?? cardBodyRef.value)?.focus({ preventScroll: true });
+    } else {
+      const target = fetchHostRef.value?.querySelector<HTMLElement>('button:not(:disabled), a[href]') ?? cardBodyRef.value;
+      target?.focus({ preventScroll: true });
+    }
+  },
+  { flush: 'sync' },
+);
 
 // Generic "Return to original switch" button state (SWL-2d §2)
 const returnPlan = computed(() =>
@@ -229,7 +267,7 @@ function rowName(g: KeyGroup): string {
 
 <template>
   <Card :title="t('swp.selTitle')" :subtitle="t('sw.hint')">
-    <div class="swc">
+    <div ref="cardBodyRef" class="swc" :tabindex="isGeneric ? -1 : undefined">
       <p v-if="!ids.length" class="swc__note">{{ t('swp.selEmpty') }}</p>
       <div v-else-if="groups.length === 1" class="swc__current">
         <SwitchSwatch v-bind="swatchOf(groups[0])" size="lg" />
@@ -256,13 +294,18 @@ function rowName(g: KeyGroup): string {
         </ul>
         <span v-if="groups.length > 3" class="swc__more">{{ t('sw.more', { n: groups.length - 3 }) }}</span>
       </template>
-      <SwitchListEmpty v-if="isGeneric && !perf.catalog && !perf.importedList">
-        <SwitchListImport />
-        <template v-if="swl.result && !open" #result>
-          <SwitchListResult />
-        </template>
-      </SwitchListEmpty>
-      <SwitchListResult v-else-if="swl.result && !open" />
+      <div v-if="showEmptyOwn" ref="fetchHostRef">
+        <SwitchListEmpty>
+          <SwitchListFetch :active="!open" />
+          <template v-if="swl.result && !open" #result>
+            <SwitchListResult />
+          </template>
+        </SwitchListEmpty>
+      </div>
+      <div v-else-if="showReplaceFetch" ref="fetchHostRef" class="swc__fetch">
+        <SwitchListFetch :active="!open" />
+      </div>
+      <SwitchListResult v-if="!showEmptyOwn && swl.result && !open" />
       <p v-if="ro" class="swc__note swc__note--warn" role="note" data-test="switch-read-only">
         <IconLock :size="14" aria-hidden="true" />{{ t('swp.readOnly') }}
       </p>
@@ -305,6 +348,13 @@ function rowName(g: KeyGroup): string {
 
 <style scoped>
 .swc { display: flex; flex-direction: column; gap: var(--s-3); }
+.swc:focus { outline: none; }
+.swc__fetch {
+  padding: var(--s-3);
+  border: 1px solid var(--line-1);
+  border-radius: var(--r-control);
+  background: var(--bg-2);
+}
 .swc__foot { margin-top: var(--s-4); display: flex; flex-wrap: wrap; gap: var(--s-2); justify-content: flex-start; }
 .swc__current { display: flex; align-items: center; gap: var(--s-3); }
 .swc__text { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }

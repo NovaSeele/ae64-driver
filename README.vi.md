@@ -71,11 +71,18 @@ Thẻ **Switch** cũng dùng được trên các bàn phím khác cùng nền t�
 lắp, ứng dụng sẽ ghi hành trình và hệ số của switch đó. Ứng dụng đổi một phím trước, đọc lại để kiểm tra rồi mới đổi các phím
 còn lại. Giá trị ban đầu của từng phím được giữ lại để bạn trả switch về như cũ. Việc này mới chỉ được thử với bàn phím giả lập.
 
-Bạn có thể mang danh sách switch riêng của bàn phím từ trang của hãng sang bằng một dấu trang. **Nếu ứng dụng chưa dùng được
-danh sách đó, ứng dụng tự gửi nó cho EverDriver** để bổ sung hỗ trợ. Những gì được gửi: danh sách switch, hoặc chỉ có tên
-các trường dữ liệu của trang khi không tìm thấy danh sách; mã bảng mạch; mã USB của bàn phím đang kết nối; tên miền trang của
-hãng; phiên bản ứng dụng và đó là bản web hay desktop; và thời điểm gửi. Không có tài khoản, số serial hay phím bạn gõ. Danh
-sách dùng được thì chỉ gửi khi bạn bấm nút gửi, kèm cùng các thông tin trên.
+Với bàn phím cùng nền tảng cho phép chọn switch tự do và chưa có sẵn danh sách trong ứng dụng (không áp dụng cho AE64 Max,
+AE64 Pro và bàn phím demo), EverDriver hỏi máy chủ của mình danh sách switch của phím đó khi bạn kết nối (trừ khi bạn đã đưa
+danh sách vào theo cách thủ công) và khi bạn bấm **Lấy danh sách switch cho phím này** (lúc đó máy chủ mở web hãng để lấy).
+Dữ liệu gửi đi chỉ gồm mã phím (mã bo mạch và mã USB VID/PID). Không gửi gì khác — không số seri, tên, cấu hình hay phím bạn
+gõ.
+
+Theo cách thủ công (**Cách thủ công**), bạn vẫn có thể mang danh sách switch riêng của bàn phím từ trang của hãng sang bằng
+dấu trang (hoặc dán tệp đã lưu). **Nếu ứng dụng chưa dùng được danh sách đó, ứng dụng tự gửi nó cho EverDriver** để bổ sung
+hỗ trợ. Những gì được gửi: danh sách switch, hoặc chỉ có tên các trường dữ liệu của trang khi không tìm thấy danh sách; mã
+bảng mạch; mã USB của bàn phím đang kết nối; tên miền trang của hãng; phiên bản ứng dụng và đó là bản web hay desktop; và thời
+điểm gửi. Không có tài khoản, số serial hay phím bạn gõ. Danh sách dùng được thì chỉ gửi khi bạn bấm nút gửi, kèm cùng các
+thông tin trên.
 
 ## Ứng dụng desktop (Windows)
 

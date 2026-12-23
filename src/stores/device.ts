@@ -25,6 +25,7 @@ import { useSettingsStore } from './settings';
 import { isReported, ReportedError, useSyncStore, type BatchOutcome, type SyncJob } from './sync';
 import { useFirmwareStore } from './firmware';
 import { useMkbwStore } from './mkbw';
+import { useSwitchFetchStore } from './switchFetch';
 import { BaseTransport, GenericIdentityChangedError, NoEchoError } from '../protocol/client';
 import type { WriteKind } from '../protocol/genericWrite';
 import { TabLockedError } from '../protocol/tabLock';
@@ -726,7 +727,10 @@ export const useDeviceStore = defineStore('device', () => {
     status.value = 'connected';
     // Poll only when 02 03 01 answered at init (R13): otherwise it would time out every 2 s and close after 3.
     if (activeAnswered) watchKeyboardProfile(t);
-    if (!isDemo) rememberDevice(t.identity.vendorId, t.identity.productId);
+    if (!isDemo) {
+      rememberDevice(t.identity.vendorId, t.identity.productId);
+      void useSwitchFetchStore().checkCurrent();
+    }
   }
 
   async function init(t: Ae64Transport, isDemo: boolean): Promise<void> {

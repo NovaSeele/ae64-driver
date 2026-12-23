@@ -73,11 +73,18 @@ switch you fitted, and the app writes its travel and coefficient. It changes one
 on with the rest. The first values of every key are kept, so you can return to the original switch. This has only been
 tested with simulated keyboards.
 
-You can bring over your keyboard's own switch list from the maker's page with a bookmark. **If the app cannot use that list
-yet, it sends it to EverDriver by itself**, to help add support. What is sent: the switch list, or only the names of the
-page's data fields when no list was found; the board id; the USB id of the connected keyboard; the host name of the maker's
-page; the app version, and whether it is the web or the desktop app; and the time. No account, no serial number and no key
-presses. A list the app can use is sent only when you press the send button, with the same details.
+For a keyboard on the same platform that accepts a free choice of switch and has no built-in list (not AE64 Max or Pro, and
+not demo keyboards), EverDriver checks its server for that keyboard's switch list when you connect (unless you already brought
+a list by hand) and when you click **Get the switch list for this keyboard** (the server then opens the maker's site to fetch
+it). What is sent: only the keyboard's model code (board ID and USB VID/PID). Nothing else — no serial number, name, settings
+or key presses.
+
+As the manual way (**Manual way**), you can still bring over your keyboard's own switch list from the maker's page with a
+bookmark (or paste a saved file). **If the app cannot use that list yet, it sends it to EverDriver by itself**, to help add
+support. What is sent: the switch list, or only the names of the page's data fields when no list was found; the board id; the
+USB id of the connected keyboard; the host name of the maker's page; the app version, and whether it is the web or the desktop
+app; and the time. No account, no serial number and no key presses. A list the app can use is sent only when you press the
+send button, with the same details.
 
 ## Desktop app (Windows)
 

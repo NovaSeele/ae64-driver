@@ -17,7 +17,7 @@ import { formatMm } from '../ui/NumberField.vue';
 import { useToast } from '../ui/toast';
 import SwitchSwatch from './SwitchSwatch.vue';
 import SwitchListEmpty from './SwitchListEmpty.vue';
-import SwitchListImport from '../switch/SwitchListImport.vue';
+import SwitchListFetch from '../switch/SwitchListFetch.vue';
 import SwitchListResult from '../switch/SwitchListResult.vue';
 import CustomSwitchForm from './CustomSwitchForm.vue';
 import type { LearnSpec } from './CustomSwitchForm.vue';
@@ -280,6 +280,8 @@ const dialogTitle = computed(() => {
 
 // ---- Element refs
 const listRef = ref<HTMLElement | null>(null);
+const ownBoxRef = ref<HTMLElement | null>(null);
+const emptyRef = ref<HTMLElement | null>(null);
 const customScrollRef = ref<HTMLElement | null>(null);
 const customRadiosRef = ref<HTMLElement | null>(null);
 const mineHeadingRef = ref<HTMLElement | null>(null);
@@ -481,24 +483,55 @@ function selectCustom(like: CustomLike) {
   chosen.value = { kind: 'custom', custom: like };
 }
 
-watch([topTab, makerTab], () => {
+let skipNextMakerTabReset = false;
+watch([topTab, makerTab], ([nextTop, nextMaker], [prevTop, prevMaker]) => {
+  if (skipNextMakerTabReset && nextTop === prevTop && nextMaker !== prevMaker) {
+    skipNextMakerTabReset = false;
+    return;
+  }
+  skipNextMakerTabReset = false;
   if (running.value) return;
   asking.value = false;
   keptPlan.value = null;
   confirmingRemove.value = false;
 });
 
-watch(importedGroups, (groups) => {
+watch(importedGroups, async (groups, prevGroups) => {
   if (!isGeneric.value) return;
   if (!groups.length) {
     confirmingRemove.value = false;
-    if (chosen.value?.kind === 'imported') chosen.value = null;
+    if (chosen.value?.kind === 'imported' && !asking.value && !running.value) chosen.value = null;
     return;
   }
-  if (!groups.some((g) => g.id === makerTab.value)) {
-    makerTab.value = groups[0].id;
+  // A first list opens at the same tab as the dialog does when the list is there already.
+  const maker = prevGroups?.length === 0 ? defaultTabs().maker : makerTab.value;
+  const nextMaker = groups.some((g) => g.id === maker) ? maker : groups[0].id;
+  if (nextMaker !== makerTab.value) {
+    skipNextMakerTabReset = true;
+    makerTab.value = nextMaker;
   }
-});
+  // Empty own tab turned into a list while open: move focus off the vanished block into the list.
+  if (
+    prevGroups
+    && prevGroups.length === 0
+    && open.value
+    && view.value === 'pick'
+    && !searching.value
+    && topTab.value === TOP_OWN
+    && !asking.value
+    && !running.value
+  ) {
+    const at = document.activeElement;
+    const wasInEmpty = Boolean(emptyRef.value?.contains(at))
+      || at === document.body
+      || Boolean(at?.classList.contains('dlg__panel'));
+    if (!wasInEmpty) return;
+    await nextTick();
+    if (!open.value || view.value !== 'pick' || searching.value || topTab.value !== TOP_OWN) return;
+    (listRef.value?.querySelector<HTMLElement>('[tabindex="0"]')
+      ?? ownBoxRef.value?.querySelector<HTMLElement>('.swp__subtabs [tabindex="0"], button'))?.focus();
+  }
+}, { flush: 'sync' });
 
 watch(open, async (v) => {
   if (!v) {
@@ -1491,7 +1524,7 @@ function onInnerEscape(e: KeyboardEvent) {
             </button>
           </div>
         </div>
-        <div v-else-if="importedList" class="swp__ownbox" data-testid="swl-own-imported">
+        <div v-else-if="importedList" ref="ownBoxRef" class="swp__ownbox" data-testid="swl-own-imported">
           <SwitchListResult v-if="swl.result" />
           <div class="swp__ownbar">
             <div class="swp__subtabs swp__subtabs--grow">
@@ -1560,9 +1593,9 @@ function onInnerEscape(e: KeyboardEvent) {
             </button>
           </div>
         </div>
-        <div v-else class="swp__empty">
+        <div v-else ref="emptyRef" class="swp__empty">
           <SwitchListEmpty>
-            <SwitchListImport />
+            <SwitchListFetch @manual="open = false" />
             <template v-if="swl.result" #result>
               <SwitchListResult />
             </template>
