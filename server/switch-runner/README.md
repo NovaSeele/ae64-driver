@@ -9,6 +9,7 @@ Small Node 22 unix-socket service (single dependency: `playwright-core` `1.65.1`
 - Reply is one `\n`-terminated JSON line: `{ "ok": true, "kind", "from", "rows" }` or `{ "ok": false, "reason" }` (`bad_request`, `busy`, `maker_refused`, `maker_has_none`, `wrong_board`, `timeout`, `failed`), after which the runner closes the connection.
 - Closing the connection or half-closing the sending side (e.g. `shutdown(SHUT_WR)` / `socket.end()`) counts as the caller going away, cancelling the job and killing its processes; callers must keep their sending side open until they receive the reply line.
 - No line within 5 s closes the connection.
+- Journal log lines: `swr: start board=<board> vidPid=<vidPid>`, then `swr: end board=<board> ok rows=<n> ms=<ms>`, `swr: end board=<board> reason=<reason> ms=<ms>`, or (only for `reason=failed`) `swr: end board=<board> reason=failed at=<stage> ms=<ms>` where `<stage>` is one of the closed set `temp`, `spawn`, `load`, `launch`, `open`, `page`, `result`, `abort`. The `at=<stage>` word appears only in the log, never in the socket answer, and no error message, URL, or stack is ever logged.
 
 ## Files
 

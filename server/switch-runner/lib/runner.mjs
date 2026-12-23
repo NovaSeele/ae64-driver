@@ -8,10 +8,29 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PRODUCTION_CONFIG } from '../config.mjs';
 import { killJobTree } from './kill.mjs';
-import { cleanResult, parseRequest } from './protocol.mjs';
+import { cleanResult, FAIL_STAGE_SET, parseRequest } from './protocol.mjs';
 
 const DEFAULT_JOB_PATH = fileURLToPath(new URL('../job.mjs', import.meta.url));
 const DEFAULT_RUNNER_DIR = fileURLToPath(new URL('..', import.meta.url));
+
+function normalizeFailStage(stage) {
+  return typeof stage === 'string' && FAIL_STAGE_SET.has(stage) ? stage : 'result';
+}
+
+function unpackChildMessage(msg) {
+  if (
+    msg !== null &&
+    typeof msg === 'object' &&
+    !Array.isArray(msg) &&
+    Object.getPrototypeOf(msg) === Object.prototype
+  ) {
+    const keys = Object.keys(msg);
+    if (keys.length === 2 && Object.hasOwn(msg, 'result') && Object.hasOwn(msg, 'stage')) {
+      return { rawResult: msg.result, rawStage: msg.stage };
+    }
+  }
+  return { rawResult: msg, rawStage: undefined };
+}
 
 /** Read `MemAvailable` from `/proc/meminfo` in MiB, or null when unavailable (e.g. Windows). */
 export function readMemAvailableMb(meminfoPath = '/proc/meminfo') {
@@ -141,11 +160,16 @@ export function createRunner({
       }
       if (jobAbort.signal.aborted) return { ok: false, reason: 'failed' };
 
+      const startedAt = now();
+      log(`swr: start board=${request.board} vidPid=${request.vidPid}`);
+
       // 2. Fresh 0700 temp directory under OS temp.
       let tempDir;
       try {
         tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'swr-job-'));
       } catch {
+        const elapsedMs = Math.max(0, now() - startedAt);
+        log(`swr: end board=${request.board} reason=failed at=temp ms=${elapsedMs}`);
         return { ok: false, reason: 'failed' };
       }
       try {
@@ -154,11 +178,9 @@ export function createRunner({
         // Ignore on filesystems without POSIX mode bits.
       }
 
-      const startedAt = now();
-      log(`swr: start board=${request.board} vidPid=${request.vidPid}`);
-
       let child = null;
       let finalResult = { ok: false, reason: 'failed' };
+      let failStage = 'spawn';
       let exited = false;
       let exitResolve = null;
       const exitPromise = new Promise((resolve) => {
@@ -187,27 +209,43 @@ export function createRunner({
           if (settled) return;
           settled = true;
           finalResult = res;
+          if (res.ok === false && res.reason === 'failed') {
+            failStage = normalizeFailStage(opts.stage);
+          }
           if (opts.fromMessage) receivedResult = true;
           if (opts.fromDeadline) timedOut = true;
           resolveOutcome();
         };
 
         child.on('message', (msg) => {
-          settle(cleanResult(msg), { fromMessage: true });
+          const { rawResult, rawStage } = unpackChildMessage(msg);
+          const cleaned = cleanResult(rawResult);
+          const reportedFailed =
+            rawResult !== null &&
+            typeof rawResult === 'object' &&
+            !Array.isArray(rawResult) &&
+            Object.getPrototypeOf(rawResult) === Object.prototype &&
+            Object.keys(rawResult).length === 2 &&
+            rawResult.ok === false &&
+            rawResult.reason === 'failed';
+          settle(cleaned, {
+            fromMessage: true,
+            stage: reportedFailed ? normalizeFailStage(rawStage) : 'result',
+          });
         });
         child.on('exit', () => {
           exited = true;
           exitResolve();
-          settle({ ok: false, reason: 'failed' });
+          settle({ ok: false, reason: 'failed' }, { stage: 'result' });
         });
         child.on('error', () => {
           exited = true;
           exitResolve();
-          settle({ ok: false, reason: 'failed' });
+          settle({ ok: false, reason: 'failed' }, { stage: 'spawn' });
         });
 
         const onAbort = () => {
-          settle({ ok: false, reason: 'failed' });
+          settle({ ok: false, reason: 'failed' }, { stage: 'abort' });
         };
         if (jobAbort.signal.aborted) {
           onAbort();
@@ -224,7 +262,7 @@ export function createRunner({
             child.send({ job: request, config });
           }
         } catch {
-          settle({ ok: false, reason: 'failed' });
+          settle({ ok: false, reason: 'failed' }, { stage: 'spawn' });
         }
 
         await outcomePromise;
@@ -240,6 +278,7 @@ export function createRunner({
         }
       } catch {
         finalResult = { ok: false, reason: 'failed' };
+        failStage = child ? 'result' : 'spawn';
       } finally {
         if (child && typeof child.pid === 'number' && child.pid > 1) {
           await killTree(child.pid, { maxWaitMs: config.killWaitMaxMs });
@@ -250,6 +289,8 @@ export function createRunner({
       const elapsedMs = Math.max(0, now() - startedAt);
       if (finalResult.ok) {
         log(`swr: end board=${request.board} ok rows=${finalResult.rows.length} ms=${elapsedMs}`);
+      } else if (finalResult.reason === 'failed') {
+        log(`swr: end board=${request.board} reason=failed at=${failStage} ms=${elapsedMs}`);
       } else {
         log(`swr: end board=${request.board} reason=${finalResult.reason} ms=${elapsedMs}`);
       }

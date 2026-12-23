@@ -7,6 +7,16 @@ export type FailureReason =
   | 'timeout'
   | 'failed';
 
+export type FailStage =
+  | 'temp'
+  | 'spawn'
+  | 'load'
+  | 'launch'
+  | 'open'
+  | 'page'
+  | 'result'
+  | 'abort';
+
 export type SwitchRow = [number, number, number, string, string, string];
 
 export interface JobRequest {
@@ -26,6 +36,8 @@ export const MAX_REQUEST_BYTES: number;
 export const MAX_RESULT_BYTES: number;
 export const FAILURE_REASONS: readonly FailureReason[];
 export const JOB_FAILURE_REASONS: Set<string>;
+export const FAIL_STAGES: readonly FailStage[];
+export const FAIL_STAGE_SET: Set<string>;
 
 export function parseRequest(text: unknown): ParseResult;
 export function cleanResult(value: unknown): JobResult;

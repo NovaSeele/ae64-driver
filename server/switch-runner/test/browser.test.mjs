@@ -251,8 +251,10 @@ describe('switch-runner real browser tests', () => {
       initialRows: OLD_ROWS_RAW,
       keepOldRows: true,
     };
-    const { result } = await runOne(JOB, { emptyWaitMs: 700, visitTimeoutMs: 5_000 });
+    const { result, logs } = await runOne(JOB, { emptyWaitMs: 700, visitTimeoutMs: 5_000 });
     assert.deepEqual(result, { ok: false, reason: 'failed' });
+    assert.deepEqual(Object.keys(result).sort(), ['ok', 'reason']);
+    assert.match(logs[1] || '', /^swr: end board=00300009 reason=failed at=page ms=\d+$/);
   });
 
   it('counts an old list once replaced after the answer', async () => {
@@ -428,11 +430,13 @@ describe('switch-runner real browser tests', () => {
     assert.ok(fake.stats.statusHits.some((h) => h.pathname === '/status/401/user' && h.status === 401));
   });
 
-  it('returns maker_refused immediately on 403 for the page itself', async () => {
+  it('leaves a 403 page immediately without opening the spare page', async () => {
     fake.state.hubStatus = 403;
-    fake.state.sparePage = { layout: 'none' };
-    const { result } = await runOne(JOB, { spareAfterMs: 900, visitTimeoutMs: 2_000 });
+    fake.state.sparePage = { layout: 'add-only' };
+    const { result } = await runOne(JOB, { spareAfterMs: 1_500, visitTimeoutMs: 7_000 });
     assert.deepEqual(result, { ok: false, reason: 'maker_refused' });
+    assert.equal(fake.stats.probes.filter((p) => p.which === 'spare').length, 0, 'spare opened');
+    assert.equal(fake.stats.apiRequests.length, 0);
   });
 
   it('waits for rows to settle so a list written in two portions comes back whole', async () => {
@@ -460,8 +464,10 @@ describe('switch-runner real browser tests', () => {
 
   it('returns failed instead of maker_has_none when the same rows were already on the page before the answer', async () => {
     fake.state.hubPage = { layout: 'add-only', initialBoardId: '00300009', initialRows: SAMPLE_ROWS_RAW };
-    const { result } = await runOne(JOB, { emptyWaitMs: 700, visitTimeoutMs: 5_000 });
+    const { result, logs } = await runOne(JOB, { emptyWaitMs: 700, visitTimeoutMs: 5_000 });
     assert.deepEqual(result, { ok: false, reason: 'failed' });
+    assert.deepEqual(Object.keys(result).sort(), ['ok', 'reason']);
+    assert.match(logs[1] || '', /^swr: end board=00300009 reason=failed at=page ms=\d+$/);
   });
 
   it('respects production click cooldown so a slow connect with a visible button is not started twice', async () => {
@@ -483,7 +489,8 @@ describe('switch-runner real browser tests', () => {
 
   it('returns failed and stays usable when the temp folder cannot be created', async () => {
     const keep = { TMP: process.env.TMP, TEMP: process.env.TEMP, TMPDIR: process.env.TMPDIR };
-    const runner = createRunner({ config: makeConfig(), readMem: () => null, log: () => {} });
+    const logs = [];
+    const runner = createRunner({ config: makeConfig(), readMem: () => null, log: (l) => logs.push(l) });
     process.env.TMP = process.env.TEMP = process.env.TMPDIR = path.join(os.tmpdir(), 'no-such-folder-here');
     let res;
     try {
@@ -496,6 +503,7 @@ describe('switch-runner real browser tests', () => {
     }
     assert.deepEqual(res, { ok: false, reason: 'failed' });
     assert.equal(runner.isBusy(), false);
+    assert.match(logs[1] || '', /^swr: end board=00300009 reason=failed at=temp ms=\d+$/);
   });
 
   it('turns a 403 on another page API call into maker_refused when no list arrives', async () => {
@@ -529,5 +537,55 @@ describe('switch-runner real browser tests', () => {
     const { result } = await runOne(JOB, { emptyWaitMs: 700, visitTimeoutMs: 5_000 });
     assert.ok(fake.stats.statusHits.some((h) => h.pathname === '/status/401/user' && h.status === 401));
     assert.deepEqual(result, { ok: false, reason: 'maker_has_none' });
+  });
+
+  it('returns timeout instead of maker_refused when only a picture returns 403 and no list arrives', async () => {
+    fake.state.hubPage = { layout: 'none', sideUrl: '/status/403.png' };
+    fake.state.sparePage = { layout: 'none' };
+    const { result } = await runOne(JOB, { spareAfterMs: 900, visitTimeoutMs: 2_000 });
+    assert.deepEqual(result, { ok: false, reason: 'timeout' });
+    assert.ok(fake.stats.statusHits.some((h) => h.pathname === '/status/403.png'));
+  });
+
+  it('keeps wrong_board when an account call returns 401 and getAxisListV3 answered for another device board', async () => {
+    fake.state.hubPage = { layout: 'add-only', sideApi: '/status/401/user', piniaBoardOverride: '0030000d' };
+    fake.state.sparePage = { layout: 'none' };
+    const { result } = await runOne(JOB, { spareAfterMs: 4_000, visitTimeoutMs: 3_000 });
+    assert.deepEqual(result, { ok: false, reason: 'wrong_board' });
+    assert.ok(fake.stats.statusHits.some((h) => h.pathname === '/status/401/user' && h.status === 401));
+  });
+
+  it('logs at=load when the child process cannot load playwright-core and keeps the result unchanged', async () => {
+    const missingPw = path.join(os.tmpdir(), 'swr-missing-playwright-does-not-exist');
+    const { result, logs } = await runOne(JOB, {}, {
+      spawnJob: ({ jobPath, env, cwd, detached }) => spawn(process.execPath, [jobPath], {
+        cwd,
+        env: { ...env, SWR_PLAYWRIGHT: missingPw },
+        detached,
+        stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+        windowsHide: true,
+      }),
+    });
+    assert.deepEqual(result, { ok: false, reason: 'failed' });
+    assert.deepEqual(Object.keys(result).sort(), ['ok', 'reason']);
+    assert.match(logs[1] || '', /^swr: end board=00300009 reason=failed at=load ms=\d+$/);
+    assert.equal(logs.join('\n').includes(missingPw), false);
+  });
+
+  it('logs at=launch when the browser executable cannot start and keeps the result unchanged', async () => {
+    const missingExe = path.join(os.tmpdir(), 'swr-missing-chrome-does-not-exist.exe');
+    const { result, logs } = await runOne(JOB, {}, {
+      spawnJob: ({ jobPath, env, cwd, detached }) => spawn(process.execPath, [jobPath], {
+        cwd,
+        env: { ...env, SWR_CHROMIUM: missingExe },
+        detached,
+        stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+        windowsHide: true,
+      }),
+    });
+    assert.deepEqual(result, { ok: false, reason: 'failed' });
+    assert.deepEqual(Object.keys(result).sort(), ['ok', 'reason']);
+    assert.match(logs[1] || '', /^swr: end board=00300009 reason=failed at=launch ms=\d+$/);
+    assert.equal(logs.join('\n').includes(missingExe), false);
   });
 });

@@ -111,6 +111,8 @@ describe('switch-runner protocol: cleanResult', () => {
       { ok: false, reason: 'bad_request' },
       { ok: false, reason: 'unknown' },
       { ok: false, reason: 'timeout', extra: 1 },
+      { ok: false, reason: 'failed', at: 'launch' },
+      { ok: false, reason: 'failed', stage: 'launch' },
       { ...good, rows: [] },
       { ...good, rows: Array.from({ length: 401 }, () => [...goodRow]) },
       { ok: true, kind: 'v2', from: 'hub.xsyd.top' },

@@ -236,25 +236,22 @@ async function tryClickButtons(page, pageState, config, now) {
 
 /**
  * Run one headless Chromium visit for `job` under `config`.
- * If `onResult` is provided, it is invoked with the cleaned result right before closing the browser.
+ * If `onResult` is provided, it is invoked with `(result, failStage)` right before closing the browser
+ * (`failStage` is a fixed stage word when `result` is `{ ok: false, reason: 'failed' }`, else `null`).
  */
 export async function runVisit(job, config, { chromium, executablePath, onResult, now = Date.now } = {}) {
-  const askedBoard = job.board.toLowerCase();
-  const allowedOriginSet = new Set(config.allowedOrigins.map((o) => new URL(o).origin));
-  const resolverRules = buildResolverRules(config.allowedOrigins);
-  const standinSource = loadTextFile(STANDIN_SRC_URL);
-  const tableJson = loadTextFile(STANDIN_TABLE_URL);
-  const standinScript = buildStandinInitScript(job, standinSource, tableJson);
-  const readScript = buildReaderEvalScript(loadReaderSource());
-
   let browser = null;
   let result = { ok: false, reason: 'failed' };
+  let stage = 'load';
 
-  const emitResult = (res) => {
+  const emitResult = (res, failStage) => {
     result = cleanResult(res);
+    const effectiveStage = result.ok === false && result.reason === 'failed'
+      ? (res && res.ok === false && res.reason === 'failed' ? (failStage ?? stage) : 'result')
+      : null;
     if (typeof onResult === 'function') {
       try {
-        onResult(result);
+        onResult(result, effectiveStage);
       } catch {
         // Ignore callback failure; still close browser.
       }
@@ -263,6 +260,15 @@ export async function runVisit(job, config, { chromium, executablePath, onResult
   };
 
   try {
+    const askedBoard = job.board.toLowerCase();
+    const allowedOriginSet = new Set(config.allowedOrigins.map((o) => new URL(o).origin));
+    const resolverRules = buildResolverRules(config.allowedOrigins);
+    const standinSource = loadTextFile(STANDIN_SRC_URL);
+    const tableJson = loadTextFile(STANDIN_TABLE_URL);
+    const standinScript = buildStandinInitScript(job, standinSource, tableJson);
+    const readScript = buildReaderEvalScript(loadReaderSource());
+
+    stage = 'launch';
     try {
       browser = await chromium.launch({
         headless: true,
@@ -274,9 +280,10 @@ export async function runVisit(job, config, { chromium, executablePath, onResult
         ],
       });
     } catch {
-      return emitResult({ ok: false, reason: 'failed' });
+      return emitResult({ ok: false, reason: 'failed' }, 'launch');
     }
 
+    stage = 'open';
     const context = await browser.newContext({
       locale: config.locale,
       viewport: config.viewport,
@@ -390,6 +397,7 @@ export async function runVisit(job, config, { chromium, executablePath, onResult
       void dialog.dismiss().catch(() => {});
     });
 
+    stage = 'page';
     const t0 = now();
     const visitDeadline = t0 + config.visitTimeoutMs;
 
@@ -476,7 +484,7 @@ export async function runVisit(job, config, { chromium, executablePath, onResult
     if (pageState.lastSeenWrongBoard) return emitResult({ ok: false, reason: 'wrong_board' });
     return emitResult({ ok: false, reason: 'timeout' });
   } catch {
-    return emitResult({ ok: false, reason: 'failed' });
+    return emitResult({ ok: false, reason: 'failed' }, stage);
   } finally {
     if (browser) {
       await browser.close().catch(() => {});

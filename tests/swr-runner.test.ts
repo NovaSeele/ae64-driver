@@ -5,14 +5,16 @@ import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PRODUCTION_CONFIG } from '../server/switch-runner/config.mjs';
 import { collectTreePids, parseProcStat, resolveServiceCgroupProcs } from '../server/switch-runner/lib/kill.mjs';
+import { FAIL_STAGES } from '../server/switch-runner/lib/protocol.mjs';
+import type { FailStage, JobResult } from '../server/switch-runner/lib/protocol.mjs';
 import {
   buildChildEnv,
   createRunner,
   createSocketServer,
   readMemAvailableMb,
 } from '../server/switch-runner/lib/runner.mjs';
-import type { JobResult } from '../server/switch-runner/lib/protocol.mjs';
 import type { ChildProcessLike, Runner } from '../server/switch-runner/lib/runner.mjs';
+import { runVisit } from '../server/switch-runner/lib/visit.mjs';
 import { packRunner } from '../server/switch-runner/pack.mjs';
 
 interface NetSocket {
@@ -432,5 +434,266 @@ describe('switch-runner socket server', () => {
     // Server keeps serving subsequent requests cleanly.
     const second = await sendLine(socketPath, line);
     expect(JSON.parse(second)).toEqual(GOOD_MSG);
+  });
+
+  it('keeps the socket answer strictly unchanged when a job fails with a stage word', async () => {
+    const logs: string[] = [];
+    const runner = createRunner({
+      config: PRODUCTION_CONFIG,
+      readMem: () => null,
+      log: (l) => logs.push(l),
+      killTree: async () => {},
+      spawnJob: () => {
+        const c = new FakeChild(6060);
+        queueMicrotask(() => {
+          c.emit('message', { result: { ok: false, reason: 'failed' }, stage: 'launch' });
+          c.emit('exit', 0);
+        });
+        return c;
+      },
+    });
+
+    const socketPath = makeSocketPath();
+    const srv = createSocketServer({ runner, socketPath, config: PRODUCTION_CONFIG });
+    activeServers.push(srv);
+    await srv.start();
+
+    const raw = await sendLine(socketPath, `${JSON.stringify(JOB)}\n`);
+    expect(raw).toBe('{"ok":false,"reason":"failed"}\n');
+    expect(Object.keys(JSON.parse(raw)).sort()).toEqual(['ok', 'reason']);
+    expect(logs[1]).toMatch(/^swr: end board=00300009 reason=failed at=launch ms=\d+$/);
+  });
+});
+
+describe('switch-runner failure stages (log-only at=<stage>)', () => {
+  it('logs at=temp when temp folder creation fails', async () => {
+    const keep = { TMP: process.env.TMP, TEMP: process.env.TEMP, TMPDIR: process.env.TMPDIR };
+    const logs: string[] = [];
+    const runner = createRunner({
+      config: PRODUCTION_CONFIG,
+      readMem: () => null,
+      log: (l) => logs.push(l),
+    });
+    process.env.TMP = process.env.TEMP = process.env.TMPDIR = path.join(os.tmpdir(), 'swr-missing-tmp-dir');
+    let res: JobResult;
+    try {
+      res = await runner.runJob(JOB);
+    } finally {
+      for (const k of ['TMP', 'TEMP', 'TMPDIR'] as const) {
+        if (keep[k] === undefined) delete process.env[k];
+        else process.env[k] = keep[k];
+      }
+    }
+    expect(res).toEqual({ ok: false, reason: 'failed' });
+    expect(logs[1]).toMatch(/^swr: end board=00300009 reason=failed at=temp ms=\d+$/);
+  });
+
+  it('logs at=spawn when spawnJob throws or child emits error', async () => {
+    const logs1: string[] = [];
+    const r1 = createRunner({
+      config: PRODUCTION_CONFIG,
+      readMem: () => null,
+      log: (l) => logs1.push(l),
+      killTree: async () => {},
+      spawnJob: () => {
+        throw new Error('ENOENT');
+      },
+    });
+    expect(await r1.runJob(JOB)).toEqual({ ok: false, reason: 'failed' });
+    expect(logs1[1]).toMatch(/^swr: end board=00300009 reason=failed at=spawn ms=\d+$/);
+
+    const logs2: string[] = [];
+    const r2 = createRunner({
+      config: PRODUCTION_CONFIG,
+      readMem: () => null,
+      log: (l) => logs2.push(l),
+      killTree: async () => {},
+      spawnJob: () => {
+        const c = new FakeChild(6161);
+        queueMicrotask(() => c.emit('error', new Error('spawn failed')));
+        return c;
+      },
+    });
+    expect(await r2.runJob(JOB)).toEqual({ ok: false, reason: 'failed' });
+    expect(logs2[1]).toMatch(/^swr: end board=00300009 reason=failed at=spawn ms=\d+$/);
+  });
+
+  it('logs at=abort when caller disconnects mid-job', async () => {
+    const logs: string[] = [];
+    const runner = createRunner({
+      config: PRODUCTION_CONFIG,
+      readMem: () => null,
+      log: (l) => logs.push(l),
+      killTree: async () => {},
+      spawnJob: () => new FakeChild(6262),
+    });
+    const ac = new AbortController();
+    const p = runner.runJob(JOB, { signal: ac.signal });
+    await Promise.resolve();
+    ac.abort();
+    expect(await p).toEqual({ ok: false, reason: 'failed' });
+    expect(logs[1]).toMatch(/^swr: end board=00300009 reason=failed at=abort ms=\d+$/);
+  });
+
+  it('logs at=result on early exit, invalid result, smuggled key, or hostile stage word', async () => {
+    const cases: Array<{ name: string; emit: (c: FakeChild) => void }> = [
+      {
+        name: 'exit without message',
+        emit: (c) => c.emit('exit', 1),
+      },
+      {
+        name: 'hostile stage word',
+        emit: (c) => {
+          c.emit('message', {
+            result: { ok: false, reason: 'failed' },
+            stage: 'https://evil.invalid/leak\nforged',
+          });
+          c.emit('exit', 0);
+        },
+      },
+      {
+        name: 'invalid result with valid stage',
+        emit: (c) => {
+          c.emit('message', {
+            result: { ok: true, kind: 'v2', from: 'hub.xsyd.top', rows: [] },
+            stage: 'launch',
+          });
+          c.emit('exit', 0);
+        },
+      },
+      {
+        name: 'smuggled at field inside result',
+        emit: (c) => {
+          c.emit('message', {
+            result: { ok: false, reason: 'failed', at: 'launch' },
+            stage: 'launch',
+          });
+          c.emit('exit', 0);
+        },
+      },
+    ];
+
+    for (const tc of cases) {
+      const logs: string[] = [];
+      const runner = createRunner({
+        config: PRODUCTION_CONFIG,
+        readMem: () => null,
+        log: (l) => logs.push(l),
+        killTree: async () => {},
+        spawnJob: () => {
+          const c = new FakeChild(6363);
+          queueMicrotask(() => tc.emit(c));
+          return c;
+        },
+      });
+      const res = await runner.runJob(JOB);
+      expect(res, tc.name).toEqual({ ok: false, reason: 'failed' });
+      expect(Object.keys(res).sort(), tc.name).toEqual(['ok', 'reason']);
+      expect(logs[1], tc.name).toMatch(/^swr: end board=00300009 reason=failed at=result ms=\d+$/);
+      expect(logs.join('\n'), tc.name).not.toContain('evil.invalid');
+    }
+  });
+
+  it('omits at= from the log line for non-failed reasons even if a child includes stage', async () => {
+    for (const reason of ['maker_refused', 'maker_has_none', 'wrong_board', 'timeout'] as const) {
+      const logs: string[] = [];
+      const runner = createRunner({
+        config: PRODUCTION_CONFIG,
+        readMem: () => null,
+        log: (l) => logs.push(l),
+        killTree: async () => {},
+        spawnJob: () => {
+          const c = new FakeChild(6464);
+          queueMicrotask(() => {
+            c.emit('message', { result: { ok: false, reason }, stage: 'launch' });
+            c.emit('exit', 0);
+          });
+          return c;
+        },
+      });
+      expect(await runner.runJob(JOB)).toEqual({ ok: false, reason });
+      expect(logs[1]).toMatch(new RegExp(`^swr: end board=00300009 reason=${reason} ms=\\d+$`));
+      expect(logs[1]).not.toContain('at=');
+    }
+  });
+
+  it('reports load, launch, open, and page stages from runVisit', async () => {
+    expect(FAIL_STAGES).toEqual(['temp', 'spawn', 'load', 'launch', 'open', 'page', 'result', 'abort']);
+
+    // load: bad allowedOrigins fails before launch
+    let loadStage: FailStage | null = null;
+    const loadRes = await runVisit(JOB, { ...PRODUCTION_CONFIG, allowedOrigins: ['ftp://bad.invalid'] }, {
+      chromium: { launch: async () => { throw new Error('should not launch'); } },
+      onResult: (_r, s) => { loadStage = s; },
+    });
+    expect(loadRes).toEqual({ ok: false, reason: 'failed' });
+    expect(loadStage).toBe('load');
+
+    // launch: chromium.launch rejects
+    let launchStage: FailStage | null = null;
+    const launchRes = await runVisit(JOB, PRODUCTION_CONFIG, {
+      chromium: { launch: async () => { throw new Error('sandbox error'); } },
+      onResult: (_r, s) => { launchStage = s; },
+    });
+    expect(launchRes).toEqual({ ok: false, reason: 'failed' });
+    expect(launchStage).toBe('launch');
+
+    // open: newContext rejects, and newPage rejects
+    let ctxStage: FailStage | null = null;
+    const ctxRes = await runVisit(JOB, PRODUCTION_CONFIG, {
+      chromium: {
+        launch: async () => ({
+          newContext: async () => { throw new Error('context failed'); },
+          close: async () => {},
+        }),
+      },
+      onResult: (_r, s) => { ctxStage = s; },
+    });
+    expect(ctxRes).toEqual({ ok: false, reason: 'failed' });
+    expect(ctxStage).toBe('open');
+
+    let pageOpenStage: FailStage | null = null;
+    const pageOpenRes = await runVisit(JOB, PRODUCTION_CONFIG, {
+      chromium: {
+        launch: async () => ({
+          newContext: async () => ({
+            routeWebSocket: async () => {},
+            on: () => {},
+            addInitScript: async () => {},
+            route: async () => {},
+            newPage: async () => { throw new Error('newPage failed'); },
+          }),
+          close: async () => {},
+        }),
+      },
+      onResult: (_r, s) => { pageOpenStage = s; },
+    });
+    expect(pageOpenRes).toEqual({ ok: false, reason: 'failed' });
+    expect(pageOpenStage).toBe('open');
+
+    // page: error thrown during the visit after page is open
+    let pageStage: FailStage | null = null;
+    const pageRes = await runVisit(JOB, PRODUCTION_CONFIG, {
+      chromium: {
+        launch: async () => ({
+          newContext: async () => ({
+            routeWebSocket: async () => {},
+            on: () => {},
+            addInitScript: async () => {},
+            route: async () => {},
+            newPage: async () => ({
+              on: () => {},
+              goto: async () => {},
+              evaluate: async () => null,
+              getByText: () => { throw new Error('locator boom'); },
+            }),
+          }),
+          close: async () => {},
+        }),
+      },
+      onResult: (_r, s) => { pageStage = s; },
+    });
+    expect(pageRes).toEqual({ ok: false, reason: 'failed' });
+    expect(pageStage).toBe('page');
   });
 });

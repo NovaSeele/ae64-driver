@@ -27,6 +27,19 @@ export const JOB_FAILURE_REASONS = new Set([
   'failed',
 ]);
 
+export const FAIL_STAGES = Object.freeze([
+  'temp',
+  'spawn',
+  'load',
+  'launch',
+  'open',
+  'page',
+  'result',
+  'abort',
+]);
+
+export const FAIL_STAGE_SET = new Set(FAIL_STAGES);
+
 const HEX8_RE = /^[0-9a-f]{8}$/;
 const REQUEST_KEYS = ['board', 'vidPid'];
 const OK_RESULT_KEYS = ['ok', 'kind', 'from', 'rows'];

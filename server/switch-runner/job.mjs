@@ -3,15 +3,19 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { runVisit } from './lib/visit.mjs';
 
 let sent = false;
-function sendOnce(result) {
+let stage = 'load';
+
+function sendOnce(result, failStage = null) {
   if (sent) return;
   sent = true;
   if (typeof process.send === 'function') {
     try {
-      process.send(result);
+      const payload = result && result.ok === false && result.reason === 'failed'
+        ? { result, stage: failStage }
+        : { result, stage: null };
+      process.send(payload);
     } catch {
       // Parent IPC channel already closed.
     }
@@ -37,32 +41,41 @@ async function loadPlaywright() {
 }
 
 process.on('uncaughtException', () => {
-  sendOnce({ ok: false, reason: 'failed' });
+  sendOnce({ ok: false, reason: 'failed' }, stage);
   process.exit(1);
 });
 
 process.on('unhandledRejection', () => {
-  sendOnce({ ok: false, reason: 'failed' });
+  sendOnce({ ok: false, reason: 'failed' }, stage);
   process.exit(1);
 });
 
 process.once('message', async (msg) => {
   try {
     if (!msg || typeof msg !== 'object' || !msg.job || !msg.config) {
-      sendOnce({ ok: false, reason: 'failed' });
+      sendOnce({ ok: false, reason: 'failed' }, 'result');
       process.exit(0);
     }
-    const pw = await loadPlaywright();
+    stage = 'load';
+    const [{ runVisit }, pw] = await Promise.all([
+      import('./lib/visit.mjs'),
+      loadPlaywright(),
+    ]);
+    if (typeof pw?.chromium?.launch !== 'function') {
+      sendOnce({ ok: false, reason: 'failed' }, 'load');
+      process.exit(1);
+    }
+    stage = 'page';
     const executablePath = process.env.SWR_CHROMIUM || undefined;
     const result = await runVisit(msg.job, msg.config, {
       chromium: pw.chromium,
       executablePath,
-      onResult: sendOnce,
+      onResult: (res, failStage) => sendOnce(res, failStage),
     });
-    sendOnce(result);
+    sendOnce(result, 'result');
     process.exit(0);
   } catch {
-    sendOnce({ ok: false, reason: 'failed' });
+    sendOnce({ ok: false, reason: 'failed' }, stage);
     process.exit(1);
   }
 });
