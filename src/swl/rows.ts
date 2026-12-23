@@ -1,5 +1,6 @@
 // Row eligibility, shared-list comparison, import eligibility and triple lookup (SWL step 3 §3–4).
-import { SHARED_SWITCHES, sharedById } from '../data/sharedSwitches';
+import { sharedById } from '../data/sharedSwitches';
+import { SWITCH_BOUNDS } from '../protocol/genericWrite';
 import { FW_AXIS, switchCatalogFor } from '../protocol/switches';
 import type { SwitchTriple } from '../protocol/switches';
 import { getSwitchList } from './store';
@@ -16,22 +17,13 @@ export interface SwlBounds {
   readonly cMax: number;
 }
 
-function computeSharedBounds(): SwlBounds {
-  let rMin = Infinity;
-  let rMax = -Infinity;
-  let cMin = Infinity;
-  let cMax = -Infinity;
-  for (const s of SHARED_SWITCHES) {
-    if (s.rangeMax < rMin) rMin = s.rangeMax;
-    if (s.rangeMax > rMax) rMax = s.rangeMax;
-    if (s.coefficient < cMin) cMin = s.coefficient;
-    if (s.coefficient > cMax) cMax = s.coefficient;
-  }
-  return Object.freeze({ rMin, rMax, cMin, cMax });
-}
-
-/** Safe range and coefficient bounds computed dynamically from SHARED_SWITCHES. */
-export const SWL_BOUNDS: SwlBounds = computeSharedBounds();
+/** Safe range and coefficient bounds derived from Lock 2's SWITCH_BOUNDS. */
+export const SWL_BOUNDS: SwlBounds = Object.freeze({
+  rMin: SWITCH_BOUNDS.rangeMin,
+  rMax: SWITCH_BOUNDS.rangeMax,
+  cMin: SWITCH_BOUNDS.coefMin,
+  cMax: SWITCH_BOUNDS.coefMax,
+});
 
 /**
  * Classifies one imported row:

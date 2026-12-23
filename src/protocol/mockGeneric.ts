@@ -85,6 +85,28 @@ export interface GenericMockQuirks {
   atOnceNeedsCommit?: boolean;
   /** Reply mode for `02 07 00` switch list read (default `'free'`). */
   switchList?: SwitchListQuirk;
+  /** Echo `04 02` and store the other fields while keeping the old R and c. */
+  refuseTriple?: boolean;
+  /** Round R and/or c down to a step when storing them on `04 02`. */
+  normaliseTriple?: { stepUm?: number; stepC?: number };
+  /** Clamp stored R on `04 02` to at most this value (µm). */
+  maxRangeUm?: number;
+  /** A `04 02` that changes R or c also changes `axisV2Id`. */
+  idMoves?: boolean;
+  /** A `04 02` that changes R or c also changes the `axis` byte. */
+  axisMoves?: boolean;
+  /** A `04 02` that changes R or c also sets `calibrate` to 0. */
+  calDrops?: boolean;
+  /** A `04 02` that changes R or c also copies R/c to the next key, all keys, or one target key. */
+  spreads?: 'next' | 'all' | { row: number; col: number };
+  /** `02 02 02` reverts R/c of keys written since the last commit (`true` = every commit, `n >= 1` = from the n-th commit). */
+  commitReverts?: boolean | number;
+  /** `02 02 02` answers normally, but `replug()` restores the old R/c. */
+  forgets?: boolean;
+  /** Whether the id/R/c table is shared across all profiles (default `true`) or stored per profile (`false`). */
+  sharedTable?: boolean;
+  /** Every `04 02` is echoed and nothing at all is stored. */
+  echoOnly?: boolean;
 }
 
 /**
@@ -169,6 +191,56 @@ export function devQuirksFromSearch(search?: string): GenericMockQuirks | undefi
           if (Number.isInteger(n) && n >= 1 && n <= 255) quirks.switchList = `fixed:${n}`;
         }
         break;
+      case 'refuseTriple': quirks.refuseTriple = arg !== 'false'; break;
+      case 'normaliseTriple': {
+        const parts = arg.split(':');
+        const out: { stepUm?: number; stepC?: number } = {};
+        if (parts[0]) {
+          const n = Number(parts[0]);
+          if (Number.isFinite(n) && n > 0) out.stepUm = n;
+        }
+        if (parts[1]) {
+          const n = Number(parts[1]);
+          if (Number.isFinite(n) && n > 0) out.stepC = n;
+        }
+        if (out.stepUm !== undefined || out.stepC !== undefined) quirks.normaliseTriple = out;
+        break;
+      }
+      case 'maxRangeUm': {
+        const n = Number(arg);
+        if (Number.isFinite(n) && n >= 0) quirks.maxRangeUm = n;
+        break;
+      }
+      case 'idMoves': quirks.idMoves = arg !== 'false'; break;
+      case 'axisMoves': quirks.axisMoves = arg !== 'false'; break;
+      case 'calDrops': quirks.calDrops = arg !== 'false'; break;
+      case 'spreads': {
+        if (arg === 'next' || arg === 'all') {
+          quirks.spreads = arg;
+        } else {
+          const parts = arg.split(/[,:]/);
+          if (parts.length === 2) {
+            const row = Number(parts[0]);
+            const col = Number(parts[1]);
+            if (Number.isInteger(row) && row >= 0 && Number.isInteger(col) && col >= 0) {
+              quirks.spreads = { row, col };
+            }
+          }
+        }
+        break;
+      }
+      case 'commitReverts': {
+        if (arg === '' || arg === 'true') quirks.commitReverts = true;
+        else if (arg === 'false') quirks.commitReverts = false;
+        else {
+          const n = Number(arg);
+          if (Number.isInteger(n) && n >= 1) quirks.commitReverts = n;
+        }
+        break;
+      }
+      case 'forgets': quirks.forgets = arg !== 'false'; break;
+      case 'sharedTable': quirks.sharedTable = arg !== 'false'; break;
+      case 'echoOnly': quirks.echoOnly = arg !== 'false'; break;
     }
   }
   return quirks;
@@ -592,6 +664,7 @@ interface MockProfileData {
   nameBytes: number[];
   keymap: number[][][];            // [layer 0..3][row 0..5][col 0..29]
   perf: Map<string, number[]>;     // row:col -> 16 bytes (mode, 7x u16 dists, axis)
+  axis: Map<string, MockAxis>;     // per-profile axis table used when quirks.sharedTable === false
   advanced: Map<string, number[]>; // row:col -> bytes 4.. of 06 01
   lightBase: Map<number, number[]>;
   palette: Map<number, number[]>;
@@ -622,6 +695,8 @@ interface MockBackingStorage {
 function cloneProfile(p: MockProfileData): MockProfileData {
   const perf = new Map<string, number[]>();
   for (const [k, v] of p.perf) perf.set(k, v.slice());
+  const axis = new Map<string, MockAxis>();
+  for (const [k, v] of p.axis) axis.set(k, { ...v });
   const advanced = new Map<string, number[]>();
   for (const [k, v] of p.advanced) advanced.set(k, v.slice());
   const lightBase = new Map<number, number[]>();
@@ -634,6 +709,7 @@ function cloneProfile(p: MockProfileData): MockProfileData {
     nameBytes: p.nameBytes.slice(),
     keymap: p.keymap.map((layer) => layer.map((row) => row.slice())),
     perf,
+    axis,
     advanced,
     lightBase,
     palette,
@@ -715,19 +791,20 @@ function buildInitialStorage(spec: GenericMockSpec, quirks: GenericMockQuirks): 
         }),
       );
       const perf = new Map<string, number[]>();
+      const profAxis = new Map<string, MockAxis>();
       const advanced = new Map<string, number[]>();
       for (const k of spec.keys) {
         const pk = posKey(k.row, k.col);
         const pr = seed.handle([0x04, 0x01, k.row, k.col]);
         perf.set(pk, Array.from(pr.slice(4, 20)));
-        if (p === 0) {
-          axis.set(pk, {
-            calibrate: pr[20],
-            axisV2Id: read16(pr, 21),
-            axisRangeMax: read16(pr, 23),
-            axisCoefficient: read16(pr, 25),
-          });
-        }
+        const axEntry: MockAxis = {
+          calibrate: pr[20],
+          axisV2Id: read16(pr, 21),
+          axisRangeMax: read16(pr, 23),
+          axisCoefficient: read16(pr, 25),
+        };
+        profAxis.set(pk, { ...axEntry });
+        if (p === 0) axis.set(pk, axEntry);
         const ar = seed.handle([0x06, 0x01, k.row, k.col, 0x00]);
         if (ar[4] !== 0) advanced.set(pk, Array.from(ar.slice(4)));
       }
@@ -741,7 +818,7 @@ function buildInitialStorage(spec: GenericMockSpec, quirks: GenericMockQuirks): 
         palette.set(ar.id, pal);
         leds.set(ar.id, Array.from({ length: areaLedLen(ar) }, () => [0xc5, 0xe0, 0x3f, 0]));
       }
-      profiles.push({ nameBytes: nameRep.slice(0, end), keymap, perf, advanced, lightBase, palette, leds });
+      profiles.push({ nameBytes: nameRep.slice(0, end), keymap, perf, axis: profAxis, advanced, lightBase, palette, leds });
     }
     void seed.close();
   } else {
@@ -804,7 +881,9 @@ function buildInitialStorage(spec: GenericMockSpec, quirks: GenericMockQuirks): 
         palette.set(ar.id, DEFAULT_PALETTE.slice());
         leds.set(ar.id, Array.from({ length: areaLedLen(ar) }, () => [0xc5, 0xe0, 0x3f, 0]));
       }
-      profiles.push({ nameBytes, keymap, perf, advanced: new Map(), lightBase, palette, leds });
+      const profAxis = new Map<string, MockAxis>();
+      for (const [k, v] of axis) profAxis.set(k, { ...v });
+      profiles.push({ nameBytes, keymap, perf, axis: profAxis, advanced: new Map(), lightBase, palette, leds });
     }
   }
 
@@ -813,6 +892,10 @@ function buildInitialStorage(spec: GenericMockSpec, quirks: GenericMockQuirks): 
     const k = normKey(quirks.range.key);
     const ax = axis.get(k);
     if (ax) ax.axisRangeMax = quirks.range.um;
+    for (const prof of profiles) {
+      const pax = prof.axis.get(k);
+      if (pax) pax.axisRangeMax = quirks.range.um;
+    }
   }
   if (quirks.seenCode && spec.keys.length > 0) {
     const first = spec.keys[0];
@@ -918,6 +1001,8 @@ export class GenericMockTransport extends BaseTransport {
   private protocolVersionReads = 0;
   private hasWritten = false;
   private pendingWriteBackDiff = false;
+  private perfCommitCount = 0;
+  private readonly dirtyTripleBeforeCommit = new Map<string, { axisRangeMax: number; axisCoefficient: number }>();
   private readonly staleReadsMap = new Map<string, { reply: Uint8Array; remaining: number }>();
 
   constructor(name: GenericMockName, opts: GenericMockOptions = {}, sharedStorage?: MockBackingStorage) {
@@ -967,6 +1052,7 @@ export class GenericMockTransport extends BaseTransport {
       this.storage.flash = cloneState(this.storage.ram);
     }
     this.storage.ram = cloneState(this.storage.flash);
+    this.dirtyTripleBeforeCommit.clear();
     if (this.open) {
       this.open = false;
       this.emitDisconnect();
@@ -993,11 +1079,53 @@ export class GenericMockTransport extends BaseTransport {
     this.storage.ram.activeProfile = index;
   }
 
+  private axisTable(state: MockDeviceState, profileIndex = state.activeProfile): Map<string, MockAxis> {
+    if (this.quirks.sharedTable === false) {
+      return (state.profiles[profileIndex] ?? state.profiles[0]).axis;
+    }
+    return state.axis;
+  }
+
+  private dirtyTriplePrefix(profileIndex: number): string {
+    return this.quirks.sharedTable === false ? `${profileIndex}:` : 'shared:';
+  }
+
+  private applyTripleSpread(
+    ram: MockDeviceState,
+    pk: string,
+    rangeMax: number,
+    coef: number,
+    spreads: NonNullable<GenericMockQuirks['spreads']>,
+  ): void {
+    const ramAxis = this.axisTable(ram);
+    const setTarget = (targetPk: string) => {
+      if (targetPk === pk) return;
+      const targetAx = ramAxis.get(targetPk);
+      if (!targetAx) return;
+      targetAx.axisRangeMax = rangeMax;
+      targetAx.axisCoefficient = coef;
+    };
+    if (spreads === 'all') {
+      for (const otherPk of ramAxis.keys()) setTarget(otherPk);
+      return;
+    }
+    if (spreads === 'next') {
+      const len = this.spec.keys.length;
+      if (len < 2) return;
+      const idx = this.spec.keys.findIndex((k) => posKey(k.row, k.col) === pk);
+      if (idx < 0) return;
+      const nextKey = this.spec.keys[(idx + 1) % len];
+      setTarget(posKey(nextKey.row, nextKey.col));
+      return;
+    }
+    setTarget(posKey(spreads.row, spreads.col));
+  }
+
   /** Test helper: simulate a key press on any `(row, col)` of this generic layout (including row 0 on `g75`). */
   simulatePressPos(row: number, col: number, travelMm: number): void {
     const key = this.keysByPos.get(posKey(row, col));
     if (!key) return;
-    const rangeUm = this.storage.ram.axis.get(posKey(row, col))?.axisRangeMax ?? key.rangeMax ?? this.spec.defaultRangeMaxUm ?? 3310;
+    const rangeUm = this.axisTable(this.storage.ram).get(posKey(row, col))?.axisRangeMax ?? key.rangeMax ?? this.spec.defaultRangeMaxUm ?? 3310;
     const travelUm = Math.min(Math.max(Math.round(mmToUm(travelMm)), 0), rangeUm);
     this.liveTravel.set(posKey(row, col), { travelUm, pressed: travelUm >= 1000 });
   }
@@ -1026,9 +1154,10 @@ export class GenericMockTransport extends BaseTransport {
   }
 
   private commitGroup(group: number): void {
+    const q = this.quirks;
     const ram = this.storage.ram;
     const flash = this.storage.flash;
-    if (this.quirks.atOnceNeedsCommit) {
+    if (q.atOnceNeedsCommit) {
       flash.activeProfile = ram.activeProfile;
       flash.rgbSleep = ram.rgbSleep;
       for (let i = 0; i < ram.profiles.length && i < flash.profiles.length; i++) {
@@ -1039,11 +1168,45 @@ export class GenericMockTransport extends BaseTransport {
     const rp = ram.profiles[pIdx];
     const fp = flash.profiles[pIdx];
     if (!rp || !fp) return;
+    if (group === 2) {
+      this.perfCommitCount++;
+      const revertFrom = q.commitReverts === true
+        ? 1
+        : (typeof q.commitReverts === 'number' && q.commitReverts >= 1 ? q.commitReverts : 0);
+      const prefix = this.dirtyTriplePrefix(pIdx);
+      const ramAxis = this.axisTable(ram, pIdx);
+      const shouldRevert = revertFrom > 0 && this.perfCommitCount >= revertFrom;
+      for (const [dk, oldRc] of [...this.dirtyTripleBeforeCommit.entries()]) {
+        if (!dk.startsWith(prefix)) continue;
+        if (shouldRevert) {
+          const pk = dk.slice(prefix.length);
+          const ax = ramAxis.get(pk);
+          if (ax) {
+            ax.axisRangeMax = oldRc.axisRangeMax;
+            ax.axisCoefficient = oldRc.axisCoefficient;
+          }
+        }
+        this.dirtyTripleBeforeCommit.delete(dk);
+      }
+    } else if (group === 0) {
+      this.dirtyTripleBeforeCommit.clear();
+    }
     if (group === 0 || group === 2) {
       fp.perf.clear();
       for (const [k, v] of rp.perf) fp.perf.set(k, v.slice());
-      flash.axis.clear();
-      for (const [k, v] of ram.axis) flash.axis.set(k, { ...v });
+      const ramAxis = this.axisTable(ram, pIdx);
+      const flashAxis = this.axisTable(flash, pIdx);
+      if (q.forgets) {
+        for (const [k, v] of ramAxis) {
+          const prev = flashAxis.get(k);
+          flashAxis.set(k, prev
+            ? { calibrate: v.calibrate, axisV2Id: v.axisV2Id, axisRangeMax: prev.axisRangeMax, axisCoefficient: prev.axisCoefficient }
+            : { ...v });
+        }
+      } else {
+        flashAxis.clear();
+        for (const [k, v] of ramAxis) flashAxis.set(k, { ...v });
+      }
     }
     if (group === 0 || group === 3) {
       fp.lightBase.clear();
@@ -1061,8 +1224,10 @@ export class GenericMockTransport extends BaseTransport {
       for (const [k, v] of rp.advanced) fp.advanced.set(k, v.slice());
     }
     if (group === 7) {
-      flash.axis.clear();
-      for (const [k, v] of ram.axis) flash.axis.set(k, { ...v });
+      const ramAxis = this.axisTable(ram, pIdx);
+      const flashAxis = this.axisTable(flash, pIdx);
+      flashAxis.clear();
+      for (const [k, v] of ramAxis) flashAxis.set(k, { ...v });
     }
   }
 
@@ -1307,14 +1472,15 @@ export class GenericMockTransport extends BaseTransport {
       if (op === 0x01) {
         const pk = posKey(a, b);
         const rec = prof.perf.get(pk);
-        const ax = ram.axis.get(pk);
+        const ax = this.axisTable(ram).get(pk);
         if (!rec || !ax) return set([0x04, 0x01, a, b]);
         return set([0x04, 0x01, a, b, ...rec, ax.calibrate, ...le16(ax.axisV2Id), ...le16(ax.axisRangeMax), ...le16(ax.axisCoefficient)]);
       }
       if (op === 0x02) {
+        if (q.echoOnly) return set(req);
         const pk = posKey(a, b);
         const old = prof.perf.get(pk);
-        const ax = ram.axis.get(pk);
+        const ax = this.axisTable(ram).get(pk);
         if (old && ax) {
           const next = req.slice(4, 20);
           const step = q.roundStep ?? s.rtPrecisionUm ?? 1;
@@ -1347,18 +1513,59 @@ export class GenericMockTransport extends BaseTransport {
             next[1] = lo;
             next[2] = hi;
           }
-          prof.perf.set(pk, next);
 
           // Exception 2: drop axis fields outside FW_AXIS while keeping performance fields.
           const id = read16(req, 21);
-          const rangeMax = read16(req, 23);
-          const coef = read16(req, 25);
-          if (id >= FW_AXIS.idMin && rangeMax >= FW_AXIS.rangeMin && rangeMax <= FW_AXIS.rangeMax && coef >= FW_AXIS.coefMin) {
+          const rawRange = read16(req, 23);
+          const rawCoef = read16(req, 25);
+          const validTriple = id >= FW_AXIS.idMin && rawRange >= FW_AXIS.rangeMin && rawRange <= FW_AXIS.rangeMax && rawCoef >= FW_AXIS.coefMin;
+          const oldRange = ax.axisRangeMax;
+          const oldCoef = ax.axisCoefficient;
+          const rcChanged = validTriple && !q.refuseTriple && (rawRange !== oldRange || rawCoef !== oldCoef);
+
+          if (validTriple && !q.refuseTriple) {
+            let nextRange = rawRange;
+            let nextCoef = rawCoef;
+            if (q.normaliseTriple) {
+              const { stepUm, stepC } = q.normaliseTriple;
+              if (stepUm !== undefined && Number.isFinite(stepUm) && stepUm > 0) {
+                nextRange = Math.floor(nextRange / stepUm) * stepUm;
+              }
+              if (stepC !== undefined && Number.isFinite(stepC) && stepC > 0) {
+                nextCoef = Math.floor(nextCoef / stepC) * stepC;
+              }
+            }
+            if (q.maxRangeUm !== undefined && Number.isFinite(q.maxRangeUm) && nextRange > q.maxRangeUm) {
+              nextRange = Math.max(0, Math.floor(q.maxRangeUm));
+            }
+            if (rcChanged) {
+              const dk = `${this.dirtyTriplePrefix(ram.activeProfile)}${pk}`;
+              if (!this.dirtyTripleBeforeCommit.has(dk)) {
+                this.dirtyTripleBeforeCommit.set(dk, { axisRangeMax: oldRange, axisCoefficient: oldCoef });
+              }
+            }
             if (id !== ax.axisV2Id) ax.calibrate = 0;
             ax.axisV2Id = id;
-            ax.axisRangeMax = rangeMax;
-            ax.axisCoefficient = coef;
+            ax.axisRangeMax = nextRange;
+            ax.axisCoefficient = nextCoef;
+
+            if (rcChanged) {
+              if (q.idMoves) {
+                ax.axisV2Id = ax.axisV2Id >= 0xffff ? FW_AXIS.idMin : ax.axisV2Id + 1;
+              }
+              if (q.axisMoves) {
+                next[15] = (next[15] + 1) & 0xff;
+              }
+              if (q.calDrops) {
+                ax.calibrate = 0;
+              }
+              if (q.spreads) {
+                this.applyTripleSpread(ram, pk, nextRange, nextCoef, q.spreads);
+              }
+            }
           }
+
+          prof.perf.set(pk, next);
         }
         return set(req);
       }
@@ -1458,7 +1665,7 @@ export class GenericMockTransport extends BaseTransport {
         }
         // Apply 06 02 side effects on the key's 04 01 record.
         const perfRec = prof.perf.get(pk);
-        const ax = ram.axis.get(pk);
+        const ax = this.axisTable(ram).get(pk);
         if (perfRec && q.tuningReset) {
           const wasMode0 = perfRec[0] === 0;
           const wasNp = read16(perfRec, 1);
