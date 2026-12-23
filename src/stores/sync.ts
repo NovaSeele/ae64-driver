@@ -1644,11 +1644,17 @@ export const useSyncStore = defineStore('sync', () => {
 
               const isTimeout = err instanceof TransportTimeoutError;
               const isBoardError = err instanceof NoEchoError || err instanceof GenericSideEffectError;
+              // SWL-2: a switch job reads its key before it writes. When that read fails, no frame of the job left the app:
+              // the stop is the same, but the key holds what it held, so its journal entry goes.
+              const unwritten = opts.stopOnRefusal === true && !duringVerify && cap.writeCount === 0;
 
               // §14.6 (d): any other error from a job's write (not timeout/disconnect/identity/noEcho/sideEffect) is rule (b).
               // The runner cannot know whether its frame went out, so keep its journal entry.
               if (!duringVerify && !isTimeout && !isBoardError) {
-                if (journalId !== null) genericHooks.journalUpdate?.(journalId, isAtOnce ? 'differs' : 'stray');
+                if (journalId !== null) {
+                  if (unwritten) genericHooks.journalRemove?.(journalId);
+                  else genericHooks.journalUpdate?.(journalId, isAtOnce ? 'differs' : 'stray');
+                }
                 const { text: finalReason, msg: finalReasonMsg, source: finalSource } = stopBatchOnRefusal(t, kind, lMsg, targets, targetLabel, err, cap.writtenHex, cap.readBackHex);
                 dropOwn(e, `${lText}: ${finalReason}`, [], finalReasonMsg, finalSource);
                 return 'stop';
@@ -1665,7 +1671,11 @@ export const useSyncStore = defineStore('sync', () => {
                 ...(logResult === 'mismatch' && settleReads > 0 ? { settleReads } : {}),
               };
 
-              if (journalId !== null) guarded(() => genericHooks.journalUpdate?.(journalId!, isAtOnce ? 'differs' : 'stray'));
+              if (journalId !== null) {
+                guarded(() => (unwritten
+                  ? genericHooks.journalRemove?.(journalId!)
+                  : genericHooks.journalUpdate?.(journalId!, isAtOnce ? 'differs' : 'stray')));
+              }
               markAllOnCommit('stray');
               guarded(() => genericHooks.recordWriteLog?.(log));
 

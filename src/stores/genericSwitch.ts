@@ -93,8 +93,6 @@ export interface GenericSwitchPlan {
   goal: GenericSwitchGoal;
   profile: number;
   connection: number;
-  /** Unique valid key ids originally selected by the caller (used to pick the 2 untouched keys after Batch 1). */
-  selectedIds: number[];
 }
 
 export interface GenericSwitchApplyResult {
@@ -248,7 +246,6 @@ export const useGenericSwitchStore = defineStore('genericSwitch', () => {
     const connection = device.connection;
     const noSerial = device.support === 'generic' ? mkbw.activeNoSerial : false;
     const uniqueIds = [...new Set(ids)].filter((id) => Number.isInteger(id)).sort((a, b) => a - b);
-    const selectedIds = uniqueIds.filter((id) => device.keys[id] !== undefined);
     const goalCopy: GenericSwitchGoal = goal.origin === 'list'
       ? { origin: 'list', rangeUm: goal.rangeUm, coefficient: goal.coefficient, assign: goal.assign ?? null }
       : { origin: 'first' };
@@ -261,7 +258,6 @@ export const useGenericSwitchStore = defineStore('genericSwitch', () => {
       goal: goalCopy,
       profile,
       connection,
-      selectedIds,
     });
 
     const pre = checkGlobalPreconditions(opts.skipBusy);
@@ -373,7 +369,6 @@ export const useGenericSwitchStore = defineStore('genericSwitch', () => {
       goal: goalCopy,
       profile,
       connection,
-      selectedIds,
     };
   }
 
@@ -394,14 +389,13 @@ export const useGenericSwitchStore = defineStore('genericSwitch', () => {
     step1ReadsById: Map<number, Performance>;
     step1ReadsByCell: Map<string, Performance>;
     runKeys: readonly PlannedRunKey[];
-    selectedIdsForProbe: ReadonlySet<number>;
     replaced: boolean;
     pushHistory: boolean;
     leftOut?: GenericSwitchLeftOut[];
   }): Promise<GenericSwitchApplyResult> {
     const {
       startTransport, startConn, profile, isSessionLive,
-      step1ReadsById, step1ReadsByCell, runKeys, selectedIdsForProbe,
+      step1ReadsById, step1ReadsByCell, runKeys,
       replaced, pushHistory, leftOut,
     } = params;
     const allRunIds = runKeys.map((k) => k.id);
@@ -480,6 +474,7 @@ export const useGenericSwitchStore = defineStore('genericSwitch', () => {
       let armRefusedDetail: string | null = null;
       const verifiedInStep3 = new Set<number>();
       const droppedInBatch = new Set<number>();
+      let firstDrop: string | null = null;
       const outcome: BatchOutcome = { reported: false, text: '', source: 'other' };
 
       const jobs: SyncJob[] = batchKeys.map((rk) => {
@@ -564,8 +559,9 @@ export const useGenericSwitchStore = defineStore('genericSwitch', () => {
             if (matched) verifiedInStep3.add(rk.id);
             return matched;
           },
-          onDrop: () => {
+          onDrop: (reason: string) => {
             droppedInBatch.add(rk.id);
+            firstDrop ??= reason;
           },
         };
       });
@@ -576,6 +572,9 @@ export const useGenericSwitchStore = defineStore('genericSwitch', () => {
         stopOnRefusal: true,
         outcome,
       });
+
+      // Nothing was shown for this end (e.g. the perf row turned off): pass on the key and its reason, not the summary.
+      if (!ok && !outcome.reported && firstDrop !== null) outcome.text = firstDrop;
 
       // A job in this batch was committed & post-commit-verified iff Step 3 verified it AND onDrop was never called.
       const committedIds = isSessionLive()
@@ -641,7 +640,7 @@ export const useGenericSwitchStore = defineStore('genericSwitch', () => {
     // Untouched keys probe after Batch 1 (Override 8: lowest and highest key id not selected; all 81 selected -> none).
     const untouchedIds = device.keys
       .map((k) => k.id)
-      .filter((id) => !selectedIdsForProbe.has(id))
+      .filter((id) => !byRunId.has(id))
       .sort((a, b) => a - b);
     const probeIds = untouchedIds.length === 0
       ? []
@@ -940,7 +939,6 @@ export const useGenericSwitchStore = defineStore('genericSwitch', () => {
             step1ReadsById: step1.byId,
             step1ReadsByCell: step1.byCell,
             runKeys,
-            selectedIdsForProbe: new Set(plan.selectedIds),
             replaced: opts.replaced,
             pushHistory: true,
           });
@@ -1129,7 +1127,6 @@ export const useGenericSwitchStore = defineStore('genericSwitch', () => {
             step1ReadsById: step1.byId,
             step1ReadsByCell: step1.byCell,
             runKeys,
-            selectedIdsForProbe: new Set(runKeys.map((rk) => rk.id)),
             replaced: false,
             pushHistory: false,
             leftOut,

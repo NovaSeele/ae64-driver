@@ -12,7 +12,7 @@ import { setLocale } from '../src/i18n/locale';
 import { SHARED_SWITCHES } from '../src/data/sharedSwitches';
 import { saveSwitchList, removeSwitchList } from '../src/swl';
 import { fitPerfToRange } from '../src/lib/genericFit';
-import { msg } from '../src/lib/readErrorText';
+import { formatMessage, msg } from '../src/lib/readErrorText';
 import { GenericMockTransport, MockTransport, SAVE_GROUP } from '../src/protocol';
 import type { GenericMockName, GenericMockOptions, KeyPos, Performance } from '../src/protocol';
 import { encodeDks, encodeMpt, encodePerformance } from '../src/protocol/codec';
@@ -1450,6 +1450,98 @@ describe('undo/redo, skipped key, stop lock, and Overrides 5 & 6 (arm refusal)',
     expect(res.notSaved).toEqual([2]);
     expect(mkbw.sessionStop?.kind).toBe('timeout');
     expect(mkbw.boardStop).toBeNull();
+  });
+});
+
+describe('review notes on 2c', () => {
+  it('S-1: a selected key that is left out counts as untouched: it is read after Batch 1, and a spread onto it stops the board', async () => {
+    const { device, mkbw, perf, mock } = await connectGenericReady('g60');
+    const goal = { origin: 'list', rangeUm: 3500, coefficient: 19000, assign: null } as const;
+    const k0 = device.keys[0];
+    const last = device.keys[device.keys.length - 1];
+    // Every key but the first three already holds the goal, so "select all" writes only 0, 1 and 2.
+    for (const k of device.keys.slice(3)) {
+      setPerfInMock(mock, k, { ...(await mock.getPerformance(k)), axisRangeMax: 3500, axisCoefficient: 19000 });
+    }
+    await perf.load(true);
+    const plan = perf.planGenericSwitch(device.keys.map((k) => k.id), goal);
+    expect(plan.keys.map((k) => k.id)).toEqual([0, 1, 2]);
+    expect(plan.leftOut).toHaveLength(device.keys.length - 3);
+
+    mock.setReplyOverride((req) => {
+      if (req[0] === 0x04 && req[1] === 0x02 && req[2] === k0.row && req[3] === k0.col) {
+        mockStorage(mock).ram.axis.get(`${last.row}:${last.col}`)!.axisCoefficient = 19008;
+      }
+      return undefined;
+    });
+    const startIdx = mock.frameLog.length;
+    const res = await perf.applyGenericSwitch(plan, { replaced: false });
+    mock.setReplyOverride(undefined);
+
+    expect(res.ok).toBe(false);
+    expect(res.saved).toEqual([]);
+    expect(mkbw.boardStop).not.toBeNull();
+    expect(writeFramesSince(mock, startIdx).filter((f) => f[0] === 0x04 && f[1] === 0x02)).toHaveLength(1);
+    const rest = await mkbw.restoreJournal();
+    expect(rest.ok, rest.message).toBe(true);
+    expect((await mock.getPerformance(last)).axisCoefficient).toBe(19000);
+    expect((await mock.getPerformance(k0)).axisRangeMax).toBe(SHARED_0.rangeMax);
+  });
+
+  it.each(['timeout', 'noEcho'] as const)('S-2: a read that fails (%s) before the write of a key stops, and leaves no journal entry for that key', async (how) => {
+    const { device, mkbw, perf, mock } = await connectGenericReady('g60');
+    const k1 = device.keys[1];
+    const k2 = device.keys[2];
+    const plan = perf.planGenericSwitch([0, 1, 2], { origin: 'list', rangeUm: 3500, coefficient: 19000, assign: null });
+    let wrote1 = false;
+    mock.setReplyOverride((req) => {
+      if (req[0] === 0x04 && req[1] === 0x02 && req[2] === k1.row && req[3] === k1.col) wrote1 = true;
+      if (wrote1 && req[0] === 0x04 && req[1] === 0x01 && req[2] === k2.row && req[3] === k2.col) {
+        return how === 'timeout' ? null : [0x04, 0x01, 0x07, 0x07, ...Array(28).fill(0)];
+      }
+      return undefined;
+    });
+    const startIdx = mock.frameLog.length;
+    const res = await perf.applyGenericSwitch(plan, { replaced: false });
+    mock.setReplyOverride(undefined);
+
+    expect(res.ok).toBe(false);
+    expect(res.saved).toEqual([0]);
+    expect(res.notSaved).toEqual([1, 2]);
+    expect(mkbw.sessionStop).not.toBeNull();
+    expect(writeFramesSince(mock, startIdx).some((f) => f[0] === 0x04 && f[2] === k2.row && f[3] === k2.col)).toBe(false);
+    // Key 1 was written and not committed: open. Key 2 got no frame: no entry.
+    expect(mkbw.journal.flatMap((e) => e.targets.map((x) => x.target))).toEqual([`perf:${k1.row},${k1.col}`]);
+  });
+});
+
+describe('review note S-3: a refusal by the feature row in the middle of a batch', () => {
+  it('writes nothing more, keeps the written key, stops nothing, and hands the reason over once, without a toast', async () => {
+    const { device, mkbw, perf, mock } = await connectGenericReady('g60');
+    const sync = useSyncStore();
+    const k1 = device.keys[1];
+    const plan = perf.planGenericSwitch([0, 1, 2, 3], { origin: 'list', rangeUm: 3500, coefficient: 19000, assign: null });
+    const real = mkbw.checkJobRow;
+    let wrote1 = false;
+    mock.setReplyOverride((req) => {
+      if (req[0] === 0x04 && req[1] === 0x02 && req[2] === k1.row && req[3] === k1.col) wrote1 = true;
+      return undefined;
+    });
+    sync.setGenericHooks({ checkJobRow: (kind, targets) => (wrote1 ? 'ROW-OFF' : real(kind, targets)) });
+    const startIdx = mock.frameLog.length;
+    const res = await perf.applyGenericSwitch(plan, { replaced: false });
+    mock.setReplyOverride(undefined);
+
+    expect(res.ok).toBe(false);
+    expect(res.saved).toEqual([0, 1]);
+    expect(res.notSaved).toEqual([2, 3]);
+    expect(res.reason).toMatchObject({ reported: false });
+    expect(res.reason!.text).toBe(`${formatMessage(msg('perf.keyLabel', { key: device.legend(device.keys[2]) }))}: ROW-OFF`);
+    expect(useToast().items.value).toHaveLength(0);
+    expect(mkbw.boardStop).toBeNull();
+    expect(mkbw.sessionStop).toBeNull();
+    expect(mkbw.journal).toHaveLength(0);
+    expect(writeFramesSince(mock, startIdx).filter((f) => f[0] === 0x04)).toHaveLength(2);
   });
 });
 
