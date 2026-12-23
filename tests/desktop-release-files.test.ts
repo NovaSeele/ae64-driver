@@ -670,7 +670,7 @@ describe('pure helpers', () => {
       platforms: {
         'windows-x86_64': {
           signature: 'ABC123==',
-          url: 'https://github.com/NovaSeele/ae64-driver/releases/download/v0.4.0/EverDriver_0.4.0_x64-setup.exe',
+          url: 'https://github.com/NovaSeele/everdriver/releases/download/v0.4.0/EverDriver_0.4.0_x64-setup.exe',
         },
       },
     });

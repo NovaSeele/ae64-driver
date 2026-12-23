@@ -7,7 +7,7 @@ import type { MkbwBackup } from '../stores/mkbw';
 export { SETTINGS_MKBW_ROUTE } from './mkbwRoute';
 
 export const GITHUB_WRITE_ERROR_ISSUE_URL =
-  'https://github.com/NovaSeele/ae64-driver/issues/new?template=write-error.yml';
+  'https://github.com/NovaSeele/everdriver/issues/new?template=write-error.yml';
 
 export interface MkbwUiDevice {
   readonly connected: boolean;

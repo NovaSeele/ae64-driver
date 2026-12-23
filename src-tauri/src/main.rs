@@ -44,7 +44,7 @@ fn main() {
     tauri::Builder::default()
         // open_url is scoped in capabilities/default.json to the Firmware page's maker link
         // (https://hub.xsyd.top/storage/firmware/*) and the portable app's latest release page
-        // (https://github.com/NovaSeele/ae64-driver/releases/latest). No automatic link handling: the page calls it itself.
+        // (https://github.com/NovaSeele/everdriver/releases/latest). No automatic link handling: the page calls it itself.
         .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![

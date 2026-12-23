@@ -154,7 +154,7 @@ describe('OFU v1.7 §3.2: the Tauri side', () => {
         identifier: 'opener:allow-open-url',
         allow: [
           { url: 'https://hub.xsyd.top/storage/firmware/*' },
-          { url: 'https://github.com/NovaSeele/ae64-driver/releases/latest' },
+          { url: 'https://github.com/NovaSeele/everdriver/releases/latest' },
           { url: 'https://everdriver.novaseele.com/#/switch-list' },
         ],
       },

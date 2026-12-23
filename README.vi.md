@@ -9,7 +9,7 @@ Bàn phím được hỗ trợ: **AE64 Max** (board `0030000D`, USB PID `0x300D`
 Bàn phím khác cùng nền tảng cũng kết nối được, và chỉnh được sau khi ứng dụng đã kiểm tra bàn phím đó. Việc ghi vào các
 bàn phím này mới chỉ được thử với bàn phím giả lập.
 
-**Tải về cho Windows:** [bản phát hành mới nhất](https://github.com/NovaSeele/ae64-driver/releases/latest):
+**Tải về cho Windows:** [bản phát hành mới nhất](https://github.com/NovaSeele/everdriver/releases/latest):
 `EverDriver_<version>_x64-setup.exe` (bộ cài) hoặc `EverDriver_<version>_x64-portable.zip` (chỉ có file exe).
 Các bản đến 0.3.1 có tên `AE64-Control_…`.
 Xem [Ứng dụng desktop](#ứng-dụng-desktop-windows) về SmartScreen, WebView2 và nơi ứng dụng lưu dữ liệu.
@@ -82,7 +82,7 @@ sách dùng được thì chỉ gửi khi bạn bấm nút gửi, kèm cùng cá
 Một vỏ [Tauri 2](https://tauri.app) nhỏ bọc đúng trang web này, dùng WebView2 của hệ thống. Trang tự nói chuyện
 với bàn phím qua WebHID; vỏ không thêm mã thiết bị nào.
 
-- Tải ở [Releases](https://github.com/NovaSeele/ae64-driver/releases/latest): bộ cài
+- Tải ở [Releases](https://github.com/NovaSeele/everdriver/releases/latest): bộ cài
   `EverDriver_<version>_x64-setup.exe` hoặc bản portable `EverDriver_<version>_x64-portable.zip`.
 - Bộ cài chỉ cài cho người dùng hiện tại, không cần quyền quản trị. Nếu máy thiếu WebView2, bộ cài tự tải và cài
   (Windows 10/11 thường đã có sẵn).
@@ -90,7 +90,7 @@ với bàn phím qua WebHID; vỏ không thêm mã thiết bị nào.
 - Ứng dụng chưa ký số nên SmartScreen có thể báo "Windows protected your PC": bấm "More info" (Thông tin thêm)
   rồi "Run anyway" (Vẫn chạy).
 - Ứng dụng không có service worker và không bao giờ tự cài bản mới. Ứng dụng kiểm tra GitHub Releases
-  (`https://github.com/NovaSeele/ae64-driver/releases/latest/download/latest.json`) sau khi mở 10 giây, rồi mỗi
+  (`https://github.com/NovaSeele/everdriver/releases/latest/download/latest.json`) sau khi mở 10 giây, rồi mỗi
   giờ một lần khi cửa sổ đang hiện, hoặc khi bạn bấm **Cập nhật** ở cuối thanh bên.
 - Bản cài đặt: bấm **Cập nhật** sẽ tải `setup.exe` có chữ ký từ GitHub, xác minh chữ ký minisign, đóng ứng dụng để
   cài rồi tự mở lại. Cài đặt và bản sao lưu được giữ nguyên.

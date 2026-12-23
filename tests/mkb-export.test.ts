@@ -391,7 +391,7 @@ describe('keyboard info export (DESIGN §13, §16.2)', () => {
       .toBe('everdriver-keyboard-unknown-20260105-0708.json');
 
     expect(GITHUB_KEYBOARD_INFO_ISSUE_URL)
-      .toBe('https://github.com/NovaSeele/ae64-driver/issues/new?template=keyboard-info.yml');
+      .toBe('https://github.com/NovaSeele/everdriver/issues/new?template=keyboard-info.yml');
 
     const text = formatRefusalInfo({
       reason: 'version',

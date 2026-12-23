@@ -86,7 +86,7 @@ afterEach(async () => {
 describe('mkbwUi helpers', () => {
   it('exports exact GITHUB_WRITE_ERROR_ISSUE_URL and SETTINGS_MKBW_ROUTE', () => {
     expect(GITHUB_WRITE_ERROR_ISSUE_URL).toBe(
-      'https://github.com/NovaSeele/ae64-driver/issues/new?template=write-error.yml',
+      'https://github.com/NovaSeele/everdriver/issues/new?template=write-error.yml',
     );
     expect(SETTINGS_MKBW_ROUTE).toEqual({ path: '/settings', query: { card: 'write' } });
   });

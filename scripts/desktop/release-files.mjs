@@ -34,7 +34,7 @@ import { fileURLToPath } from 'node:url';
 import { crc32 as zlibCrc32, inflateRawSync } from 'node:zlib';
 
 export const PLACEHOLDER_PUBKEY = 'REPLACE_WITH_PUBLIC_KEY';
-export const DEFAULT_REPO = 'NovaSeele/ae64-driver';
+export const DEFAULT_REPO = 'NovaSeele/everdriver';
 export const EXPECTED_ENDPOINT = `https://github.com/${DEFAULT_REPO}/releases/latest/download/latest.json`;
 export const BUNDLE_MARKER_PORTABLE = '__TAURI_BUNDLE_TYPE_VAR_UNK';
 export const BUNDLE_MARKER_NSIS = '__TAURI_BUNDLE_TYPE_VAR_NSS';

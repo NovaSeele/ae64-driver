@@ -20,7 +20,7 @@ export interface DesktopRelease {
   install(): Promise<void>;
 }
 
-export const RELEASES_URL = 'https://github.com/NovaSeele/ae64-driver/releases/latest';
+export const RELEASES_URL = 'https://github.com/NovaSeele/everdriver/releases/latest';
 export const CHECK_TIMEOUT_MS = 15_000;
 export const CHECK_DEADLINE_MS = 20_000;
 export const DOWNLOAD_STALL_MS = 60_000;

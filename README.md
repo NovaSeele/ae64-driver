@@ -9,7 +9,7 @@ Supported keyboards: **AE64 Max** (board `0030000D`, USB PID `0x300D`) and **AE6
 Other keyboards on the same platform can connect too, and can be changed once the app has checked them. Writing to those
 keyboards has only been tested with simulated keyboards.
 
-**Download for Windows:** [latest release](https://github.com/NovaSeele/ae64-driver/releases/latest):
+**Download for Windows:** [latest release](https://github.com/NovaSeele/everdriver/releases/latest):
 `EverDriver_<version>_x64-setup.exe` (installer) or `EverDriver_<version>_x64-portable.zip` (just the exe).
 Versions up to 0.3.1 are named `AE64-Control_…`.
 See [Desktop app](#desktop-app-windows) for SmartScreen, WebView2 and where the app keeps its data.
@@ -92,7 +92,7 @@ keyboard itself (WebHID); the shell adds no device code.
   missing (Windows 10/11 normally have it).
 - The app is unsigned, so SmartScreen may say "Windows protected your PC": click "More info", then "Run anyway".
 - The desktop app has no service worker and never installs an update on its own. It checks GitHub Releases
-  (`https://github.com/NovaSeele/ae64-driver/releases/latest/download/latest.json`) 10 s after start and then once
+  (`https://github.com/NovaSeele/everdriver/releases/latest/download/latest.json`) 10 s after start and then once
   an hour while the window is visible, or when you click **Update** in the sidebar footer.
 - Installed app: clicking **Update** downloads the signed `setup.exe` from GitHub, verifies its minisign signature,
   closes the app to install it, and opens it again. Settings and backups stay.

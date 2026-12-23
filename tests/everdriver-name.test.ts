@@ -1,5 +1,5 @@
 // EVD Part A: app rename to EverDriver, A.2 preserved IDs, A.3 file names & old-file import, A.4 sidebar name, A.5/A.6 texts.
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi as vitest } from 'vitest';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
@@ -310,6 +310,21 @@ describe('EVD A.2: preserved compatibility identifiers', () => {
     expect(pkg.name).toBe('ae64-control');
 
     // GitHub repository name
-    expect(GITHUB_KEYBOARD_INFO_ISSUE_URL).toContain('https://github.com/NovaSeele/ae64-driver/');
+    expect(GITHUB_KEYBOARD_INFO_ISSUE_URL).toContain('https://github.com/NovaSeele/everdriver/');
+  });
+});
+
+describe('GitHub repository address', () => {
+  it('the old repository name is in no shipped file, script or README', () => {
+    const roots = ['src', 'scripts', 'server', 'public', 'src-tauri/src', 'src-tauri/capabilities'];
+    const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+      if (e.name === 'node_modules') return [];
+      const p = resolve(dir, e.name);
+      return e.isDirectory() ? walk(p) : e.isFile() ? [p] : [];
+    });
+    const files = roots.flatMap((root) => walk(resolve(root)));
+    files.push(...['README.md', 'README.vi.md', 'index.html', 'package.json', 'src-tauri/tauri.conf.json', 'src-tauri/Cargo.toml'].map((f) => resolve(f)));
+    expect(files.length).toBeGreaterThan(200);
+    expect(files.filter((f) => readFileSync(f, 'utf8').includes('NovaSeele/ae64-driver'))).toEqual([]);
   });
 });

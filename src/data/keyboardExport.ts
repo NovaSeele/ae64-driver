@@ -19,7 +19,7 @@ import type { ConnectRefusal } from '../stores/device';
 import { useLiveStore } from '../stores/live';
 
 export const KEYBOARD_EXPORT_SCHEMA = 'mkb-export/1' as const;
-export const GITHUB_KEYBOARD_INFO_ISSUE_URL = 'https://github.com/NovaSeele/ae64-driver/issues/new?template=keyboard-info.yml';
+export const GITHUB_KEYBOARD_INFO_ISSUE_URL = 'https://github.com/NovaSeele/everdriver/issues/new?template=keyboard-info.yml';
 
 export interface SerializedCollection {
   usagePage: number;
