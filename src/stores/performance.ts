@@ -1,5 +1,6 @@
 // Per-key Hall performance for the active profile — the reference implementation of the per-key page
 // pattern (docs/ARCHITECTURE.md): load all keys → edit through history + sync → verify by reading back.
+import { fitPerfToRange } from '../lib/genericFit';
 import { defineStore } from 'pinia';
 import { computed, ref, shallowRef, watch } from 'vue';
 import { SAVE_GROUP, UnsafeCommandError, isRtMode, supportsIntervalRt } from '../protocol';
@@ -1023,6 +1024,10 @@ export const usePerformanceStore = defineStore('performance', () => {
         ) {
           next[id].normalRelease = next[id].normalPress;
         }
+        // A key deeper than its switch (a shorter one set in another profile): Lock 2 refuses every frame that
+        // still holds such a distance, so the edit lowers it in the same write.
+        const stepUm = genericStepUm();
+        if (stepUm !== null) next[id] = fitPerfToRange(next[id], next[id].axisRangeMax, stepUm).value;
       } else {
         next[id].normalRelease = next[id].normalPress; // the firmware sets release = press on every write
       }

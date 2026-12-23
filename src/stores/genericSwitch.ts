@@ -434,6 +434,15 @@ export const useGenericSwitchStore = defineStore('genericSwitch', () => {
     const knownRows = importedKnownRows();
     const livePerfByCell = new Map<string, Performance>(step1ReadsByCell);
     const writtenInOp = new Set<number>();
+    /** What each key must hold now: the step 1 read, and the new record once a key is saved. */
+    const expectedNow = new Map<number, Performance>(step1ReadsById);
+    const targetRecordOf = (rk: PlannedRunKey): Performance => ({
+      ...rk.expectedBefore,
+      ...rk.afterEdit,
+      axisV2Id: rk.to.axisV2Id,
+      axisRangeMax: rk.to.rangeUm,
+      axisCoefficient: rk.to.coefficient,
+    });
 
     const runSpreadScan = async (excludeIds: ReadonlySet<number>): Promise<void> => {
       if (!isSessionLive()) return;
@@ -450,7 +459,7 @@ export const useGenericSwitchStore = defineStore('genericSwitch', () => {
             perf.applyBoardPerfRead(profile, key.id, now);
             mkbw.notePerfRead(mark, profile, key.row, key.col, now);
             if (excludeIds.has(key.id)) continue;
-            const before = step1ReadsById.get(key.id);
+            const before = expectedNow.get(key.id);
             if (before && !perfRecordEqual(now, before)) {
               spreadItems.push({ row: key.row, col: key.col, before, now });
             }
@@ -484,13 +493,7 @@ export const useGenericSwitchStore = defineStore('genericSwitch', () => {
         const key = device.keys[rk.id];
         const cell = `${key.row},${key.col}`;
         const labelMsg = msg('perf.keyLabel', { key: device.legend(key) });
-        const targetRecord: Performance = {
-          ...rk.expectedBefore,
-          ...rk.afterEdit,
-          axisV2Id: rk.to.axisV2Id,
-          axisRangeMax: rk.to.rangeUm,
-          axisCoefficient: rk.to.coefficient,
-        };
+        const targetRecord = targetRecordOf(rk);
         return {
           key: `switch:${profile}:${rk.id}`,
           group: SAVE_GROUP.PERFORMANCE,
@@ -640,24 +643,18 @@ export const useGenericSwitchStore = defineStore('genericSwitch', () => {
       });
     }
 
-    // Untouched keys probe after Batch 1 (Override 8: lowest and highest key id not selected; all 81 selected -> none).
-    const untouchedIds = device.keys
-      .map((k) => k.id)
-      .filter((id) => !byRunId.has(id))
-      .sort((a, b) => a - b);
-    const probeIds = untouchedIds.length === 0
-      ? []
-      : untouchedIds.length === 1
-        ? [untouchedIds[0]]
-        : [untouchedIds[0], untouchedIds[untouchedIds.length - 1]];
+    // Keys this operation does not write (a selected key that was left out is one too): lowest and highest id.
+    const runIds = new Set(allRunIds);
+    const untouchedIds = device.keys.map((k) => k.id).filter((id) => !runIds.has(id)).sort((x, y) => x - y);
+    const probeIds = [...new Set([untouchedIds[0], untouchedIds[untouchedIds.length - 1]])].filter((id) => id !== undefined);
 
-    if (probeIds.length > 0) {
-      let spreadKeyId: number | null = null;
-      let probeErr: unknown = null;
+    /** Reads `ids` again and compares them with `expectedNow`. */
+    const probe = async (ids: readonly number[]): Promise<{ changed: number | null; err: unknown }> => {
+      let changed: number | null = null;
       try {
         await device.withTransport(async (t) => {
           const mark = mkbw.readMark();
-          for (const pid of probeIds) {
+          for (const pid of ids) {
             if (!isSessionLive() || t !== startTransport) return;
             const k = device.keys[pid];
             const p = await t.getPerformance(k);
@@ -665,69 +662,54 @@ export const useGenericSwitchStore = defineStore('genericSwitch', () => {
             livePerfByCell.set(`${k.row},${k.col}`, p);
             perf.applyBoardPerfRead(profile, pid, p);
             mkbw.notePerfRead(mark, profile, k.row, k.col, p);
-            const before = step1ReadsById.get(pid);
-            if (before && !perfRecordEqual(p, before)) {
-              spreadKeyId = pid;
-              return;
-            }
+            const before = expectedNow.get(pid);
+            if (before && !perfRecordEqual(p, before)) { changed = pid; return; }
           }
         }, { exclusive: true });
       } catch (err) {
-        probeErr = err;
+        return { changed: null, err };
       }
+      return { changed, err: null };
+    };
+    const stopForSpread = async (id: number): Promise<string> => {
+      const k = device.keys[id];
+      const text = mkbw.stopBoardForSpread(
+        startTransport,
+        msg('perf.keyLabel', { key: device.legend(k) }),
+        [{ target: `perf:${k.row},${k.col}`, before: { ...expectedNow.get(id)! } }],
+      );
+      await runSpreadScan(new Set<number>());
+      return text;
+    };
+    const stopForProbeError = (err: unknown): BatchOutcome => ({
+      reported: true,
+      text: mkbw.stopBoardForSpread(
+        startTransport, msg('perf.keyLabel', { key: device.legend(device.keys[firstKey.id]) }), [], readErrorText(err), err,
+      ),
+      source: err instanceof TransportTimeoutError ? 'timeout' : 'other',
+    });
 
-      if (!isSessionLive() || probeErr instanceof GenericIdentityChangedError) {
-        return withLeftOut({
-          ok: false,
-          saved: [firstKey.id],
-          notSaved: restKeys.map((k) => k.id),
-          refusal: 'notConnected',
-        });
+    if (probeIds.length > 0) {
+      const p1 = await probe(probeIds);
+      if (!isSessionLive() || p1.err instanceof GenericIdentityChangedError) {
+        return withLeftOut({ ok: false, saved: [firstKey.id], notSaved: restKeys.map((k) => k.id), refusal: 'notConnected' });
       }
-
-      if (spreadKeyId !== null) {
-        const spKey = device.keys[spreadKeyId];
-        const spBefore = step1ReadsById.get(spreadKeyId)!;
-        const stopText = mkbw.stopBoardForSpread(
-          startTransport,
-          msg('perf.keyLabel', { key: device.legend(spKey) }),
-          [{ target: `perf:${spKey.row},${spKey.col}`, before: { ...spBefore } }],
-        );
-        // Batch 1's own write caused the spread (and Batch 1 Step 7 already cleared firstKey's journal entry).
-        // Pass an empty exclude set so every changed key — including firstKey — gets a stray entry + got
-        // and "Khôi phục" restores every key on the keyboard back to its original R/c.
-        await runSpreadScan(new Set<number>());
-        return withLeftOut({
-          ok: false,
-          saved: [],
-          notSaved: allRunIds,
-          reason: { reported: true, text: stopText, source: 'own' },
-        });
+      if (p1.changed !== null) {
+        // The first key's own journal entry is gone: `expectedNow` still holds its step 1 read, so it goes back too.
+        const text = await stopForSpread(p1.changed);
+        return withLeftOut({ ok: false, saved: [], notSaved: allRunIds, reason: { reported: true, text, source: 'own' } });
       }
-
-      if (probeErr !== null) {
+      if (p1.err !== null) {
         applyAssignmentsFor([firstKey.id]);
         finalizeAndPushHistory([firstKey.id]);
-        const errText = readErrorText(probeErr);
-        const stopText = mkbw.stopBoardForSpread(
-          startTransport,
-          msg('perf.keyLabel', { key: device.legend(device.keys[firstKey.id]) }),
-          [],
-          errText,
-          probeErr,
-        );
-        return withLeftOut({
-          ok: false,
-          saved: [firstKey.id],
-          notSaved: restKeys.map((k) => k.id),
-          reason: { reported: true, text: stopText, source: probeErr instanceof TransportTimeoutError ? 'timeout' : 'other' },
-        });
+        return withLeftOut({ ok: false, saved: [firstKey.id], notSaved: restKeys.map((k) => k.id), reason: stopForProbeError(p1.err) });
       }
     }
 
     // Batch 1 succeeded and passed the untouched-keys probe!
     const saved: number[] = [firstKey.id];
     applyAssignmentsFor([firstKey.id]);
+    expectedNow.set(firstKey.id, targetRecordOf(firstKey));
 
     // Step 4: Batch 2 = the rest, one batch, with recheckAfterCommit too.
     let finalReason: BatchOutcome | undefined;
@@ -737,7 +719,8 @@ export const useGenericSwitchStore = defineStore('genericSwitch', () => {
     if (restKeys.length > 0) {
       const b2 = await runBatchKeys(restKeys);
       if (b2.sawBoardChanged) {
-        await runSpreadScan(writtenInOp);
+        // Keys of this batch keep their own entries; the saved first key is compared with its new record.
+        await runSpreadScan(new Set([...writtenInOp].filter((id) => id !== firstKey.id)));
       }
       if (b2.committedIds.length > 0) {
         saved.push(...b2.committedIds);
@@ -748,6 +731,16 @@ export const useGenericSwitchStore = defineStore('genericSwitch', () => {
         if (b2.armRefusedDetail !== null) {
           finalRefusal = 'armRefused';
           finalDetail = b2.armRefusedDetail;
+        }
+      }
+      // The last write of batch 2 has no later read of its own: look at the first key and the untouched keys once more.
+      if (isSessionLive() && mkbw.boardStop === null && mkbw.sessionStop === null) {
+        for (const id of b2.committedIds) expectedNow.set(id, targetRecordOf(byRunId.get(id)!));
+        const p2 = await probe([firstKey.id, ...probeIds]);
+        if (isSessionLive() && p2.changed !== null) {
+          finalReason = { reported: true, text: await stopForSpread(p2.changed), source: 'own' };
+        } else if (isSessionLive() && p2.err !== null) {
+          finalReason = stopForProbeError(p2.err);
         }
       }
     }

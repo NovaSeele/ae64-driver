@@ -781,13 +781,17 @@ function sanitizeJournalForReport(entries: readonly MkbwJournalEntry[]): MkbwJou
   }));
 }
 
-function perfValidForFeature(p: Performance): boolean {
+/**
+ * `deepIsOurs`: this app set the key's present travel. A shorter switch set in one profile leaves the other profiles'
+ * distances beyond the travel; that must not turn Travel off there, or nothing could lower them.
+ */
+function perfValidForFeature(p: Performance, deepIsOurs: boolean): boolean {
   const range = p.axisRangeMax;
   if (range < FW_AXIS.rangeMin || range > FW_AXIS.rangeMax) return false;
   const dists = [
     p.normalPress, p.normalRelease, p.rtFirstTouch, p.rtPress, p.rtRelease, p.pressDeadStroke, p.releaseDeadStroke,
   ];
-  return dists.every((d) => Number.isFinite(d) && d >= 0 && mmToUm(d) <= range);
+  return dists.every((d) => Number.isFinite(d) && d >= 0 && (deepIsOurs || mmToUm(d) <= range));
 }
 
 // ------------------------------------------------------------------ Storage I/O
@@ -1721,6 +1725,14 @@ export const useMkbwStore = defineStore('mkbw', () => {
   });
   const switchRecord = computed<SwitchRecordCells>(() => effectiveSwitchState.value.cells);
   const switchRecordState = computed<SwitchRecordState>(() => effectiveSwitchState.value.state);
+  /** The key's present id, R and c are a switch this app wrote to this cell, in any profile. */
+  function wroteSwitchHere(cell: string, p: Performance): boolean {
+    return Object.entries(switchRecord.value).some(([at, rec]) => (
+      at.slice(at.indexOf(':') + 1) === cell
+      && rec.id === p.axisV2Id
+      && rec.wrote.some((w) => w.r === p.axisRangeMax && w.c === p.axisCoefficient)
+    ));
+  }
   const timeouts = computed<Partial<Record<WriteKind, MkbwTimeoutCount>>>(() => currentRecord.value?.timeouts ?? {});
   /** Pure map rendered by the `noserial` card notice; pass this snapshot to `dismissNoserialNotice(shown)` (§14.4.2 S2F-R2). */
   const noserialUncheckedShown = computed<Readonly<Record<string, number>>>(() => {
@@ -2520,7 +2532,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
         for (const k of device.keys) {
           const cell = `${k.row},${k.col}`;
           const pRead = await captureRawReply(t, [FAMILY.PERFORMANCE, 0x01, k.row, k.col], () => t.getPerformance({ row: k.row, col: k.col }));
-          if (!perfValidForFeature(pRead.value)) nextProfileFacts.perfRangeBad = true;
+          if (!perfValidForFeature(pRead.value, wroteSwitchHere(cell, pRead.value))) nextProfileFacts.perfRangeBad = true;
           nextProfileFacts.perfByCell.set(cell, { ...pRead.value });
           perfOut[cell] = { value: pRead.value, hex: bytesToHex(pRead.raw, 27) };
 

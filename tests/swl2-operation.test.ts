@@ -583,6 +583,8 @@ describe('exact frame order (1 key and 81 keys) and Step 1 confirmation', () => 
       '02 03 01', '02 02 02',
       ...Array(80).fill('04 01'),
       '02 03 01',
+      // Last look: the first key once more (there is no untouched key)
+      '04 01',
     ];
     expect(cmds).toEqual(expectedCmds);
     expect(perf.recalKeys).toEqual([]);
