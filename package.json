@@ -2,7 +2,7 @@
   "name": "ae64-control",
   "description": "EverDriver: set up magnetic (Hall) keyboards from Everglide and others on the same platform, in the browser.",
   "private": true,
-  "version": "0.5.0",
+  "version": "0.6.0",
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 5173",
