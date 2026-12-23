@@ -1517,17 +1517,21 @@ describe('review notes on 2c', () => {
 
 describe('review note S-3: a refusal by the feature row in the middle of a batch', () => {
   it('writes nothing more, keeps the written key, stops nothing, and hands the reason over once, without a toast', async () => {
-    const { device, mkbw, perf, mock } = await connectGenericReady('g60');
+    // The mkbw store hands its hooks over when it is created: keep them all, and replace only the row check.
     const sync = useSyncStore();
+    const setHooks = sync.setGenericHooks;
+    let wrote1 = false;
+    vi.spyOn(sync, 'setGenericHooks').mockImplementation((hooks) => setHooks({
+      ...hooks,
+      checkJobRow: (kind, targets) => (wrote1 ? 'ROW-OFF' : hooks.checkJobRow!(kind, targets)),
+    }));
+    const { device, mkbw, perf, mock } = await connectGenericReady('g60');
     const k1 = device.keys[1];
     const plan = perf.planGenericSwitch([0, 1, 2, 3], { origin: 'list', rangeUm: 3500, coefficient: 19000, assign: null });
-    const real = mkbw.checkJobRow;
-    let wrote1 = false;
     mock.setReplyOverride((req) => {
       if (req[0] === 0x04 && req[1] === 0x02 && req[2] === k1.row && req[3] === k1.col) wrote1 = true;
       return undefined;
     });
-    sync.setGenericHooks({ checkJobRow: (kind, targets) => (wrote1 ? 'ROW-OFF' : real(kind, targets)) });
     const startIdx = mock.frameLog.length;
     const res = await perf.applyGenericSwitch(plan, { replaced: false });
     mock.setReplyOverride(undefined);
