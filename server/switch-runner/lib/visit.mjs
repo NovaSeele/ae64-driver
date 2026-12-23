@@ -535,7 +535,8 @@ export async function runVisit(job, config, { chromium, executablePath, onProgre
           (piniaBoard === null && list.board !== null && list.board !== askedBoard) ||
           (!pageState.answered && pageState.otherApiBoard !== null && pageState.otherApiBoard !== askedBoard);
         pageState.lastSeenWrongBoard = isWrongBoard;
-      } else {
+      } else if (snap !== null) {
+        // A read without an answer (page busy, or cut short by the deadline) changes nothing.
         pageState.lastSeenWrongBoard = false;
       }
 

@@ -173,9 +173,10 @@ describe('switch-runner real browser tests', () => {
       startUrl: fake.urls.startUrl,
       spareUrl: fake.urls.spareUrl,
       allowedOrigins: Object.freeze([...fake.urls.allowedOrigins]),
-      jobTimeoutMs: 18_000,
-      visitTimeoutMs: 8_000,
-      spareAfterMs: 3_500,
+      // Long enough for a busy PC: a run that gets its answer ends long before these.
+      jobTimeoutMs: 40_000,
+      visitTimeoutMs: 20_000,
+      spareAfterMs: 12_000,
       emptyWaitMs: 900,
       pollMs: 100,
       clickCooldownMs: 400,
@@ -279,7 +280,7 @@ describe('switch-runner real browser tests', () => {
   it('switches to spare page when first page never gives a list', async () => {
     fake.state.hubPage = { layout: 'none' };
     fake.state.sparePage = { layout: 'connect-direct' };
-    const { result } = await runOne(JOB, { spareAfterMs: 1_000, visitTimeoutMs: 7_000 });
+    const { result } = await runOne(JOB, { spareAfterMs: 1_000 });
     assert.deepEqual(result, {
       ok: true,
       kind: 'v2',
@@ -291,7 +292,7 @@ describe('switch-runner real browser tests', () => {
   it('handles a slow API response and delayed Pinia update', async () => {
     fake.state.hubPage = { layout: 'add-only', piniaDelayMs: 400 };
     fake.state.apiDelayMs = 600;
-    const { result } = await runOne(JOB, { emptyWaitMs: 1_200, spareAfterMs: 5_000, visitTimeoutMs: 8_000 });
+    const { result } = await runOne(JOB, { emptyWaitMs: 1_200 });
     assert.equal(result.ok, true);
     assert.deepEqual(result.rows, EXPECTED_ROWS);
   });
@@ -299,13 +300,19 @@ describe('switch-runner real browser tests', () => {
   it('rejects when API asked for another board', async () => {
     fake.state.hubPage = { layout: 'add-only', apiBoardOverride: '0030000d' };
     fake.state.sparePage = { layout: 'add-only', apiBoardOverride: '0030000d' };
-    const { result } = await runOne(JOB, { spareAfterMs: 1_200, visitTimeoutMs: 2_600 });
+    const { result } = await runOne(JOB, { spareAfterMs: 4_000, visitTimeoutMs: 9_000 });
     assert.deepEqual(result, { ok: false, reason: 'wrong_board' });
   });
 
   it('rejects with wrong_board when device.info has another board', async () => {
     fake.state.hubPage = { layout: 'add-only', piniaBoardOverride: '0030000d' };
-    const { result } = await runOne(JOB, { spareAfterMs: 1_500, visitTimeoutMs: 2_200 });
+    const { result } = await runOne(JOB, { spareAfterMs: 5_000, visitTimeoutMs: 6_000 });
+    assert.deepEqual(result, { ok: false, reason: 'wrong_board' });
+  });
+
+  it('keeps wrong_board when the last reads before the deadline get no answer', async () => {
+    fake.state.hubPage = { layout: 'add-only', piniaBoardOverride: '0030000d', blockAfterRowsMs: 15_000 };
+    const { result } = await runOne(JOB, { visitTimeoutMs: 6_000 });
     assert.deepEqual(result, { ok: false, reason: 'wrong_board' });
   });
 
@@ -316,7 +323,7 @@ describe('switch-runner real browser tests', () => {
       initialRows: OLD_ROWS_RAW,
       keepOldRows: true,
     };
-    const { result, logs } = await runOne(JOB, { emptyWaitMs: 700, visitTimeoutMs: 5_000 });
+    const { result, logs } = await runOne(JOB, { emptyWaitMs: 700 });
     assert.deepEqual(result, { ok: false, reason: 'failed' });
     assert.deepEqual(Object.keys(result).sort(), ['ok', 'reason']);
     assert.match(logs[1] || '', /^swr: end board=00300009 reason=failed at=page page=hub clicks=\d+ hub=\d+,\d+,\d+ ms=\d+$/);
@@ -329,7 +336,7 @@ describe('switch-runner real browser tests', () => {
       initialRows: OLD_ROWS_RAW,
       piniaDelayMs: 250,
     };
-    const { result } = await runOne(JOB, { emptyWaitMs: 1_200, visitTimeoutMs: 6_000 });
+    const { result } = await runOne(JOB, { emptyWaitMs: 1_200 });
     assert.equal(result.ok, true);
     assert.deepEqual(result.rows, EXPECTED_ROWS);
   });
@@ -337,27 +344,27 @@ describe('switch-runner real browser tests', () => {
   it('returns maker_has_none when answered with empty rows', async () => {
     fake.state.hubPage = { layout: 'add-only' };
     fake.state.apiRows = [];
-    const { result } = await runOne(JOB, { emptyWaitMs: 700, visitTimeoutMs: 5_000 });
+    const { result } = await runOne(JOB, { emptyWaitMs: 700 });
     assert.deepEqual(result, { ok: false, reason: 'maker_has_none' });
   });
 
   it('returns maker_refused immediately on 403', async () => {
     fake.state.hubPage = { layout: 'add-only' };
     fake.state.apiStatus = 403;
-    const { result } = await runOne(JOB, { visitTimeoutMs: 6_000 });
+    const { result } = await runOne(JOB);
     assert.deepEqual(result, { ok: false, reason: 'maker_refused' });
   });
 
   it('returns timeout when neither page ever answers', async () => {
     fake.state.hubPage = { layout: 'add-only', neverFetch: true };
     fake.state.sparePage = { layout: 'none' };
-    const { result } = await runOne(JOB, { spareAfterMs: 900, visitTimeoutMs: 2_000 });
+    const { result } = await runOne(JOB, { spareAfterMs: 3_000, visitTimeoutMs: 5_000 });
     assert.deepEqual(result, { ok: false, reason: 'timeout' });
   });
 
   it('blocks other hosts, /storage/firmware/, redirect to another host, WebSocket, and Service Worker', async () => {
     fake.state.hubPage = { layout: 'add-only', testBlocks: true, piniaDelayMs: 350 };
-    const { result } = await runOne(JOB, { visitTimeoutMs: 8_000 });
+    const { result } = await runOne(JOB);
     assert.equal(result.ok, true);
     assert.equal(fake.stats.evilHits, 0, 'requests and redirects to other hosts must never arrive');
     assert.equal(fake.stats.firmwareHits, 0, 'requests to /storage/firmware/ must never arrive');
@@ -428,7 +435,7 @@ describe('switch-runner real browser tests', () => {
     ];
     fake.state.sparePage = { layout: 'none' };
 
-    const { result } = await runOne(JOB, { spareAfterMs: 1_500, visitTimeoutMs: 2_500 });
+    const { result } = await runOne(JOB, { spareAfterMs: 5_000, visitTimeoutMs: 6_000 });
     assert.equal(fake.stats.hubPageLoads >= 2, true, 'page should have reloaded itself');
     assert.equal(fake.stats.apiRequests.length, 1, 'reloaded document must not call the API');
     assert.deepEqual(result, { ok: false, reason: 'timeout' });
@@ -439,7 +446,7 @@ describe('switch-runner real browser tests', () => {
       { layout: 'add-only', reloadOnClick: true },
       { layout: 'add-only' },
     ];
-    const { result } = await runOne(JOB, { clickCooldownMs: 250, spareAfterMs: 5_000, visitTimeoutMs: 7_000 });
+    const { result } = await runOne(JOB, { clickCooldownMs: 250 });
     assert.equal(fake.stats.hubPageLoads, 2, 'page should have reloaded itself once');
     assert.deepEqual(result, {
       ok: true,
@@ -452,7 +459,7 @@ describe('switch-runner real browser tests', () => {
     fake.state.reset();
     fake.state.hubPage = { layout: 'add-only', reloadOnClick: true };
     fake.state.sparePage = { layout: 'none' };
-    const loopRes = await runOne(JOB, { clickCooldownMs: 150, spareAfterMs: 1_800, visitTimeoutMs: 2_300 });
+    const loopRes = await runOne(JOB, { clickCooldownMs: 150, spareAfterMs: 6_000, visitTimeoutMs: 7_000 });
     assert.deepEqual(loopRes.result, { ok: false, reason: 'timeout' });
     // Initial load + at most 3 reloads triggered by clicks = at most 4 loads.
     assert.equal(fake.stats.hubPageLoads, 4, `expected initial load + 3 capped click reloads, got ${fake.stats.hubPageLoads}`);
@@ -463,7 +470,7 @@ describe('switch-runner real browser tests', () => {
     fake.state.sparePage = { layout: 'none' };
     fake.state.apiRedirectTo = '/api/v2/getAxisListV3';
 
-    const { result } = await runOne(JOB, { spareAfterMs: 1_400, visitTimeoutMs: 2_400 });
+    const { result } = await runOne(JOB, { spareAfterMs: 5_000, visitTimeoutMs: 6_000 });
     assert.ok(
       fake.stats.apiRequests.some((r) => r.pathname === '/api/v2/getAxisListV3' && r.boardId === '00300009'),
       'redirected getAxisListV3 should have reached the API and returned rows to the page',
@@ -498,7 +505,7 @@ describe('switch-runner real browser tests', () => {
   it('leaves a 403 page immediately without opening the spare page', async () => {
     fake.state.hubStatus = 403;
     fake.state.sparePage = { layout: 'add-only' };
-    const { result } = await runOne(JOB, { spareAfterMs: 1_500, visitTimeoutMs: 7_000 });
+    const { result } = await runOne(JOB, { spareAfterMs: 5_000 });
     assert.deepEqual(result, { ok: false, reason: 'maker_refused' });
     assert.equal(fake.stats.probes.filter((p) => p.which === 'spare').length, 0, 'spare opened');
     assert.equal(fake.stats.apiRequests.length, 0);
@@ -518,7 +525,7 @@ describe('switch-runner real browser tests', () => {
   it('waits for the full response body before starting the empty-list timer', async () => {
     fake.state.hubPage = { layout: 'add-only' };
     fake.state.slowBodyMs = 1_800;
-    const { result } = await runOne(JOB, { emptyWaitMs: 900, spareAfterMs: 6_000, visitTimeoutMs: 8_000 });
+    const { result } = await runOne(JOB, { emptyWaitMs: 900 });
     assert.deepEqual(result, {
       ok: true,
       kind: 'v2',
@@ -529,7 +536,7 @@ describe('switch-runner real browser tests', () => {
 
   it('returns failed instead of maker_has_none when the same rows were already on the page before the answer', async () => {
     fake.state.hubPage = { layout: 'add-only', initialBoardId: '00300009', initialRows: SAMPLE_ROWS_RAW };
-    const { result, logs } = await runOne(JOB, { emptyWaitMs: 700, visitTimeoutMs: 5_000 });
+    const { result, logs } = await runOne(JOB, { emptyWaitMs: 700 });
     assert.deepEqual(result, { ok: false, reason: 'failed' });
     assert.deepEqual(Object.keys(result).sort(), ['ok', 'reason']);
     assert.match(logs[1] || '', /^swr: end board=00300009 reason=failed at=page page=hub clicks=\d+ hub=\d+,\d+,\d+ ms=\d+$/);
@@ -574,7 +581,7 @@ describe('switch-runner real browser tests', () => {
   it('turns a 403 on another page API call into maker_refused when no list arrives', async () => {
     fake.state.hubPage = { layout: 'none', sideApi: '/status/403/devices' };
     fake.state.sparePage = { layout: 'none' };
-    const { result } = await runOne(JOB, { spareAfterMs: 900, visitTimeoutMs: 2_000 });
+    const { result } = await runOne(JOB, { spareAfterMs: 3_000, visitTimeoutMs: 5_000 });
     assert.deepEqual(result, { ok: false, reason: 'maker_refused' });
     assert.ok(fake.stats.statusHits.some((h) => h.pathname === '/status/403/devices' && h.status === 403));
   });
@@ -585,7 +592,6 @@ describe('switch-runner real browser tests', () => {
     const { result } = await runOne(JOB, {
       clickCooldownMs: PRODUCTION_CONFIG.clickCooldownMs,
       emptyWaitMs: 900,
-      visitTimeoutMs: 6_000,
     });
     assert.equal(fake.stats.apiRequests.length, 2, 'expected two getAxisListV3 requests for the same board');
     assert.deepEqual(result, {
@@ -599,7 +605,7 @@ describe('switch-runner real browser tests', () => {
   it('returns maker_has_none instead of maker_refused when an account call returns 401 and getAxisListV3 returns an empty list', async () => {
     fake.state.hubPage = { layout: 'add-only', sideApi: '/status/401/user' };
     fake.state.apiRows = [];
-    const { result } = await runOne(JOB, { emptyWaitMs: 700, visitTimeoutMs: 5_000 });
+    const { result } = await runOne(JOB, { emptyWaitMs: 700 });
     assert.ok(fake.stats.statusHits.some((h) => h.pathname === '/status/401/user' && h.status === 401));
     assert.deepEqual(result, { ok: false, reason: 'maker_has_none' });
   });
@@ -607,7 +613,7 @@ describe('switch-runner real browser tests', () => {
   it('returns timeout instead of maker_refused when only a picture returns 403 and no list arrives', async () => {
     fake.state.hubPage = { layout: 'none', sideUrl: '/status/403.png' };
     fake.state.sparePage = { layout: 'none' };
-    const { result } = await runOne(JOB, { spareAfterMs: 900, visitTimeoutMs: 2_000 });
+    const { result } = await runOne(JOB, { spareAfterMs: 3_000, visitTimeoutMs: 5_000 });
     assert.deepEqual(result, { ok: false, reason: 'timeout' });
     assert.ok(fake.stats.statusHits.some((h) => h.pathname === '/status/403.png'));
   });
@@ -615,7 +621,7 @@ describe('switch-runner real browser tests', () => {
   it('keeps wrong_board when an account call returns 401 and getAxisListV3 answered for another device board', async () => {
     fake.state.hubPage = { layout: 'add-only', sideApi: '/status/401/user', piniaBoardOverride: '0030000d' };
     fake.state.sparePage = { layout: 'none' };
-    const { result } = await runOne(JOB, { spareAfterMs: 4_000, visitTimeoutMs: 3_000 });
+    const { result } = await runOne(JOB, { spareAfterMs: 7_000, visitTimeoutMs: 6_000 });
     assert.deepEqual(result, { ok: false, reason: 'wrong_board' });
     assert.ok(fake.stats.statusHits.some((h) => h.pathname === '/status/401/user' && h.status === 401));
   });
@@ -712,45 +718,46 @@ describe('switch-runner real browser tests', () => {
       initialBoardId: '00300009',
       initialRows: OLD_ROWS_RAW,
       keepOldRows: true,
-      blockDuringFetchMs: 1_200,
+      blockDuringFetchMs: 2_500,
     };
     const { result, logs } = await runOne(JOB, {
       clickCooldownMs: PRODUCTION_CONFIG.clickCooldownMs,
       baselineTimeoutMs: 300,
       emptyWaitMs: 700,
-      spareAfterMs: 5_000,
-      visitTimeoutMs: 6_000,
     });
     assert.equal(fake.stats.apiRequests.length, 1);
-    const preFetchProbe = fake.stats.probes.find((p) => p.data.boardHex === '00300009');
-    assert.ok(preFetchProbe, 'expected pre-fetch probe');
-    const apiDelay = fake.stats.apiRequests[0].receivedAt - preFetchProbe.t;
-    assert.ok(apiDelay >= 250, `expected baseline timeout delay before API request, got ${apiDelay} ms`);
+    // The runner lets the request go only when the baseline read is over. Gone after the 300 ms limit but while the
+    // page was still blocked: the read got no answer (an answered read is either quicker, or comes after the block).
+    const block = fake.stats.probes.find((p) => p.data.blockEndAt)?.data;
+    assert.ok(block, 'expected the page to report its block');
+    const { receivedAt } = fake.stats.apiRequests[0];
+    assert.ok(receivedAt - block.fetchAt >= 290, `baseline read was answered early: ${receivedAt - block.fetchAt} ms`);
+    assert.ok(receivedAt < block.blockEndAt, `baseline read was answered after the block: ${receivedAt - block.blockEndAt} ms`);
     assert.deepEqual(result, { ok: false, reason: 'failed' });
     assert.match(logs[1] || '', /^swr: end board=00300009 reason=failed at=page page=hub clicks=1 hub=\d+,\d+,\d+ ms=\d+$/);
   });
 
   it('ends button cooldown on reload without waiting 30 s, and still caps clicks at 3', async () => {
-    // Part 1: reloads once after first click, second click happens right away despite 30 s cooldown.
-    fake.state.hubPages = [
-      { layout: 'add-only', reloadOnClick: true },
-      { layout: 'add-only' },
-    ];
-    const t0 = Date.now();
-    const first = await runOne(JOB, {
-      clickCooldownMs: PRODUCTION_CONFIG.clickCooldownMs,
-      spareAfterMs: 6_000,
-      visitTimeoutMs: 8_000,
-    });
-    const elapsed = Date.now() - t0;
-    assert.equal(fake.stats.hubPageLoads, 2);
-    assert.ok(elapsed < 8_000, `expected reload retry without 30 s cooldown, took ${elapsed} ms`);
-    assert.deepEqual(first.result, {
-      ok: true,
-      kind: 'v2',
-      from: new URL(fake.urls.startUrl).host,
-      rows: EXPECTED_ROWS,
-    });
+    // Part 1: reloads once after the first click; the second click must come before the 30 s cooldown is over.
+    // 700 ms: the click has ended and set its cooldown. 0: the reload comes while the click still runs.
+    for (const reloadDelayMs of [700, 0]) {
+      fake.state.reset();
+      fake.state.hubPages = [
+        { layout: 'add-only', reloadOnClick: true, reloadDelayMs },
+        { layout: 'add-only' },
+      ];
+      const first = await runOne(JOB, {
+        clickCooldownMs: PRODUCTION_CONFIG.clickCooldownMs,
+        spareAfterMs: 20_000,
+      });
+      assert.equal(fake.stats.hubPageLoads, 2);
+      assert.deepEqual(first.result, {
+        ok: true,
+        kind: 'v2',
+        from: new URL(fake.urls.startUrl).host,
+        rows: EXPECTED_ROWS,
+      }, `reload after ${reloadDelayMs} ms`);
+    }
 
     // Part 2: endless reload loop clicks at most 3 times total even with cooldown reset each reload.
     fake.state.reset();
@@ -758,8 +765,8 @@ describe('switch-runner real browser tests', () => {
     fake.state.sparePage = { layout: 'none' };
     const loop = await runOne(JOB, {
       clickCooldownMs: PRODUCTION_CONFIG.clickCooldownMs,
-      spareAfterMs: 3_500,
-      visitTimeoutMs: 4_500,
+      spareAfterMs: 6_000,
+      visitTimeoutMs: 7_000,
     });
     assert.deepEqual(loop.result, { ok: false, reason: 'timeout' });
     assert.equal(fake.stats.hubPageLoads, 4, `expected 1 initial load + 3 capped reloads, got ${fake.stats.hubPageLoads}`);
@@ -782,9 +789,8 @@ describe('switch-runner real browser tests', () => {
     fake.state.sparePage = { layout: 'connect-direct', neverFetch: true };
     const childTo = await runOne(JOB, {
       clickCooldownMs: PRODUCTION_CONFIG.clickCooldownMs,
-      spareAfterMs: 1_200,
-      visitTimeoutMs: 2_600,
-      jobTimeoutMs: 15_000,
+      spareAfterMs: 4_000,
+      visitTimeoutMs: 9_000,
     });
     assert.deepEqual(childTo.result, { ok: false, reason: 'timeout' });
     assert.match(
@@ -797,9 +803,7 @@ describe('switch-runner real browser tests', () => {
     fake.state.hubPage = { layout: 'add-only', neverFetch: true };
     const parentKill = await runOne(JOB, {
       clickCooldownMs: PRODUCTION_CONFIG.clickCooldownMs,
-      jobTimeoutMs: 2_200,
-      visitTimeoutMs: 15_000,
-      spareAfterMs: 10_000,
+      jobTimeoutMs: 7_000,
     });
     assert.deepEqual(parentKill.result, { ok: false, reason: 'timeout' });
     assert.match(

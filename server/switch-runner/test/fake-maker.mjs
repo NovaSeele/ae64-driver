@@ -243,10 +243,14 @@ if (CFG.infiniteLoop) {
     if (CFG.markerHeader) headers['X-Maker-Key'] = CFG.markerHeader;
 
     const apiUrl = CFG.apiOrigin + '/api/v1/getAxisListV3?board_id=' + encodeURIComponent(apiBoard) + '&vid=' + vid + '&pid=' + pid;
+    const fetchAt = Date.now();
     const fetchPromise = fetch(apiUrl, { headers });
     if (CFG.blockDuringFetchMs) {
+      // Let the request leave the page first, so that the runner's baseline read meets a blocked thread.
+      await new Promise((r) => setTimeout(r, 0));
       const until = performance.now() + CFG.blockDuringFetchMs;
       while (performance.now() < until) {}
+      report({ fetchAt, blockEndAt: Date.now() });
     }
     const res = await fetchPromise;
     if (!res.ok) return;
@@ -304,6 +308,11 @@ if (CFG.infiniteLoop) {
       }
       piniaState.performance.axisList = data.rows;
     }
+    if (CFG.blockAfterRowsMs) {
+      await new Promise((r) => setTimeout(r, 1_000));
+      const until = performance.now() + CFG.blockAfterRowsMs;
+      while (performance.now() < until) {}
+    }
   }
 
   if (CFG.layout === 'none') {
@@ -342,7 +351,8 @@ if (CFG.infiniteLoop) {
   addBtn.onclick = () => {
     if (CFG.reloadOnClick) {
       report({ clickedBeforeReload: true });
-      window.location.reload();
+      if (CFG.reloadDelayMs) setTimeout(() => window.location.reload(), CFG.reloadDelayMs);
+      else window.location.reload();
       return;
     }
     void connectAndFetch();
