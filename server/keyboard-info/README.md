@@ -108,6 +108,7 @@ In `--switches`, `COUNT` is how often the same content came in, not how many peo
 
 ## Upgrade and rollback (switch schemas)
 
+- **Order:** Upgrade this service **before** the web and desktop releases that send the switch schemas. The previous service answers them with `400 {"ok":false,"error":"invalid_report"}`, and the app then tells the user that the list was not sent.
 - **Upgrade:** Back up `/var/lib/keyboard-info/reports.sqlite`, copy the updated `server.mjs`, `list.mjs`, and `lib/` files into `/opt/everdriver/keyboard-info/`, and restart `keyboard-info.service`. No nginx changes are needed. On startup, the service creates `switch_reports` (`CREATE TABLE IF NOT EXISTS`) without altering `keyboards` or `user_texts`.
 - **Service rollback to previous release:** Copy the previous release's files back and restart `keyboard-info.service` against the same database. The previous code ignores `switch_reports`, continues serving and listing `kbi/1` reports normally, and refuses switch schemas with `400 {"ok":false,"error":"invalid_report"}`.
 

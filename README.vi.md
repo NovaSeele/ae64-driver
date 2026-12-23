@@ -65,6 +65,17 @@ EverDriver để biết nên hỗ trợ thêm phím nào. Không gửi lệnh n�
 cáo không có số serial, không có phím bạn gõ, và chỉ được gửi khi bạn bấm nút gửi. Trên web cần Chrome hoặc Edge trên
 máy tính.
 
+### Đổi switch trên bàn phím khác
+
+Thẻ **Switch** cũng dùng được trên các bàn phím khác cùng nền tảng cho phép chọn switch tự do. Chọn phím, chọn switch bạn đã
+lắp, ứng dụng sẽ ghi hành trình và hệ số của switch đó. Ứng dụng đổi một phím trước, đọc lại để kiểm tra rồi mới đổi các phím
+còn lại. Giá trị ban đầu của từng phím được giữ lại để bạn trả switch về như cũ. Việc này mới chỉ được thử với bàn phím giả lập.
+
+Bạn có thể mang danh sách switch riêng của bàn phím từ trang của hãng sang bằng một dấu trang. **Nếu ứng dụng chưa dùng được
+danh sách đó, ứng dụng tự gửi nó cho EverDriver** để bổ sung hỗ trợ: chỉ có dữ liệu switch và mã bảng mạch, hoặc chỉ có tên
+các trường dữ liệu của trang khi không tìm thấy danh sách. Không có tài khoản, số serial hay phím bạn gõ. Danh sách dùng được
+thì chỉ gửi khi bạn bấm nút gửi.
+
 ## Ứng dụng desktop (Windows)
 
 Một vỏ [Tauri 2](https://tauri.app) nhỏ bọc đúng trang web này, dùng WebView2 của hệ thống. Trang tự nói chuyện
@@ -123,14 +134,20 @@ Khác với driver của nhà sản xuất vốn tự động tải phiên bản
 - Nếu một bước kiểm tra không đạt, bàn phím vẫn ở chế độ xem.
 - Bàn phím không đọc được số serial chỉ giữ bản sao lưu tới khi rút phím.
 - Bàn phím tự báo là AE64 nhưng có bảng mạch chưa nằm trong danh sách đã kiểm chứng thì chỉ đọc.
-- Mỗi lần ghi hành trình đều giữ nguyên các thông số trục/calibrate đọc từ phím, rồi đọc lại để so sánh.
+- Mỗi lần ghi hành trình đều giữ nguyên các thông số switch/calibrate đọc từ phím, trừ khi bạn đổi switch, rồi đọc lại để so sánh.
 - Lớp bảo vệ cuối cùng nằm trong transport (`src/protocol/safety.ts`): mọi gói tin phải nằm trong danh sách
   lệnh được phép, kèm kiểm tra phạm vi đối số (profile, layer, hàng/cột, nhóm lưu…). Gói không khớp bị chặn
   trước khi tới bàn phím, bất kể trang nào tạo ra nó.
 - Ghi hành trình bị từ chối nếu chưa đọc phím đó trước, nếu làm thay đổi trường cảm biến (`axis`,
-  `calibrate`), nếu đổi các trường switch (`axisV2Id`, `axisRangeMax`, `axisCoefficient`) sang giá trị khác
-  giá trị phím đã báo hoặc một mục nguyên vẹn trong danh sách switch của bảng mạch, hoặc nếu khoảng cách vượt
-  hành trình của switch.
+  `calibrate`), hoặc nếu đặt khoảng cách vượt hành trình của switch.
+- Các trường switch (`axisV2Id`, `axisRangeMax`, `axisCoefficient`) có luật riêng:
+  - AE64 Max và Pro: cả ba phải là bộ giá trị phím đã báo, một mục nguyên vẹn trong danh sách switch của bảng mạch, hoặc một
+    switch tự tạo. Switch tự tạo dùng mã của chính phím đó hoặc một mã trong danh sách, với hành trình và hệ số nằm giữa giá
+    trị nhỏ nhất và lớn nhất của danh sách.
+  - Bàn phím khác (`src/protocol/genericWrite.ts`): mã switch không bao giờ đổi. Hành trình và hệ số chỉ đổi cho đúng một phím
+    mà lệnh đổi switch đang ghi lúc đó, chỉ trên bàn phím báo cho phép chọn switch tự do và có phím mang switch mà ứng dụng
+    biết, và chỉ trong khoảng của danh sách switch dùng chung. Trả switch về như ban đầu hoặc khôi phục sau khi dừng ghi thì
+    dùng giá trị ứng dụng đã lưu từ chính phím đó. Mọi lần ghi khác làm đổi các giá trị này đều bị từ chối.
 - Chế độ hành trình: `0` Standard, `1` Rapid Trigger liên tục (Continuous RT), `2` Rapid Trigger không liên
   tục (IntervalRT của driver gốc). Ứng dụng đọc nguyên giá trị từ phím và giữ nguyên khi ghi lại; chế độ `2`
   chỉ được ghi khi phím báo protocol ≥ 1.3.0.0 (đúng điều kiện của driver gốc) hoặc phím đó vốn đang ở chế độ `2`.

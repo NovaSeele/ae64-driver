@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // "Return to original switch" dialog for generic keyboards (SWL-2d §2).
 // Shows distinct (current -> first, fromProfile) rows, lowered/deeper/left-out lines, and the swap question in one dialog.
-import { computed, nextTick, ref, shallowRef, useId, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { IconAlertTriangle, IconArrowRight, IconInfoCircle } from '@tabler/icons-vue';
 import Dialog from '../ui/Dialog.vue';
@@ -25,6 +25,9 @@ import type { GenericSwitchApplyResult, GenericSwitchPlan, KeySwitch } from '../
 import { t } from '../../i18n/vi';
 
 const open = defineModel<boolean>('open', { required: true });
+/** True once this dialog is gone for good: another page of the app was opened (the Performance tabs are only hidden, which closes it). */
+let gone = false;
+onBeforeUnmount(() => { gone = true; });
 const props = defineProps<{ ids: number[] }>();
 const emit = defineEmits<{ applied: [] }>();
 
@@ -195,7 +198,7 @@ async function runReturn(replaced: boolean) {
         stopped,
       });
       if (out.showRecovery) dropStopToast(res);
-      if (open.value) opError.value = out;
+      if (open.value && !gone) opError.value = out;
       // The page was left (browser Back) and took the dialog with it: the toast tells it.
       else useToast().show(out.text, 'error', undefined, out.showRecovery ? recoveryToastAction() : undefined);
     }

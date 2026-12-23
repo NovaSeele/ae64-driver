@@ -3,7 +3,7 @@
 // rows, ready-made, user switches, generic switch, not-usable), create/edit/copy/learn/generic form view, switch pack
 // panel & import view, swap question, rename-only (DESIGN CSW §4–§7, SWL).
 // Choosing, searching, form, packs, rename-only and "Quay lại" write 0 HID. Only Apply writes.
-import { computed, nextTick, ref, shallowRef, useId, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import {
   IconAlertTriangle, IconArrowRight, IconChevronRight, IconCopy, IconDownload, IconFileImport,
@@ -70,6 +70,9 @@ type TopTab = typeof TOP_OWN | typeof TOP_SHARED;
 const NOTE_WARN = new Set<ReadyNote>(['multiMagnet', 'polarityUnknown']);
 
 const open = defineModel<boolean>('open', { required: true });
+/** True once this dialog is gone for good: another page of the app was opened (the Performance tabs are only hidden, which closes it). */
+let gone = false;
+onBeforeUnmount(() => { gone = true; });
 const props = withDefaults(defineProps<{
   ids: number[];
   /** When set on open, the picker opens on the shared tab with that entry chosen; nothing is written until Apply (§11.2). */
@@ -1181,7 +1184,7 @@ async function answerAsk(answer: 'replaced' | 'notReplaced') {
           stopped,
         });
         if (out.showRecovery) dropStopToast(res);
-        if (open.value) opError.value = out;
+        if (open.value && !gone) opError.value = out;
         // The page was left (browser Back) and took the dialog with it: the toast tells it.
         else useToast().show(out.text, 'error', undefined, out.showRecovery ? recoveryToastAction() : undefined);
         asking.value = false;

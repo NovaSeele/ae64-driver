@@ -66,6 +66,18 @@ and sends the same data to EverDriver, which helps decide which keyboards to sup
 keyboard and no setting is changed. The report has no serial number and no key presses, and nothing is sent until you
 press the send button. On the web this needs desktop Chrome or Edge.
 
+### Change the switch on other keyboards
+
+The **Switch** tab also works on other keyboards of the platform that accept a free choice of switch. Pick keys, pick the
+switch you fitted, and the app writes its travel and coefficient. It changes one key first and reads it back before it goes
+on with the rest. The first values of every key are kept, so you can return to the original switch. This has only been
+tested with simulated keyboards.
+
+You can bring over your keyboard's own switch list from the maker's page with a bookmark. **If the app cannot use that list
+yet, it sends it to EverDriver by itself**, to help add support: only switch data and the board id, or only the names of the
+page's data fields when no list was found. No account, no serial number and no key presses. A list the app can use is sent
+only when you press the send button.
+
 ## Desktop app (Windows)
 
 A small [Tauri 2](https://tauri.app) shell around the same page, using the system WebView2. The page talks to the
@@ -131,14 +143,20 @@ updates itself**. The app keeps running the version it has until the user checks
 - A failed check keeps the keyboard in view mode.
 - A keyboard without a readable serial keeps its backup only until it is unplugged.
 - An AE64 with a board not on the verified list only reads.
-- Every travel write keeps the switch/calibrate values read from the keyboard, then reads back to compare.
+- Every travel write keeps the switch/calibrate values read from the keyboard, unless you change the switch, then reads back to compare.
 - The last line of defence lives in the transport (`src/protocol/safety.ts`): every packet must be in the list of
   allowed commands and pass argument range checks (profile, layer, row/column, save group…). A packet that does
   not match is blocked before it reaches the keyboard, whichever page built it.
 - A travel write is refused if that key was not read first, if it changes the sensor fields (`axis`,
-  `calibrate`), if it changes the switch fields (`axisV2Id`, `axisRangeMax`, `axisCoefficient`) to anything but
-  a value the key reported or a whole entry from the board's switch list, or if a distance exceeds the switch's
-  travel.
+  `calibrate`), or if it sets a distance beyond the switch's travel.
+- The switch fields (`axisV2Id`, `axisRangeMax`, `axisCoefficient`) have their own rule:
+  - AE64 Max and Pro: the three together must be values the key reported, a whole entry from the board's switch list, or a
+    custom switch. A custom switch uses the key's own id or an id from that list, and its travel and coefficient stay
+    within the smallest and largest values of the list.
+  - Other keyboards (`src/protocol/genericWrite.ts`): the id never changes. Travel and coefficient change only for the one
+    key a switch change is writing at that moment, only on a keyboard that reports a free choice of switch and has a key
+    with a switch the app knows, and only within the range of the shared switch list. Returning to the original switch or
+    restoring after a stopped write uses the values the app saved from that key. Any other write that would change them is refused.
 - Travel modes: `0` Standard, `1` Continuous Rapid Trigger, `2` Interval Rapid Trigger (IntervalRT in the
   original driver). The app reads the raw value from the key and keeps it on write; mode `2` is written only
   when the keyboard reports protocol ≥ 1.3.0.0 (the original driver's condition) or the key is already in mode `2`.

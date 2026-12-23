@@ -688,3 +688,85 @@ describe('counting for the summary lines', () => {
     expect(lines).toHaveLength(7);
   });
 });
+
+describe('U-1b: another page of the app takes this one away for good (only the Performance tabs are kept alive)', () => {
+  /** The card as a route page: `show.value = false` unmounts it. */
+  async function mountRoute(ids: number[]) {
+    const show = ref(true);
+    const Host = defineComponent({ setup: () => () => (show.value ? h(SwitchCard, { ids }) : h(Away)) });
+    w = mount(Host, { global: { plugins: [makeRouter()] }, attachTo: document.body });
+    await flushPromises();
+    return show;
+  }
+
+  it('G-75 picker, a stop: a toast says that writing stopped and leads to the card', async () => {
+    const { device, mkbw, mock } = await connectGenericReady('g60');
+    const show = await mountRoute([0, 1]);
+    await askFor(SHARED_1.uid, 2);
+    mock.setReplyOverride((req) => {
+      if (!isPerfWrite(req, device.keys[0])) return undefined;
+      show.value = false;
+      setRc(mock, device.keys[0], 3500, 19008);
+      return [...req];
+    });
+    footBtn(t('sw.askYes'))!.click();
+    await vi.waitFor(() => expect(mkbw.boardStop !== null && !mkbw.switchOpRunning).toBe(true), WAIT);
+    await flushPromises();
+    expect(body().querySelector('[role="dialog"]')).toBeNull();
+    expect(useToast().items.value).toHaveLength(1);
+    expect(useToast().items.value[0]).toMatchObject({ kind: 'error' });
+    expect(useToast().items.value[0].action).toBeDefined();
+  });
+
+  it('G-76 picker, first key saved and the second refused: a toast says how many keys changed', async () => {
+    const { device, mkbw, mock } = await connectGenericReady('g60');
+    const show = await mountRoute([0, 1]);
+    await askFor(SHARED_1.uid, 2);
+    const k1 = device.keys[1];
+    useSyncStore().setGenericHooks({
+      checkJobRow: (_kind: unknown, targets: readonly { target: string }[]) =>
+        (targets.some((x) => x.target === `perf:${k1.row},${k1.col}`) ? 'row refused' : null),
+    } as never);
+    mock.setReplyOverride((req) => { if (isPerfWrite(req, device.keys[0])) show.value = false; return undefined; });
+    footBtn(t('sw.askYes'))!.click();
+    await vi.waitFor(() => expect(show.value === false && !mkbw.switchOpRunning).toBe(true), WAIT);
+    await flushPromises();
+    expect(toastTexts()).toContain(t('swl.op.partSaved', { a: 1, b: 1 }));
+  });
+
+  it('G-77 return dialog, a stop: a toast says that writing stopped', async () => {
+    const { device, mkbw, perf, mock } = await connectGenericReady('g60');
+    const plan = perf.planGenericSwitch([0, 1], {
+      origin: 'list', rangeUm: SHARED_1.rangeMax, coefficient: SHARED_1.coefficient, assign: null,
+    });
+    expect((await perf.applyGenericSwitch(plan, { replaced: false })).ok).toBe(true);
+    clearToasts();
+    const show = await mountRoute([0, 1]);
+    (w!.find('[data-testid="switch-return-btn"]').element as HTMLElement).click();
+    await flushPromises();
+    mock.setReplyOverride((req) => {
+      if (!isPerfWrite(req, device.keys[0])) return undefined;
+      show.value = false;
+      setRc(mock, device.keys[0], 3700, 19108);
+      return [...req];
+    });
+    footBtn(t('swl.ret.askYes'))!.click();
+    await vi.waitFor(() => expect(mkbw.boardStop !== null && !mkbw.switchOpRunning).toBe(true), WAIT);
+    await flushPromises();
+    expect(useToast().items.value).toHaveLength(1);
+    expect(useToast().items.value[0].action).toBeDefined();
+  });
+
+  it('G-78 picker, all saved: the usual toast comes once', async () => {
+    const { device, mkbw, mock } = await connectGenericReady('g60');
+    const show = await mountRoute([0, 1]);
+    await askFor(SHARED_1.uid, 2);
+    mock.setReplyOverride((req) => { if (isPerfWrite(req, device.keys[0])) show.value = false; return undefined; });
+    footBtn(t('swl.askNo'))!.click();
+    await vi.waitFor(() => expect(show.value === false && !mkbw.switchOpRunning).toBe(true), WAIT);
+    await flushPromises();
+    expect(useToast().items.value).toHaveLength(1);
+    expect(useToast().items.value[0].kind).toBe('success');
+    expect(body().querySelector('[role="dialog"]')).toBeNull();
+  });
+});
