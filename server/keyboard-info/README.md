@@ -1,6 +1,9 @@
 # EverDriver Keyboard Info Service (`server/keyboard-info`)
 
-Small Node 22 HTTP service (no npm packages, `node:sqlite`) that receives `kbi/1`, `everdriver.switch-list/1`, and `everdriver.switch-shape/1` reports at `POST /api/keyboard-info` on `127.0.0.1:8791`.
+Small Node 22 HTTP service (no npm packages, `node:sqlite`) on `127.0.0.1:8791` that serves:
+
+- `POST /api/keyboard-info` — `kbi/1`, `everdriver.switch-list/1`, and `everdriver.switch-shape/1` reports.
+- `GET /api/switch-lists/<board>-<vid><pid>` and `POST /api/switch-lists` — on-demand per-keyboard switch lists fetched via `server/switch-runner` over a unix socket.
 
 ## Schemas
 
@@ -14,11 +17,11 @@ All schemas share `POST /api/keyboard-info`, the 32 KB body cap, CORS allowlist,
 
 ## Files
 
-- `server.mjs` — entry point (`127.0.0.1:8791`; env: `KBI_PORT`, `KBI_DB`; clean `SIGTERM` shutdown).
-- `lib/` — validation (`validate.mjs`), text cleaning (`sanitize.mjs`), verdict (`verdict.mjs`), per-address daily HMAC rate limit (`limits.mjs`), SQLite store (`store.mjs`), HTTP app factory (`app.mjs`).
-- `list.mjs` — read-only CLI table, `--json <VID:PID>`, `--switches`, and `--switches --json <board>` inspector (sanitizes all output against control characters).
-- `keyboard-info.service` — hardened systemd unit (`MemoryMax=160M`, `--max-old-space-size=48`, loopback only, no capabilities, `ProtectSystem=strict`, `StateDirectory=keyboard-info`).
-- `nginx/kbi-http.conf`, `nginx/kbi-location.conf`, `nginx/NOTES.md` — nginx rate limiting, real-IP resolution, CORS-safe error pages, and location config.
+- `server.mjs` — entry point (`127.0.0.1:8791`; env: `KBI_PORT`, `KBI_DB`, `SWL_FETCH`, `SWL_RUNNER_SOCKET`; clean `SIGTERM` shutdown).
+- `lib/` — validation (`validate.mjs`), text cleaning (`sanitize.mjs`), verdict (`verdict.mjs`), per-address daily HMAC rate limit (`limits.mjs`), SQLite store (`store.mjs`), on-demand switch-list store and scheduler (`switch-lists.mjs`), switch-runner unix socket client (`runner-client.mjs`), HTTP app factory (`app.mjs`).
+- `list.mjs` — read-only CLI inspector: default table, `--json <VID:PID>`, `--switches`, `--switches --json <board>`, `--lists`, `--lists --json <key>`, and `--lists-wanted` (sanitizes all output against control characters).
+- `keyboard-info.service` — hardened systemd unit (`MemoryMax=160M`, `--max-old-space-size=48`, loopback + `AF_UNIX`, `SupplementaryGroups=switch-runner`, `Environment=SWL_FETCH=on`, no capabilities, `ProtectSystem=strict`, `StateDirectory=keyboard-info`).
+- `nginx/kbi-http.conf`, `nginx/kbi-location.conf`, `nginx/swl-http.conf`, `nginx/swl-location.conf`, `nginx/NOTES.md` — nginx rate limiting, real-IP resolution, CORS-safe error pages, and location configs.
 
 ## Deploy order (DESIGN §10)
 
@@ -102,9 +105,60 @@ sudo -u keyboard-info node /opt/everdriver/keyboard-info/list.mjs --db /var/lib/
 sudo -u keyboard-info node /opt/everdriver/keyboard-info/list.mjs --db /var/lib/keyboard-info/reports.sqlite --json 1CA6:300D
 sudo -u keyboard-info node /opt/everdriver/keyboard-info/list.mjs --db /var/lib/keyboard-info/reports.sqlite --switches
 sudo -u keyboard-info node /opt/everdriver/keyboard-info/list.mjs --db /var/lib/keyboard-info/reports.sqlite --switches --json 0030000d
+sudo -u keyboard-info node /opt/everdriver/keyboard-info/list.mjs --db /var/lib/keyboard-info/reports.sqlite --lists
+sudo -u keyboard-info node /opt/everdriver/keyboard-info/list.mjs --db /var/lib/keyboard-info/reports.sqlite --lists --json 00300009-1ca63009
+sudo -u keyboard-info node /opt/everdriver/keyboard-info/list.mjs --db /var/lib/keyboard-info/reports.sqlite --lists-wanted
 ```
 
 In `--switches`, `COUNT` is how often the same content came in, not how many people sent it.
+
+## Deploy, rollback, and kill switch (`/api/switch-lists`)
+
+### Deploy order
+
+The `switch-runner` group **must exist before** installing or starting the updated `keyboard-info.service`; otherwise systemd fails to start it with `216/GROUP` because of `SupplementaryGroups=switch-runner`.
+
+Keep this exact order:
+
+1. **Runner (`server/switch-runner`)**: create the `switch-runner` system user/group, add `keyboard-info` to `switch-runner`, install AppArmor profile and `switch-runner.service`, and verify `/run/switch-runner/runner.sock` (`0660 switch-runner:switch-runner`).
+2. **This service (`server/keyboard-info`)**: back up `/var/lib/keyboard-info/reports.sqlite`, copy `server.mjs`, `list.mjs`, and `lib/` into `/opt/everdriver/keyboard-info/`, install the updated `keyboard-info.service` (`RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX`, `SupplementaryGroups=switch-runner`, `Environment=SWL_FETCH=on`), then `sudo systemctl daemon-reload && sudo systemctl restart keyboard-info.service`.
+3. **nginx**: include `nginx/swl-http.conf` in `http { ... }` **after** `nginx/kbi-http.conf`, include `nginx/swl-location.conf` in the `server { ... }` block (copying server-level security headers without adding `Cache-Control` or `Access-Control-Allow-Origin`), then `sudo nginx -t && sudo systemctl reload nginx`.
+4. **Web / desktop**: deploy the web build and desktop release.
+
+### Switch off fetching without downtime (`SWL_FETCH=off`)
+
+To stop all visits to the maker immediately while keeping `GET /api/switch-lists/<key>` serving already-stored lists:
+
+```sh
+sudo systemctl edit keyboard-info.service
+```
+
+Add:
+
+```ini
+[Service]
+Environment=SWL_FETCH=off
+```
+
+Then restart:
+
+```sh
+sudo systemctl restart keyboard-info.service
+```
+
+While `SWL_FETCH=off` is active (or if `SWL_FETCH` is set to any unknown value other than `on`, which logs one warning line and defaults to `off` without stopping the service), `POST /api/switch-lists` answers `503 {"error":"off"}`, any previously queued or running jobs are marked `failed` (`off`), nothing is sent to `switch-runner`, and `GET /api/switch-lists/<key>` keeps serving stored lists. Remove the drop-in and restart to re-enable.
+
+### Refresh and failure rules (`/api/switch-lists`)
+
+- **30-day refresh:** A stored list older than 30 days is still served with `200` on `GET`; both `GET` (for keys that already have a stored list, never counted for the client address, at most once per 24 h per key regardless of outcome) and `POST` queue a background refresh subject to all service limits (`SWL_FETCH`, refusal stop, waiting times, 20 visits/day, 10 queued). Any failure to queue a `GET` refresh never changes the `200` `GET` answer.
+- **`busy` / `unreachable` vs `no_answer`:** `unreachable` (connection never made, request line not sent) and `busy` did not visit the maker: they wait 5 min and do not count toward the 20 visits/day cap, the 30 s gap, or the 3 tries/day key limit. Any bad or missing reply after the request line was sent is recorded as `no_answer`, which counts as a visit, holds the 30 s gap, and waits 1 h (max 3/day). Runner replies using our own words (`unreachable`, `no_answer`, `invalid`) are rejected as `invalid` and counted.
+
+### Rollback order (reverse of deploy)
+
+1. **Web**: point `/home/ae64max/current` back to the previous release folder.
+2. **nginx**: remove `swl-location.conf` and `swl-http.conf` includes, then `sudo nginx -t && sudo systemctl reload nginx`.
+3. **This service**: restore the previous `server/keyboard-info` files and previous `keyboard-info.service` (without `SupplementaryGroups=switch-runner`), then `sudo systemctl daemon-reload && sudo systemctl restart keyboard-info.service`. The previous service ignores `switch_fetches`, `switch_visits`, and `switch_wanted` in the SQLite file.
+4. **Runner**: disable and remove `switch-runner.service` and its AppArmor profile.
 
 ## Upgrade and rollback (switch schemas)
 

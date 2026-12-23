@@ -1,10 +1,13 @@
 #!/usr/bin/env node
-// Read-only inspector for the keyboard-info SQLite database (DESIGN §9 V6, §7 S3, CONTRACT §6 C-2/C-3).
+// Read-only inspector for the keyboard-info SQLite database (DESIGN §9 V6, §7 S3, CONTRACT §6 C-2/C-3, OBL §2).
 // Usage:
 //   node list.mjs [--db <path>]
 //   node list.mjs [--db <path>] --json <VID:PID>
 //   node list.mjs [--db <path>] --switches
 //   node list.mjs [--db <path>] --switches --json <board>
+//   node list.mjs [--db <path>] --lists
+//   node list.mjs [--db <path>] --lists --json <board-vidpid>
+//   node list.mjs [--db <path>] --lists-wanted
 
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -13,6 +16,7 @@ import { cleanText, sanitizeJsonStrings } from './lib/sanitize.mjs';
 
 const VID_PID_RE = /^([0-9a-fA-F]{1,4}):([0-9a-fA-F]{1,4})$/;
 const BOARD_RE = /^[0-9a-fA-F]{8}$/;
+const LIST_KEY_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{8}$/;
 
 // CONTRACT §6 C-3 best-verdict precedence (lower index wins).
 const VERDICT_RANK = new Map([
@@ -205,10 +209,36 @@ export function formatJsonReport(db, vidPid) {
   return { ok: true, output: JSON.stringify(variants, null, 2) };
 }
 
-function hasSwitchReportsTable(db) {
+function hasTable(db, name) {
   return Boolean(
-    db.prepare("SELECT 1 AS hit FROM sqlite_master WHERE type = 'table' AND name = 'switch_reports'").get(),
+    db.prepare("SELECT 1 AS hit FROM sqlite_master WHERE type = 'table' AND name = ?").get(name),
   );
+}
+
+function hasSwitchReportsTable(db) {
+  return hasTable(db, 'switch_reports');
+}
+
+function formatHex8VidPid(raw) {
+  const cleaned = cleanText(String(raw ?? ''), 16);
+  if (/^[0-9a-fA-F]{8}$/.test(cleaned)) {
+    return `${cleaned.slice(0, 4).toUpperCase()}:${cleaned.slice(4, 8).toUpperCase()}`;
+  }
+  return cleaned;
+}
+
+function renderGrid(grid) {
+  const widths = grid[0].map((_, col) =>
+    grid.reduce((max, r) => Math.max(max, r[col].length), 0),
+  );
+  return grid
+    .map((r) =>
+      r
+        .map((cell, col) => (col === r.length - 1 ? cell : cell.padEnd(widths[col])))
+        .join('  ')
+        .trimEnd(),
+    )
+    .join('\n');
 }
 
 export function formatSwitchesTable(db) {
@@ -302,10 +332,231 @@ export function formatSwitchesJson(db, boardArg) {
   return { ok: true, output: JSON.stringify(entries, null, 2) };
 }
 
+export function formatListsTable(db) {
+  const headers = ['BOARD', 'VID:PID', 'STATE', 'ROWS', 'KIND', 'FROM', 'FETCHED', 'NOTE'];
+  const grid = [headers];
+
+  if (hasTable(db, 'switch_fetches')) {
+    const rows = db
+      .prepare(
+        `SELECT id, key, board, vid_pid, state, reason, queued_at, ended_at, kind, from_host, row_count
+           FROM switch_fetches
+          ORDER BY id ASC`,
+      )
+      .all();
+
+    const byKey = new Map();
+    for (const row of rows) {
+      const key = String(row.key ?? '');
+      let entry = byKey.get(key);
+      if (!entry) {
+        entry = { key, newest: row, newestOk: null };
+        byKey.set(key, entry);
+      }
+      entry.newest = row;
+      if (row.state === 'ok') entry.newestOk = row;
+    }
+
+    const ordered = [...byKey.values()].sort((a, b) => {
+      const ta = cleanText(String(a.newest.ended_at || a.newest.queued_at || ''), 64);
+      const tb = cleanText(String(b.newest.ended_at || b.newest.queued_at || ''), 64);
+      if (ta !== tb) return ta > tb ? -1 : 1;
+      return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+    });
+
+    for (const { newest, newestOk } of ordered) {
+      if (newestOk) {
+        let note = '';
+        if (newest.id !== newestOk.id) {
+          if (newest.state === 'kept_old') {
+            note = `refresh kept old: ${Number(newest.row_count) || 0} of ${Number(newestOk.row_count) || 0} rows`;
+          } else if (newest.state === 'failed') {
+            note = `refresh failed: ${cleanText(String(newest.reason || 'failed'), 60)}`;
+          } else if (newest.state === 'maker_has_none') {
+            note = 'refresh: maker_has_none';
+          } else if (newest.state === 'queued' || newest.state === 'running') {
+            note = `refresh ${newest.state}`;
+          }
+        }
+        grid.push([
+          cleanText(String(newestOk.board ?? ''), 16),
+          formatHex8VidPid(newestOk.vid_pid),
+          'ok',
+          String(Number(newestOk.row_count) || 0),
+          cleanText(String(newestOk.kind ?? ''), 60),
+          cleanText(String(newestOk.from_host ?? ''), 80),
+          datePart(newestOk.ended_at),
+          note,
+        ]);
+      } else {
+        const state = cleanText(String(newest.state ?? ''), 32);
+        const note =
+          state === 'failed' && newest.reason ? cleanText(String(newest.reason), 60) : '';
+        grid.push([
+          cleanText(String(newest.board ?? ''), 16),
+          formatHex8VidPid(newest.vid_pid),
+          state,
+          String(Number(newest.row_count) || 0),
+          cleanText(String(newest.kind ?? ''), 60),
+          cleanText(String(newest.from_host ?? ''), 80),
+          datePart(newest.ended_at || newest.queued_at),
+          note,
+        ]);
+      }
+    }
+  }
+
+  return renderGrid(grid);
+}
+
+export function formatListsWantedTable(db) {
+  const headers = ['KEY', 'STATUS', 'REASON', 'COUNT', 'FIRST', 'LAST'];
+  const grid = [headers];
+  const entries = [];
+
+  if (hasTable(db, 'switch_wanted')) {
+    const wanted = db
+      .prepare('SELECT key, reason, count, first_seen, last_seen FROM switch_wanted')
+      .all();
+    for (const r of wanted) {
+      entries.push({
+        key: cleanText(String(r.key ?? ''), 32),
+        status: 'refused',
+        reason: cleanText(String(r.reason ?? ''), 60),
+        count: Number(r.count) || 0,
+        firstSeen: cleanText(String(r.first_seen ?? ''), 64),
+        lastSeen: cleanText(String(r.last_seen ?? ''), 64),
+      });
+    }
+  }
+
+  if (hasTable(db, 'switch_fetches')) {
+    const fetches = db
+      .prepare(
+        `SELECT id, key, state, reason, queued_at, ended_at
+           FROM switch_fetches
+          ORDER BY id ASC`,
+      )
+      .all();
+    const byKey = new Map();
+    for (const r of fetches) {
+      const key = String(r.key ?? '');
+      let rec = byKey.get(key);
+      if (!rec) {
+        rec = { newest: r, failCount: 0, firstFail: '', lastFail: '' };
+        byKey.set(key, rec);
+      }
+      rec.newest = r;
+      if (r.state === 'failed' || r.state === 'kept_old') {
+        const ts = cleanText(String(r.ended_at || r.queued_at || ''), 64);
+        rec.failCount += 1;
+        if (ts && (!rec.firstFail || ts < rec.firstFail)) rec.firstFail = ts;
+        if (ts && (!rec.lastFail || ts > rec.lastFail)) rec.lastFail = ts;
+      }
+    }
+
+    for (const [key, rec] of byKey.entries()) {
+      if (rec.newest.state !== 'failed' && rec.newest.state !== 'kept_old') continue;
+      entries.push({
+        key: cleanText(key, 32),
+        status: cleanText(String(rec.newest.state), 32),
+        reason: cleanText(String(rec.newest.reason || 'failed'), 60),
+        count: rec.failCount,
+        firstSeen: rec.firstFail,
+        lastSeen: rec.lastFail,
+      });
+    }
+  }
+
+  entries.sort((a, b) => {
+    if (a.lastSeen !== b.lastSeen) return a.lastSeen > b.lastSeen ? -1 : 1;
+    if (a.count !== b.count) return b.count - a.count;
+    return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+  });
+
+  for (const e of entries) {
+    grid.push([
+      e.key,
+      e.status,
+      e.reason,
+      String(e.count),
+      datePart(e.firstSeen),
+      datePart(e.lastSeen),
+    ]);
+  }
+
+  return renderGrid(grid);
+}
+
+export function formatListsJson(db, keyArg) {
+  const trimmed = String(keyArg ?? '').trim();
+  if (!LIST_KEY_RE.test(trimmed)) {
+    return {
+      ok: false,
+      error: 'invalid list key format (expected 8 hex-8 hex like 00300009-1ca63009)',
+    };
+  }
+  const key = trimmed.toLowerCase();
+
+  if (!hasTable(db, 'switch_fetches')) {
+    return { ok: false, error: `no switch list found for ${key}` };
+  }
+
+  const rows = db
+    .prepare(
+      `SELECT sf.id, sf.key, sf.board, sf.vid_pid, sf.state, sf.reason,
+              sf.queued_at, sf.started_at, sf.ended_at, sf.starts,
+              sf.kind, sf.from_host, sf.row_count, sf.same_as,
+              COALESCE(sf.rows_json, orig.rows_json) AS resolved_rows_json
+         FROM switch_fetches sf
+         LEFT JOIN switch_fetches orig ON orig.id = sf.same_as
+        WHERE sf.key = ?
+        ORDER BY sf.id DESC`,
+    )
+    .all(key);
+
+  if (rows.length === 0) {
+    return { ok: false, error: `no switch list found for ${key}` };
+  }
+
+  const entries = [];
+  for (const row of rows) {
+    let parsedRows = null;
+    if (row.resolved_rows_json !== null && row.resolved_rows_json !== undefined) {
+      try {
+        parsedRows = sanitizeJsonStrings(JSON.parse(String(row.resolved_rows_json)));
+      } catch {
+        return { ok: false, error: 'stored switch list rows JSON is malformed' };
+      }
+    }
+    entries.push({
+      id: Number(row.id) || 0,
+      key: cleanText(String(row.key ?? ''), 32),
+      board: cleanText(String(row.board ?? ''), 16),
+      vidPid: cleanText(String(row.vid_pid ?? ''), 16),
+      state: cleanText(String(row.state ?? ''), 32),
+      reason: cleanText(String(row.reason ?? ''), 60),
+      queuedAt: cleanText(String(row.queued_at ?? ''), 64),
+      startedAt: row.started_at === null ? null : cleanText(String(row.started_at), 64),
+      endedAt: row.ended_at === null ? null : cleanText(String(row.ended_at), 64),
+      starts: Number(row.starts) || 0,
+      kind: cleanText(String(row.kind ?? ''), 60),
+      from: cleanText(String(row.from_host ?? ''), 80),
+      rowCount: Number(row.row_count) || 0,
+      sameAs: row.same_as === null ? null : Number(row.same_as),
+      rows: parsedRows,
+    });
+  }
+
+  return { ok: true, output: JSON.stringify(entries, null, 2) };
+}
+
 export function runList(argv, env = process.env) {
   let dbPath = env.KBI_DB || 'keyboard-info.sqlite';
   let jsonTarget = null;
   let switchesMode = false;
+  let listsMode = false;
+  let listsWantedMode = false;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -317,9 +568,21 @@ export function runList(argv, env = process.env) {
       jsonTarget = argv[++i];
     } else if (arg === '--switches') {
       switchesMode = true;
+    } else if (arg === '--lists') {
+      listsMode = true;
+    } else if (arg === '--lists-wanted') {
+      listsWantedMode = true;
     } else {
       return { exitCode: 1, stderr: `unknown argument: ${cleanText(arg, 64)}\n` };
     }
+  }
+
+  const modeCount = Number(switchesMode) + Number(listsMode) + Number(listsWantedMode);
+  if (modeCount > 1) {
+    return { exitCode: 1, stderr: 'cannot combine --switches, --lists, and --lists-wanted\n' };
+  }
+  if (listsWantedMode && jsonTarget !== null) {
+    return { exitCode: 1, stderr: '--json is not supported with --lists-wanted\n' };
   }
 
   let db;
@@ -343,6 +606,17 @@ export function runList(argv, env = process.env) {
         return { exitCode: 0, stdout: `${res.output}\n` };
       }
       return { exitCode: 0, stdout: `${formatSwitchesTable(db)}\n` };
+    }
+    if (listsMode) {
+      if (jsonTarget !== null) {
+        const res = formatListsJson(db, jsonTarget);
+        if (!res.ok) return { exitCode: 1, stderr: `${res.error}\n` };
+        return { exitCode: 0, stdout: `${res.output}\n` };
+      }
+      return { exitCode: 0, stdout: `${formatListsTable(db)}\n` };
+    }
+    if (listsWantedMode) {
+      return { exitCode: 0, stdout: `${formatListsWantedTable(db)}\n` };
     }
     if (jsonTarget !== null) {
       const res = formatJsonReport(db, jsonTarget);

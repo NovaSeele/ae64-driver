@@ -7,9 +7,12 @@ Wants=network-online.target
 Type=simple
 User=keyboard-info
 Group=keyboard-info
+SupplementaryGroups=switch-runner
 WorkingDirectory=/opt/everdriver/keyboard-info
 Environment=KBI_PORT=8791
 Environment=KBI_DB=/var/lib/keyboard-info/reports.sqlite
+Environment=SWL_FETCH=on
+Environment=SWL_RUNNER_SOCKET=/run/switch-runner/runner.sock
 ExecStart=/usr/bin/node --max-old-space-size=48 /opt/everdriver/keyboard-info/server.mjs
 Restart=on-failure
 RestartSec=3
@@ -34,7 +37,7 @@ RestrictNamespaces=yes
 RestrictRealtime=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
-RestrictAddressFamilies=AF_INET AF_INET6
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 CapabilityBoundingSet=
 # nginx on this machine is the only client
 IPAddressDeny=any

@@ -88,7 +88,7 @@ export function switchRichness(report) {
   return detailCount * 4 + (report.vidPid !== null ? 2 : 0) + (report.from !== '' ? 1 : 0);
 }
 
-function isSqliteFull(err) {
+export function isSqliteFull(err) {
   if (!err || typeof err !== 'object') return false;
   if (err.errcode === 13) return true;
   return /database or disk is full/i.test(String(err.message ?? ''));
@@ -426,6 +426,9 @@ export function createStore({
         throw err;
       }
     },
+
+    db,
+    isAtSizeCap,
 
     dbSizeBytes() {
       return Number(stmts.pageCount.get().page_count) * pageSize;
