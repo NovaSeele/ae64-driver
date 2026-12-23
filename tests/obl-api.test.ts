@@ -1055,6 +1055,7 @@ describe('OBL deduplication, runner protocol, limits, gap, waiting times, refusa
       now: clock.now,
       switchLists: { runnerSocket: runner.socketPath, timers: clock.timers },
     });
+    await clock.advance(30_000); // the second visit keeps the gap to the cut one
     const gOk = await waitForJobDone(app2.baseUrl, '00300001-1ca63001', clock);
     expect(conns).toHaveLength(2);
     expect(gOk.status).toBe(200);
@@ -1078,6 +1079,7 @@ describe('OBL deduplication, runner protocol, limits, gap, waiting times, refusa
       now: clock.now,
       switchLists: { runnerSocket: runner.socketPath, timers: clock.timers },
     });
+    await clock.advance(30_000);
     await waitUntil(() => conns.length === 4, clock); // start 2
     await appB.app.close();
     activeApps.pop();
@@ -2269,5 +2271,66 @@ describe('OBL v1.2: GET refresh, 5 min busy/unreachable, no_answer accounting, u
     } finally {
       nodeProcess.off('unhandledRejection', onUnhandled);
     }
+  });
+});
+
+describe('OBL review gaps', () => {
+  it('Y1 (F-A1) a visit cut by a restart also keeps the 30 s gap', async () => {
+    const clock = createFakeClock();
+    let answer = false;
+    const conns: FakeRunnerConnection[] = [];
+    const runner = await startFakeRunner((conn) => {
+      conns.push(conn);
+      if (answer) conn.sendJson({ ok: true, kind: 'v2', from: 'hub.xsyd.top', rows: makeRows(2) });
+    });
+    const sl = { runnerSocket: runner.socketPath, timers: clock.timers };
+    const a = await startTestApp({ now: clock.now, switchLists: sl });
+    expect((await postSwl(a.baseUrl, makeReqBody('00300001', '1ca63001'))).status).toBe(202);
+    await waitUntil(() => conns.length === 1, clock);
+    await clock.advance(40_000); // the visit itself is longer than the gap
+    await a.app.close();
+    activeApps.pop();
+    await conns[0].closed;
+    answer = true;
+    const b = await startTestApp({ dbPath: a.dbPath, now: clock.now, switchLists: sl });
+    await clock.advance(29_000);
+    expect(conns).toHaveLength(1);
+    expect((await fetch(`${b.baseUrl}/api/switch-lists/00300001-1ca63001`)).status).toBe(202);
+    await clock.advance(1_100);
+    await waitUntil(() => conns.length === 2, clock);
+    expect((await waitForJobDone(b.baseUrl, '00300001-1ca63001', clock)).status).toBe(200);
+  });
+
+  it('Y2 a refresh with exactly half of the rows replaces the list, one row less does not', async () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    const clock = createFakeClock(Date.UTC(2026, 11, 1, 0, 0, 0));
+    const lists = [makeRows(10, 'A'), makeRows(5, 'B'), makeRows(2, 'C')];
+    let i = 0;
+    const runner = await startFakeRunner((c) => c.sendJson({ ok: true, kind: 'v2', from: 'hub.xsyd.top', rows: lists[i++] }));
+    const { baseUrl } = await startTestApp({ now: clock.now, switchLists: { runnerSocket: runner.socketPath, timers: clock.timers } });
+    const url = `${baseUrl}/api/switch-lists/00300009-1ca63009`;
+    const rowsNow = async () => ((await (await fetch(url)).json()) as { rows: unknown[] }).rows;
+    await postSwl(baseUrl);
+    expect((await waitForJobDone(baseUrl, '00300009-1ca63009', clock)).status).toBe(200);
+    await clock.advance(31 * DAY);
+    expect((await postSwl(baseUrl)).status).toBe(202);
+    await waitUntil(async () => runner.calls.length === 2 && (await rowsNow()).length === 5, clock);
+    await clock.advance(31 * DAY);
+    expect((await postSwl(baseUrl)).status).toBe(202);
+    await waitUntil(() => runner.calls.length === 3, clock);
+    for (let n = 0; n < 5; n++) { await clock.flush(); await new Promise((r) => setTimeout(r, 5)); }
+    expect(await rowsNow()).toEqual(lists[1]);
+  });
+
+  it('Y3 a GET that carries an address never uses up the 10 a day of that address', async () => {
+    const clock = createFakeClock();
+    const { baseUrl, app } = await startTestApp({ now: clock.now, switchLists: { fetchEnabled: true, runnerSocket: makeSocketPath(), timers: clock.timers } });
+    const before = app.swlLimiter.size;
+    for (let n = 0; n < 12; n++) {
+      const r = await fetch(`${baseUrl}/api/switch-lists/00300009-1ca63009`, { headers: { 'X-KBI-Addr': '198.51.100.10' } });
+      expect(r.status).toBe(404);
+    }
+    expect(app.swlLimiter.size).toBe(before);
+    expect((await postSwl(baseUrl)).status).toBe(202);
   });
 });

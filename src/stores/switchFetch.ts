@@ -28,6 +28,7 @@ interface ActiveJob {
   key: string;
   fromClick: boolean;
   name: string;
+  startedAt: number;
   deadline: number;
   timer: ReturnType<typeof setTimeout> | null;
   controller: AbortController;
@@ -54,9 +55,20 @@ function sameServerList(existing: StoredSwitchList | null, next: ServerSwitchLis
   return true;
 }
 
-function hasUsableHandList(board: string): boolean {
+function usableHandList(board: string): StoredSwitchList | null {
   const existing = getSwitchList(board);
-  return existing !== null && existing.source !== 'server' && usableRowCount(existing.rows, existing.kind) > 0;
+  if (existing === null || existing.source === 'server') return null;
+  return usableRowCount(existing.rows, existing.kind) > 0 ? existing : null;
+}
+
+function hasUsableHandList(board: string): boolean {
+  return usableHandList(board) !== null;
+}
+
+/** A click replaces an older list brought by hand, never one brought while the server was working. */
+function handListStays(job: ActiveJob): boolean {
+  const hand = usableHandList(job.board);
+  return hand !== null && (!job.fromClick || hand.at >= job.startedAt);
 }
 
 export const useSwitchFetchStore = defineStore('switchFetch', () => {
@@ -136,6 +148,10 @@ export const useSwitchFetchStore = defineStore('switchFetch', () => {
   }
 
   function finishWithOutcome(job: ActiveJob, outcome: 'none' | 'failed'): void {
+    if (handListStays(job)) {
+      clearJob(job, 'idle');
+      return;
+    }
     clearJob(job, outcome);
     if (!job.fromClick) return;
     if (!isConnectedBoard(job.board)) return;
@@ -147,7 +163,7 @@ export const useSwitchFetchStore = defineStore('switchFetch', () => {
   }
 
   function finishWithList(job: ActiveJob, list: ServerSwitchList): void {
-    if (!job.fromClick && hasUsableHandList(job.board)) {
+    if (handListStays(job)) {
       clearJob(job, 'idle');
       return;
     }
@@ -220,12 +236,14 @@ export const useSwitchFetchStore = defineStore('switchFetch', () => {
   }
 
   function startJob(tgt: SwitchListTarget, fromClick: boolean, name: string): ActiveJob {
+    const startedAt = Date.now();
     const job: ActiveJob = {
       board: tgt.board,
       key: tgt.key,
       fromClick,
       name,
-      deadline: Date.now() + POLL_MAX_MS,
+      startedAt,
+      deadline: startedAt + POLL_MAX_MS,
       timer: null,
       controller: new AbortController(),
     };

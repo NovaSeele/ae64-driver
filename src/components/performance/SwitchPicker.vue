@@ -198,6 +198,9 @@ const makerTab = ref<string>(OTHER_TAB);
 const chosen = ref<PickerChoice | null>(null);
 const asking = ref(false);
 const confirmingRemove = ref(false);
+// A list from the server comes back at the next connection, so removing it would promise too much.
+const removable = computed(() => importedList.value !== null && importedList.value.source !== 'server');
+watch(removable, (can) => { if (!can) confirmingRemove.value = false; });
 const running = ref(false);
 const runningWhich = ref<'replaced' | 'notReplaced' | null>(null);
 const keptPlan = shallowRef<GenericSwitchPlan | null>(null);
@@ -1531,7 +1534,7 @@ function onInnerEscape(e: KeyboardEvent) {
               <Tabs v-model="makerTab" :items="importedTabItems" :label="t('sw.groups')" />
             </div>
             <Button
-              v-if="!confirmingRemove"
+              v-if="removable && !confirmingRemove"
               ref="removeBtnRef"
               variant="ghost"
               size="sm"
@@ -1542,7 +1545,7 @@ function onInnerEscape(e: KeyboardEvent) {
             >{{ t('swl.removeList') }}</Button>
           </div>
           <div
-            v-if="confirmingRemove"
+            v-if="removable && confirmingRemove"
             class="swp__remove-ask"
             role="alertdialog"
             :aria-labelledby="removeTitleId"

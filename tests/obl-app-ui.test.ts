@@ -879,3 +879,57 @@ describe('OBL fixed/unknown/AE64/demo UI, ConnectScreen, and READMEs', () => {
     expect(viReadme).toContain('Cách thủ công');
   });
 });
+
+describe('OBL "remove this list" in SwitchPicker', () => {
+  const rows = [{ id: 12432, rangeUm: 3310, coefficient: 20500, name: 'Own Ice', group: 'GATERON', color: '' }];
+  async function openPicker() {
+    vi.stubGlobal('fetch', vi.fn(async () => makeResponse(404, JSON.stringify({ error: 'no_list', last: null }))));
+    const { device } = await connectRealGeneric('g60');
+    const w = keep(mount(SwitchCard, {
+      props: { ids: [device.keys[0].id] },
+      global: { plugins: [activePinia, makeRouter()], stubs: { transition: true } },
+      attachTo: document.body,
+    }));
+    await flushPromises();
+    return async () => {
+      await w.findAll('.swc__foot button')[0].trigger('click');
+      await flushPromises();
+    };
+  }
+  const byId = (id: string) => document.body.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+  const topTab = (id: string) => document.body.querySelector<HTMLElement>(`[role="tab"][data-id="${id}"]`)!;
+
+  it('is offered for a list brought by hand, not for one from the server, and an open question closes when the list changes', async () => {
+    const open = await openPicker();
+    saveSwitchList(G60_BOARD, { from: 'hub.xsyd.top', kind: 'v2', rows });
+    await open();
+    expect(byId('swl-own-imported')).not.toBeNull();
+    byId('swl-remove-btn')!.click();
+    await flushPromises();
+    expect(byId('swl-remove-confirm')).not.toBeNull();
+
+    saveSwitchList(G60_BOARD, { from: 'hub.xsyd.top', kind: 'v2', rows, source: 'server' });
+    await flushPromises();
+    expect(byId('swl-own-imported')).not.toBeNull();
+    expect(byId('swl-remove-confirm')).toBeNull();
+    expect(byId('swl-remove-btn')).toBeNull();
+  });
+
+  it('keeps a choice made on the shared tab when the hand list is removed', async () => {
+    const open = await openPicker();
+    saveSwitchList(G60_BOARD, { from: 'hub.xsyd.top', kind: 'v2', rows });
+    await open();
+    topTab('shared').click();
+    await flushPromises();
+    document.body.querySelector<HTMLElement>(`.sw-opt[data-uid="${STARRY_PUPIL.uid}"]`)!.click();
+    await flushPromises();
+    topTab('own').click();
+    await flushPromises();
+    byId('swl-remove-btn')!.click();
+    await flushPromises();
+    byId('swl-remove-confirm-btn')!.click();
+    await flushPromises();
+    expect(getSwitchList(G60_BOARD)).toBeNull();
+    expect(document.body.querySelector('.swp__sum')?.textContent).toContain('Starry Pupil');
+  });
+});

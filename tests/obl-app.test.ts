@@ -740,3 +740,51 @@ describe('OBL switchFetch store: connect GET, zero extra HID, AE64/demo/fixed/un
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 });
+
+describe('OBL review gaps', () => {
+  it('Y4 (C-2) a list brought by hand after the click is not replaced by the server list', async () => {
+    vi.useFakeTimers();
+    const fetchSpy = vi.fn()
+      .mockResolvedValueOnce(makeResponse(404, JSON.stringify({ error: 'no_list', last: null })))
+      .mockResolvedValueOnce(makeResponse(202, JSON.stringify({ state: 'queued' })))
+      .mockResolvedValue(makeResponse(200, makeServerListBody()));
+    vi.stubGlobal('fetch', fetchSpy);
+    await connectRealGeneric('g60');
+    await flushPromises();
+    const store = useSwitchFetchStore();
+    void store.requestCurrent();
+    await flushPromises();
+    expect(store.statusOf(G60_BOARD)).toBe('working');
+    await vi.advanceTimersByTimeAsync(500);
+    saveSwitchList(G60_BOARD, { from: 'hub.xsyd.top', kind: 'v2', rows: [{ id: 12432, rangeUm: 3310, coefficient: 20500, name: 'By hand', group: 'GATERON', color: '' }] });
+    await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS * 2);
+    await flushPromises();
+    expect(store.statusOf(G60_BOARD)).toBe('idle');
+    expect(getSwitchList(G60_BOARD)?.source).toBeUndefined();
+    expect(getSwitchList(G60_BOARD)?.rows).toHaveLength(1);
+  });
+
+  it.each([
+    ['none', 404, { error: 'no_list', last: 'maker_has_none' }],
+    ['failed', 404, { error: 'no_list', last: 'failed' }],
+  ] as const)('a job that ends as "%s" says nothing when the user brought a list by hand meanwhile', async (_name, status, body) => {
+    vi.useFakeTimers();
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(makeResponse(404, JSON.stringify({ error: 'no_list', last: null })))
+      .mockResolvedValueOnce(makeResponse(202, JSON.stringify({ state: 'queued' })))
+      .mockResolvedValue(makeResponse(status, JSON.stringify(body))));
+    await connectRealGeneric('g60');
+    await flushPromises();
+    const store = useSwitchFetchStore();
+    void store.requestCurrent();
+    await flushPromises();
+    expect(store.statusOf(G60_BOARD)).toBe('working');
+    const toasts = useToast().items.value.length;
+    await vi.advanceTimersByTimeAsync(500);
+    saveSwitchList(G60_BOARD, { from: 'hub.xsyd.top', kind: 'v2', rows: [{ id: 12432, rangeUm: 3310, coefficient: 20500, name: 'By hand', group: 'GATERON', color: '' }] });
+    await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS * 2);
+    await flushPromises();
+    expect(store.statusOf(G60_BOARD)).toBe('idle');
+    expect(useToast().items.value).toHaveLength(toasts);
+  });
+});

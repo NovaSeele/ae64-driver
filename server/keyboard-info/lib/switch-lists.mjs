@@ -353,9 +353,11 @@ export function createSwitchLists({
                ended_at = ?
          WHERE state IN ('queued', 'running')
       `),
+      // `ended_at` marks when the cut visit ended, so its second visit keeps the gap too.
       requeueSingleStart: db.prepare(`
         UPDATE switch_fetches
-           SET state = 'queued'
+           SET state = 'queued',
+               ended_at = ?
          WHERE state = 'running' AND starts = 1
       `),
       failOtherRunning: db.prepare(`
@@ -528,7 +530,7 @@ export function createSwitchLists({
         } else if (isRefusalActive(nowMs)) {
           stmts.failAllActive.run('stopped', nowIso);
         } else {
-          stmts.requeueSingleStart.run();
+          stmts.requeueSingleStart.run(nowIso);
           stmts.failOtherRunning.run(nowIso);
         }
       });
