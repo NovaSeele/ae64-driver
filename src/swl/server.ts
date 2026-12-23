@@ -267,7 +267,8 @@ export async function getServerList(
   if (res.status === 200) return parseServerList(res.text, expectedBoard, expectedVidPid);
   if (res.status === 202) return parseWaitBody(res.text);
   if (res.status === 404) return parseNotFoundBody(res.text);
-  if (res.status === 408 || res.status >= 500) return { kind: 'failed', why: 'network' };
+  // 429 comes from nginx when many requests share one address: the poll goes on.
+  if (res.status === 408 || res.status === 429 || res.status >= 500) return { kind: 'failed', why: 'network' };
   return { kind: 'failed', why: 'bad' };
 }
 

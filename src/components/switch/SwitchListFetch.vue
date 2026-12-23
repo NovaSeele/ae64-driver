@@ -222,6 +222,11 @@ function goManual(e: MouseEvent): void {
   text-align: left;
   line-height: 1.35;
 }
+/* Disabled only while working: its text says what is going on, so it must stay readable. */
+.swlf .swlf__btn:disabled {
+  opacity: 1;
+  cursor: progress;
+}
 .swlf__btn :deep(.spinner) {
   flex: none;
 }

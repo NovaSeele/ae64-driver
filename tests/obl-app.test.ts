@@ -577,6 +577,33 @@ describe('OBL switchFetch store: connect GET, zero extra HID, AE64/demo/fixed/un
     expect(useToast().items.value.map((x) => x.text)).toEqual([t('swl.fetch.failed')]);
   });
 
+  it('goes on polling after a 429 on a poll (202, 429, 200 ends with the list)', async () => {
+    vi.useFakeTimers();
+    const fetchSpy = vi.fn()
+      .mockResolvedValueOnce(makeResponse(404, JSON.stringify({ error: 'no_list', last: null })))
+      .mockResolvedValueOnce(makeResponse(202, JSON.stringify({ state: 'queued' })))
+      .mockResolvedValueOnce(makeResponse(202, JSON.stringify({ state: 'running' })))
+      .mockResolvedValueOnce(makeResponse(429, JSON.stringify({ error: 'limited' })))
+      .mockResolvedValueOnce(makeResponse(200, makeServerListBody()));
+    vi.stubGlobal('fetch', fetchSpy);
+
+    await connectRealGeneric('g60');
+    await flushPromises();
+    const store = useSwitchFetchStore();
+    await store.requestCurrent();
+    await flushPromises();
+    for (let i = 0; i < 2; i++) {
+      await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
+      await flushPromises();
+      expect(store.statusOf(G60_BOARD)).toBe('working');
+    }
+    await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
+    await flushPromises();
+    expect(store.statusOf(G60_BOARD)).toBe('idle');
+    expect(getSwitchList(G60_BOARD)?.source).toBe('server');
+    expect(fetchSpy).toHaveBeenCalledTimes(5);
+  });
+
   it('handles 429 maker_has_none, 404 maker_has_none during poll, 0 usable rows, and storage quota failure', async () => {
     vi.useFakeTimers();
     const fetchSpy = vi.fn()

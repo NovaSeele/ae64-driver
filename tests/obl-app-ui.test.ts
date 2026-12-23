@@ -182,6 +182,11 @@ describe('OBL UI texts (vi, en, zh), themes (light/dark), and widths (320 px / 9
     'swl.fetch.manual',
   ] as const;
 
+  it('keeps the disabled button readable while working (its text is the progress message)', () => {
+    const src = fs.readFileSync(path.resolve('src/components/switch/SwitchListFetch.vue'), 'utf8').replace(/\r\n/g, '\n');
+    expect(src).toMatch(/\.swlf \.swlf__btn:disabled \{\n {2}opacity: 1;\n {2}cursor: progress;\n\}/);
+  });
+
   it('pins exact contract texts in vi & en, checks zh rules, confirms all keys used and swl.connectLink removed', () => {
     // Contract §4.2 & §4.5 exact strings
     expect(viDict['swl.fetch.btn']).toBe('Lấy danh sách switch cho phím này');

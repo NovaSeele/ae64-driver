@@ -2,7 +2,9 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { DEFAULT_RUNNER_TIMEOUT_MS } from '../server/keyboard-info/lib/runner-client.mjs';
 import { PRODUCTION_CONFIG } from '../server/switch-runner/config.mjs';
+import { POLL_MAX_MS } from '../src/stores/switchFetch';
 
 const RUNNER_ROOT = path.resolve('server/switch-runner');
 const RUNNER_ROOT_NORM = RUNNER_ROOT.replace(/\\/g, '/').replace(/\/$/, '') + '/';
@@ -135,6 +137,17 @@ describe('switch-runner static source guards', () => {
     expect(PRODUCTION_CONFIG.spareAfterMs).toBeLessThan(PRODUCTION_CONFIG.visitTimeoutMs);
     expect(PRODUCTION_CONFIG.visitTimeoutMs).toBeLessThan(PRODUCTION_CONFIG.jobTimeoutMs);
     expect(PRODUCTION_CONFIG.spareAfterMs).toBeGreaterThan(2 * PRODUCTION_CONFIG.clickCooldownMs);
+  });
+
+  it('keeps the limits of app, API and runner in step', () => {
+    const { memWaitMaxMs, jobTimeoutMs, killWaitMaxMs, visitTimeoutMs, spareAfterMs } = PRODUCTION_CONFIG;
+    // The app waits for a whole job and the 30 s gap between two visits.
+    expect(POLL_MAX_MS).toBeGreaterThanOrEqual(jobTimeoutMs + 30_000);
+    // The API gives up only after the runner must have answered.
+    expect(DEFAULT_RUNNER_TIMEOUT_MS).toBeGreaterThan(memWaitMaxMs + jobTimeoutMs + killWaitMaxMs);
+    expect(visitTimeoutMs).toBeLessThan(jobTimeoutMs);
+    // The second page gets at least a minute.
+    expect(spareAfterMs + 60_000).toBeLessThanOrEqual(visitTimeoutMs);
   });
 
   it('enforces required systemd unit hardening, limits, DNS mount, and AppArmor profile values', () => {
