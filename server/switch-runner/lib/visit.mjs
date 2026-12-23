@@ -1,0 +1,440 @@
+// Headless Chromium visit logic for EverDriver switch-runner (PLAN B / Contract OBL §3).
+
+import * as fs from 'node:fs';
+import { cleanResult } from './protocol.mjs';
+
+const PACKED_READER_URL = new URL('./reader.src.js', import.meta.url);
+const REPO_READER_URL = new URL('../../../src/swl/bookmark.src.js', import.meta.url);
+const STANDIN_SRC_URL = new URL('./standin.src.js', import.meta.url);
+const STANDIN_TABLE_URL = new URL('./standin-table.json', import.meta.url);
+
+function loadTextFile(url) {
+  return fs.readFileSync(url, 'utf8');
+}
+
+export function loadReaderSource() {
+  if (fs.existsSync(PACKED_READER_URL)) return loadTextFile(PACKED_READER_URL);
+  return loadTextFile(REPO_READER_URL);
+}
+
+function escapeJsonForScript(json) {
+  return json.replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+}
+
+export function buildStandinInitScript(job, standinSource, tableJson) {
+  const vid = parseInt(job.vidPid.slice(0, 4), 16);
+  const pid = parseInt(job.vidPid.slice(4, 8), 16);
+  const cfg = {
+    vid,
+    pid,
+    board: job.board,
+    axisList: job.axisList,
+  };
+  const cfgJson = escapeJsonForScript(JSON.stringify(cfg));
+  const tbl = typeof tableJson === 'string' ? escapeJsonForScript(tableJson) : escapeJsonForScript(JSON.stringify(tableJson));
+  return `(\n${standinSource}\n)(${cfgJson}, ${tbl});\n`;
+}
+
+export function buildReaderEvalScript(rawReaderSource) {
+  const filled = rawReaderSource
+    .replace('__RETURN_TO__', () => JSON.stringify('https://everdriver.invalid/'))
+    .replace('__TOKEN__', () => JSON.stringify('runner'))
+    .replace('__MSG_NO_KEYBOARD__', () => JSON.stringify('no-keyboard'))
+    .replace('__MSG_NO_LIST__', () => JSON.stringify('no-list'));
+
+  return `(() => {
+  let caught = null;
+  let alerted = false;
+  const fakeLoc = {
+    host: window.location.host,
+    assign(url) { caught = String(url); },
+  };
+  const fakeAlert = () => { alerted = true; };
+  ((location, alert) => {
+    ${filled}
+  })(fakeLoc, fakeAlert);
+  const app = [...document.querySelectorAll('*')].find((e) => e.__vue_app__)?.__vue_app__;
+  const state = app?.config?.globalProperties?.$pinia?.state?.value ?? {};
+  const rawBoard = state.device?.info?.boardId;
+  let piniaBoard = null;
+  if (typeof rawBoard === 'number' && Number.isInteger(rawBoard) && rawBoard > 0 && rawBoard <= 0xffffffff) {
+    piniaBoard = rawBoard.toString(16).padStart(8, '0');
+  } else if (typeof rawBoard === 'string' && /^[0-9a-f]{8}$/i.test(rawBoard) && rawBoard !== '00000000') {
+    piniaBoard = rawBoard.toLowerCase();
+  }
+  if (alerted || !caught) return { piniaBoard, list: null };
+  const idx = caught.indexOf('#swl=');
+  if (idx < 0) return { piniaBoard, list: null };
+  try {
+    const parsed = JSON.parse(decodeURIComponent(caught.slice(idx + 5)));
+    if (parsed && parsed.s === 'everdriver.switch-list/1' && Array.isArray(parsed.rows) && parsed.rows.length > 0) {
+      return {
+        piniaBoard,
+        list: {
+          board: typeof parsed.board === 'string' ? parsed.board.toLowerCase() : null,
+          kind: typeof parsed.kind === 'string' ? parsed.kind : '',
+          from: typeof parsed.from === 'string' ? parsed.from : '',
+          rows: parsed.rows,
+        },
+      };
+    }
+  } catch {}
+  return { piniaBoard, list: null };
+})()`;
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function raceTimeout(promise, ms, fallback) {
+  let timer = null;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(fallback), Math.max(1, ms));
+  });
+  return Promise.race([
+    promise.finally(() => { if (timer !== null) clearTimeout(timer); }),
+    timeout,
+  ]);
+}
+
+function isAllowedUrl(rawUrl, allowedOriginSet) {
+  let u;
+  try {
+    u = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+  if (!allowedOriginSet.has(u.origin)) return false;
+  let decoded = u.pathname;
+  try {
+    decoded = decodeURIComponent(u.pathname);
+  } catch {
+    // Keep raw pathname when percent-encoding is invalid.
+  }
+  const normRaw = u.pathname.replace(/\/+/g, '/').toLowerCase();
+  const normDec = decoded.replace(/\/+/g, '/').toLowerCase();
+  if (normRaw.includes('/storage/firmware/') || normDec.includes('/storage/firmware/')) {
+    return false;
+  }
+  return true;
+}
+
+function lastPathSegment(urlObj) {
+  const parts = urlObj.pathname.split('/');
+  return parts[parts.length - 1] || '';
+}
+
+function axisListBoardId(rawUrl) {
+  let u;
+  try {
+    u = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  if (lastPathSegment(u) !== 'getAxisListV3') return null;
+  return (u.searchParams.get('board_id') || '').toLowerCase();
+}
+
+function buildResolverRules(allowedOrigins) {
+  const hosts = [];
+  const seen = new Set();
+  for (const origin of allowedOrigins) {
+    const u = new URL(origin);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+      throw new Error('unsupported origin protocol');
+    }
+    const h = u.hostname;
+    if (!h || /[\s,]/.test(h)) throw new Error('invalid host');
+    if (!seen.has(h)) {
+      seen.add(h);
+      hosts.push(h);
+    }
+  }
+  return ['MAP * ~NOTFOUND', ...hosts.map((h) => `EXCLUDE ${h}`)].join(' , ');
+}
+
+function newPageState() {
+  return {
+    answered: false,
+    baseline: null,
+    emptySince: null,
+    otherApiBoard: null,
+    lastSeenWrongBoard: false,
+    connectClicks: 0,
+    lastConnectAt: -Infinity,
+    addClicks: 0,
+    lastAddAt: -Infinity,
+  };
+}
+
+function resetDocumentState(state) {
+  state.answered = false;
+  state.baseline = null;
+  state.emptySince = null;
+  state.otherApiBoard = null;
+  state.lastSeenWrongBoard = false;
+}
+
+function isPrimaryMainFrame(req, primaryPage) {
+  if (!primaryPage) return false;
+  try {
+    return req.frame() === primaryPage.mainFrame();
+  } catch {
+    return false;
+  }
+}
+
+async function readPageWithTimeout(page, readScript, timeoutMs) {
+  return raceTimeout(
+    page.evaluate(readScript).catch(() => null),
+    timeoutMs,
+    null,
+  );
+}
+
+async function tryClickButtons(page, pageState, config, now) {
+  const connectLoc = page.getByText(/^\s*Connect Now\s*$/i).filter({ visible: true }).first();
+  const connectVisible = await raceTimeout(connectLoc.isVisible().catch(() => false), config.clickTimeoutMs, false);
+  if (connectVisible) {
+    const t = now();
+    if (pageState.connectClicks < config.maxClicksPerButton && t - pageState.lastConnectAt >= config.clickCooldownMs) {
+      pageState.connectClicks++;
+      pageState.lastConnectAt = t;
+      await raceTimeout(
+        connectLoc.click({ timeout: config.clickTimeoutMs }).catch(() => {}),
+        config.clickTimeoutMs + 200,
+        undefined,
+      );
+    }
+    return;
+  }
+
+  const addLoc = page.getByText(/^\s*Add Device\s*$/i).filter({ visible: true }).first();
+  const addVisible = await raceTimeout(addLoc.isVisible().catch(() => false), config.clickTimeoutMs, false);
+  if (addVisible) {
+    const t = now();
+    if (pageState.addClicks < config.maxClicksPerButton && t - pageState.lastAddAt >= config.clickCooldownMs) {
+      pageState.addClicks++;
+      pageState.lastAddAt = t;
+      await raceTimeout(
+        addLoc.click({ timeout: config.clickTimeoutMs }).catch(() => {}),
+        config.clickTimeoutMs + 200,
+        undefined,
+      );
+    }
+  }
+}
+
+/**
+ * Run one headless Chromium visit for `job` under `config`.
+ * If `onResult` is provided, it is invoked with the cleaned result right before closing the browser.
+ */
+export async function runVisit(job, config, { chromium, executablePath, onResult, now = Date.now } = {}) {
+  const askedBoard = job.board.toLowerCase();
+  const allowedOriginSet = new Set(config.allowedOrigins.map((o) => new URL(o).origin));
+  const resolverRules = buildResolverRules(config.allowedOrigins);
+  const standinSource = loadTextFile(STANDIN_SRC_URL);
+  const tableJson = loadTextFile(STANDIN_TABLE_URL);
+  const standinScript = buildStandinInitScript(job, standinSource, tableJson);
+  const readScript = buildReaderEvalScript(loadReaderSource());
+
+  let browser = null;
+  let result = { ok: false, reason: 'failed' };
+
+  const emitResult = (res) => {
+    result = cleanResult(res);
+    if (typeof onResult === 'function') {
+      try {
+        onResult(result);
+      } catch {
+        // Ignore callback failure; still close browser.
+      }
+    }
+    return result;
+  };
+
+  try {
+    try {
+      browser = await chromium.launch({
+        headless: true,
+        chromiumSandbox: true,
+        ...(executablePath ? { executablePath } : {}),
+        args: [
+          '--disable-dev-shm-usage',
+          `--host-resolver-rules=${resolverRules}`,
+        ],
+      });
+    } catch {
+      return emitResult({ ok: false, reason: 'failed' });
+    }
+
+    const context = await browser.newContext({
+      locale: config.locale,
+      viewport: config.viewport,
+      serviceWorkers: 'block',
+      acceptDownloads: false,
+      permissions: [],
+    });
+
+    await context.routeWebSocket(/.*/, (ws) => {
+      ws.close();
+    });
+
+    let pageEpoch = 0;
+    let pageState = newPageState();
+    let refused = false;
+    const requestEpochs = new WeakMap();
+    let primaryPage = null;
+
+    context.on('page', (extra) => {
+      if (primaryPage && extra !== primaryPage) {
+        void extra.close().catch(() => {});
+      }
+    });
+
+    await context.addInitScript({ content: standinScript });
+
+    await context.route('**/*', async (route) => {
+      const req = route.request();
+      const rawUrl = req.url();
+      if (!isAllowedUrl(rawUrl, allowedOriginSet)) {
+        await route.abort().catch(() => {});
+        return;
+      }
+      if (req.isNavigationRequest() && isPrimaryMainFrame(req, primaryPage)) {
+        pageEpoch++;
+        resetDocumentState(pageState);
+      }
+      const epoch = pageEpoch;
+      requestEpochs.set(req, epoch);
+      if (req.method() === 'GET' && !pageState.answered) {
+        const bid = axisListBoardId(rawUrl);
+        if (bid === askedBoard && primaryPage) {
+          const snap = await readPageWithTimeout(primaryPage, readScript, config.baselineTimeoutMs);
+          if (epoch === pageEpoch && !pageState.answered) {
+            pageState.baseline = snap?.list?.rows ? JSON.stringify(snap.list.rows) : null;
+          }
+        }
+      }
+      await route.continue().catch(() => {});
+    });
+
+    context.on('response', (res) => {
+      let u;
+      try {
+        u = new URL(res.url());
+      } catch {
+        return;
+      }
+      if (!allowedOriginSet.has(u.origin)) return;
+      const status = res.status();
+      if (status === 401 || status === 403 || status === 429) {
+        refused = true;
+        return;
+      }
+      if (res.request().method() !== 'GET' || status !== 200) return;
+      if (lastPathSegment(u) !== 'getAxisListV3') return;
+      const epoch = requestEpochs.get(res.request());
+      if (epoch !== pageEpoch) return;
+      const bid = (u.searchParams.get('board_id') || '').toLowerCase();
+      if (bid === askedBoard) {
+        pageState.answered = true;
+      } else if (/^[0-9a-f]{8}$/.test(bid) && bid !== '00000000') {
+        pageState.otherApiBoard = bid;
+      }
+    });
+
+    const page = await context.newPage();
+    primaryPage = page;
+    page.on('dialog', (dialog) => {
+      void dialog.dismiss().catch(() => {});
+    });
+
+    const t0 = now();
+    const visitDeadline = t0 + config.visitTimeoutMs;
+
+    const navigateTo = async (url) => {
+      const rem = visitDeadline - now();
+      if (rem <= 0) return;
+      await page.goto(url, {
+        waitUntil: 'commit',
+        timeout: Math.min(config.gotoTimeoutMs, rem),
+      }).catch(() => {});
+    };
+
+    await navigateTo(config.startUrl);
+    if (refused) return emitResult({ ok: false, reason: 'maker_refused' });
+
+    let usedSpare = false;
+    while (now() < visitDeadline) {
+      if (refused) return emitResult({ ok: false, reason: 'maker_refused' });
+
+      if (!usedSpare && !pageState.answered && now() - t0 >= config.spareAfterMs) {
+        usedSpare = true;
+        pageEpoch++;
+        pageState = newPageState();
+        await navigateTo(config.spareUrl);
+        if (refused) return emitResult({ ok: false, reason: 'maker_refused' });
+        continue;
+      }
+
+      const rem = visitDeadline - now();
+      if (rem <= 0) break;
+
+      const snap = await readPageWithTimeout(page, readScript, Math.min(config.baselineTimeoutMs, rem));
+      if (refused) return emitResult({ ok: false, reason: 'maker_refused' });
+
+      const piniaBoard = snap?.piniaBoard ?? null;
+      const list = snap?.list ?? null;
+      const rowsJson = list?.rows ? JSON.stringify(list.rows) : null;
+
+      if (list && rowsJson) {
+        const isWrongBoard =
+          (piniaBoard !== null && piniaBoard !== askedBoard) ||
+          (piniaBoard === null && list.board !== null && list.board !== askedBoard) ||
+          (!pageState.answered && pageState.otherApiBoard !== null && pageState.otherApiBoard !== askedBoard);
+        pageState.lastSeenWrongBoard = isWrongBoard;
+      } else {
+        pageState.lastSeenWrongBoard = false;
+      }
+
+      if (pageState.answered) {
+        if (piniaBoard === askedBoard && list && rowsJson !== null && rowsJson !== pageState.baseline) {
+          return emitResult({
+            ok: true,
+            kind: list.kind,
+            from: list.from,
+            rows: list.rows,
+          });
+        }
+        if (piniaBoard === askedBoard) {
+          if (pageState.emptySince === null) pageState.emptySince = now();
+          if (now() - pageState.emptySince >= config.emptyWaitMs) {
+            return emitResult({ ok: false, reason: 'maker_has_none' });
+          }
+        } else {
+          pageState.emptySince = null;
+        }
+      } else {
+        await tryClickButtons(page, pageState, config, now);
+      }
+
+      if (refused) return emitResult({ ok: false, reason: 'maker_refused' });
+      const left = visitDeadline - now();
+      if (left <= 0) break;
+      await sleep(Math.min(config.pollMs, left));
+    }
+
+    if (refused) return emitResult({ ok: false, reason: 'maker_refused' });
+    if (pageState.lastSeenWrongBoard) return emitResult({ ok: false, reason: 'wrong_board' });
+    return emitResult({ ok: false, reason: 'timeout' });
+  } catch {
+    return emitResult({ ok: false, reason: 'failed' });
+  } finally {
+    if (browser) {
+      await browser.close().catch(() => {});
+    }
+  }
+}

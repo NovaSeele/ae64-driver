@@ -1,0 +1,56 @@
+[Unit]
+Description=EverDriver switch-list runner service
+After=network-online.target systemd-resolved.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=switch-runner
+Group=switch-runner
+WorkingDirectory=/opt/everdriver/switch-runner
+Environment=SWR_SOCKET=/run/switch-runner/runner.sock
+Environment=PLAYWRIGHT_BROWSERS_PATH=/opt/everdriver/switch-runner/browsers
+ExecStart=/usr/bin/node /opt/everdriver/switch-runner/server.mjs
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=15
+
+# Unix socket folder (/run/switch-runner, group-accessible by keyboard-info)
+RuntimeDirectory=switch-runner
+RuntimeDirectoryMode=0750
+UMask=0007
+
+# Resource limits (Contract OBL §3 / PLAN B)
+MemoryMax=600M
+MemorySwapMax=0
+CPUQuota=100%
+TasksMax=256
+OOMScoreAdjust=900
+OOMPolicy=continue
+KillMode=control-group
+
+# Hardening (no MemoryDenyWriteExecute for V8; no SystemCallFilter since Chromium installs its own)
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictNamespaces=user pid net
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+
+# Block loopback, link-local, multicast, RFC1918, CGNAT, and ULA; bypass Ubuntu's 127.0.0.53 stub resolver
+IPAddressDeny=localhost link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7
+BindReadOnlyPaths=/run/systemd/resolve/resolv.conf:/etc/resolv.conf
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,12 @@
+{
+  "name": "everdriver-switch-runner",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "playwright-core": "1.65.1"
+  }
+}

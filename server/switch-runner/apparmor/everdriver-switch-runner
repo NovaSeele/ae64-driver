@@ -1,0 +1,8 @@
+abi <abi/4.0>,
+include <tunables/global>
+
+profile everdriver-switch-runner /opt/everdriver/switch-runner/browsers/chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell flags=(unconfined) {
+  userns,
+
+  include if exists <local/everdriver-switch-runner>
+}

@@ -1,0 +1,494 @@
+// Local fake maker HTTP servers on 127.0.0.1 (accessed as *.localhost) for browser tests.
+// Written from scratch; makes zero outside requests.
+
+import * as http from 'node:http';
+
+function listenOnLoopback(server) {
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      server.removeListener('error', reject);
+      const addr = server.address();
+      resolve(addr.port);
+    });
+  });
+}
+
+function closeServer(server) {
+  return new Promise((resolve) => {
+    server.closeAllConnections?.();
+    server.close(() => resolve());
+  });
+}
+
+export const SAMPLE_ROWS_RAW = [
+  {
+    axis_name: 'Jade Magnetic',
+    type_name_en: 'Linear',
+    type_name: 'Linear',
+    axis_color: '#44cc88',
+    aixsDetail: [{ axis_id: 14544, axis_range_max: 3400, axis_coefficient: 17664 }],
+  },
+  {
+    axis_name: 'Amber Pro',
+    type_name_en: 'Tactile',
+    type_name: 'Tactile',
+    axis_color: '#ffaa22',
+    aixsDetail: [{ axis_id: 12432, axis_range_max: 3310, axis_coefficient: 20500 }],
+  },
+];
+
+export const OLD_ROWS_RAW = [
+  {
+    axis_name: 'Old Cached Switch',
+    type_name_en: 'Old',
+    type_name: 'Old',
+    axis_color: '#111111',
+    aixsDetail: [{ axis_id: 9999, axis_range_max: 3500, axis_coefficient: 15000 }],
+  },
+];
+
+/**
+ * Build a minimal fake maker HTML page implementing:
+ * - head-time stand-in check (before document.body exists)
+ * - Vue/Pinia state shape read by src/swl/bookmark.src.js
+ * - "Add Device" / "Connect Now" layouts
+ * - WebHID flow: requestDevice -> open -> 01 02 00 -> 02 07 00 -> fetch /api/v1/getAxisListV3
+ */
+function renderMakerHtml(opts) {
+  const cfgJson = JSON.stringify(opts);
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fake Maker</title>
+<script>
+const CFG = ${cfgJson};
+const EARLY_CHECK = {
+  bodyNull: document.body === null,
+  hasHid: Boolean(navigator.hid && typeof navigator.hid.requestDevice === 'function'),
+  noGlobalLeak: typeof window.__EVD_STANDIN__ === 'undefined' && typeof window.__STANDIN__ === 'undefined',
+  userAgent: navigator.userAgent,
+  webdriver: navigator.webdriver,
+};
+if (CFG.infiniteLoop) {
+  while (true) {}
+}
+</script>
+</head>
+<body>
+<div id="app"></div>
+<script>
+(function () {
+  const appEl = document.getElementById('app');
+  const piniaState = {
+    device: {
+      info: {
+        boardId: CFG.initialBoardId ?? null,
+        sn: CFG.markerSn ?? '',
+      },
+    },
+    performance: {
+      axisList: CFG.initialRows ? JSON.parse(JSON.stringify(CFG.initialRows)) : [],
+      isAxisStatus: CFG.isAxisStatus ?? 'v2',
+    },
+  };
+  appEl.__vue_app__ = {
+    config: {
+      globalProperties: {
+        $pinia: { state: { value: piniaState } },
+      },
+    },
+  };
+
+  if (CFG.markerCookie) {
+    document.cookie = 'maker_tok=' + CFG.markerCookie + '; path=/';
+  }
+  if (CFG.markerStorage) {
+    try { localStorage.setItem('maker_secret', CFG.markerStorage); } catch {}
+  }
+
+  function report(payload) {
+    fetch('/_probe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }).catch(() => {});
+  }
+
+  if (CFG.testBlocks) {
+    fetch(CFG.evilUrl + '/direct').catch(() => {});
+    fetch('/storage/firmware/test.bin').catch(() => {});
+    fetch('/redirect-evil').catch(() => {});
+
+    let wsBlocked = false;
+    try {
+      const ws = new WebSocket(CFG.wsUrl);
+      ws.onclose = () => { wsBlocked = true; report({ wsBlocked }); };
+      ws.onerror = () => { wsBlocked = true; report({ wsBlocked }); };
+    } catch {
+      wsBlocked = true;
+      report({ wsBlocked });
+    }
+
+    if (navigator.serviceWorker) {
+      navigator.serviceWorker.register('/sw.js').then(
+        async (reg) => {
+          const regs = await navigator.serviceWorker.getRegistrations().catch(() => []);
+          report({ swBlocked: !reg && regs.length === 0 });
+        },
+        () => report({ swBlocked: true }),
+      );
+    } else {
+      report({ swBlocked: true });
+    }
+  }
+
+  async function hidExchange(dev, reqBytes, waitMs) {
+    return new Promise((resolve) => {
+      let done = false;
+      const timer = setTimeout(() => {
+        if (!done) {
+          done = true;
+          dev.removeEventListener('inputreport', onReport);
+          resolve(null);
+        }
+      }, waitMs);
+      function onReport(ev) {
+        const bytes = Array.from(new Uint8Array(ev.data.buffer, ev.data.byteOffset, ev.data.byteLength));
+        if (bytes[0] === reqBytes[0] && bytes[1] === reqBytes[1]) {
+          if (!done) {
+            done = true;
+            clearTimeout(timer);
+            dev.removeEventListener('inputreport', onReport);
+            resolve(bytes);
+          }
+        }
+      }
+      dev.addEventListener('inputreport', onReport);
+      dev.sendReport(0, new Uint8Array(reqBytes));
+    });
+  }
+
+  async function connectAndFetch() {
+    const beforeDevices = await navigator.hid.getDevices();
+    const devices = await navigator.hid.requestDevice({ filters: [] });
+    const dev = devices[0];
+    await dev.open();
+
+    const r01 = await hidExchange(dev, [0x01, 0x02, 0x00], 500);
+    const boardHex = r01
+      ? r01.slice(4, 8).map((b) => b.toString(16).padStart(2, '0')).join('')
+      : '00000000';
+    const serialAllZero = r01 ? r01.slice(17, 29).every((b) => b === 0) : false;
+
+    const r0207 = await hidExchange(dev, [0x02, 0x07, 0x00], 80);
+
+    report({
+      early: EARLY_CHECK,
+      beforeCount: beforeDevices.length,
+      device: {
+        vendorId: dev.vendorId,
+        productId: dev.productId,
+        productName: dev.productName,
+        serialAllZero,
+      },
+      boardHex,
+      axisReply: r0207 ? r0207.slice(0, 4 + (r0207[3] || 0)) : null,
+    });
+
+    if (CFG.neverFetch) return;
+
+    const vid = dev.vendorId.toString(16).padStart(4, '0');
+    const pid = dev.productId.toString(16).padStart(4, '0');
+    const apiBoard = CFG.apiBoardOverride ?? boardHex;
+    if (!CFG.keepInitialBoard && CFG.piniaBoardBeforeFetch !== false) {
+      piniaState.device.info.boardId = CFG.piniaBoardOverride ?? boardHex;
+    }
+
+    const headers = {};
+    if (CFG.markerHeader) headers['X-Maker-Key'] = CFG.markerHeader;
+
+    const apiUrl = CFG.apiOrigin + '/api/v1/getAxisListV3?board_id=' + encodeURIComponent(apiBoard) + '&vid=' + vid + '&pid=' + pid;
+    const res = await fetch(apiUrl, { headers });
+    if (!res.ok) return;
+    const data = await res.json();
+
+    if (CFG.reloadAfterFetch) {
+      await new Promise((r) => setTimeout(r, 150));
+      window.location.reload();
+      return;
+    }
+
+    if (CFG.piniaDelayMs) {
+      await new Promise((r) => setTimeout(r, CFG.piniaDelayMs));
+    }
+    if (!CFG.keepInitialBoard) {
+      piniaState.device.info.boardId = CFG.piniaBoardOverride ?? boardHex;
+    }
+    if (!CFG.keepOldRows) {
+      piniaState.performance.axisList = data.rows;
+    }
+  }
+
+  if (CFG.layout === 'none') {
+    report({ early: EARLY_CHECK });
+    return;
+  }
+
+  if (CFG.layout === 'card-then-connect') {
+    const addBtn = document.createElement('button');
+    addBtn.textContent = 'Add Device';
+    addBtn.onclick = () => {
+      if (document.getElementById('connect-card')) return;
+      const card = document.createElement('div');
+      card.id = 'connect-card';
+      const connBtn = document.createElement('button');
+      connBtn.textContent = 'Connect Now';
+      connBtn.onclick = () => void connectAndFetch();
+      card.appendChild(connBtn);
+      appEl.appendChild(card);
+    };
+    appEl.appendChild(addBtn);
+    return;
+  }
+
+  if (CFG.layout === 'connect-direct') {
+    const connBtn = document.createElement('button');
+    connBtn.textContent = 'Connect Now';
+    connBtn.onclick = () => void connectAndFetch();
+    appEl.appendChild(connBtn);
+    return;
+  }
+
+  // Default: 'add-only'
+  const addBtn = document.createElement('button');
+  addBtn.textContent = 'Add Device';
+  addBtn.onclick = () => {
+    if (CFG.reloadOnClick) {
+      report({ clickedBeforeReload: true });
+      window.location.reload();
+      return;
+    }
+    void connectAndFetch();
+  };
+  appEl.appendChild(addBtn);
+})();
+</script>
+</body>
+</html>`;
+}
+
+/**
+ * Start four local HTTP servers on 127.0.0.1 representing:
+ * - hub (`http://hub.localhost:<port>`)
+ * - spare (`http://spare.localhost:<port>`)
+ * - api (`http://api.localhost:<port>`)
+ * - evil (`http://evil.localhost:<port>`, NOT in allowedOrigins)
+ */
+export async function startFakeMaker() {
+  const state = {
+    hubPage: { layout: 'card-then-connect' },
+    hubPages: null,
+    sparePage: { layout: 'add-only' },
+    apiStatus: 200,
+    apiDelayMs: 0,
+    apiRows: SAMPLE_ROWS_RAW,
+    apiBodyExtra: {},
+    apiRedirectTo: null,
+    hubStatus: 200,
+    cookieHeader: null,
+    reset() {
+      this.hubPage = { layout: 'card-then-connect' };
+      this.hubPages = null;
+      this.sparePage = { layout: 'add-only' };
+      this.apiStatus = 200;
+      this.apiDelayMs = 0;
+      this.apiRows = SAMPLE_ROWS_RAW;
+      this.apiBodyExtra = {};
+      this.apiRedirectTo = null;
+      this.hubStatus = 200;
+      this.cookieHeader = null;
+      stats.reset();
+    },
+  };
+
+  const stats = {
+    evilHits: 0,
+    firmwareHits: 0,
+    redirectHits: 0,
+    wsHits: 0,
+    swHits: 0,
+    hubPageLoads: 0,
+    apiRequests: [],
+    hubUserAgents: [],
+    probes: [],
+    reset() {
+      this.evilHits = 0;
+      this.firmwareHits = 0;
+      this.redirectHits = 0;
+      this.wsHits = 0;
+      this.swHits = 0;
+      this.hubPageLoads = 0;
+      this.apiRequests = [];
+      this.hubUserAgents = [];
+      this.probes = [];
+    },
+  };
+
+  let hubPort = 0;
+  let sparePort = 0;
+  let apiPort = 0;
+  let evilPort = 0;
+
+  function makePageServer(which) {
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url || '/', 'http://127.0.0.1');
+      if (url.pathname === '/_probe' && req.method === 'POST') {
+        const chunks = [];
+        req.on('data', (c) => chunks.push(c));
+        req.on('end', () => {
+          try {
+            stats.probes.push({ which, data: JSON.parse(Buffer.concat(chunks).toString('utf8')) });
+          } catch {}
+          res.writeHead(204);
+          res.end();
+        });
+        return;
+      }
+      if (url.pathname.includes('/storage/firmware/')) {
+        stats.firmwareHits++;
+        res.writeHead(200);
+        res.end('firmware-bytes');
+        return;
+      }
+      if (url.pathname === '/redirect-evil') {
+        stats.redirectHits++;
+        res.writeHead(302, { Location: `http://evil.localhost:${evilPort}/via-redirect` });
+        res.end();
+        return;
+      }
+      if (url.pathname === '/sw.js') {
+        stats.swHits++;
+        res.writeHead(200, { 'Content-Type': 'application/javascript' });
+        res.end('self.addEventListener("install", () => {});');
+        return;
+      }
+
+      if (which === 'hub') {
+        if (req.headers['user-agent']) stats.hubUserAgents.push(req.headers['user-agent']);
+        if (state.hubStatus !== 200) {
+          res.writeHead(state.hubStatus, { 'Content-Type': 'text/plain' });
+          res.end('refused');
+          return;
+        }
+      }
+
+      let pageCfg;
+      if (which === 'hub') {
+        const idx = stats.hubPageLoads++;
+        if (Array.isArray(state.hubPages) && state.hubPages.length > 0) {
+          pageCfg = state.hubPages[Math.min(idx, state.hubPages.length - 1)];
+        } else {
+          pageCfg = state.hubPage;
+        }
+      } else {
+        pageCfg = state.sparePage;
+      }
+      const html = renderMakerHtml({
+        ...pageCfg,
+        apiOrigin: `http://api.localhost:${apiPort}`,
+        evilUrl: `http://evil.localhost:${evilPort}`,
+        wsUrl: `ws://${which}.localhost:${which === 'hub' ? hubPort : sparePort}/ws`,
+      });
+      const headers = { 'Content-Type': 'text/html; charset=utf-8' };
+      if (state.cookieHeader) headers['Set-Cookie'] = state.cookieHeader;
+      res.writeHead(200, headers);
+      res.end(html);
+    });
+
+    server.on('upgrade', (_req, socket) => {
+      stats.wsHits++;
+      socket.destroy();
+    });
+    return server;
+  }
+
+  const hubServer = makePageServer('hub');
+  const spareServer = makePageServer('spare');
+
+  const apiServer = http.createServer(async (req, res) => {
+    const url = new URL(req.url || '/', 'http://127.0.0.1');
+    const origin = req.headers.origin || '*';
+    const cors = {
+      'Access-Control-Allow-Origin': origin,
+      'Access-Control-Allow-Methods': 'GET, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type, X-Maker-Key',
+    };
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, cors);
+      res.end();
+      return;
+    }
+    stats.apiRequests.push({
+      pathname: url.pathname,
+      boardId: url.searchParams.get('board_id'),
+      vid: url.searchParams.get('vid'),
+      pid: url.searchParams.get('pid'),
+      hasMarkerHeader: Boolean(req.headers['x-maker-key']),
+    });
+    if (state.apiDelayMs > 0) {
+      await new Promise((r) => setTimeout(r, state.apiDelayMs));
+    }
+    if (state.apiRedirectTo && url.pathname === '/api/v1/getAxisListV3') {
+      res.writeHead(302, {
+        ...cors,
+        Location: `http://api.localhost:${apiPort}${state.apiRedirectTo}${url.search}`,
+      });
+      res.end();
+      return;
+    }
+    if (state.apiStatus !== 200) {
+      res.writeHead(state.apiStatus, { ...cors, 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'refused' }));
+      return;
+    }
+    res.writeHead(200, { ...cors, 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ...state.apiBodyExtra, rows: state.apiRows }));
+  });
+
+  const evilServer = http.createServer((_req, res) => {
+    stats.evilHits++;
+    res.writeHead(200, { 'Content-Type': 'text/plain' });
+    res.end('evil-reached');
+  });
+
+  [hubPort, sparePort, apiPort, evilPort] = await Promise.all([
+    listenOnLoopback(hubServer),
+    listenOnLoopback(spareServer),
+    listenOnLoopback(apiServer),
+    listenOnLoopback(evilServer),
+  ]);
+
+  const hubOrigin = `http://hub.localhost:${hubPort}`;
+  const spareOrigin = `http://spare.localhost:${sparePort}`;
+  const apiOrigin = `http://api.localhost:${apiPort}`;
+
+  return {
+    state,
+    stats,
+    urls: {
+      startUrl: `${hubOrigin}/`,
+      spareUrl: `${spareOrigin}/connect`,
+      allowedOrigins: [hubOrigin, spareOrigin, apiOrigin],
+    },
+    async close() {
+      await Promise.all([
+        closeServer(hubServer),
+        closeServer(spareServer),
+        closeServer(apiServer),
+        closeServer(evilServer),
+      ]);
+    },
+  };
+}

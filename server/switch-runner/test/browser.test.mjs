@@ -1,0 +1,406 @@
+// Real headless Chromium browser tests against the local fake maker (no outside network).
+// Run with node --test server/switch-runner/test/browser.test.mjs
+// Requires SWR_PLAYWRIGHT (or installed playwright-core) and SWR_CHROMIUM (or playwright's browser).
+
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { after, before, beforeEach, describe, it } from 'node:test';
+import { pathToFileURL } from 'node:url';
+import { PRODUCTION_CONFIG } from '../config.mjs';
+import { createRunner } from '../lib/runner.mjs';
+import { OLD_ROWS_RAW, SAMPLE_ROWS_RAW, startFakeMaker } from './fake-maker.mjs';
+
+async function verifyBrowserPrerequisites() {
+  let pw = null;
+  const customPw = process.env.SWR_PLAYWRIGHT;
+  if (customPw) {
+    const resolved = path.resolve(customPw);
+    const entry = fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()
+      ? path.join(resolved, 'index.mjs')
+      : resolved;
+    if (!fs.existsSync(entry)) {
+      throw new Error(`SWR_PLAYWRIGHT path does not exist: ${entry}`);
+    }
+    pw = await import(pathToFileURL(entry).href);
+  } else {
+    try {
+      pw = await import('playwright-core');
+    } catch {
+      throw new Error(
+        'Cannot run browser tests: neither SWR_PLAYWRIGHT nor installed playwright-core was found. ' +
+        'Set SWR_PLAYWRIGHT and SWR_CHROMIUM and re-run.',
+      );
+    }
+  }
+
+  const customChrome = process.env.SWR_CHROMIUM;
+  if (customChrome) {
+    if (!fs.existsSync(customChrome)) {
+      throw new Error(`SWR_CHROMIUM executable does not exist: ${customChrome}`);
+    }
+  } else {
+    const defaultExe = pw.chromium?.executablePath?.();
+    if (!defaultExe || !fs.existsSync(defaultExe)) {
+      throw new Error(
+        'Cannot run browser tests: SWR_CHROMIUM is not set and playwright-core has no installed Chromium executable.',
+      );
+    }
+  }
+}
+
+await verifyBrowserPrerequisites();
+
+function listTempJobDirs() {
+  return fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('swr-job-'));
+}
+
+function listProcesses() {
+  if (process.platform === 'win32') {
+    const out = execFileSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId)\t$($_.ParentProcessId)\t$($_.Name)\t$($_.CommandLine)" }',
+      ],
+      { encoding: 'utf8', timeout: 8_000, windowsHide: true },
+    );
+    return out
+      .split(/\r?\n/)
+      .map((line) => line.split('\t'))
+      .filter((parts) => parts.length >= 3 && /^\d+$/.test(parts[0]))
+      .map(([pid, ppid, name, ...rest]) => ({
+        pid: Number(pid),
+        ppid: Number(ppid),
+        name,
+        cmd: rest.join('\t'),
+      }));
+  }
+  const out = execFileSync('ps', ['-eo', 'pid=,ppid=,comm=,args='], { encoding: 'utf8', timeout: 5_000 });
+  return out
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => {
+      const m = /^(\d+)\s+(\d+)\s+(\S+)\s*(.*)$/.exec(line);
+      return m ? { pid: Number(m[1]), ppid: Number(m[2]), name: m[3], cmd: m[4] } : null;
+    })
+    .filter(Boolean);
+}
+
+const EXPECTED_ROWS = [
+  [14544, 3400, 17664, 'Jade Magnetic', 'Linear', '#44cc88'],
+  [12432, 3310, 20500, 'Amber Pro', 'Tactile', '#ffaa22'],
+];
+
+const JOB = { board: '00300009', vidPid: '1ca63009', axisList: [12, 34, 56] };
+
+describe('switch-runner real browser tests', () => {
+  let fake;
+
+  before(async () => {
+    fake = await startFakeMaker();
+  });
+
+  after(async () => {
+    await fake.close();
+  });
+
+  beforeEach(() => {
+    fake.state.reset();
+  });
+
+  function makeConfig(overrides = {}) {
+    return Object.freeze({
+      ...PRODUCTION_CONFIG,
+      startUrl: fake.urls.startUrl,
+      spareUrl: fake.urls.spareUrl,
+      allowedOrigins: Object.freeze([...fake.urls.allowedOrigins]),
+      jobTimeoutMs: 18_000,
+      visitTimeoutMs: 8_000,
+      spareAfterMs: 3_500,
+      emptyWaitMs: 900,
+      pollMs: 100,
+      clickCooldownMs: 400,
+      clickTimeoutMs: 1_000,
+      baselineTimeoutMs: 1_000,
+      gotoTimeoutMs: 5_000,
+      ...overrides,
+    });
+  }
+
+  function runOne(job, configOverrides = {}, extraRunnerOpts = {}) {
+    const logs = [];
+    let spawnedTempDir = null;
+    let spawnedPid = null;
+    const baseSpawn = extraRunnerOpts.spawnJob ?? (({ jobPath, env, cwd, detached }) => {
+      spawnedTempDir = env.TMPDIR;
+      const child = spawn(process.execPath, [jobPath], {
+        cwd,
+        env,
+        detached,
+        stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+        windowsHide: true,
+      });
+      spawnedPid = child.pid;
+      return child;
+    });
+    const runner = createRunner({
+      config: makeConfig(configOverrides),
+      readMem: () => null,
+      log: (line) => logs.push(line),
+      spawnJob: baseSpawn,
+    });
+    return runner.runJob(job).then((result) => ({
+      result,
+      logs,
+      spawnedTempDir,
+      spawnedPid,
+    }));
+  }
+
+  it('layout 1 (Add Device -> card -> Connect Now) returns switch list, checks UA, early stand-in, and cleans temp dir', async () => {
+    const dirsBefore = new Set(listTempJobDirs());
+    fake.state.hubPage = { layout: 'card-then-connect' };
+
+    const { result, logs, spawnedTempDir } = await runOne(JOB);
+    assert.deepEqual(result, {
+      ok: true,
+      kind: 'v2',
+      from: new URL(fake.urls.startUrl).host,
+      rows: EXPECTED_ROWS,
+    });
+
+    // Temp dir removed after job.
+    assert.ok(spawnedTempDir, 'expected temp dir to be created');
+    assert.equal(fs.existsSync(spawnedTempDir), false, 'temp dir must be gone after job');
+    const leftover = listTempJobDirs().filter((d) => !dirsBefore.has(d));
+    assert.deepEqual(leftover, []);
+
+    // Stand-in ran before document.body existed, left no globals, used real browser UA, and did not hide automation.
+    const probe = fake.stats.probes.find((p) => p.which === 'hub' && p.data.early)?.data;
+    assert.ok(probe, 'expected page probe');
+    assert.equal(probe.early.bodyNull, true, 'stand-in probe ran in <head> before document.body existed');
+    assert.equal(probe.early.hasHid, true);
+    assert.equal(probe.early.noGlobalLeak, true);
+    assert.equal(probe.early.webdriver, true, 'automation must not be disguised');
+    assert.match(probe.early.userAgent, /HeadlessChrome\//, 'UA must be the headless browser own UA');
+    assert.equal(fake.stats.hubUserAgents[0], probe.early.userAgent);
+
+    assert.equal(probe.beforeCount, 0);
+    assert.equal(probe.device.vendorId, 0x1ca6);
+    assert.equal(probe.device.productId, 0x3009);
+    assert.equal(probe.device.productName, 'Keyboard');
+    assert.equal(probe.device.serialAllZero, true);
+    assert.equal(probe.boardHex, '00300009');
+    assert.deepEqual(probe.axisReply, [0x02, 0x07, 0x00, 3, 12, 34, 56]);
+    assert.equal(logs.length, 2);
+  });
+
+  it('layout 2 (Add Device only) works and axisList null gives no answer to 02 07 00', async () => {
+    fake.state.hubPage = { layout: 'add-only' };
+    const { result } = await runOne({ board: '00300009', vidPid: '1ca63009', axisList: null });
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.rows, EXPECTED_ROWS);
+    const probe = fake.stats.probes.find((p) => p.data.device)?.data;
+    assert.ok(probe);
+    assert.equal(probe.axisReply, null, '02 07 00 must stay silent when axisList is null');
+  });
+
+  it('switches to spare page when first page never gives a list', async () => {
+    fake.state.hubPage = { layout: 'none' };
+    fake.state.sparePage = { layout: 'connect-direct' };
+    const { result } = await runOne(JOB, { spareAfterMs: 1_000, visitTimeoutMs: 7_000 });
+    assert.deepEqual(result, {
+      ok: true,
+      kind: 'v2',
+      from: new URL(fake.urls.spareUrl).host,
+      rows: EXPECTED_ROWS,
+    });
+  });
+
+  it('handles a slow API response and delayed Pinia update', async () => {
+    fake.state.hubPage = { layout: 'add-only', piniaDelayMs: 400 };
+    fake.state.apiDelayMs = 600;
+    const { result } = await runOne(JOB, { emptyWaitMs: 1_200, spareAfterMs: 5_000, visitTimeoutMs: 8_000 });
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.rows, EXPECTED_ROWS);
+  });
+
+  it('rejects when API asked for another board', async () => {
+    fake.state.hubPage = { layout: 'add-only', apiBoardOverride: '0030000d' };
+    fake.state.sparePage = { layout: 'add-only', apiBoardOverride: '0030000d' };
+    const { result } = await runOne(JOB, { spareAfterMs: 1_200, visitTimeoutMs: 2_600 });
+    assert.deepEqual(result, { ok: false, reason: 'wrong_board' });
+  });
+
+  it('rejects with wrong_board when device.info has another board', async () => {
+    fake.state.hubPage = { layout: 'add-only', piniaBoardOverride: '0030000d' };
+    const { result } = await runOne(JOB, { spareAfterMs: 1_500, visitTimeoutMs: 2_200 });
+    assert.deepEqual(result, { ok: false, reason: 'wrong_board' });
+  });
+
+  it('does not count an old list already on the page before the answer when never replaced', async () => {
+    fake.state.hubPage = {
+      layout: 'add-only',
+      initialBoardId: '00300009',
+      initialRows: OLD_ROWS_RAW,
+      keepOldRows: true,
+    };
+    const { result } = await runOne(JOB, { emptyWaitMs: 700, visitTimeoutMs: 5_000 });
+    assert.deepEqual(result, { ok: false, reason: 'maker_has_none' });
+  });
+
+  it('counts an old list once replaced after the answer', async () => {
+    fake.state.hubPage = {
+      layout: 'add-only',
+      initialBoardId: '00300009',
+      initialRows: OLD_ROWS_RAW,
+      piniaDelayMs: 250,
+    };
+    const { result } = await runOne(JOB, { emptyWaitMs: 1_200, visitTimeoutMs: 6_000 });
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.rows, EXPECTED_ROWS);
+  });
+
+  it('returns maker_has_none when answered with empty rows', async () => {
+    fake.state.hubPage = { layout: 'add-only' };
+    fake.state.apiRows = [];
+    const { result } = await runOne(JOB, { emptyWaitMs: 700, visitTimeoutMs: 5_000 });
+    assert.deepEqual(result, { ok: false, reason: 'maker_has_none' });
+  });
+
+  it('returns maker_refused immediately on 403', async () => {
+    fake.state.hubPage = { layout: 'add-only' };
+    fake.state.apiStatus = 403;
+    const { result } = await runOne(JOB, { visitTimeoutMs: 6_000 });
+    assert.deepEqual(result, { ok: false, reason: 'maker_refused' });
+  });
+
+  it('returns timeout when neither page ever answers', async () => {
+    fake.state.hubPage = { layout: 'add-only', neverFetch: true };
+    fake.state.sparePage = { layout: 'none' };
+    const { result } = await runOne(JOB, { spareAfterMs: 900, visitTimeoutMs: 2_000 });
+    assert.deepEqual(result, { ok: false, reason: 'timeout' });
+  });
+
+  it('blocks other hosts, /storage/firmware/, redirect to another host, WebSocket, and Service Worker', async () => {
+    fake.state.hubPage = { layout: 'add-only', testBlocks: true, piniaDelayMs: 350 };
+    const { result } = await runOne(JOB, { visitTimeoutMs: 8_000 });
+    assert.equal(result.ok, true);
+    assert.equal(fake.stats.evilHits, 0, 'requests and redirects to other hosts must never arrive');
+    assert.equal(fake.stats.firmwareHits, 0, 'requests to /storage/firmware/ must never arrive');
+    assert.ok(fake.stats.redirectHits >= 1, 'redirect endpoint on hub should have been hit');
+    assert.equal(fake.stats.wsHits, 0, 'WebSocket upgrade must never reach the server');
+    assert.equal(fake.stats.swHits, 0, 'Service Worker script must never be fetched');
+    const wsProbe = fake.stats.probes.find((p) => typeof p.data.wsBlocked === 'boolean');
+    const swProbe = fake.stats.probes.find((p) => typeof p.data.swBlocked === 'boolean');
+    assert.equal(wsProbe?.data.wsBlocked, true, 'page should see WebSocket blocked');
+    assert.equal(swProbe?.data.swBlocked, true, 'page should see Service Worker blocked');
+  });
+
+  it('never leaks marker strings from request header, cookie, localStorage, response body, or device.info.sn', async () => {
+    const markers = [
+      'MARKER_REQ_HEADER_9f1a',
+      'MARKER_COOKIE_7c2b',
+      'MARKER_STORAGE_4e3d',
+      'MARKER_RESP_BODY_8a5e',
+      'MARKER_DEVICE_SN_6b9f',
+    ];
+    fake.state.hubPage = {
+      layout: 'add-only',
+      markerHeader: markers[0],
+      markerCookie: markers[1],
+      markerStorage: markers[2],
+      markerSn: markers[4],
+    };
+    fake.state.cookieHeader = `srv_cookie=${markers[1]}; Path=/`;
+    fake.state.apiBodyExtra = { debugSecret: markers[3] };
+
+    const { result, logs } = await runOne(JOB);
+    assert.equal(result.ok, true);
+    assert.ok(fake.stats.apiRequests.some((r) => r.hasMarkerHeader), 'page should have sent the marker header');
+
+    const serialized = `${JSON.stringify(result)}\n${logs.join('\n')}`;
+    for (const marker of markers) {
+      assert.equal(serialized.includes(marker), false, `marker ${marker} must never appear in result or logs`);
+    }
+  });
+
+  it('kills an endless while(true) page at the deadline and leaves no browser or job process behind', async () => {
+    fake.state.hubPage = { layout: 'none', infiniteLoop: true };
+
+    const { result, spawnedPid, spawnedTempDir } = await runOne(JOB, {
+      jobTimeoutMs: 2_500,
+      visitTimeoutMs: 10_000,
+      spareAfterMs: 8_000,
+    });
+    assert.deepEqual(result, { ok: false, reason: 'timeout' });
+    assert.ok(spawnedPid && spawnedTempDir);
+    assert.equal(fs.existsSync(spawnedTempDir), false, 'temp dir must be removed after deadline kill');
+
+    const procs = listProcesses();
+    const survivors = procs.filter(
+      (p) =>
+        p.pid === spawnedPid ||
+        p.ppid === spawnedPid ||
+        (spawnedTempDir && p.cmd && p.cmd.toLowerCase().includes(spawnedTempDir.toLowerCase())),
+    );
+    assert.deepEqual(survivors, [], `leftover processes found after deadline kill: ${JSON.stringify(survivors)}`);
+  });
+
+  it('resets answered on self-reload: old list on reloaded document without new API answer does not count', async () => {
+    fake.state.apiRows = [];
+    fake.state.hubPages = [
+      { layout: 'add-only', reloadAfterFetch: true },
+      { layout: 'none', initialBoardId: '00300009', initialRows: OLD_ROWS_RAW },
+    ];
+    fake.state.sparePage = { layout: 'none' };
+
+    const { result } = await runOne(JOB, { spareAfterMs: 1_500, visitTimeoutMs: 2_500 });
+    assert.equal(fake.stats.hubPageLoads >= 2, true, 'page should have reloaded itself');
+    assert.equal(fake.stats.apiRequests.length, 1, 'reloaded document must not call the API');
+    assert.deepEqual(result, { ok: false, reason: 'timeout' });
+  });
+
+  it('recovers when a page reloads itself once and then works normally (and caps clicks across reload loop)', async () => {
+    fake.state.hubPages = [
+      { layout: 'add-only', reloadOnClick: true },
+      { layout: 'add-only' },
+    ];
+    const { result } = await runOne(JOB, { clickCooldownMs: 250, spareAfterMs: 5_000, visitTimeoutMs: 7_000 });
+    assert.equal(fake.stats.hubPageLoads, 2, 'page should have reloaded itself once');
+    assert.deepEqual(result, {
+      ok: true,
+      kind: 'v2',
+      from: new URL(fake.urls.startUrl).host,
+      rows: EXPECTED_ROWS,
+    });
+
+    // A page in a reload loop must never get more than 3 clicks on the same button.
+    fake.state.reset();
+    fake.state.hubPage = { layout: 'add-only', reloadOnClick: true };
+    fake.state.sparePage = { layout: 'none' };
+    const loopRes = await runOne(JOB, { clickCooldownMs: 150, spareAfterMs: 1_800, visitTimeoutMs: 2_300 });
+    assert.deepEqual(loopRes.result, { ok: false, reason: 'timeout' });
+    // Initial load + at most 3 reloads triggered by clicks = at most 4 loads.
+    assert.equal(fake.stats.hubPageLoads, 4, `expected initial load + 3 capped click reloads, got ${fake.stats.hubPageLoads}`);
+  });
+
+  it('does not count a 302-redirected getAxisListV3 response on the same host', async () => {
+    fake.state.hubPage = { layout: 'add-only' };
+    fake.state.sparePage = { layout: 'none' };
+    fake.state.apiRedirectTo = '/api/v2/getAxisListV3';
+
+    const { result } = await runOne(JOB, { spareAfterMs: 1_400, visitTimeoutMs: 2_400 });
+    assert.ok(
+      fake.stats.apiRequests.some((r) => r.pathname === '/api/v2/getAxisListV3' && r.boardId === '00300009'),
+      'redirected getAxisListV3 should have reached the API and returned rows to the page',
+    );
+    assert.deepEqual(result, { ok: false, reason: 'timeout' });
+  });
+});
