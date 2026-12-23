@@ -58,7 +58,7 @@ import { useHistoryStore } from '../../stores/history';
 import { useMkbwStore } from '../../stores/mkbw';
 import { customSwitchName, isKnownMode, usePerformanceStore } from '../../stores/performance';
 import type {
-  ApplySwitchResult, GenericSwitchGoal, GenericSwitchPlan, GenericSwitchPlanRefusal, SwitchChoice,
+  ApplySwitchResult, GenericSwitchApplyResult, GenericSwitchGoal, GenericSwitchPlan, GenericSwitchPlanRefusal, SwitchChoice,
 } from '../../stores/performance';
 import { useSwitchListStore } from '../../stores/switchList';
 import { t } from '../../i18n/vi';
@@ -1044,6 +1044,14 @@ function onDownloadBackup() {
   if (b) downloadBaselineBackup(device.activeProfile, b);
 }
 
+/** The dialog tells the stop itself, with the same way to the recovery card: the toast of that stop would cover its buttons. */
+function dropStopToast(res: GenericSwitchApplyResult): void {
+  const text = res.reason?.reported ? res.reason.text : '';
+  if (!text) return;
+  const toast = useToast();
+  for (const item of [...toast.items.value]) if (item.text.startsWith(text)) toast.dismiss(item.id);
+}
+
 function goRecovery() {
   open.value = false;
   void router?.push(SETTINGS_MKBW_ROUTE);
@@ -1166,6 +1174,7 @@ async function answerAsk(answer: 'replaced' | 'notReplaced') {
           switchKind: device.switchKind,
           stopped,
         });
+        if (opError.value.showRecovery) dropStopToast(res);
         asking.value = false;
         keptPlan.value = null;
       }
@@ -2000,7 +2009,7 @@ function onInnerEscape(e: KeyboardEvent) {
             </template>
           </template>
 
-          <p v-if="!asking && genericWhyText" :id="applyWhyId" class="swp__info swp__why" data-testid="apply-disabled-why">
+          <p v-if="!asking && genericWhyText && !opError?.showRecovery" :id="applyWhyId" class="swp__info swp__why" data-testid="apply-disabled-why">
             <IconInfoCircle :size="15" aria-hidden="true" />{{ genericWhyText }}
           </p>
           <template v-if="!asking && genericNoKeysLeftOut.length">
@@ -2203,7 +2212,7 @@ function onInnerEscape(e: KeyboardEvent) {
             ref="applyBtnRef"
             variant="primary"
             :disabled="applyDisabled"
-            :aria-describedby="isGeneric && applyDisabled && genericWhyText ? applyWhyId : undefined"
+            :aria-describedby="isGeneric && applyDisabled && genericWhyText && !opError?.showRecovery ? applyWhyId : undefined"
             @click="onApplyClick"
           >{{ applyLabel }}</Button>
         </template>

@@ -329,7 +329,7 @@ export const performanceVi = {
   'swl.op.flushFailed': 'Các chỉnh sửa trước đó chưa ghi được, nên ứng dụng chưa đổi switch.',
   'swl.op.storageFailed': 'Không lưu được switch ban đầu trên máy này, nên ứng dụng không ghi.',
   'swl.op.armRefused': 'Khoá an toàn của ứng dụng không cho ghi giá trị này.',
-  'swl.op.stopped': 'Phím không nhận thông số switch, hoặc không trả lời. Ứng dụng đã dừng ghi; vào “{card}” trong {page} để trả lại giá trị cũ.',
+  'swl.op.stopped': 'Giá trị đọc lại từ bàn phím không đúng, hoặc bàn phím không trả lời. Ứng dụng đã dừng ghi; vào “{card}” trong {page} để trả lại giá trị cũ.',
   'swl.op.stoppedAfter': 'Đã ghi xong, nhưng khi đọc lại có phím mang giá trị khác. Ứng dụng đã dừng ghi; vào “{card}” trong {page} để trả lại giá trị đúng.',
   'swl.op.undoLeftOut': '{n} phím không hoàn tác được vì giá trị trên phím đã thay đổi.',
   'swl.historyLabel': 'Đổi switch · {n} phím',

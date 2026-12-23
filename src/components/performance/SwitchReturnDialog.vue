@@ -20,7 +20,7 @@ import type { SwitchTargetTriple } from '../../protocol/genericWrite';
 import { useDeviceStore } from '../../stores/device';
 import { useMkbwStore } from '../../stores/mkbw';
 import { customSwitchName, usePerformanceStore } from '../../stores/performance';
-import type { GenericSwitchPlan, KeySwitch } from '../../stores/performance';
+import type { GenericSwitchApplyResult, GenericSwitchPlan, KeySwitch } from '../../stores/performance';
 import { t } from '../../i18n/vi';
 
 const open = defineModel<boolean>('open', { required: true });
@@ -157,6 +157,14 @@ watch(open, async (v) => {
 
 watch(() => device.connection, () => { open.value = false; });
 
+/** The dialog tells the stop itself, with the same way to the recovery card: the toast of that stop would cover its buttons. */
+function dropStopToast(res: GenericSwitchApplyResult): void {
+  const text = res.reason?.reported ? res.reason.text : '';
+  if (!text) return;
+  const toast = useToast();
+  for (const item of [...toast.items.value]) if (item.text.startsWith(text)) toast.dismiss(item.id);
+}
+
 function goRecovery() {
   open.value = false;
   void router?.push(SETTINGS_MKBW_ROUTE);
@@ -185,6 +193,7 @@ async function runReturn(replaced: boolean) {
         switchKind: device.switchKind,
         stopped,
       });
+      if (opError.value.showRecovery) dropStopToast(res);
     }
   } finally {
     running.value = false;
@@ -251,7 +260,7 @@ async function runReturn(replaced: boolean) {
         {{ item.text }}
       </p>
 
-      <p v-if="refusalText" class="swr__info" data-testid="return-refusal">
+      <p v-if="refusalText && !opError?.showRecovery" class="swr__info" data-testid="return-refusal">
         <IconInfoCircle :size="15" aria-hidden="true" />{{ refusalText }}
       </p>
 

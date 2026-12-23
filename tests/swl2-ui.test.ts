@@ -1135,10 +1135,10 @@ describe('SwitchPicker not-ok texts and stop -> recovery flow', () => {
     expect(alertText).toContain(t('swl.op.noneSaved'));
     expect(alertText).toContain(t('swl.op.stopped', { card: t('mkbw.card.title'), page: t('page.settings') }));
 
-    // After failure, plan recomputed -> blocked
-    expect(body().querySelector('[data-testid="apply-disabled-why"]')?.textContent?.trim()).toBe(
-      t('swl.whyBlocked', { name: s2.device.displayName, card: t('mkbw.card.title'), page: t('page.settings') }),
-    );
+    // The alert is the one place that tells the stop: no toast over the buttons, no second line that says "paused"
+    expect(useToast().items.value).toHaveLength(0);
+    expect(body().querySelector('[data-testid="apply-disabled-why"]')).toBeNull();
+    expect(footBtn(t('sw.applyBare'))!.disabled).toBe(true);
 
     // Click recovery button -> navigates to /settings?card=write
     body().querySelector<HTMLButtonElement>('[data-testid="switch-op-recover"]')!.click();
@@ -1296,6 +1296,7 @@ describe('SwitchReturnDialog and SwitchCard return button', () => {
     );
 
     // Force a mismatch on read-back -> stop alert + recovery button in Return dialog
+    clearToasts();
     mock.setReplyOverride((req) => {
       if (req[0] === 0x04 && req[1] === 0x02 && req[2] === keys[0].row && req[3] === keys[0].col) {
         return [...req]; // echo without mutating RAM -> read-back mismatches!
@@ -1307,6 +1308,8 @@ describe('SwitchReturnDialog and SwitchCard return button', () => {
       expect(body().querySelector('[data-testid="switch-op-error"]')).not.toBeNull();
     });
     mock.setReplyOverride(undefined);
+    expect(useToast().items.value).toHaveLength(0);
+    expect(body().querySelector('[data-testid="return-refusal"]')).toBeNull();
     expect(body().querySelector('[data-testid="switch-op-error"]')?.textContent).toContain(
       t('swl.op.stopped', { card: t('mkbw.card.title'), page: t('page.settings') }),
     );
@@ -1518,6 +1521,23 @@ describe('Undo/redo toasts and compareAfterRestore switchDiffers', () => {
     expect(rPart?.ok).toBe(true);
     expect(rPart?.leftOut).toEqual([{ id: k0.id, why: 'changed' }]);
     expect(useToast().items.value.at(-1)?.text).toBe(t('swl.op.undoLeftOut', { n: 1 }));
+  });
+
+  it('an undo that ends in a stop shows one toast, the one of the stop', async () => {
+    const { device, mkbw, perf, mock } = await connectGenericReady('g60');
+    const k0 = device.keys[0];
+    const plan = perf.planGenericSwitch([k0.id], {
+      origin: 'list', rangeUm: SHARED_1.rangeMax, coefficient: SHARED_1.coefficient, assign: null,
+    });
+    expect((await perf.applyGenericSwitch(plan, { replaced: false })).ok).toBe(true);
+    clearToasts();
+    mock.setReplyOverride((req) => (req[0] === 0x04 && req[1] === 0x02 ? [...req] : undefined)); // echo, store nothing
+    useHistoryStore().undo();
+    const res = await perf.waitForSwitchReplay();
+    mock.setReplyOverride(undefined);
+    expect(res?.ok).toBe(false);
+    expect(mkbw.boardStop).not.toBeNull();
+    expect(useToast().items.value.map((x) => x.text)).toEqual([mkbw.boardStop!.reason]);
   });
 
   it('reports switchDiffers separately from sensorDiffers and both when both occur', async () => {

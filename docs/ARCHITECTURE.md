@@ -133,6 +133,13 @@ The switch picker has two peer tabs on every keyboard, and one search over both:
 - **`#/switch-list`** is the same block without a connected keyboard. The desktop app opens it in the browser, because it has no bookmarks bar; the list is then copied and pasted.
 - `ae64:mkb-switch:<keyboard>` is another thing: the first switch values read from each key, for the way back (`src/lib/switchRecord.ts`).
 
+**Changing the switch on other keyboards (`src/stores/genericSwitch.ts`).** Only on boards that answer `02 07 00` with an empty list, and only when a key holds a switch the app knows. What is written is travel and coefficient; the switch id, the calibrate byte and the axis byte always go back as last read (Lock 2 checks this per frame, and lets a new travel or coefficient through only for the one key that is armed).
+
+- **Order:** read the profile and every key, compare with the plan the user confirmed, save the first values of every key, write one key, commit, read it again, read the lowest and highest key that is not written, write the rest, commit, read each again, and last read the first key and the two others once more. Any difference stops all writes; the keys that changed get a journal entry, and "Restore" on the write card puts them back after a replug.
+- **`04 02` carries the whole key**, so a shorter switch lowers deeper distances in the same write. DKS and MPT depths are not changed; the picker says how many are deeper.
+- **Texts** for every result come from `src/lib/switchOpText.ts` (picker, return dialog, undo). When a dialog tells a stop, it removes the toast of that stop.
+- **Odd boards:** the quirks `refuseTriple`, `normaliseTriple`, `maxRangeUm`, `idMoves`, `axisMoves`, `calDrops`, `spreads`, `commitReverts`, `forgets`, `sharedTable` and `echoOnly` of the generic mock play them (`?mock=g75&quirk=spreads:next`), and `tests/swl2-audit.test.ts` checks what the app does with each.
+
 ## Keyboard info report (KBI)
 
 The button "Get keyboard info" on the connect screen (`components/shell/KeyboardInfoBlock.vue`, `KeyboardInfoDialog.vue`, `src/kbi/`) works for any keyboard on a USB cable, supported or not. It collects the VID/PID, maker and product name, version, USB interfaces and HID collections with their report sizes. On "Send", it saves them as `everdriver-info-<VID>-<PID>-<time>.json` and posts the same bytes to `/api/keyboard-info`. The file is saved first, so a failed send loses nothing.
