@@ -23,7 +23,8 @@ UMask=0007
 # Resource limits (Contract OBL §3 / PLAN B)
 MemoryMax=600M
 MemorySwapMax=0
-CPUQuota=100%
+CPUQuota=300%
+CPUWeight=20
 TasksMax=256
 OOMScoreAdjust=900
 OOMPolicy=continue

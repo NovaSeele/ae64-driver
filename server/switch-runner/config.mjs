@@ -14,20 +14,26 @@ export const PRODUCTION_CONFIG = Object.freeze({
   minMemAvailableMb: 1_000,
   memPollMs: 5_000,
   memWaitMaxMs: 5 * 60 * 1_000,
-  jobTimeoutMs: 60_000,
+  // The server runs the maker's page 3-4x slower than the PC (VPS trial 2026-12-24).
+  jobTimeoutMs: 150_000,
   graceAfterResultMs: 2_000,
   killWaitMaxMs: 3_000,
-  visitTimeoutMs: 58_000,
-  spareAfterMs: 35_000,
-  emptyWaitMs: 5_000,
+  visitTimeoutMs: 148_000,
+  spareAfterMs: 75_000,
+  // A slow page may need long after the answer until its rows appear; maker_has_none is remembered for 24 h.
+  emptyWaitMs: 20_000,
   pollMs: 250,
   settleMs: 500,
-  // The real page took 8.3 s from the click to the list (2026-12-23) and may keep its button meanwhile.
-  clickCooldownMs: 10_000,
-  clickTimeoutMs: 1_000,
+  // The real page took 8.3 s from click to list on the PC (2026-12-23), x4 for a slow server; button may stay visible.
+  clickCooldownMs: 30_000,
+  // Retry delay after a click that Playwright reports as failed or timed out (does not start clickCooldownMs).
+  clickRetryMs: 2_000,
+  clickTimeoutMs: 10_000,
   maxClicksPerButton: 3,
-  baselineTimeoutMs: 2_000,
-  gotoTimeoutMs: 20_000,
+  // Ordinary loop read vs. baseline read taken before letting getAxisListV3 through.
+  readTimeoutMs: 5_000,
+  baselineTimeoutMs: 15_000,
+  gotoTimeoutMs: 30_000,
   locale: 'en-US',
   viewport: Object.freeze({ width: 1400, height: 900 }),
 });

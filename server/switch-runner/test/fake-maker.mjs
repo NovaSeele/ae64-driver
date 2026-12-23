@@ -48,6 +48,15 @@ export const OLD_ROWS_RAW = [
   },
 ];
 
+// Deterministic integer CPU loop shared between calibration and fake-maker pages.
+export const BURN_FN_SOURCE = `function burnCpu(iters) {
+  let x = 0x12345678;
+  for (let i = 0; i < iters; i++) {
+    x = (Math.imul(x, 1664525) + 1013904223) | 0;
+  }
+  return x;
+}`;
+
 /**
  * Build a minimal fake maker HTML page implementing:
  * - head-time stand-in check (before document.body exists)
@@ -177,12 +186,22 @@ if (CFG.infiniteLoop) {
     });
   }
 
+  ${BURN_FN_SOURCE}
+
   let run = 0;
   async function connectAndFetch() {
     const mine = ++run;
     report({ connectRun: mine });
     if (CFG.connectMs) {
       await new Promise((r) => setTimeout(r, CFG.connectMs));
+      if (mine !== run) return;
+    }
+    if (CFG.workChunks && CFG.workItersPerChunk) {
+      for (let c = 0; c < CFG.workChunks; c++) {
+        if (mine !== run) return;
+        window.__burnSink = burnCpu(CFG.workItersPerChunk);
+        await new Promise((r) => setTimeout(r, 0));
+      }
       if (mine !== run) return;
     }
     const beforeDevices = await navigator.hid.getDevices();
@@ -224,7 +243,12 @@ if (CFG.infiniteLoop) {
     if (CFG.markerHeader) headers['X-Maker-Key'] = CFG.markerHeader;
 
     const apiUrl = CFG.apiOrigin + '/api/v1/getAxisListV3?board_id=' + encodeURIComponent(apiBoard) + '&vid=' + vid + '&pid=' + pid;
-    const res = await fetch(apiUrl, { headers });
+    const fetchPromise = fetch(apiUrl, { headers });
+    if (CFG.blockDuringFetchMs) {
+      const until = performance.now() + CFG.blockDuringFetchMs;
+      while (performance.now() < until) {}
+    }
+    const res = await fetchPromise;
     if (!res.ok) return;
 
     if (CFG.doubleFetch) {
@@ -406,7 +430,7 @@ export async function startFakeMaker() {
         req.on('data', (c) => chunks.push(c));
         req.on('end', () => {
           try {
-            stats.probes.push({ which, data: JSON.parse(Buffer.concat(chunks).toString('utf8')) });
+            stats.probes.push({ which, t: Date.now(), data: JSON.parse(Buffer.concat(chunks).toString('utf8')) });
           } catch {}
           res.writeHead(204);
           res.end();
@@ -509,6 +533,7 @@ export async function startFakeMaker() {
       vid: url.searchParams.get('vid'),
       pid: url.searchParams.get('pid'),
       hasMarkerHeader: Boolean(req.headers['x-maker-key']),
+      receivedAt: Date.now(),
     });
     if (state.apiDelayMs > 0) {
       await new Promise((r) => setTimeout(r, state.apiDelayMs));

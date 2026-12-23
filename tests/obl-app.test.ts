@@ -501,7 +501,7 @@ describe('OBL switchFetch store: connect GET, zero extra HID, AE64/demo/fixed/un
     expect(useToast().items.value).toHaveLength(0);
   });
 
-  it('click POST -> 202 polls every 2 s, tolerates a single network failure, ignores double click, and stops at 90 s', async () => {
+  it('click POST -> 202 polls every 2 s, tolerates a single network failure, ignores double click, and stops at 210 s', async () => {
     vi.useFakeTimers();
     const fetchSpy = vi.fn()
       // connect GET -> 404
@@ -557,7 +557,7 @@ describe('OBL switchFetch store: connect GET, zero extra HID, AE64/demo/fixed/un
       t('swl.res.used', { n: 2, name: device.displayName }),
     );
 
-    // Now test 90 s timeout cap
+    // Now test the 210 s timeout cap
     localStorage.clear();
     useToast().items.value = [];
     fetchSpy.mockReset();

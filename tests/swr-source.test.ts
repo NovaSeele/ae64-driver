@@ -118,12 +118,23 @@ describe('switch-runner static source guards', () => {
     expect(PRODUCTION_CONFIG.minMemAvailableMb).toBe(1_000);
     expect(PRODUCTION_CONFIG.memPollMs).toBe(5_000);
     expect(PRODUCTION_CONFIG.memWaitMaxMs).toBe(300_000);
-    expect(PRODUCTION_CONFIG.jobTimeoutMs).toBe(60_000);
-    expect(PRODUCTION_CONFIG.spareAfterMs).toBe(35_000);
-    expect(PRODUCTION_CONFIG.emptyWaitMs).toBe(5_000);
+    expect(PRODUCTION_CONFIG.jobTimeoutMs).toBe(150_000);
+    expect(PRODUCTION_CONFIG.visitTimeoutMs).toBe(148_000);
+    expect(PRODUCTION_CONFIG.spareAfterMs).toBe(75_000);
+    expect(PRODUCTION_CONFIG.gotoTimeoutMs).toBe(30_000);
+    expect(PRODUCTION_CONFIG.emptyWaitMs).toBe(20_000);
     expect(PRODUCTION_CONFIG.pollMs).toBe(250);
     expect(PRODUCTION_CONFIG.settleMs).toBe(500);
-    expect(PRODUCTION_CONFIG.clickCooldownMs).toBe(10_000);
+    expect(PRODUCTION_CONFIG.clickCooldownMs).toBe(30_000);
+    expect(PRODUCTION_CONFIG.clickRetryMs).toBe(2_000);
+    expect(PRODUCTION_CONFIG.clickTimeoutMs).toBe(10_000);
+    expect(PRODUCTION_CONFIG.readTimeoutMs).toBe(5_000);
+    expect(PRODUCTION_CONFIG.baselineTimeoutMs).toBe(15_000);
+
+    // Derived timing relations.
+    expect(PRODUCTION_CONFIG.spareAfterMs).toBeLessThan(PRODUCTION_CONFIG.visitTimeoutMs);
+    expect(PRODUCTION_CONFIG.visitTimeoutMs).toBeLessThan(PRODUCTION_CONFIG.jobTimeoutMs);
+    expect(PRODUCTION_CONFIG.spareAfterMs).toBeGreaterThan(2 * PRODUCTION_CONFIG.clickCooldownMs);
   });
 
   it('enforces required systemd unit hardening, limits, DNS mount, and AppArmor profile values', () => {
@@ -135,7 +146,8 @@ describe('switch-runner static source guards', () => {
       'UMask=0007',
       'MemoryMax=600M',
       'MemorySwapMax=0',
-      'CPUQuota=100%',
+      'CPUQuota=300%',
+      'CPUWeight=20',
       'TasksMax=256',
       'OOMScoreAdjust=900',
       'OOMPolicy=continue',

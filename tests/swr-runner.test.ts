@@ -257,7 +257,7 @@ describe('switch-runner createRunner (fake child/clock/memory)', () => {
     expect(killed).toEqual([7777]);
   });
 
-  it('kills immediately at the 60 s deadline without waiting for the 2 s grace window', async () => {
+  it('kills immediately at the 150 s deadline without waiting for the 2 s grace window', async () => {
     vi.useFakeTimers();
     const killed: number[] = [];
     const logs: string[] = [];
@@ -272,7 +272,7 @@ describe('switch-runner createRunner (fake child/clock/memory)', () => {
     });
 
     const p = runner.runJob(JOB);
-    await vi.advanceTimersByTimeAsync(59_999);
+    await vi.advanceTimersByTimeAsync(149_999);
     expect(killed).toEqual([]);
     await vi.advanceTimersByTimeAsync(1);
     expect(await p).toEqual({ ok: false, reason: 'timeout' });
@@ -462,6 +462,35 @@ describe('switch-runner socket server', () => {
     expect(raw).toBe('{"ok":false,"reason":"failed"}\n');
     expect(Object.keys(JSON.parse(raw)).sort()).toEqual(['ok', 'reason']);
     expect(logs[1]).toMatch(/^swr: end board=00300009 reason=failed at=launch ms=\d+$/);
+  });
+
+  it('refuses shipped boards 0030000d and 0030000a on the socket with bad_request and spawns no child', async () => {
+    let spawns = 0;
+    const runner = createRunner({
+      config: PRODUCTION_CONFIG,
+      readMem: () => null,
+      log: () => {},
+      killTree: async () => {},
+      spawnJob: () => {
+        spawns++;
+        return new FakeChild(6061);
+      },
+    });
+    const socketPath = makeSocketPath();
+    const srv = createSocketServer({ runner, socketPath, config: PRODUCTION_CONFIG });
+    activeServers.push(srv);
+    await srv.start();
+
+    for (const req of [
+      { board: '0030000d', vidPid: '1ca6300d' },
+      { board: '0030000d', vidPid: '1ca63009' },
+      { board: '0030000a', vidPid: '1ca6300a' },
+      { board: '0030000a', vidPid: 'deadbeef' },
+    ]) {
+      const raw = await sendLine(socketPath, `${JSON.stringify(req)}\n`);
+      expect(JSON.parse(raw)).toEqual({ ok: false, reason: 'bad_request' });
+    }
+    expect(spawns).toBe(0);
   });
 });
 
@@ -684,7 +713,7 @@ describe('switch-runner failure stages (log-only at=<stage>)', () => {
             newPage: async () => ({
               on: () => {},
               goto: async () => {},
-              evaluate: async () => null,
+              evaluate: async () => ({ piniaBoard: null, list: null }),
               getByText: () => { throw new Error('locator boom'); },
             }),
           }),
@@ -695,5 +724,272 @@ describe('switch-runner failure stages (log-only at=<stage>)', () => {
     });
     expect(pageRes).toEqual({ ok: false, reason: 'failed' });
     expect(pageStage).toBe('page');
+  });
+});
+
+describe('switch-runner IPC progress and end log lines', () => {
+  it('records valid progress without settling, ignores hostile progress, and logs ok, child timeout, parent-kill timeout, and failed', async () => {
+    vi.useFakeTimers();
+
+    // 1. ok with hub progress + hostile progress messages ignored + unchanged socket answer.
+    {
+      const logs: string[] = [];
+      let childRef: FakeChild | null = null;
+      const runner = createRunner({
+        config: PRODUCTION_CONFIG,
+        readMem: () => null,
+        log: (l) => logs.push(l),
+        killTree: async () => {},
+        spawnJob: () => {
+          childRef = new FakeChild(7101);
+          return childRef;
+        },
+      });
+      const p = runner.runJob(JOB);
+      await Promise.resolve();
+      expect(childRef).not.toBeNull();
+
+      // Valid initial and updated progress.
+      childRef!.emit('message', { progress: { page: 'hub', clicks: 0, hub: [820, null, null], spare: null } });
+      childRef!.emit('message', { progress: { page: 'hub', clicks: 2, hub: [820, 1200, 4500], spare: null } });
+
+      // Hostile progress messages: must not settle and must not overwrite valid progress or pollute Object.prototype.
+      const hostile: unknown[] = [
+        { progress: { page: 'hub', clicks: 3, hub: [1, 2, 3], spare: null }, extra: 'leak' },
+        { progress: { page: 'hub', clicks: 3, hub: [1, 2, 3], spare: null, extra: 'https://evil.invalid' } },
+        { progress: { page: 'https://evil.invalid', clicks: 3, hub: [1, 2, 3], spare: null } },
+        { progress: { page: 'hub', clicks: '3', hub: [1, 2, 3], spare: null } },
+        { progress: { page: 'hub', clicks: Number.NaN, hub: [1, 2, 3], spare: null } },
+        { progress: { page: 'hub', clicks: -1, hub: [1, 2, 3], spare: null } },
+        { progress: { page: 'hub', clicks: 100, hub: [1, 2, 3], spare: null } },
+        { progress: { page: 'hub', clicks: 1, hub: [-5, 2, 3], spare: null } },
+        { progress: { page: 'hub', clicks: 1, hub: [600001, 2, 3], spare: null } },
+        { progress: { page: 'hub', clicks: 1, hub: ['820', 2, 3], spare: null } },
+        JSON.parse('{"progress":{"page":"hub","clicks":9,"hub":[1,2,3],"spare":null,"__proto__":{"polluted":true}}}'),
+        JSON.parse('{"progress":{"page":"hub","clicks":9,"hub":[1,2,3],"spare":null},"__proto__":{"polluted":true}}'),
+        Object.assign(Object.create(null), { progress: { page: 'hub', clicks: 9, hub: [1, 2, 3], spare: null } }),
+      ];
+      for (const h of hostile) childRef!.emit('message', h);
+      expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+
+      // Still unsettled until real result arrives.
+      let resolved = false;
+      void p.then(() => { resolved = true; });
+      await Promise.resolve();
+      expect(resolved).toBe(false);
+
+      childRef!.emit('message', { result: GOOD_MSG, stage: null });
+      childRef!.emit('exit', 0);
+      const res = await p;
+      expect(res).toEqual(GOOD_MSG);
+      expect(Object.keys(res).sort()).toEqual(['from', 'kind', 'ok', 'rows']);
+      expect(logs[1]).toMatch(/^swr: end board=00300009 ok rows=1 page=hub clicks=2 hub=820,1200,4500 ms=\d+$/);
+      expect(logs.join('\n')).not.toContain('evil.invalid');
+    }
+
+    // 2. timeout reported by child with spare progress.
+    {
+      const logs: string[] = [];
+      let childRef: FakeChild | null = null;
+      const runner = createRunner({
+        config: PRODUCTION_CONFIG,
+        readMem: () => null,
+        log: (l) => logs.push(l),
+        killTree: async () => {},
+        spawnJob: () => {
+          childRef = new FakeChild(7102);
+          return childRef;
+        },
+      });
+      const p = runner.runJob(JOB);
+      await Promise.resolve();
+      childRef!.emit('message', {
+        progress: { page: 'spare', clicks: 4, hub: [820, 5100, null], spare: [75400, 80100, null] },
+      });
+      childRef!.emit('message', { result: { ok: false, reason: 'timeout' }, stage: null });
+      childRef!.emit('exit', 0);
+      expect(await p).toEqual({ ok: false, reason: 'timeout' });
+      expect(logs[1]).toMatch(
+        /^swr: end board=00300009 reason=timeout page=spare clicks=4 hub=820,5100,- spare=75400,80100,- ms=\d+$/,
+      );
+    }
+
+    // 3. timeout by parent's deadline kill keeps last progress received over IPC.
+    {
+      const logs: string[] = [];
+      const killed: number[] = [];
+      let childRef: FakeChild | null = null;
+      const runner = createRunner({
+        config: PRODUCTION_CONFIG,
+        readMem: () => null,
+        log: (l) => logs.push(l),
+        killTree: async (pid) => { killed.push(pid); },
+        spawnJob: () => {
+          childRef = new FakeChild(7103);
+          return childRef;
+        },
+      });
+      const p = runner.runJob(JOB);
+      await Promise.resolve();
+      childRef!.emit('message', {
+        progress: { page: 'spare', clicks: 4, hub: [820, 5100, null], spare: [75400, 80100, null] },
+      });
+      await vi.advanceTimersByTimeAsync(PRODUCTION_CONFIG.jobTimeoutMs);
+      expect(await p).toEqual({ ok: false, reason: 'timeout' });
+      expect(killed).toEqual([7103]);
+      expect(logs[1]).toMatch(
+        /^swr: end board=00300009 reason=timeout page=spare clicks=4 hub=820,5100,- spare=75400,80100,- ms=\d+$/,
+      );
+    }
+
+    // 4. failed at=page keeps at=<stage> before progress fields.
+    {
+      const logs: string[] = [];
+      let childRef: FakeChild | null = null;
+      const runner = createRunner({
+        config: PRODUCTION_CONFIG,
+        readMem: () => null,
+        log: (l) => logs.push(l),
+        killTree: async () => {},
+        spawnJob: () => {
+          childRef = new FakeChild(7104);
+          return childRef;
+        },
+      });
+      const p = runner.runJob(JOB);
+      await Promise.resolve();
+      childRef!.emit('message', {
+        progress: { page: 'hub', clicks: 1, hub: [400, 900, 2100], spare: null },
+      });
+      childRef!.emit('message', { result: { ok: false, reason: 'failed' }, stage: 'page' });
+      childRef!.emit('exit', 0);
+      expect(await p).toEqual({ ok: false, reason: 'failed' });
+      expect(logs[1]).toMatch(/^swr: end board=00300009 reason=failed at=page page=hub clicks=1 hub=400,900,2100 ms=\d+$/);
+    }
+  });
+});
+
+describe('switch-runner runVisit click safeguards', () => {
+  it('skips clicking when loop read returns null, does not fall through when Connect Now visibility is unknown, and retries failed clicks after clickRetryMs', async () => {
+    // 1. Null snapshot -> never touches getByText.
+    let getByTextCalls = 0;
+    const nullSnapRes = await runVisit(
+      JOB,
+      { ...PRODUCTION_CONFIG, visitTimeoutMs: 120, spareAfterMs: 500, pollMs: 20, readTimeoutMs: 50 },
+      {
+        chromium: {
+          launch: async () => ({
+            newContext: async () => ({
+              routeWebSocket: async () => {},
+              on: () => {},
+              addInitScript: async () => {},
+              route: async () => {},
+              newPage: async () => ({
+                on: () => {},
+                goto: async () => {},
+                evaluate: async () => null,
+                getByText: () => {
+                  getByTextCalls++;
+                  throw new Error('should not be called');
+                },
+              }),
+            }),
+            close: async () => {},
+          }),
+        },
+      },
+    );
+    expect(nullSnapRes).toEqual({ ok: false, reason: 'timeout' });
+    expect(getByTextCalls).toBe(0);
+
+    // 2. Connect Now isVisible rejects -> unknown -> never checks or clicks Add Device.
+    let addChecked = 0;
+    const unknownVisRes = await runVisit(
+      JOB,
+      { ...PRODUCTION_CONFIG, visitTimeoutMs: 120, spareAfterMs: 500, pollMs: 20, clickTimeoutMs: 50 },
+      {
+        chromium: {
+          launch: async () => ({
+            newContext: async () => ({
+              routeWebSocket: async () => {},
+              on: () => {},
+              addInitScript: async () => {},
+              route: async () => {},
+              newPage: async () => ({
+                on: () => {},
+                goto: async () => {},
+                evaluate: async () => ({ piniaBoard: null, list: null }),
+                getByText: (re: RegExp) => ({
+                  filter: () => ({
+                    first: () => ({
+                      isVisible: async () => {
+                        if (re.source.includes('Add Device')) {
+                          addChecked++;
+                          return true;
+                        }
+                        throw new Error('visibility timeout');
+                      },
+                      click: async () => {},
+                    }),
+                  }),
+                }),
+              }),
+            }),
+            close: async () => {},
+          }),
+        },
+      },
+    );
+    expect(unknownVisRes).toEqual({ ok: false, reason: 'timeout' });
+    expect(addChecked).toBe(0);
+
+    // 3. Rejected click counts towards maxClicksPerButton and retries after clickRetryMs (not clickCooldownMs).
+    const clickTimes: number[] = [];
+    const retryRes = await runVisit(
+      JOB,
+      {
+        ...PRODUCTION_CONFIG,
+        visitTimeoutMs: 450,
+        spareAfterMs: 2_000,
+        pollMs: 20,
+        clickCooldownMs: 30_000,
+        clickRetryMs: 60,
+        clickTimeoutMs: 100,
+        maxClicksPerButton: 3,
+      },
+      {
+        chromium: {
+          launch: async () => ({
+            newContext: async () => ({
+              routeWebSocket: async () => {},
+              on: () => {},
+              addInitScript: async () => {},
+              route: async () => {},
+              newPage: async () => ({
+                on: () => {},
+                goto: async () => {},
+                evaluate: async () => ({ piniaBoard: null, list: null }),
+                getByText: (re: RegExp) => ({
+                  filter: () => ({
+                    first: () => ({
+                      isVisible: async () => re.source.includes('Connect Now'),
+                      click: async () => {
+                        clickTimes.push(Date.now());
+                        throw new Error('click failed');
+                      },
+                    }),
+                  }),
+                }),
+              }),
+            }),
+            close: async () => {},
+          }),
+        },
+      },
+    );
+    expect(retryRes).toEqual({ ok: false, reason: 'timeout' });
+    expect(clickTimes.length).toBe(3);
+    expect(clickTimes[1] - clickTimes[0]).toBeGreaterThanOrEqual(50);
+    expect(clickTimes[2] - clickTimes[1]).toBeGreaterThanOrEqual(50);
   });
 });

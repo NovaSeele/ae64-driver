@@ -4,7 +4,7 @@ import net from 'node:net';
 
 export const DEFAULT_RUNNER_SOCKET = '/run/switch-runner/runner.sock';
 export const DEFAULT_MAX_REPLY_BYTES = 512 * 1024;
-export const DEFAULT_RUNNER_TIMEOUT_MS = 7 * 60 * 1000;
+export const DEFAULT_RUNNER_TIMEOUT_MS = 8 * 60 * 1000;
 
 // Marks outcomes generated locally by this client so a runner cannot spoof our own reason words.
 export const LOCAL_RESULT = Symbol('swl.localResult');

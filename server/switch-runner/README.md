@@ -5,25 +5,29 @@ Small Node 22 unix-socket service (single dependency: `playwright-core` `1.65.1`
 ## Socket protocol
 
 - Default socket: `/run/switch-runner/runner.sock` (`SWR_SOCKET`), mode `0660`, owned by `switch-runner:switch-runner`.
-- One connection = one job. Send one `\n`-terminated JSON line (at most 4 KB) with exact keys `{ "board": "<8 hex>", "vidPid": "<8 hex>" }` and keep the sending side open until the reply line arrives.
+- One connection = one job. Send one `\n`-terminated JSON line (at most 4 KB) with exact keys `{ "board": "<8 hex>", "vidPid": "<8 hex>" }` and keep the sending side open until the reply line arrives. Boards `0030000d` and `0030000a` (AE64 Max and Pro, whose list ships with the app) are answered `bad_request` immediately with no browser or child process started.
 - Reply is one `\n`-terminated JSON line: `{ "ok": true, "kind", "from", "rows" }` or `{ "ok": false, "reason" }` (`bad_request`, `busy`, `maker_refused`, `maker_has_none`, `wrong_board`, `timeout`, `failed`), after which the runner closes the connection.
 - Closing the connection or half-closing the sending side (e.g. `shutdown(SHUT_WR)` / `socket.end()`) counts as the caller going away, cancelling the job and killing its processes; callers must keep their sending side open until they receive the reply line.
 - No line within 5 s closes the connection.
-- Journal log lines: `swr: start board=<board> vidPid=<vidPid>`, then `swr: end board=<board> ok rows=<n> ms=<ms>`, `swr: end board=<board> reason=<reason> ms=<ms>`, or (only for `reason=failed`) `swr: end board=<board> reason=failed at=<stage> ms=<ms>` where `<stage>` is one of the closed set `temp`, `spawn`, `load`, `launch`, `open`, `page`, `result`, `abort`. The `at=<stage>` word appears only in the log, never in the socket answer, and no error message, URL, or stack is ever logged.
+- Journal log lines: `swr: start board=<board> vidPid=<vidPid>`, then an end line:
+  - `swr: end board=<board> ok rows=<n> page=<p> clicks=<c> hub=<t1>,<t2>,<t3>[ spare=<t1>,<t2>,<t3>] ms=<ms>`
+  - `swr: end board=<board> reason=<reason> page=<p> clicks=<c> hub=<t1>,<t2>,<t3>[ spare=<t1>,<t2>,<t3>] ms=<ms>`
+  - `swr: end board=<board> reason=failed at=<stage>[ page=...] ms=<ms>` where `<stage>` is one of `temp`, `spawn`, `load`, `launch`, `open`, `page`, `result`, `abort`.
+  - Progress fields stand after `rows=`/`reason=`/`at=` and before `ms=`: `page` is `hub`, `spare`, or `-` (none opened); `clicks` is all clicks tried across both pages; `hub=` and `spare=` hold `<first-commit>,<first-click>,<list-answered>` in ms since the visit started (`-` for steps that never happened), and `spare=` appears only if the spare page was opened. Jobs that end before any progress (`temp`, `spawn`, `load`, `launch`) omit these fields; killed timeouts keep the last progress sent over IPC. Neither `at=<stage>` nor the progress fields appear in the socket answer, and no error message, URL, or page text is ever logged.
 
 ## Files
 
 - `server.mjs` — unix socket entry point and clean `SIGTERM` shutdown.
 - `job.mjs` — per-job child process (the only file that loads `playwright-core`).
-- `config.mjs` — frozen production constants (URLs, allowed origins, timeouts, memory floor).
-- `lib/protocol.mjs` — `parseRequest` and `cleanResult`.
-- `lib/runner.mjs` — single-slot runner, `/proc/meminfo` `MemAvailable` gate (1000 MB), 0700 temp folder, 60 s deadline, socket server.
+- `config.mjs` — frozen production constants: 150 s job deadline, 148 s visit timeout, 75 s spare switch, 30 s goto timeout, 20 s empty wait, 30 s click cooldown, 2 s click retry, 10 s click timeout, 5 s loop read timeout, 15 s baseline read timeout, 1000 MB memory floor.
+- `lib/protocol.mjs` — `parseRequest` (including refused shipped boards), `cleanResult`, and `cleanProgress`.
+- `lib/runner.mjs` — single-slot runner, `/proc/meminfo` `MemAvailable` gate (1000 MB), 0700 temp folder, 150 s deadline, socket server.
 - `lib/kill.mjs` — kills all job processes (Linux systemd cgroup or `/proc/*/stat` tree; Windows `taskkill` in tests).
 - `lib/visit.mjs` — Chromium sandboxed visit, host/path blocking, WebSocket/SW blocking, baseline check, reader evaluation.
 - `lib/standin.src.js`, `lib/standin-table.json` — plain WebHID stand-in and static read replies generated from `MockTransport({ seed: 'pro' })`.
 - `make-table.mjs` — dev-only generator for `lib/standin-table.json` (not deployed).
 - `pack.mjs` — packs the deployable files into an empty folder, copying `src/swl/bookmark.src.js` as `lib/reader.src.js`.
-- `switch-runner.service`, `apparmor/everdriver-switch-runner` — hardened systemd unit and Ubuntu 24.04 AppArmor profile.
+- `switch-runner.service`, `apparmor/everdriver-switch-runner` — hardened systemd unit (`MemoryMax=600M`, `CPUQuota=300%`, `CPUWeight=20`) and Ubuntu 24.04 AppArmor profile.
 
 ## Install steps (Ubuntu 24.04 x86_64)
 

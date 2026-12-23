@@ -11,9 +11,10 @@ import { after, before, beforeEach, describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { PRODUCTION_CONFIG } from '../config.mjs';
 import { createRunner } from '../lib/runner.mjs';
-import { OLD_ROWS_RAW, SAMPLE_ROWS_RAW, startFakeMaker } from './fake-maker.mjs';
+import { runVisit } from '../lib/visit.mjs';
+import { BURN_FN_SOURCE, OLD_ROWS_RAW, SAMPLE_ROWS_RAW, startFakeMaker } from './fake-maker.mjs';
 
-async function verifyBrowserPrerequisites() {
+async function loadBrowserPrerequisites() {
   let pw = null;
   const customPw = process.env.SWR_PLAYWRIGHT;
   if (customPw) {
@@ -49,9 +50,61 @@ async function verifyBrowserPrerequisites() {
       );
     }
   }
+  return { pw, executablePath: customChrome || undefined };
 }
 
-await verifyBrowserPrerequisites();
+const { pw: PLAYWRIGHT, executablePath: CHROMIUM_EXE } = await loadBrowserPrerequisites();
+
+function wrapChromiumWithCpuThrottle(chromium, rate) {
+  return {
+    launch: async (opts) => {
+      const browser = await chromium.launch(opts);
+      const origNewContext = browser.newContext.bind(browser);
+      browser.newContext = async (ctxOpts) => {
+        const ctx = await origNewContext(ctxOpts);
+        const origNewPage = ctx.newPage.bind(ctx);
+        ctx.newPage = async () => {
+          const p = await origNewPage();
+          const cdp = await ctx.newCDPSession(p);
+          await cdp.send('Emulation.setCPUThrottlingRate', { rate });
+          return p;
+        };
+        return ctx;
+      };
+      return browser;
+    },
+  };
+}
+
+async function calibrateThrottledWork(rate, targetMs, chunks) {
+  const throttled = wrapChromiumWithCpuThrottle(PLAYWRIGHT.chromium, rate);
+  const browser = await throttled.launch({
+    headless: true,
+    chromiumSandbox: true,
+    ...(CHROMIUM_EXE ? { executablePath: CHROMIUM_EXE } : {}),
+    args: ['--disable-dev-shm-usage'],
+  });
+  try {
+    const ctx = await browser.newContext();
+    const page = await ctx.newPage();
+    const itersPerMs = await page.evaluate(`(() => {
+      ${BURN_FN_SOURCE}
+      window.__burnSink = burnCpu(200000);
+      let iters = 2000000;
+      let elapsed = 0;
+      while (elapsed < 400 && iters < 200000000) {
+        const t0 = performance.now();
+        window.__burnSink = burnCpu(iters);
+        elapsed = performance.now() - t0;
+        if (elapsed < 400) iters *= 2;
+      }
+      return iters / Math.max(1, elapsed);
+    })()`);
+    return Math.max(10_000, Math.round((targetMs / chunks) * itersPerMs));
+  } finally {
+    await browser.close().catch(() => {});
+  }
+}
 
 function listTempJobDirs() {
   return fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('swr-job-'));
@@ -126,9 +179,21 @@ describe('switch-runner real browser tests', () => {
       emptyWaitMs: 900,
       pollMs: 100,
       clickCooldownMs: 400,
+      clickRetryMs: 200,
       clickTimeoutMs: 1_000,
+      readTimeoutMs: 1_000,
       baselineTimeoutMs: 1_000,
       gotoTimeoutMs: 5_000,
+      ...overrides,
+    });
+  }
+
+  function makeProductionConfig(overrides = {}) {
+    return Object.freeze({
+      ...PRODUCTION_CONFIG,
+      startUrl: fake.urls.startUrl,
+      spareUrl: fake.urls.spareUrl,
+      allowedOrigins: Object.freeze([...fake.urls.allowedOrigins]),
       ...overrides,
     });
   }
@@ -254,7 +319,7 @@ describe('switch-runner real browser tests', () => {
     const { result, logs } = await runOne(JOB, { emptyWaitMs: 700, visitTimeoutMs: 5_000 });
     assert.deepEqual(result, { ok: false, reason: 'failed' });
     assert.deepEqual(Object.keys(result).sort(), ['ok', 'reason']);
-    assert.match(logs[1] || '', /^swr: end board=00300009 reason=failed at=page ms=\d+$/);
+    assert.match(logs[1] || '', /^swr: end board=00300009 reason=failed at=page page=hub clicks=\d+ hub=\d+,\d+,\d+ ms=\d+$/);
   });
 
   it('counts an old list once replaced after the answer', async () => {
@@ -467,7 +532,7 @@ describe('switch-runner real browser tests', () => {
     const { result, logs } = await runOne(JOB, { emptyWaitMs: 700, visitTimeoutMs: 5_000 });
     assert.deepEqual(result, { ok: false, reason: 'failed' });
     assert.deepEqual(Object.keys(result).sort(), ['ok', 'reason']);
-    assert.match(logs[1] || '', /^swr: end board=00300009 reason=failed at=page ms=\d+$/);
+    assert.match(logs[1] || '', /^swr: end board=00300009 reason=failed at=page page=hub clicks=\d+ hub=\d+,\d+,\d+ ms=\d+$/);
   });
 
   it('respects production click cooldown so a slow connect with a visible button is not started twice', async () => {
@@ -587,5 +652,159 @@ describe('switch-runner real browser tests', () => {
     assert.deepEqual(Object.keys(result).sort(), ['ok', 'reason']);
     assert.match(logs[1] || '', /^swr: end board=00300009 reason=failed at=launch ms=\d+$/);
     assert.equal(logs.join('\n').includes(missingExe), false);
+  });
+
+  it('slow machine (x8 CPU throttle, production times): completes >12 s work with exactly one click', async () => {
+    const workChunks = 150;
+    const workItersPerChunk = await calibrateThrottledWork(8, 14_500, workChunks);
+    fake.state.hubPage = {
+      layout: 'connect-direct',
+      workChunks,
+      workItersPerChunk,
+    };
+
+    const prodCfg = makeProductionConfig();
+    let lastProgress = null;
+    const result = await runVisit(JOB, prodCfg, {
+      chromium: wrapChromiumWithCpuThrottle(PLAYWRIGHT.chromium, 8),
+      executablePath: CHROMIUM_EXE,
+      onProgress: (p) => { lastProgress = p; },
+    });
+
+    const connectRuns = fake.stats.probes.filter((p) => p.data.connectRun).length;
+    assert.deepEqual(result, {
+      ok: true,
+      kind: 'v2',
+      from: new URL(fake.urls.startUrl).host,
+      rows: EXPECTED_ROWS,
+    });
+    assert.equal(connectRuns, 1, `expected 1 click start, got ${connectRuns}`);
+    assert.ok(lastProgress, 'expected progress updates');
+    assert.equal(lastProgress.page, 'hub');
+    assert.equal(lastProgress.clicks, 1);
+    assert.equal(lastProgress.spare, null);
+    assert.ok(lastProgress.hub[1] !== null && lastProgress.hub[2] !== null);
+    const clickToListMs = lastProgress.hub[2] - lastProgress.hub[1];
+    assert.ok(clickToListMs >= 12_000, `expected throttled click-to-list >= 12000 ms, got ${clickToListMs} ms`);
+  });
+
+  it('accepts rows arriving 7 s after the answer under production times (not maker_has_none)', async () => {
+    fake.state.hubPage = { layout: 'add-only', piniaDelayMs: 7_000 };
+    const logs = [];
+    const runner = createRunner({
+      config: makeProductionConfig(),
+      readMem: () => null,
+      log: (l) => logs.push(l),
+    });
+    const result = await runner.runJob(JOB);
+    assert.deepEqual(result, {
+      ok: true,
+      kind: 'v2',
+      from: new URL(fake.urls.startUrl).host,
+      rows: EXPECTED_ROWS,
+    });
+    assert.match(logs[1] || '', /^swr: end board=00300009 ok rows=2 page=hub clicks=1 hub=\d+,\d+,\d+ ms=\d+$/);
+  });
+
+  it('rejects old rows when baseline read times out on a blocked thread (baseline unknown)', async () => {
+    fake.state.hubPage = {
+      layout: 'add-only',
+      initialBoardId: '00300009',
+      initialRows: OLD_ROWS_RAW,
+      keepOldRows: true,
+      blockDuringFetchMs: 1_200,
+    };
+    const { result, logs } = await runOne(JOB, {
+      clickCooldownMs: PRODUCTION_CONFIG.clickCooldownMs,
+      baselineTimeoutMs: 300,
+      emptyWaitMs: 700,
+      spareAfterMs: 5_000,
+      visitTimeoutMs: 6_000,
+    });
+    assert.equal(fake.stats.apiRequests.length, 1);
+    const preFetchProbe = fake.stats.probes.find((p) => p.data.boardHex === '00300009');
+    assert.ok(preFetchProbe, 'expected pre-fetch probe');
+    const apiDelay = fake.stats.apiRequests[0].receivedAt - preFetchProbe.t;
+    assert.ok(apiDelay >= 250, `expected baseline timeout delay before API request, got ${apiDelay} ms`);
+    assert.deepEqual(result, { ok: false, reason: 'failed' });
+    assert.match(logs[1] || '', /^swr: end board=00300009 reason=failed at=page page=hub clicks=1 hub=\d+,\d+,\d+ ms=\d+$/);
+  });
+
+  it('ends button cooldown on reload without waiting 30 s, and still caps clicks at 3', async () => {
+    // Part 1: reloads once after first click, second click happens right away despite 30 s cooldown.
+    fake.state.hubPages = [
+      { layout: 'add-only', reloadOnClick: true },
+      { layout: 'add-only' },
+    ];
+    const t0 = Date.now();
+    const first = await runOne(JOB, {
+      clickCooldownMs: PRODUCTION_CONFIG.clickCooldownMs,
+      spareAfterMs: 6_000,
+      visitTimeoutMs: 8_000,
+    });
+    const elapsed = Date.now() - t0;
+    assert.equal(fake.stats.hubPageLoads, 2);
+    assert.ok(elapsed < 8_000, `expected reload retry without 30 s cooldown, took ${elapsed} ms`);
+    assert.deepEqual(first.result, {
+      ok: true,
+      kind: 'v2',
+      from: new URL(fake.urls.startUrl).host,
+      rows: EXPECTED_ROWS,
+    });
+
+    // Part 2: endless reload loop clicks at most 3 times total even with cooldown reset each reload.
+    fake.state.reset();
+    fake.state.hubPage = { layout: 'add-only', reloadOnClick: true };
+    fake.state.sparePage = { layout: 'none' };
+    const loop = await runOne(JOB, {
+      clickCooldownMs: PRODUCTION_CONFIG.clickCooldownMs,
+      spareAfterMs: 3_500,
+      visitTimeoutMs: 4_500,
+    });
+    assert.deepEqual(loop.result, { ok: false, reason: 'timeout' });
+    assert.equal(fake.stats.hubPageLoads, 4, `expected 1 initial load + 3 capped reloads, got ${fake.stats.hubPageLoads}`);
+  });
+
+  it('logs structured end lines with timing progress for real ok, child timeout, and parent-kill timeout runs', async () => {
+    // 1. Real ok run (2 clicks on hub).
+    fake.state.hubPage = { layout: 'card-then-connect' };
+    const okRun = await runOne(JOB);
+    assert.equal(okRun.result.ok, true);
+    const okMatch = /^swr: end board=00300009 ok rows=2 page=hub clicks=2 hub=(\d+),(\d+),(\d+) ms=(\d+)$/.exec(okRun.logs[1] || '');
+    assert.ok(okMatch, `unexpected ok end line: ${okRun.logs[1]}`);
+    const [, okCommit, okClick, okAns, okMs] = okMatch.map(Number);
+    assert.ok(okCommit <= okClick && okClick <= okAns && okAns <= okMs, `non-monotonic ok timings: ${okRun.logs[1]}`);
+    assert.equal((okRun.logs[1] || '').includes('spare='), false);
+
+    // 2. Real timeout by child (switches from hub to spare).
+    fake.state.reset();
+    fake.state.hubPage = { layout: 'add-only', neverFetch: true };
+    fake.state.sparePage = { layout: 'connect-direct', neverFetch: true };
+    const childTo = await runOne(JOB, {
+      clickCooldownMs: PRODUCTION_CONFIG.clickCooldownMs,
+      spareAfterMs: 1_200,
+      visitTimeoutMs: 2_600,
+      jobTimeoutMs: 15_000,
+    });
+    assert.deepEqual(childTo.result, { ok: false, reason: 'timeout' });
+    assert.match(
+      childTo.logs[1] || '',
+      /^swr: end board=00300009 reason=timeout page=spare clicks=2 hub=\d+,\d+,- spare=\d+,\d+,- ms=\d+$/,
+    );
+
+    // 3. Real timeout by parent deadline kill (keeps last IPC progress).
+    fake.state.reset();
+    fake.state.hubPage = { layout: 'add-only', neverFetch: true };
+    const parentKill = await runOne(JOB, {
+      clickCooldownMs: PRODUCTION_CONFIG.clickCooldownMs,
+      jobTimeoutMs: 2_200,
+      visitTimeoutMs: 15_000,
+      spareAfterMs: 10_000,
+    });
+    assert.deepEqual(parentKill.result, { ok: false, reason: 'timeout' });
+    assert.match(
+      parentKill.logs[1] || '',
+      /^swr: end board=00300009 reason=timeout page=hub clicks=1 hub=\d+,\d+,- ms=\d+$/,
+    );
   });
 });

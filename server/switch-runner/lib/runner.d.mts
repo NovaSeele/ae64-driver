@@ -27,10 +27,10 @@ export function createRunner(opts?: {
   now?: () => number;
   /**
    * Receives `swr: start board=<board> vidPid=<vidPid>` and
-   * `swr: end board=<board> ok rows=<n> ms=<ms>`,
-   * `swr: end board=<board> reason=<reason> ms=<ms>`, or
-   * `swr: end board=<board> reason=failed at=<stage> ms=<ms>`
-   * (`stage` is one of `FAIL_STAGES`; never included in the socket answer).
+   * `swr: end board=<board> ok rows=<n>[ page=...] ms=<ms>`,
+   * `swr: end board=<board> reason=<reason>[ page=...] ms=<ms>`, or
+   * `swr: end board=<board> reason=failed at=<stage>[ page=...] ms=<ms>`
+   * (`stage` is one of `FAIL_STAGES`; progress fields and `at=<stage>` are never included in the socket answer).
    */
   log?: (line: string) => void;
   jobPath?: string;

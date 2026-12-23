@@ -8,13 +8,31 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PRODUCTION_CONFIG } from '../config.mjs';
 import { killJobTree } from './kill.mjs';
-import { cleanResult, FAIL_STAGE_SET, parseRequest } from './protocol.mjs';
+import { cleanProgress, cleanResult, FAIL_STAGE_SET, formatProgress, parseRequest } from './protocol.mjs';
 
 const DEFAULT_JOB_PATH = fileURLToPath(new URL('../job.mjs', import.meta.url));
 const DEFAULT_RUNNER_DIR = fileURLToPath(new URL('..', import.meta.url));
 
 function normalizeFailStage(stage) {
   return typeof stage === 'string' && FAIL_STAGE_SET.has(stage) ? stage : 'result';
+}
+
+function isProgressEnvelope(msg) {
+  return (
+    msg !== null &&
+    typeof msg === 'object' &&
+    !Array.isArray(msg) &&
+    Object.hasOwn(msg, 'progress') &&
+    !Object.hasOwn(msg, 'ok') &&
+    !Object.hasOwn(msg, 'result')
+  );
+}
+
+function cleanProgressEnvelope(msg) {
+  if (Object.getPrototypeOf(msg) !== Object.prototype) return null;
+  const keys = Object.keys(msg);
+  if (keys.length !== 1 || !Object.hasOwn(msg, 'progress')) return null;
+  return cleanProgress(msg.progress);
 }
 
 function unpackChildMessage(msg) {
@@ -181,6 +199,7 @@ export function createRunner({
       let child = null;
       let finalResult = { ok: false, reason: 'failed' };
       let failStage = 'spawn';
+      let lastProgress = null;
       let exited = false;
       let exitResolve = null;
       const exitPromise = new Promise((resolve) => {
@@ -218,6 +237,12 @@ export function createRunner({
         };
 
         child.on('message', (msg) => {
+          if (settled) return;
+          if (isProgressEnvelope(msg)) {
+            const p = cleanProgressEnvelope(msg);
+            if (p) lastProgress = p;
+            return;
+          }
           const { rawResult, rawStage } = unpackChildMessage(msg);
           const cleaned = cleanResult(rawResult);
           const reportedFailed =
@@ -287,12 +312,13 @@ export function createRunner({
       }
 
       const elapsedMs = Math.max(0, now() - startedAt);
+      const progPart = lastProgress ? ` ${formatProgress(lastProgress)}` : '';
       if (finalResult.ok) {
-        log(`swr: end board=${request.board} ok rows=${finalResult.rows.length} ms=${elapsedMs}`);
+        log(`swr: end board=${request.board} ok rows=${finalResult.rows.length}${progPart} ms=${elapsedMs}`);
       } else if (finalResult.reason === 'failed') {
-        log(`swr: end board=${request.board} reason=failed at=${failStage} ms=${elapsedMs}`);
+        log(`swr: end board=${request.board} reason=failed at=${failStage}${progPart} ms=${elapsedMs}`);
       } else {
-        log(`swr: end board=${request.board} reason=${finalResult.reason} ms=${elapsedMs}`);
+        log(`swr: end board=${request.board} reason=${finalResult.reason}${progPart} ms=${elapsedMs}`);
       }
       return finalResult;
     };

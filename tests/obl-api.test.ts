@@ -1374,7 +1374,7 @@ describe('OBL hostile runner answers, privacy markers, client disconnect, and fu
       db.close();
     }
 
-    // Runner 7-minute timeout after request sent -> no_answer (via fake timers, no real waiting)
+    // Runner 8-minute timeout (5 min memory wait + 150 s visit + reserve) after request sent -> no_answer (via fake timers, no real waiting)
     let sawLine = false;
     const hangRunner = await startFakeRunner(() => {
       sawLine = true;
@@ -1383,7 +1383,7 @@ describe('OBL hostile runner answers, privacy markers, client disconnect, and fu
     const client = createRunnerClient({ socketPath: hangRunner.socketPath, timers: clock.timers });
     const pending = client({ board: '00300009', vidPid: '1ca63009' });
     await waitUntil(() => sawLine, clock);
-    await clock.advance(7 * 60 * 1000);
+    await clock.advance(8 * 60 * 1000);
     expect(await pending).toEqual({ ok: false, reason: 'no_answer' });
 
     // Unreachable socket (never connected) -> unreachable

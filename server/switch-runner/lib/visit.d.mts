@@ -1,5 +1,5 @@
 import type { RunnerConfig } from '../config.mjs';
-import type { FailStage, JobRequest, JobResult } from './protocol.mjs';
+import type { FailStage, JobRequest, JobResult, VisitProgress } from './protocol.mjs';
 
 export function loadReaderSource(): string;
 export function buildStandinInitScript(
@@ -14,6 +14,7 @@ export function runVisit(
   opts: {
     chromium: unknown;
     executablePath?: string;
+    onProgress?: (progress: VisitProgress) => void;
     onResult?: (result: JobResult, stage: FailStage | null) => void;
     now?: () => number;
   },

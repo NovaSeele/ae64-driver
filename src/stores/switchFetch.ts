@@ -19,7 +19,7 @@ import { useDeviceStore } from './device';
 import { useSwitchListStore } from './switchList';
 
 export const POLL_INTERVAL_MS = 2_000;
-export const POLL_MAX_MS = 90_000;
+export const POLL_MAX_MS = 210_000;
 
 export type SwitchFetchStatus = 'idle' | 'working' | 'none' | 'failed';
 
@@ -287,7 +287,7 @@ export const useSwitchFetchStore = defineStore('switchFetch', () => {
     }
   }
 
-  /** User-clicked fetch: POST /api/switch-lists, then poll GET every 2 s up to 90 s. One job per board. */
+  /** User-clicked fetch: POST /api/switch-lists, then poll GET every 2 s up to 210 s (150 s visit, 30 s gap, reserve). One job per board. */
   async function requestCurrent(): Promise<void> {
     const tgt = target.value;
     if (!tgt) return;

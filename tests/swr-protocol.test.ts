@@ -1,6 +1,16 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
-import { cleanResult, MAX_REQUEST_BYTES, MAX_RESULT_BYTES, parseRequest } from '../server/switch-runner/lib/protocol.mjs';
+import {
+  cleanProgress,
+  cleanResult,
+  formatProgress,
+  MAX_PROGRESS_CLICKS,
+  MAX_PROGRESS_MS,
+  MAX_REQUEST_BYTES,
+  MAX_RESULT_BYTES,
+  parseRequest,
+  REFUSED_BOARDS,
+} from '../server/switch-runner/lib/protocol.mjs';
 
 describe('switch-runner protocol: parseRequest', () => {
   it('accepts valid requests with exact keys board and vidPid', () => {
@@ -9,15 +19,29 @@ describe('switch-runner protocol: parseRequest', () => {
       request: { board: '00300009', vidPid: '1ca63009' },
     });
 
-    expect(parseRequest(JSON.stringify({ board: '0030000a', vidPid: '1ca6300a' }) + '\r\n')).toEqual({
+    expect(parseRequest(JSON.stringify({ board: '0030000b', vidPid: '1ca6300b' }) + '\r\n')).toEqual({
       ok: true,
-      request: { board: '0030000a', vidPid: '1ca6300a' },
+      request: { board: '0030000b', vidPid: '1ca6300b' },
     });
 
     expect(parseRequest(JSON.stringify({ board: 'deadbeef', vidPid: '00000000' }))).toEqual({
       ok: true,
       request: { board: 'deadbeef', vidPid: '00000000' },
     });
+  });
+
+  it('refuses shipped boards 0030000d and 0030000a with any vidPid via frozen REFUSED_BOARDS', () => {
+    expect(Object.isFrozen(REFUSED_BOARDS)).toBe(true);
+    expect(REFUSED_BOARDS).toEqual(['0030000d', '0030000a']);
+    const vidPids = ['1ca6300d', '1ca6300a', '1ca63009', '00000000', 'deadbeef'];
+    for (const board of REFUSED_BOARDS) {
+      for (const vidPid of vidPids) {
+        expect(parseRequest(JSON.stringify({ board, vidPid }) + '\n'), `${board}-${vidPid}`).toEqual({
+          ok: false,
+          reason: 'bad_request',
+        });
+      }
+    }
   });
 
   it('rejects requests containing the removed axisList key', () => {
@@ -145,5 +169,75 @@ describe('switch-runner protocol: cleanResult', () => {
     const fatCandidate = { ok: true, kind: 'v2', from: 'hub.xsyd.top', rows: fatRows };
     expect(Buffer.from(JSON.stringify(fatCandidate), 'utf8').length).toBeGreaterThan(MAX_RESULT_BYTES);
     expect(cleanResult(fatCandidate)).toEqual({ ok: false, reason: 'failed' });
+  });
+});
+
+describe('switch-runner protocol: cleanProgress and formatProgress', () => {
+  it('rebuilds valid progress snapshots and formats them cleanly', () => {
+    const raw = {
+      page: 'spare',
+      clicks: 4,
+      hub: [-0, 5100, null],
+      spare: [75400, 80100, MAX_PROGRESS_MS],
+    };
+    const cleaned = cleanProgress(raw);
+    expect(cleaned).toEqual({
+      page: 'spare',
+      clicks: 4,
+      hub: [0, 5100, null],
+      spare: [75400, 80100, MAX_PROGRESS_MS],
+    });
+    expect(cleaned).not.toBe(raw);
+    expect(cleaned!.hub).not.toBe(raw.hub);
+    expect(cleaned!.spare).not.toBe(raw.spare);
+    expect(formatProgress(cleaned)).toBe(`page=spare clicks=4 hub=0,5100,- spare=75400,80100,${MAX_PROGRESS_MS}`);
+
+    const hubOnly = cleanProgress({ page: 'hub', clicks: MAX_PROGRESS_CLICKS, hub: [820, 5100, 9900], spare: null });
+    expect(formatProgress(hubOnly)).toBe(`page=hub clicks=${MAX_PROGRESS_CLICKS} hub=820,5100,9900`);
+
+    const none = cleanProgress({ page: '-', clicks: 0, hub: [null, null, null], spare: null });
+    expect(formatProgress(none)).toBe('page=- clicks=0 hub=-,-,-');
+    expect(formatProgress(null)).toBe('');
+  });
+
+  it('rejects hostile progress inputs: extra keys, strings, NaN, negative, huge, bad page, __proto__', () => {
+    const valid = { page: 'hub', clicks: 1, hub: [100, 200, null], spare: null };
+    const hostile: unknown[] = [
+      null,
+      undefined,
+      'hub',
+      [],
+      Object.create(null),
+      { ...valid, extra: 1 },
+      { page: 'hub', clicks: 1, hub: [100, 200, null] },
+      { ...valid, page: 'other' },
+      { ...valid, page: '' },
+      { ...valid, page: 123 },
+      { ...valid, clicks: '1' },
+      { ...valid, clicks: Number.NaN },
+      { ...valid, clicks: Infinity },
+      { ...valid, clicks: 1.5 },
+      { ...valid, clicks: -1 },
+      { ...valid, clicks: MAX_PROGRESS_CLICKS + 1 },
+      { ...valid, hub: ['100', 200, null] },
+      { ...valid, hub: [Number.NaN, 200, null] },
+      { ...valid, hub: [Infinity, 200, null] },
+      { ...valid, hub: [1.5, 200, null] },
+      { ...valid, hub: [-1, 200, null] },
+      { ...valid, hub: [MAX_PROGRESS_MS + 1, 200, null] },
+      { ...valid, hub: [100, 200] },
+      { ...valid, hub: [100, 200, null, 0] },
+      { ...valid, hub: [undefined, null, null] },
+      { ...valid, spare: undefined },
+      { ...valid, spare: [100, 200] },
+      { ...valid, spare: [-1, null, null] },
+      { ...valid, spare: [MAX_PROGRESS_MS + 1, null, null] },
+      { ...valid, spare: ['75400', null, null] },
+      JSON.parse('{"page":"hub","clicks":0,"hub":[null,null,null],"spare":null,"__proto__":{"polluted":true}}'),
+    ];
+    for (const item of hostile) {
+      expect(cleanProgress(item), JSON.stringify(item)).toBeNull();
+    }
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
   });
 });

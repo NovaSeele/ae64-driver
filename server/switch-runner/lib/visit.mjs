@@ -1,7 +1,7 @@
 // Headless Chromium visit logic for EverDriver switch-runner (PLAN B / Contract OBL §3).
 
 import * as fs from 'node:fs';
-import { cleanResult } from './protocol.mjs';
+import { cleanResult, MAX_PROGRESS_CLICKS, MAX_PROGRESS_MS } from './protocol.mjs';
 
 const PACKED_READER_URL = new URL('./reader.src.js', import.meta.url);
 const REPO_READER_URL = new URL('../../../src/swl/bookmark.src.js', import.meta.url);
@@ -160,15 +160,16 @@ function newPageState() {
     baselineTaken: false,
     baselinePending: null,
     baseline: null,
+    baselineUnknown: true,
     emptySince: null,
     rowsJson: null,
     rowsSince: null,
     otherApiBoard: null,
     lastSeenWrongBoard: false,
     connectClicks: 0,
-    lastConnectAt: -Infinity,
+    nextConnectAt: -Infinity,
     addClicks: 0,
-    lastAddAt: -Infinity,
+    nextAddAt: -Infinity,
   };
 }
 
@@ -177,11 +178,14 @@ function resetDocumentState(state) {
   state.baselineTaken = false;
   state.baselinePending = null;
   state.baseline = null;
+  state.baselineUnknown = true;
   state.emptySince = null;
   state.rowsJson = null;
   state.rowsSince = null;
   state.otherApiBoard = null;
   state.lastSeenWrongBoard = false;
+  state.nextConnectAt = -Infinity;
+  state.nextAddAt = -Infinity;
 }
 
 function isPrimaryMainFrame(req, primaryPage) {
@@ -201,35 +205,61 @@ async function readPageWithTimeout(page, readScript, timeoutMs) {
   );
 }
 
-async function tryClickButtons(page, pageState, config, now) {
+async function checkVisible(loc, timeoutMs) {
+  return raceTimeout(
+    loc.isVisible().catch(() => null),
+    timeoutMs,
+    null,
+  );
+}
+
+async function tryClickButtons(page, pageState, config, now, { deadline, getEpoch, onClickTried }) {
+  const rem1 = deadline - now();
+  if (rem1 <= 0) return;
   const connectLoc = page.getByText(/^\s*Connect Now\s*$/i).filter({ visible: true }).first();
-  const connectVisible = await raceTimeout(connectLoc.isVisible().catch(() => false), config.clickTimeoutMs, false);
+  const connectVisible = await checkVisible(connectLoc, Math.min(config.clickTimeoutMs, rem1));
+  // Unknown visibility (timeout/error): do nothing in this round; never fall through to "Add Device".
+  if (connectVisible === null) return;
   if (connectVisible) {
     const t = now();
-    if (pageState.connectClicks < config.maxClicksPerButton && t - pageState.lastConnectAt >= config.clickCooldownMs) {
+    const remClick = deadline - t;
+    if (remClick > 0 && pageState.connectClicks < config.maxClicksPerButton && t >= pageState.nextConnectAt) {
+      const clickEpoch = getEpoch();
       pageState.connectClicks++;
-      pageState.lastConnectAt = t;
-      await raceTimeout(
-        connectLoc.click({ timeout: config.clickTimeoutMs }).catch(() => {}),
-        config.clickTimeoutMs + 200,
-        undefined,
+      onClickTried();
+      const clickTimeout = Math.min(config.clickTimeoutMs, remClick);
+      const clicked = await raceTimeout(
+        connectLoc.click({ timeout: clickTimeout }).then(() => true, () => false),
+        clickTimeout + 200,
+        false,
       );
+      if (getEpoch() === clickEpoch) {
+        pageState.nextConnectAt = now() + (clicked ? config.clickCooldownMs : config.clickRetryMs);
+      }
     }
     return;
   }
 
+  const rem2 = deadline - now();
+  if (rem2 <= 0) return;
   const addLoc = page.getByText(/^\s*Add Device\s*$/i).filter({ visible: true }).first();
-  const addVisible = await raceTimeout(addLoc.isVisible().catch(() => false), config.clickTimeoutMs, false);
-  if (addVisible) {
+  const addVisible = await checkVisible(addLoc, Math.min(config.clickTimeoutMs, rem2));
+  if (addVisible === true) {
     const t = now();
-    if (pageState.addClicks < config.maxClicksPerButton && t - pageState.lastAddAt >= config.clickCooldownMs) {
+    const remClick = deadline - t;
+    if (remClick > 0 && pageState.addClicks < config.maxClicksPerButton && t >= pageState.nextAddAt) {
+      const clickEpoch = getEpoch();
       pageState.addClicks++;
-      pageState.lastAddAt = t;
-      await raceTimeout(
-        addLoc.click({ timeout: config.clickTimeoutMs }).catch(() => {}),
-        config.clickTimeoutMs + 200,
-        undefined,
+      onClickTried();
+      const clickTimeout = Math.min(config.clickTimeoutMs, remClick);
+      const clicked = await raceTimeout(
+        addLoc.click({ timeout: clickTimeout }).then(() => true, () => false),
+        clickTimeout + 200,
+        false,
       );
+      if (getEpoch() === clickEpoch) {
+        pageState.nextAddAt = now() + (clicked ? config.clickCooldownMs : config.clickRetryMs);
+      }
     }
   }
 }
@@ -239,10 +269,31 @@ async function tryClickButtons(page, pageState, config, now) {
  * If `onResult` is provided, it is invoked with `(result, failStage)` right before closing the browser
  * (`failStage` is a fixed stage word when `result` is `{ ok: false, reason: 'failed' }`, else `null`).
  */
-export async function runVisit(job, config, { chromium, executablePath, onResult, now = Date.now } = {}) {
+export async function runVisit(job, config, { chromium, executablePath, onProgress, onResult, now = Date.now } = {}) {
   let browser = null;
   let result = { ok: false, reason: 'failed' };
   let stage = 'load';
+
+  const progress = {
+    page: '-',
+    clicks: 0,
+    hub: [null, null, null],
+    spare: null,
+  };
+  const emitProgress = () => {
+    if (typeof onProgress === 'function') {
+      try {
+        onProgress({
+          page: progress.page,
+          clicks: progress.clicks,
+          hub: [...progress.hub],
+          spare: progress.spare ? [...progress.spare] : null,
+        });
+      } catch {
+        // Ignore callback failure.
+      }
+    }
+  };
 
   const emitResult = (res, failStage) => {
     result = cleanResult(res);
@@ -284,6 +335,7 @@ export async function runVisit(job, config, { chromium, executablePath, onResult
     }
 
     stage = 'open';
+    emitProgress();
     const context = await browser.newContext({
       locale: config.locale,
       viewport: config.viewport,
@@ -302,6 +354,9 @@ export async function runVisit(job, config, { chromium, executablePath, onResult
     let softRefused = false; // 401/403 for another document/script/data call: a refusal only when no list is answered
     const requestEpochs = new WeakMap();
     let primaryPage = null;
+    let t0 = now();
+    let currentPage = 'hub';
+    const elapsed = () => Math.min(MAX_PROGRESS_MS, Math.max(0, Math.round(now() - t0)));
 
     context.on('page', (extra) => {
       if (primaryPage && extra !== primaryPage) {
@@ -332,7 +387,13 @@ export async function runVisit(job, config, { chromium, executablePath, onResult
             const p = (async () => {
               const snap = await readPageWithTimeout(primaryPage, readScript, config.baselineTimeoutMs);
               if (epoch === pageEpoch && !pageState.answered) {
-                pageState.baseline = snap?.list?.rows ? JSON.stringify(snap.list.rows) : null;
+                if (snap === null) {
+                  pageState.baselineUnknown = true;
+                  pageState.baseline = null;
+                } else {
+                  pageState.baselineUnknown = false;
+                  pageState.baseline = snap.list?.rows ? JSON.stringify(snap.list.rows) : null;
+                }
               }
             })();
             pageState.baselinePending = p;
@@ -386,6 +447,11 @@ export async function runVisit(job, config, { chromium, executablePath, onResult
       const bid = (u.searchParams.get('board_id') || '').toLowerCase();
       if (bid === askedBoard) {
         pageState.answered = true;
+        const slot = currentPage === 'spare' ? progress.spare : progress.hub;
+        if (slot && slot[2] === null) {
+          slot[2] = elapsed();
+          emitProgress();
+        }
       } else if (/^[0-9a-f]{8}$/.test(bid) && bid !== '00000000') {
         pageState.otherApiBoard = bid;
       }
@@ -398,19 +464,42 @@ export async function runVisit(job, config, { chromium, executablePath, onResult
     });
 
     stage = 'page';
-    const t0 = now();
+    t0 = now();
     const visitDeadline = t0 + config.visitTimeoutMs;
 
-    const navigateTo = async (url) => {
+    const navigateTo = async (url, which) => {
       const rem = visitDeadline - now();
       if (rem <= 0) return;
-      await page.goto(url, {
-        waitUntil: 'commit',
-        timeout: Math.min(config.gotoTimeoutMs, rem),
-      }).catch(() => {});
+      let committed = false;
+      try {
+        await page.goto(url, {
+          waitUntil: 'commit',
+          timeout: Math.min(config.gotoTimeoutMs, rem),
+        });
+        committed = true;
+      } catch {
+        // Timed out or aborted before commit.
+      }
+      if (committed) {
+        const slot = which === 'spare' ? progress.spare : progress.hub;
+        if (slot && slot[0] === null) {
+          slot[0] = elapsed();
+          emitProgress();
+        }
+      }
     };
 
-    await navigateTo(config.startUrl);
+    const onClickTried = () => {
+      if (progress.clicks < MAX_PROGRESS_CLICKS) progress.clicks++;
+      const slot = currentPage === 'spare' ? progress.spare : progress.hub;
+      if (slot && slot[1] === null) slot[1] = elapsed();
+      emitProgress();
+    };
+
+    currentPage = 'hub';
+    progress.page = 'hub';
+    emitProgress();
+    await navigateTo(config.startUrl, 'hub');
     if (refused) return emitResult({ ok: false, reason: 'maker_refused' });
 
     let usedSpare = false;
@@ -419,9 +508,13 @@ export async function runVisit(job, config, { chromium, executablePath, onResult
 
       if (!usedSpare && !pageState.answered && now() - t0 >= config.spareAfterMs) {
         usedSpare = true;
+        currentPage = 'spare';
         pageEpoch++;
         pageState = newPageState();
-        await navigateTo(config.spareUrl);
+        progress.page = 'spare';
+        progress.spare = [null, null, null];
+        emitProgress();
+        await navigateTo(config.spareUrl, 'spare');
         if (refused) return emitResult({ ok: false, reason: 'maker_refused' });
         continue;
       }
@@ -429,7 +522,7 @@ export async function runVisit(job, config, { chromium, executablePath, onResult
       const rem = visitDeadline - now();
       if (rem <= 0) break;
 
-      const snap = await readPageWithTimeout(page, readScript, Math.min(config.baselineTimeoutMs, rem));
+      const snap = await readPageWithTimeout(page, readScript, Math.min(config.readTimeoutMs, rem));
       if (refused) return emitResult({ ok: false, reason: 'maker_refused' });
 
       const piniaBoard = snap?.piniaBoard ?? null;
@@ -447,7 +540,7 @@ export async function runVisit(job, config, { chromium, executablePath, onResult
       }
 
       if (pageState.answered) {
-        const fresh = piniaBoard === askedBoard && list && rowsJson !== null && rowsJson !== pageState.baseline;
+        const fresh = !pageState.baselineUnknown && piniaBoard === askedBoard && list && rowsJson !== null && rowsJson !== pageState.baseline;
         if (!fresh || rowsJson !== pageState.rowsJson) {
           pageState.rowsJson = fresh ? rowsJson : null;
           pageState.rowsSince = now();
@@ -463,14 +556,18 @@ export async function runVisit(job, config, { chromium, executablePath, onResult
         if (piniaBoard === askedBoard && !fresh) {
           if (pageState.emptySince === null) pageState.emptySince = now();
           if (now() - pageState.emptySince >= config.emptyWaitMs) {
-            // Rows that were there before the answer say nothing about what the maker has.
+            // Rows that were there before the answer (or with unknown baseline) say nothing about what the maker has.
             return emitResult({ ok: false, reason: rowsJson === null ? 'maker_has_none' : 'failed' });
           }
         } else {
           pageState.emptySince = null;
         }
-      } else {
-        await tryClickButtons(page, pageState, config, now);
+      } else if (snap !== null) {
+        await tryClickButtons(page, pageState, config, now, {
+          deadline: visitDeadline,
+          getEpoch: () => pageEpoch,
+          onClickTried,
+        });
       }
 
       if (refused) return emitResult({ ok: false, reason: 'maker_refused' });

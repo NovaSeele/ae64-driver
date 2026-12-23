@@ -7,6 +7,17 @@ import { pathToFileURL } from 'node:url';
 let sent = false;
 let stage = 'load';
 
+function sendProgress(progress) {
+  if (sent) return;
+  if (typeof process.send === 'function') {
+    try {
+      process.send({ progress });
+    } catch {
+      // Parent IPC channel already closed.
+    }
+  }
+}
+
 function sendOnce(result, failStage = null) {
   if (sent) return;
   sent = true;
@@ -70,6 +81,7 @@ process.once('message', async (msg) => {
     const result = await runVisit(msg.job, msg.config, {
       chromium: pw.chromium,
       executablePath,
+      onProgress: sendProgress,
       onResult: (res, failStage) => sendOnce(res, failStage),
     });
     sendOnce(result, 'result');
