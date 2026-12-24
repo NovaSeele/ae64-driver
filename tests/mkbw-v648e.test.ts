@@ -521,7 +521,7 @@ describe('E3: TopBar save pill during boardStop, sessionStop, and paused', () =>
     Object.defineProperty(cutText, 'clientWidth', { configurable: true, value: 80 });
     Object.defineProperty(cutText, 'scrollWidth', { configurable: true, value: 200 });
     pill().element.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
-    expect(await hoverPillTip(tb)).toEqual([`${t('mkbw.banner.sessionStopTitle')}. ${sync.lastProblem!}`]);
+    expect(await hoverPillTip(tb)).toEqual([`${t('mkbw.banner.sessionStopTitle')} — ${sync.lastProblem!}`]);
     Object.defineProperty(cutText, 'scrollWidth', { configurable: true, value: 80 });
     pill().element.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
     sync.lastProblem = null;

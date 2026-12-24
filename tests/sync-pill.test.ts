@@ -154,9 +154,18 @@ describe('item 11: the pill', () => {
       await flushPromises();
       return tips;
     };
-    expect(await open()).toEqual([`${t('sync.error')}. USB`]);
+    expect(await open()).toEqual([`${t('sync.error')} — USB`]);
     scroll = 60;
     expect(await open()).toEqual(['USB']);
+  });
+
+  it('the pill stays on one line at every width, and below 900 px its text ends in an ellipsis', () => {
+    const src = readFileSync(resolve('src/components/shell/TopBar.vue'), 'utf8').replace(/\r\n/g, '\n');
+    const css = src.slice(src.indexOf('<style')).replace(/\/\*[\s\S]*?\*\//g, '');
+    const [wide, narrow] = css.split('@media (width < 900px)');
+    expect(wide.match(/^\.pill \{([^}]*)\}/m)![1]).toMatch(/white-space: nowrap;/);
+    const text = narrow.split('@media')[0].match(/^ *\.shell--generic \.pill__text \{([^}]*)\}/m)![1];
+    for (const rule of ['min-width: 0;', 'overflow: hidden;', 'text-overflow: ellipsis;']) expect(text).toMatch(new RegExp(`(^|;) *${rule}`));
   });
 
   it('narrow windows hide the "saved" text from sight only: it stays in the live region, never display: none', () => {

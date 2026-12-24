@@ -96,7 +96,7 @@ function measurePill() {
   const el = pillEl.value?.querySelector<HTMLElement>('.pill__text');
   cut.value = !!el && el.scrollWidth > el.clientWidth;
 }
-const withCut = (text: string, tip: string) => (cut.value ? [text, tip].filter(Boolean).join('. ') : tip);
+const withCut = (text: string, tip: string) => (cut.value ? [text, tip].filter(Boolean).join(' — ') : tip);
 </script>
 
 <template>
