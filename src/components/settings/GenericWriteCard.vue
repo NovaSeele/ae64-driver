@@ -348,13 +348,12 @@ const cardStatus = computed<CardStatus | null>(() => {
   return { text: reason === t('mkbw.refusal.blocked') ? t('mkbw.auto.notOn') : reason, warn: true, canRetry: true };
 });
 
-/** Features that are off, once the facts are read; none while a global check fails (the status line has that reason). */
+/** Features that are off; not the ones still being read, and none while a global check fails (the status line has that reason). */
 const offFeatures = computed(() => {
   const s = mkbw.value;
   if (!s || !s.allGlobalChecksPass) return [];
-  const off = ALL_WRITE_KINDS.map((kind) => s.featureChecks[kind]).filter((f) => !f.ok);
   const notRead = t('mkbw.feat.notRead');
-  return off.length === ALL_WRITE_KINDS.length && off.every((f) => f.reason === notRead) ? [] : off;
+  return ALL_WRITE_KINDS.map((kind) => s.featureChecks[kind]).filter((f) => !f.ok && f.reason !== notRead);
 });
 
 const showFactsErrorBar = computed(() => {

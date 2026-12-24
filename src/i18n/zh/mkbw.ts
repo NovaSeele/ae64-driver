@@ -23,7 +23,7 @@ export const mkbwZh: Record<keyof typeof mkbwVi, string> = {
   // §14.3.1 & §14.7 per-feature checks + WR10 / WR1b / S2PB-1 (DESIGN v6.49 P8)
   'mkbw.auto.reading': '正在读取并备份键盘。请完成后重试。',
   'mkbw.page.reading': '正在读取并备份键盘。完成后即可设置。',
-  'mkbw.feat.notRead': '尚未读取此项的数据。',
+  'mkbw.feat.notRead': '正在读取此项的数据。',
   'mkbw.facts.readFailed': '无法读取键盘数据：{error}',
   'mkbw.facts.backupIncomplete': '键盘备份不完整。请重试。',
   'mkbw.facts.readAgain': '重新读取',
@@ -185,7 +185,7 @@ export const mkbwZh: Record<keyof typeof mkbwVi, string> = {
   'mkbw.auto.notOn': '暂时无法设置此键盘。请点击「重新读取」重试。',
   'mkbw.banner.why': '为什么？',
   'mkbw.banner.onTitle': '键盘未经验证',
-  'mkbw.banner.onBody': '更改前请先下载 {name} 的备份。',
+  'mkbw.banner.onBody': '如果 {name} 工作异常，请点击「恢复」还原到备份。',
   'mkbw.banner.boardStopTitle': '写入已停止',
   'mkbw.banner.boardStopBody': '{name} 未正确接受刚保存的数值。',
   'mkbw.banner.sessionStopTitle': '写入已停止',

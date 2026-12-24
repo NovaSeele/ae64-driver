@@ -23,7 +23,7 @@ export const mkbwEn: Record<keyof typeof mkbwVi, string> = {
   // §14.3.1 & §14.7 per-feature checks + WR10 / WR1b / S2PB-1 (DESIGN v6.49 P8)
   'mkbw.auto.reading': 'Reading and backing up the keyboard. Try again when it is done.',
   'mkbw.page.reading': 'Reading and backing up the keyboard. You can edit it when this is done.',
-  'mkbw.feat.notRead': 'The data of this item is not read yet.',
+  'mkbw.feat.notRead': 'Reading the data of this item.',
   'mkbw.facts.readFailed': "The keyboard's data could not be read: {error}",
   'mkbw.facts.backupIncomplete': 'The keyboard backup is not complete. Try again.',
   'mkbw.facts.readAgain': 'Read again',
@@ -185,7 +185,7 @@ export const mkbwEn: Record<keyof typeof mkbwVi, string> = {
   'mkbw.auto.notOn': 'This keyboard cannot be edited yet. Press Read again to try again.',
   'mkbw.banner.why': 'Why?',
   'mkbw.banner.onTitle': 'Keyboard not verified',
-  'mkbw.banner.onBody': 'Download a backup of {name} before you change things.',
+  'mkbw.banner.onBody': 'If {name} does not work right, press Restore to go back to the backup.',
   'mkbw.banner.boardStopTitle': 'Writes stopped',
   'mkbw.banner.boardStopBody': '{name} did not take the last value correctly.',
   'mkbw.banner.sessionStopTitle': 'Writes stopped',

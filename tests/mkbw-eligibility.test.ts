@@ -1132,8 +1132,8 @@ describe('DESIGN v6.14 S2PB-1, D1, S2PB-3 & S2PB-5 (MW9-24..28, MW9-30..32)', ()
       for (const loc of ['vi', 'en'] as const) {
         setLocale(loc);
         const notRead = loc === 'vi'
-          ? 'Chưa đọc được dữ liệu của mục này.'
-          : 'The data of this item is not read yet.';
+          ? 'Đang đọc dữ liệu của mục này.'
+          : 'Reading the data of this item.';
         expect(m.refusalReason('perf')).toBe(notRead);
       }
       setLocale('vi');
@@ -1452,8 +1452,8 @@ describe('DESIGN v6.15 V14-2 … V14-5 (MW9-37, MW9-38)', () => {
       for (const loc of ['vi', 'en'] as const) {
         setLocale(loc);
         const expectedNotRead = loc === 'vi'
-          ? 'Chưa đọc được dữ liệu của mục này.'
-          : 'The data of this item is not read yet.';
+          ? 'Đang đọc dữ liệu của mục này.'
+          : 'Reading the data of this item.';
         for (const k of ALL) {
           expect(m.featureChecks[k].ok, `${loc} before read ${k}`).toBe(false);
           expect(m.featureChecks[k].reason, `${loc} before read ${k}`).toBe(expectedNotRead);

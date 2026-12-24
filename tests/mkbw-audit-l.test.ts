@@ -93,14 +93,17 @@ describe('v6.48l L1: exact strings in vi and en, and forbidden-claim scan', () =
   });
 
   it('scans mkbw.* for forbidden firmware-behaviour claims', () => {
-    const forbidden = /tự đặt|sets it itself|áp dụng ngay khi ghi|applied by the keyboard|Firmware đặt lại|resets Hall travel|Đã lưu vào phím|Saved to keyboard/i;
+    const forbidden = /tự đặt|sets it itself|áp dụng ngay khi ghi|applied by the keyboard|Firmware đặt lại|resets Hall travel|Đã lưu vào phím|Saved to keyboard|được giữ nguyên|stay as they are/i;
+    // These three say what a restore leaves alone, not what the firmware does.
+    const restoreLeavesAlone = ['mkbw.restore.axisDiffers', 'mkbw.restore.sensorDiffers', 'mkbw.restore.switchDiffers'];
+    for (const key of restoreLeavesAlone) expect(mkbwVi, key).toHaveProperty([key]);
 
     const entries: Array<[string, string, string]> = [];
     for (const [k, v] of Object.entries(mkbwVi)) entries.push(['vi', k, v]);
     for (const [k, v] of Object.entries(mkbwEn)) entries.push(['en', k, v]);
 
     const violations = entries
-      .filter(([, , val]) => forbidden.test(val))
+      .filter(([, key, val]) => !restoreLeavesAlone.includes(key) && forbidden.test(val))
       .map(([lang, key, val]) => `${lang}:${key}: ${val}`);
     expect(violations).toEqual([]);
   });

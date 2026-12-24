@@ -272,6 +272,12 @@ watch(
         class="vmb__why"
         data-testid="view-mode-why"
       >{{ t('mkbw.banner.why') }}</RouterLink>
+      <RouterLink
+        v-else-if="bannerState === 'on' && mkbw?.activeNoSerial"
+        :to="SETTINGS_MKBW_ROUTE"
+        class="vmb__why"
+        data-testid="view-mode-download"
+      >{{ t('swl.downloadBackup') }}</RouterLink>
     </p>
 
     <div v-if="bannerState === 'on' && mkbw" class="vmb__actions">

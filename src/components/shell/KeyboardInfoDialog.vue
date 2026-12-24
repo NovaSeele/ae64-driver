@@ -293,7 +293,6 @@ function selectAll(e: FocusEvent): void {
 <template>
   <Dialog v-model:open="open" :title="t('kbi.dialog.title')" :width="500">
     <div class="kbi-dlg">
-
       <dl class="kbi-dlg__meta" data-test="kbi-device-meta">
         <dt>{{ t('kbi.meta.product') }}</dt>
         <dd data-test="kbi-meta-product">{{ device.product || t('kbi.unknownValue') }}</dd>

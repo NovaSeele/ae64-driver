@@ -281,6 +281,37 @@ describe('short-texts: GenericWriteCard, ViewModeBanner and MkbwPageLine', () =>
       expect(rows[0].text()).not.toContain('Chưa đạt');
     });
 
+    it.each(LOCALES)('(%s) profile change with the read held -> no rows for data still being read; a feature that is really off stays', async (loc) => {
+      setLocale(loc);
+      const device = useDeviceStore();
+      const mkbw = useMkbwStore();
+      for (const offRgb of [false, true]) {
+        await device.connectGenericMock('g60', { latencyMs: 0, quirks: offRgb ? { noEchoOn: '02 0D 01' } : {} });
+        await waitForAutoWrites(mkbw);
+        const { w } = await mountWithRouter(GenericWriteCard, '/settings');
+        const mock = device.transport as GenericMockTransport;
+        const releaseRead = holdNextAutoRead(mock);
+        try {
+          mock.setHardwareProfile(1);
+          await device.profileChangedOnKeyboard(1);
+          await nextTick();
+          expect(mkbw.backupReading).toBe(true);
+          expect(ALL_WRITE_KINDS.filter((k) => mkbw.featureChecks[k].reason === t('mkbw.feat.notRead'))).toHaveLength(ALL_WRITE_KINDS.length - 1);
+
+          const rows = w.findAll('[data-testid="mkbw-feature-checks"] li');
+          expect(rows.map((r) => r.attributes('data-feature'))).toEqual(offRgb ? ['rgbSleep'] : []);
+          expect(w.text().includes(t('mkbw.card.featuresHeading'))).toBe(offRgb);
+          expect(w.text()).not.toContain(t('mkbw.feat.notRead'));
+        } finally {
+          releaseRead();
+          await mkbw.waitForFactsRead();
+        }
+        w.unmount();
+        mounted.splice(mounted.indexOf(w), 1);
+        await device.disconnect({ flush: false });
+      }
+    });
+
     it.each(LOCALES)('(%s) global check fails (E5) while a feature is off too -> reason appears once in card text, no feature list', async (loc) => {
       setLocale(loc);
       const device = useDeviceStore();
@@ -547,6 +578,48 @@ describe('short-texts: GenericWriteCard, ViewModeBanner and MkbwPageLine', () =>
       );
       expect(w3.text()).not.toContain(t('mkbw.refusal.blocked'));
       await d3.disconnect({ flush: false });
+    });
+  });
+
+  describe('ViewModeBanner download link', () => {
+    it.each(LOCALES)('(%s) only while writes are on and the backup is memory-only; the announcement has the text only', async (loc) => {
+      setLocale(loc);
+      const device = useDeviceStore();
+      const mkbw = useMkbwStore();
+      const { w, router } = await mountWithRouter(ViewModeBanner, '/overview');
+      const state = () => w.get('[data-testid="view-mode-banner"]').attributes('data-banner-state');
+      const link = () => w.find('[data-testid="view-mode-download"]');
+
+      await device.connectGenericMock('g60', { latencyMs: 0 });
+      await waitForAutoWrites(mkbw);
+      await nextTick();
+      expect(state()).toBe('on');
+      expect(mkbw.activeNoSerial).toBe(false);
+      expect(link().exists()).toBe(false);
+      await device.disconnect({ flush: false });
+
+      await device.connectGenericMock('g60', { latencyMs: 0, quirks: { serial: '0000000000000000' } });
+      await waitForAutoWrites(mkbw);
+      await nextTick();
+      expect(state()).toBe('on');
+      expect(mkbw.activeNoSerial).toBe(true);
+      expect(link().text()).toBe(t('swl.downloadBackup'));
+      const body = `${t('mkbw.banner.onBody', { name: device.displayName })} ${t('mkbw.noserial.memoryOnly')}`;
+      expect(normalisedBannerTextWithoutLink(w)).toBe(`${t('mkbw.banner.onTitle')} — ${body}`);
+      expect(w.get('[data-testid="view-mode-announce"]').text()).toBe(
+        t('mkbw.banner.announce', { title: t('mkbw.banner.onTitle'), body }),
+      );
+
+      mkbw.sessionStop = { at: '2026-12-25T00:00:00.000Z', kind: 'timeout', reason: 'stop' };
+      await nextTick();
+      expect(state()).toBe('sessionStop');
+      expect(link().exists()).toBe(false);
+      mkbw.sessionStop = null;
+      await nextTick();
+
+      await link().trigger('click');
+      await flushPromises();
+      expect(router.currentRoute.value.path).toBe('/settings');
     });
   });
 

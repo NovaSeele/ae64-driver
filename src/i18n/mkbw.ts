@@ -21,7 +21,7 @@ export const mkbwVi = {
   // §14.3.1 & §14.7 per-feature checks + WR10 / WR1b / S2PB-1 (DESIGN v6.49 P8)
   'mkbw.auto.reading': 'Đang đọc và sao lưu bàn phím. Hãy thử lại khi xong.',
   'mkbw.page.reading': 'Đang đọc và sao lưu bàn phím. Có thể chỉnh khi xong.',
-  'mkbw.feat.notRead': 'Chưa đọc được dữ liệu của mục này.',
+  'mkbw.feat.notRead': 'Đang đọc dữ liệu của mục này.',
   'mkbw.facts.readFailed': 'Không đọc được dữ liệu của bàn phím: {error}',
   'mkbw.facts.backupIncomplete': 'Chưa sao lưu đủ dữ liệu của bàn phím. Hãy thử lại.',
   'mkbw.facts.readAgain': 'Đọc lại',
@@ -183,7 +183,7 @@ export const mkbwVi = {
   'mkbw.auto.notOn': 'Chưa chỉnh được bàn phím này. Bấm Đọc lại để thử lại.',
   'mkbw.banner.why': 'Vì sao?',
   'mkbw.banner.onTitle': 'Bàn phím chưa kiểm chứng',
-  'mkbw.banner.onBody': 'Nên tải bản sao lưu của {name} trước khi chỉnh.',
+  'mkbw.banner.onBody': 'Nếu {name} chạy sai, bấm Khôi phục để trả về bản sao lưu.',
   'mkbw.banner.boardStopTitle': 'Đã dừng ghi',
   'mkbw.banner.boardStopBody': '{name} chưa nhận đúng giá trị vừa lưu.',
   'mkbw.banner.sessionStopTitle': 'Đã dừng ghi',
