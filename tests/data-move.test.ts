@@ -1545,13 +1545,19 @@ describe('C.3 & C.4: reset keeps ae64.moved and a stopped keyboard stays stopped
     if (!parsed || parsed.kind !== 'data') throw new Error('expected data');
     const applied = await applyMoveData(parsed.entries, parsed.wallpaper);
     expect(applied).toEqual({ ok: true, wrote: true, wallFailed: false });
+    const sentStop = JSON.parse(stopRecord).stop;
+    const storedStop = () => JSON.parse(localStorage.getItem(`${MKBW_RECORD_PREFIX}${kbKey}`)!).stop;
+    expect(sentStop.reason).toBe('verify mismatch');
+    expect(storedStop()).toEqual(sentStop);
 
     // 3) Connecting g60 sees the persisted board stop and keeps writes stopped
     const device = useDeviceStore();
     const mkbw = useMkbwStore();
     await device.connectGenericMock('g60', { latencyMs: 0 });
     expect(mkbw.boardStop).not.toBeNull();
-    expect(mkbw.boardStop!.reason).toBe('verify mismatch');
+    // The shown sentence is rebuilt in the app's language; the stored record stays as it was sent.
+    expect(mkbw.boardStop!.reason).toBe(t('mkbw.stop.boardToast', { name: device.displayName, what: t('mkbw.kind.perf') }));
+    expect(storedStop()).toEqual(sentStop);
     expect(device.canWrite('perf')).toBe(false);
     await device.disconnect();
   });
