@@ -1,4 +1,4 @@
-// EVD Part B — Pro player Rapid Trigger presets: data parity, pure planner, dialog UX, AE64 Max & generic writes, undo, view mode.
+// EVD Part B — Pro player Rapid Trigger presets: data parity, 0.7.0 regression, pure planner, dialog UX, AE64 Max & generic writes, undo, view mode.
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -15,13 +15,14 @@ vi.mock('../src/protocol/constants', async (importOriginal) => {
 import { GenericMockTransport, MockTransport, PHYSICAL_KEYS, TransportTimeoutError } from '../src/protocol';
 import type { Performance, PerfMode, PhysicalKey } from '../src/protocol';
 import { isWriteCommand } from '../src/protocol/safety';
-import { PRO_PRESETS, isLayer0Ready, planProPreset } from '../src/data/proPresets';
-import type { ProPreset } from '../src/data/proPresets';
+import { PRO_GAMES, PRO_PRESETS, isLayer0Ready, planProPreset } from '../src/data/proPresets';
+import type { ProPreset, ProPresetId } from '../src/data/proPresets';
 import { useDeviceStore } from '../src/stores/device';
 import { useHistoryStore } from '../src/stores/history';
 import { useKeymapStore } from '../src/stores/keymap';
 import { useMkbwStore } from '../src/stores/mkbw';
 import { perfMinMm, pickEdit, usePerformanceStore } from '../src/stores/performance';
+import type { PerfEdit } from '../src/stores/performance';
 import { useSelectionStore } from '../src/stores/selection';
 import { useSyncStore } from '../src/stores/sync';
 import { useToast } from '../src/components/ui/toast';
@@ -37,8 +38,54 @@ import { fakeProfilePollInterval } from './helpers/stopProfilePoll';
 
 vi.setConfig({ testTimeout: 30000 });
 
+interface RawFixtureRule {
+  act: number;
+  rt?: number;
+  rel?: number;
+  cont?: true;
+}
+
+interface RawFixturePreset {
+  id: string;
+  player: string;
+  game: string;
+  source: { kind: string; date: string; code?: string };
+  snap?: true;
+  groups: (RawFixtureRule & { codes: number[] })[];
+  rest: RawFixtureRule;
+}
+
+interface RawFixture {
+  presets: RawFixturePreset[];
+}
+
+interface RecordedPlan070 {
+  capped: number;
+  noMode2: boolean;
+  edits: { edit: Partial<PerfEdit>; ids: number[] }[];
+}
+
+type Plan070Fixture = Record<string, Record<string, RecordedPlan070>>;
+
+const RAW_FIXTURE = JSON.parse(readFileSync(resolve('tests/fixtures/pro-presets.json'), 'utf8')) as RawFixture;
+const PLAN_070 = JSON.parse(readFileSync(resolve('tests/fixtures/pro-presets-plan-0.7.0.json'), 'utf8')) as Plan070Fixture;
+
+const LIVE_070_IDS = ['donk', 'kyousuke', 'twistzz', 'yekindar', 'tenz', 'hyunmin'] as const;
+const FULL_PATH_SAMPLE: readonly ProPresetId[] = [
+  'donk',
+  'styko',    // no groups
+  'tn1r',     // split RT
+  'neon',     // mixed cont
+  'faide',    // no RT
+  'feyerist', // nine groups
+  'twistzz',  // capped
+  'hyunmin',  // top deadzone
+];
+
 const ALL = PHYSICAL_KEYS.map((k) => k.id);
 const keyByName = (name: string) => PHYSICAL_KEYS.find((k) => k.name === name)!;
+const presetById = (id: ProPresetId): ProPreset => PRO_PRESETS.find((p) => p.id === id)!;
+const rawPresetById = (id: ProPresetId): RawFixturePreset => RAW_FIXTURE.presets.find((p) => p.id === id)!;
 
 function makeRec(over: Partial<Performance> = {}): Performance {
   return {
@@ -57,6 +104,76 @@ function makeRec(over: Partial<Performance> = {}): Performance {
     axisCoefficient: 20500,
     ...over,
   };
+}
+
+/** Independent expectation computed directly from the JSON fixture (never calls planProPreset). */
+function expectedPlanFromFixture(
+  raw: RawFixturePreset,
+  input: {
+    keys: readonly PhysicalKey[];
+    layer0: readonly number[];
+    values: Readonly<Record<number, Performance>>;
+    minMm: number;
+    hasMode2: boolean;
+  },
+) {
+  const { keys, layer0, values, minMm, hasMode2 } = input;
+  const minUm = Math.round(minMm * 1000);
+  const noMode2 = !hasMode2 && [...raw.groups, raw.rest].some((r) => r.rt !== undefined && !r.cont);
+  const edits: Record<number, Partial<PerfEdit>> = {};
+  const ids: number[] = [];
+  let capped = 0;
+
+  for (const k of keys) {
+    const cur = values[k.id];
+    if (!cur || (cur.mode !== 0 && cur.mode !== 1 && cur.mode !== 2)) continue;
+
+    const code = layer0[k.id] ?? 0;
+    const rule: RawFixtureRule = raw.groups.find((g) => g.codes.includes(code)) ?? raw.rest;
+
+    const travelUm = cur.axisRangeMax > 0 ? cur.axisRangeMax : 3310;
+    const bottomDzUm = Math.round(cur.releaseDeadStroke * 1000);
+    const capUm = Math.floor((travelUm - bottomDzUm - 300) / 100) * 100;
+    const wantedUm = Math.round(rule.act * 1000);
+    const actUm = Math.max(minUm, Math.min(wantedUm, capUm));
+    if (actUm < wantedUm) capped++;
+    const act = actUm / 1000;
+
+    const mode: PerfMode = rule.rt === undefined
+      ? 0
+      : rule.cont
+        ? 1
+        : hasMode2 || cur.mode === 2
+          ? 2
+          : 1;
+
+    const edit: Partial<PerfEdit> = {
+      mode,
+      normalPress: act,
+      rtFirstTouch: act,
+    };
+    if (rule.rt !== undefined) {
+      edit.rtPress = Math.max(minUm, Math.round(rule.rt * 1000)) / 1000;
+      edit.rtRelease = Math.max(minUm, Math.round((rule.rel ?? rule.rt) * 1000)) / 1000;
+    }
+    if (Math.round(cur.pressDeadStroke * 1000) > actUm) edit.pressDeadStroke = act;
+
+    edits[k.id] = edit;
+    ids.push(k.id);
+  }
+
+  return { edits, ids, editable: ids.length, capped, noMode2 };
+}
+
+function expandRecordedPlan(rec: RecordedPlan070): Record<number, Partial<PerfEdit>> {
+  const out: Record<number, Partial<PerfEdit>> = {};
+  for (const group of rec.edits) {
+    for (const id of group.ids) {
+      expect(id in out).toBe(false);
+      out[id] = group.edit;
+    }
+  }
+  return out;
 }
 
 let w: VueWrapper | null = null;
@@ -91,13 +208,21 @@ async function setupGeneric(mockName: 'g75' | 'g12' | 'g60', autoWrites = true) 
 
 const openBtn = () => document.body.querySelector<HTMLButtonElement>('[data-testid="pro-presets-open"]')!;
 const applyBtn = () => document.body.querySelector<HTMLButtonElement>('[data-testid="pro-apply"]')!;
+const gameChip = (game: string) => document.body.querySelector<HTMLButtonElement>(`button[data-game="${game}"]`)!;
 const playerRadio = (id: string) => document.body.querySelector<HTMLButtonElement>(`[role="radio"][data-player="${id}"]`)!;
 
-async function openDialogAndSelect(id: string) {
-  openBtn().click();
+async function selectPlayer(id: ProPresetId) {
+  const preset = presetById(id);
+  gameChip(preset.game).click();
   await flushPromises();
   playerRadio(id).click();
   await flushPromises();
+}
+
+async function openDialogAndSelect(id: ProPresetId) {
+  openBtn().click();
+  await flushPromises();
+  await selectPlayer(id);
 }
 
 function assertReadBackMatchesPlan(
@@ -105,9 +230,21 @@ function assertReadBackMatchesPlan(
   before: Performance,
   edit: Partial<Performance>,
   generic: boolean,
+  stepUm = 1,
 ) {
+  const snap = (mm: number, minUm: number, maxUm: number): number => {
+    const gridUm = Math.round((mm * 1000) / stepUm) * stepUm;
+    return Math.min(maxUm, Math.max(minUm, gridUm)) / 1000;
+  };
+  const loUm = Math.ceil(Math.max(stepUm, 100) / stepUm) * stepUm;
+  const actHiUm = Math.floor(Math.min(before.axisRangeMax, 4000) / stepUm) * stepUm;
+  const rtHiUm = Math.floor(Math.min(2000, before.axisRangeMax) / stepUm) * stepUm;
+  const deadHiUm = Math.floor(Math.min(1000, before.axisRangeMax) / stepUm) * stepUm;
+
   const expectedMode = edit.mode ?? before.mode;
-  const expectedNormalPress = edit.normalPress ?? before.normalPress;
+  const expectedNormalPress = edit.normalPress !== undefined
+    ? (generic ? snap(edit.normalPress, loUm, actHiUm) : edit.normalPress)
+    : before.normalPress;
   const expectedNormalRelease = generic
     ? (Math.round(before.normalRelease * 1000) === Math.round(before.normalPress * 1000)
       ? expectedNormalPress
@@ -115,11 +252,21 @@ function assertReadBackMatchesPlan(
         ? before.normalRelease
         : expectedNormalPress)
     : expectedNormalPress;
-  const expectedRtFirst = edit.rtFirstTouch ?? before.rtFirstTouch;
-  const expectedRtPress = edit.rtPress ?? before.rtPress;
-  const expectedRtRelease = edit.rtRelease ?? before.rtRelease;
-  const expectedTopDz = edit.pressDeadStroke ?? before.pressDeadStroke;
-  const expectedBottomDz = edit.releaseDeadStroke ?? before.releaseDeadStroke;
+  const expectedRtFirst = edit.rtFirstTouch !== undefined
+    ? (generic ? snap(edit.rtFirstTouch, loUm, actHiUm) : edit.rtFirstTouch)
+    : before.rtFirstTouch;
+  const expectedRtPress = edit.rtPress !== undefined
+    ? (generic ? snap(edit.rtPress, loUm, rtHiUm) : edit.rtPress)
+    : before.rtPress;
+  const expectedRtRelease = edit.rtRelease !== undefined
+    ? (generic ? snap(edit.rtRelease, loUm, rtHiUm) : edit.rtRelease)
+    : before.rtRelease;
+  const expectedTopDz = edit.pressDeadStroke !== undefined
+    ? (generic ? snap(edit.pressDeadStroke, 0, deadHiUm) : edit.pressDeadStroke)
+    : before.pressDeadStroke;
+  const expectedBottomDz = edit.releaseDeadStroke !== undefined
+    ? (generic ? snap(edit.releaseDeadStroke, 0, deadHiUm) : edit.releaseDeadStroke)
+    : before.releaseDeadStroke;
 
   expect(actual.mode).toBe(expectedMode);
   expect(actual.normalPress).toBeCloseTo(expectedNormalPress, 3);
@@ -167,42 +314,50 @@ afterEach(async () => {
 // ----------------------------------------------------------------- B.1 Fixture parity & B.5 i18n
 
 describe('B.1 data matches tests/fixtures/pro-presets.json', () => {
-  interface RawFixture {
-    presets: {
-      id: string;
-      player: string;
-      game: string;
-      date: string;
-      continuous: boolean;
-      source: string;
-      groups: { keys: string; codes: string[]; act: number; rt?: number }[];
-      rest: { act: number; rt?: number };
-    }[];
-  }
+  it('PRO_PRESETS strictly equals the JSON fixture both ways and holds every invariant', () => {
+    expect(PRO_PRESETS).toHaveLength(47);
+    expect(RAW_FIXTURE.presets).toHaveLength(47);
+    expect(PRO_PRESETS).toStrictEqual(RAW_FIXTURE.presets);
+    expect(RAW_FIXTURE.presets).toStrictEqual(PRO_PRESETS);
 
-  it('every field and every number in PRO_PRESETS equals the JSON fixture', () => {
-    const raw = JSON.parse(readFileSync(resolve('tests/fixtures/pro-presets.json'), 'utf8')) as RawFixture;
-    expect(PRO_PRESETS).toHaveLength(raw.presets.length);
-    expect(PRO_PRESETS).toHaveLength(6);
+    expect(new Set(PRO_PRESETS.map((p) => p.id)).size).toBe(47);
 
-    raw.presets.forEach((fp, i) => {
-      const p = PRO_PRESETS[i];
-      expect(p.id).toBe(fp.id);
-      expect(p.player).toBe(fp.player);
-      expect(p.game).toBe(fp.game);
-      expect(p.date).toBe(fp.date);
-      expect(p.continuous).toBe(fp.continuous);
-      expect(p.source).toBe(fp.source);
-      expect(p.rest.act).toBe(fp.rest.act);
-      expect(p.rest.rt).toBe(fp.rest.rt);
-      expect(p.groups).toHaveLength(fp.groups.length);
-      fp.groups.forEach((fg, gi) => {
-        const g = p.groups[gi];
-        expect(g.codes).toEqual(fg.codes.map((hex) => Number(hex)));
-        expect(g.act).toBe(fg.act);
-        expect(g.rt).toBe(fg.rt);
-      });
-    });
+    expect(PRO_GAMES).toEqual([
+      'CS2', 'Valorant', 'Rainbow Six', 'Overwatch', 'osu!', 'PUBG',
+      'Fortnite', 'Apex Legends', 'Marvel Rivals', 'Geometry Dash', 'Rust',
+    ]);
+    expect(PRO_GAMES.map((g) => PRO_PRESETS.filter((p) => p.game === g).length)).toEqual([
+      10, 19, 3, 3, 5, 2, 1, 1, 1, 1, 1,
+    ]);
+
+    for (const p of PRO_PRESETS) {
+      expect(PRO_GAMES).toContain(p.game);
+
+      const seenCodes = new Set<number>();
+      for (const g of p.groups) {
+        expect(g.codes.length).toBeGreaterThan(0);
+        for (const code of g.codes) {
+          expect(seenCodes.has(code)).toBe(false);
+          seenCodes.add(code);
+        }
+      }
+
+      for (const rule of [...p.groups, p.rest]) {
+        expect(rule.act).toBeGreaterThanOrEqual(0.05);
+        expect(rule.act).toBeLessThanOrEqual(4);
+        if (rule.rt === undefined) {
+          expect(rule.rel).toBeUndefined();
+          expect(rule.cont).toBeUndefined();
+        } else {
+          expect(rule.rt).toBeGreaterThanOrEqual(0.1);
+          expect(rule.rt).toBeLessThanOrEqual(2);
+          if (rule.rel !== undefined) {
+            expect(rule.rel).toBeGreaterThanOrEqual(0.1);
+            expect(rule.rel).toBeLessThanOrEqual(2);
+          }
+        }
+      }
+    }
   });
 
   it('registers exact vi and en texts from B.5 including single-char ellipsis and English plurals', () => {
@@ -213,15 +368,64 @@ describe('B.1 data matches tests/fixtures/pro-presets.json', () => {
     setLocale('en');
     expect(t('pro.keysCapped', { n: 1 })).toBe('1 key has a shorter travel, so the actuation point is lowered to fit.');
     expect(t('pro.keysCapped', { n: 4 })).toBe('4 keys have a shorter travel, so the actuation point is lowered to fit.');
-    expect(t('pro.source', { date: '2026-12-11' })).toContain('(2026-12-11)');
 
     setLocale('vi');
     expect(t('pro.keysCapped', { n: 1 })).toBe('1 phím có hành trình ngắn hơn, nên điểm nhận được giảm cho vừa.');
-    expect(t('pro.source', { date: '2026-12-11' })).toContain('(2026-12-11)');
   });
 });
 
-// ----------------------------------------------------------------- B.3 / B.4 / B.6 Pure planner cases
+// ----------------------------------------------------------------- 0.7.0 regression parity
+
+describe('0.7.0 regression: the six live presets plan identically to release 0.7.0', () => {
+  it.each(['max', 'g75', 'g12'] as const)('%s (read and mixed) matches tests/fixtures/pro-presets-plan-0.7.0.json', async (board) => {
+    const device = useDeviceStore();
+    if (board === 'max') {
+      await device.connectDemo('max');
+    } else {
+      fakeProfilePollInterval();
+      await device.connectGenericMock(board, { latencyMs: 0 });
+    }
+    const perf = usePerformanceStore();
+    await perf.load();
+    const minMm = perfMinMm(device.rtPrecision, board !== 'max');
+
+    const readValues = Object.fromEntries(device.keys.map((k) => [k.id, { ...perf.values[k.id] }]));
+    const mixedValues = Object.fromEntries(device.keys.map((k) => {
+      const p = readValues[k.id];
+      return [k.id, {
+        ...p,
+        mode: [0, 1, 2, 7][k.id % 4] as PerfMode,
+        pressDeadStroke: k.id % 3 ? 0.1 : 0.25,
+        releaseDeadStroke: k.id % 5 ? 0.1 : 0.3,
+      }];
+    }));
+
+    for (const [kind, values] of [['read', readValues], ['mixed', mixedValues]] as const) {
+      const bucket = PLAN_070[`${board}/${kind}`];
+      expect(Object.keys(bucket).sort()).toEqual([...LIVE_070_IDS].sort());
+
+      for (const id of LIVE_070_IDS) {
+        const recorded = bucket[id];
+        const expectedEdits = expandRecordedPlan(recorded);
+        const plan = planProPreset(presetById(id), {
+          keys: device.keys,
+          layer0: device.layer0,
+          values,
+          minMm,
+          version: device.version,
+        });
+
+        expect(plan.capped).toBe(recorded.capped);
+        expect(plan.noMode2).toBe(recorded.noMode2);
+        expect(plan.edits).toStrictEqual(expectedEdits);
+        expect(plan.editable).toBe(Object.keys(expectedEdits).length);
+        expect(plan.ids).toEqual(device.keys.map((k) => k.id).filter((kId) => kId in expectedEdits));
+      }
+    }
+  });
+});
+
+// ----------------------------------------------------------------- B.3 / B.4 / B.6 Pure planner cases & modes
 
 describe('B.6 pure planner edge cases', () => {
   const keys3: PhysicalKey[] = [
@@ -233,7 +437,7 @@ describe('B.6 pure planner edge cases', () => {
   const v12 = { main: 1, sub: 2, hardware: 0, software: 0 };
 
   it('a remapped W follows layer0 (never position), and two keys sending W both get the W rule', () => {
-    const donk = PRO_PRESETS.find((p) => p.id === 'donk')!;
+    const donk = presetById('donk');
     const values = { 0: makeRec(), 1: makeRec(), 2: makeRec() };
     // Physical W (id 0) sends E (0x08); physical E (id 1) and Space (id 2) both send W (0x1A).
     const plan = planProPreset(donk, {
@@ -251,7 +455,7 @@ describe('B.6 pure planner edge cases', () => {
   });
 
   it('a missing key from a group is skipped cleanly without error', () => {
-    const twistzz = PRO_PRESETS.find((p) => p.id === 'twistzz')!;
+    const twistzz = presetById('twistzz');
     // None of Twistzz's group 2 (G, LShift, LWin, Space) or group 3 (Esc, `, ...) exist here.
     const values = { 0: makeRec(), 1: makeRec() };
     const plan = planProPreset(twistzz, {
@@ -268,7 +472,7 @@ describe('B.6 pure planner edge cases', () => {
   });
 
   it('a 3.3 mm key with 3.2 mm actuation is capped in integer µm (2.9 with 0.1 bottom dz, 3.0 with 0.0) and never below min', () => {
-    const twistzz = PRO_PRESETS.find((p) => p.id === 'twistzz')!;
+    const twistzz = presetById('twistzz');
     const values = {
       0: makeRec({ axisRangeMax: 3300, releaseDeadStroke: 0.1 }), // Space (wanted 3.2) -> cap 2.9
       1: makeRec({ axisRangeMax: 3300, releaseDeadStroke: 0.0 }), // LShift (wanted 3.2) -> cap 3.0
@@ -321,7 +525,7 @@ describe('B.6 pure planner edge cases', () => {
   });
 
   it('a top deadzone of 0.2 mm with 0.1 mm actuation becomes 0.1 mm; deeper actuations keep 0.2 mm', () => {
-    const hyunmin = PRO_PRESETS.find((p) => p.id === 'hyunmin')!;
+    const hyunmin = presetById('hyunmin');
     const values = {
       0: makeRec({ pressDeadStroke: 0.2, releaseDeadStroke: 0.15 }), // W -> act 0.1 -> top dz lowered to 0.1
       1: makeRec({ pressDeadStroke: 0.2, releaseDeadStroke: 0.15 }), // E (rest) -> act 1.5 -> top dz stays
@@ -341,8 +545,8 @@ describe('B.6 pure planner edge cases', () => {
   });
 
   it('firmware without mode 2 uses mode 1 for non-continuous RT unless the key is already in mode 2, and sets noMode2 only for non-continuous presets', () => {
-    const donk = PRO_PRESETS.find((p) => p.id === 'donk')!;
-    const tenz = PRO_PRESETS.find((p) => p.id === 'tenz')!;
+    const donk = presetById('donk');
+    const tenz = presetById('tenz');
     const values = {
       0: makeRec({ mode: 0 }), // W: not in mode 2 -> becomes 1 on v1.2
       1: makeRec({ mode: 2 }), // A: already in mode 2 -> stays 2 on v1.2
@@ -374,8 +578,88 @@ describe('B.6 pure planner edge cases', () => {
     expect(tenzPlan.edits[2].mode).toBe(1);
   });
 
+  it('Neon and Sato mix modes 1 and 2 in one plan on firmware 1.3; an already-mode-2 key under cont becomes 1', () => {
+    const named: [string, number][] = [
+      ['W', 0x1a], ['A', 0x04], ['S', 0x16], ['D', 0x07],
+      ['1', 0x1e], ['2', 0x1f], ['3', 0x20], ['C', 0x06],
+      ['E', 0x08], ['Caps', 0x39], ['Ctrl', 0xe0], ['Space', 0x2c],
+    ];
+    const keys: PhysicalKey[] = named.map(([name], id) => ({ ...keyByName(name), id }));
+    const layer0 = named.map(([, code]) => code);
+    const idOf = (name: string) => named.findIndex(([n]) => n === name);
+
+    const startMode0 = Object.fromEntries(keys.map((k) => [k.id, makeRec({ mode: 0 })]));
+    const neon13 = planProPreset(presetById('neon'), {
+      keys, layer0, values: startMode0, minMm: perfMinMm(0.001, false), version: v13,
+    });
+    expect(neon13.noMode2).toBe(false);
+    // Neon: WASD/C/3 are cont (mode 1), 1/2/LCtrl are non-cont RT (mode 2), E/Caps/Space are Standard (mode 0).
+    for (const k of ['W', 'A', 'S', 'D', 'C', '3']) expect(neon13.edits[idOf(k)].mode).toBe(1);
+    for (const k of ['1', '2', 'Ctrl']) expect(neon13.edits[idOf(k)].mode).toBe(2);
+    for (const k of ['E', 'Caps', 'Space']) expect(neon13.edits[idOf(k)].mode).toBe(0);
+
+    const sato13 = planProPreset(presetById('sato'), {
+      keys, layer0, values: startMode0, minMm: perfMinMm(0.001, false), version: v13,
+    });
+    expect(sato13.noMode2).toBe(false);
+    // Sato: WASD are non-cont RT (mode 2), LCtrl and rest (E, Space) are cont (mode 1).
+    for (const k of ['W', 'A', 'S', 'D']) expect(sato13.edits[idOf(k)].mode).toBe(2);
+    for (const k of ['Ctrl', 'E', 'Space']) expect(sato13.edits[idOf(k)].mode).toBe(1);
+
+    // An already-mode-2 key under a cont rule becomes mode 1 on both firmware 1.3 and 1.2.
+    const startMode2 = Object.fromEntries(keys.map((k) => [k.id, makeRec({ mode: 2 })]));
+    for (const ver of [v13, v12]) {
+      const neonFrom2 = planProPreset(presetById('neon'), {
+        keys, layer0, values: startMode2, minMm: perfMinMm(0.01, false), version: ver,
+      });
+      for (const k of ['W', 'A', 'S', 'D', 'C', '3']) expect(neonFrom2.edits[idOf(k)].mode).toBe(1);
+      for (const k of ['1', '2', 'Ctrl']) expect(neonFrom2.edits[idOf(k)].mode).toBe(2);
+
+      const satoFrom2 = planProPreset(presetById('sato'), {
+        keys, layer0, values: startMode2, minMm: perfMinMm(0.01, false), version: ver,
+      });
+      for (const k of ['Ctrl', 'E', 'Space']) expect(satoFrom2.edits[idOf(k)].mode).toBe(1);
+      for (const k of ['W', 'A', 'S', 'D']) expect(satoFrom2.edits[idOf(k)].mode).toBe(2);
+    }
+  });
+
+  it('on g12 (protocol 1.2), noMode2 is true for Neon, Sato, donk, STYKO and false for f0rsakeN, TenZ, faide', async () => {
+    fakeProfilePollInterval();
+    const device = useDeviceStore();
+    await device.connectGenericMock('g12', { latencyMs: 0 });
+    const perf = usePerformanceStore();
+    await perf.load();
+    const input = {
+      keys: device.keys,
+      layer0: device.layer0,
+      values: perf.values,
+      minMm: perfMinMm(device.rtPrecision, true),
+      version: device.version,
+    };
+
+    expect(planProPreset(presetById('neon'), input).noMode2).toBe(true);
+    expect(planProPreset(presetById('sato'), input).noMode2).toBe(true);
+    expect(planProPreset(presetById('donk'), input).noMode2).toBe(true);
+    expect(planProPreset(presetById('styko'), input).noMode2).toBe(true); // no groups; non-continuous RT in rest only
+    expect(planProPreset(presetById('f0rsaken'), input).noMode2).toBe(false);
+    expect(planProPreset(presetById('tenz'), input).noMode2).toBe(false);
+    expect(planProPreset(presetById('faide'), input).noMode2).toBe(false);
+  });
+
+  it('clamps rtPress and rtRelease independently up to minMm', () => {
+    const base = presetById('donk');
+    const run = (rest: ProPreset['rest']) => planProPreset(
+      { ...base, groups: [], rest },
+      { keys: [keys3[0]], layer0: [0x1a], values: { 0: makeRec() }, minMm: 0.2, version: v13 },
+    ).edits[0];
+
+    expect(run({ act: 1, rt: 0.1, rel: 0.3 })).toMatchObject({ rtPress: 0.2, rtRelease: 0.3 });
+    expect(run({ act: 1, rt: 0.3, rel: 0.1 })).toMatchObject({ rtPress: 0.3, rtRelease: 0.2 });
+    expect(run({ act: 1, rt: 0.1 })).toMatchObject({ rtPress: 0.2, rtRelease: 0.2 });
+  });
+
   it('skips keys with an unknown firmware mode and leaves Standard keys RT distances untouched', () => {
-    const donk = PRO_PRESETS.find((p) => p.id === 'donk')!;
+    const donk = presetById('donk');
     const values = {
       0: makeRec({ mode: 7 as PerfMode }), // unknown mode -> skipped
       1: makeRec({ mode: 1, rtPress: 0.77, rtRelease: 0.66 }), // E (rest) -> Standard, rt untouched
@@ -396,19 +680,95 @@ describe('B.6 pure planner edge cases', () => {
   });
 });
 
-// ----------------------------------------------------------------- B.6 All 6 players on AE64 Max mock
+// ----------------------------------------------------------------- All 47 planner parity against JSON fixture
 
-describe('B.6 every player on an AE64 Max mock', () => {
-  it.each(PRO_PRESETS)('$player: one perf.apply, one history entry, and mock read-back matches planned values', async (preset: ProPreset) => {
-    const { device, perf, history, sync } = await setupMax();
-    const before = Object.fromEntries(ALL.map((id) => [id, { ...perf.values[id] }]));
-    const expected = planProPreset(preset, {
+describe('all 47 presets: planner matches independent JSON expectation on AE64 Max and g75', () => {
+  it.each(['max', 'g75'] as const)('%s: all 47 presets match independent expectation computed from pro-presets.json', async (board) => {
+    const device = useDeviceStore();
+    if (board === 'max') {
+      await device.connectDemo('max');
+    } else {
+      fakeProfilePollInterval();
+      await device.connectGenericMock('g75', { latencyMs: 0 });
+    }
+    const perf = usePerformanceStore();
+    await perf.load();
+    const values = Object.fromEntries(device.keys.map((k) => [k.id, { ...perf.values[k.id] }]));
+    const minMm = perfMinMm(device.rtPrecision, board !== 'max');
+    const hasMode2 = (device.version?.main ?? 0) > 1
+      || ((device.version?.main ?? 0) === 1 && (device.version?.sub ?? 0) >= 3);
+
+    expect(PRO_PRESETS).toHaveLength(47);
+    for (let i = 0; i < PRO_PRESETS.length; i++) {
+      const actual = planProPreset(PRO_PRESETS[i], {
+        keys: device.keys,
+        layer0: device.layer0,
+        values,
+        minMm,
+        version: device.version,
+      });
+      const expected = expectedPlanFromFixture(RAW_FIXTURE.presets[i], {
+        keys: device.keys,
+        layer0: device.layer0,
+        values,
+        minMm,
+        hasMode2,
+      });
+      expect(actual).toStrictEqual(expected);
+    }
+  });
+});
+
+// ----------------------------------------------------------------- tN1R split RT through the dialog
+
+describe('tN1R split RT press/release read back through the dialog', () => {
+  it.each(['max', 'g75'] as const)('%s: tN1R writes rtPress 0.4 and rtRelease 0.55 on W; donk writes both 0.4', async (board) => {
+    const { device, sync } = board === 'max' ? await setupMax() : await setupGeneric('g75', true);
+    const transport = device.transport as MockTransport | GenericMockTransport;
+    const wKey = device.keys.find((k) => device.layer0[k.id] === 0x1a)!;
+
+    await openDialogAndSelect('tn1r');
+    applyBtn().click();
+    await flushPromises();
+    await sync.flush();
+    const tn1rW = await transport.getPerformance(wKey);
+    expect(tn1rW.mode).toBe(2);
+    expect(tn1rW.rtPress).toBeCloseTo(0.4, 3);
+    expect(tn1rW.rtRelease).toBeCloseTo(0.55, 3);
+
+    await openDialogAndSelect('donk');
+    applyBtn().click();
+    await flushPromises();
+    await sync.flush();
+    const donkW = await transport.getPerformance(wKey);
+    expect(donkW.mode).toBe(2);
+    expect(donkW.rtPress).toBeCloseTo(0.4, 3);
+    expect(donkW.rtRelease).toBeCloseTo(0.4, 3);
+  });
+});
+
+// ----------------------------------------------------------------- B.6 Sample full path on AE64 Max mock
+
+describe('B.6 sample presets full path on AE64 Max mock', () => {
+  it.each(FULL_PATH_SAMPLE)('%s: one perf.apply, mock read-back matches JSON expectation, no other-family writes, one undo restores every key', async (id: ProPresetId) => {
+    const { device, perf, history, sync } = await setupMax(
+      id === 'hyunmin'
+        ? (p) => {
+            const wId = keyByName('W').id;
+            p.values = { ...p.values, [wId]: { ...p.values[wId], pressDeadStroke: 0.2 } };
+          }
+        : undefined,
+    );
+    const before = Object.fromEntries(ALL.map((kId) => [kId, { ...perf.values[kId] }]));
+    const beforeEdits = Object.fromEntries(ALL.map((kId) => [kId, pickEdit(before[kId])]));
+    const expected = expectedPlanFromFixture(rawPresetById(id), {
       keys: device.keys,
       layer0: device.layer0,
       values: before,
       minMm: perfMinMm(device.rtPrecision, false),
-      version: device.version,
+      hasMode2: true,
     });
+    if (id === 'hyunmin') expect(expected.edits[keyByName('W').id].pressDeadStroke).toBe(0.1);
 
     const applySpy = vi.spyOn(perf, 'apply');
     const transport = device.transport as MockTransport;
@@ -419,7 +779,7 @@ describe('B.6 every player on an AE64 Max mock', () => {
       }
     });
 
-    await openDialogAndSelect(preset.id);
+    await openDialogAndSelect(id);
     applyBtn().click();
     await flushPromises();
 
@@ -438,28 +798,45 @@ describe('B.6 every player on an AE64 Max mock', () => {
     // Keymap (0x03), lighting (0x05), and advanced keys (0x06) stay untouched.
     expect(otherFamilyWrites).toEqual([]);
 
-    // Exactly one history entry: one undo clears the stack.
+    // One undo + flush restores every edit field on every key and empties history.
     history.undo();
+    await flushPromises();
+    await sync.flush();
     expect(history.canUndo).toBe(false);
+    for (const k of device.keys) {
+      expect(pickEdit(perf.values[k.id])).toEqual(beforeEdits[k.id]);
+      expect(pickEdit(await transport.getPerformance(k))).toEqual(beforeEdits[k.id]);
+    }
   });
 });
 
-// ----------------------------------------------------------------- B.6 Every player on another keyboard (generic mock)
+// ----------------------------------------------------------------- B.6 Sample full path on generic g75 and protocol 1.2 g12
 
-describe('B.6 every player on another keyboard (generic g75 and protocol 1.2 g12)', () => {
-  it.each(PRO_PRESETS)('$player on g75: one perf.apply, one history entry, read-back matches planned values', async (preset: ProPreset) => {
+describe('B.6 sample presets full path on generic g75 and protocol 1.2 g12', () => {
+  it.each(FULL_PATH_SAMPLE)('%s on g75: one perf.apply, mock read-back matches JSON expectation, no other-family writes, one undo restores every key', async (id: ProPresetId) => {
     const { device, perf, history, sync } = await setupGeneric('g75', true);
+    if (id === 'hyunmin') {
+      const wKey = device.keys.find((k) => device.layer0[k.id] === 0x1a)!;
+      perf.values = { ...perf.values, [wKey.id]: { ...perf.values[wKey.id], pressDeadStroke: 0.2 } };
+    }
     const before = Object.fromEntries(device.keys.map((k) => [k.id, { ...perf.values[k.id] }]));
-    const expected = planProPreset(preset, {
+    const beforeEdits = Object.fromEntries(device.keys.map((k) => [k.id, pickEdit(before[k.id])]));
+    const expected = expectedPlanFromFixture(rawPresetById(id), {
       keys: device.keys,
       layer0: device.layer0,
       values: before,
       minMm: perfMinMm(device.rtPrecision, true),
-      version: device.version,
+      hasMode2: true,
     });
+    if (id === 'hyunmin') {
+      const wKey = device.keys.find((k) => device.layer0[k.id] === 0x1a)!;
+      expect(expected.edits[wKey.id].pressDeadStroke).toBe(0.1);
+    }
 
+    const transport = device.transport as GenericMockTransport;
+    const startIdx = transport.frameLog.length;
     const applySpy = vi.spyOn(perf, 'apply');
-    await openDialogAndSelect(preset.id);
+    await openDialogAndSelect(id);
     applyBtn().click();
     await flushPromises();
 
@@ -467,20 +844,34 @@ describe('B.6 every player on another keyboard (generic g75 and protocol 1.2 g12
     expect(history.canUndo).toBe(true);
 
     await sync.flush();
-    const transport = device.transport as GenericMockTransport;
+    const stepUm = Math.round(device.rtPrecision * 1000);
     for (const k of device.keys) {
       const readBack = await transport.getPerformance(k);
-      assertReadBackMatchesPlan(readBack, before[k.id], expected.edits[k.id], true);
+      assertReadBackMatchesPlan(readBack, before[k.id], expected.edits[k.id], true, stepUm);
     }
 
+    // Keymap (0x03), lighting (0x05), and advanced keys (0x06) stay untouched.
+    const otherFamilyWrites = transport.frameLog
+      .slice(startIdx)
+      .map((e) => e.req)
+      .filter((b) => isWriteCommand(b) && (b[0] === 0x03 || b[0] === 0x05 || b[0] === 0x06));
+    expect(otherFamilyWrites).toEqual([]);
+
+    // One undo + flush restores every edit field on every key and empties history.
     history.undo();
+    await flushPromises();
+    await sync.flush();
     expect(history.canUndo).toBe(false);
+    for (const k of device.keys) {
+      expect(pickEdit(perf.values[k.id])).toEqual(beforeEdits[k.id]);
+      expect(pickEdit(await transport.getPerformance(k))).toEqual(beforeEdits[k.id]);
+    }
   });
 
   it('g12 (protocol 1.2, no mode 2): shows noMode2 note for donk, hides for TenZ, writes mode 1 and reads back mode 1', async () => {
     const { device, perf, sync } = await setupGeneric('g12', true);
     const before = Object.fromEntries(device.keys.map((k) => [k.id, { ...perf.values[k.id] }]));
-    const donk = PRO_PRESETS.find((p) => p.id === 'donk')!;
+    const donk = presetById('donk');
     const expected = planProPreset(donk, {
       keys: device.keys,
       layer0: device.layer0,
@@ -493,8 +884,7 @@ describe('B.6 every player on another keyboard (generic g75 and protocol 1.2 g12
     await openDialogAndSelect('tenz');
     expect(document.body.querySelector('[data-testid="pro-no-mode2"]')).toBeNull();
 
-    playerRadio('donk').click();
-    await flushPromises();
+    await selectPlayer('donk');
     expect(document.body.querySelector('[data-testid="pro-no-mode2"]')?.textContent).toBe(t('pro.noMode2'));
 
     applyBtn().click();
@@ -505,7 +895,7 @@ describe('B.6 every player on another keyboard (generic g75 and protocol 1.2 g12
     const wKey = device.keys.find((k) => device.layer0[k.id] === 0x1a)!;
     const readW = await transport.getPerformance(wKey);
     expect(readW.mode).toBe(1);
-    assertReadBackMatchesPlan(readW, before[wKey.id], expected.edits[wKey.id], true);
+    assertReadBackMatchesPlan(readW, before[wKey.id], expected.edits[wKey.id], true, Math.round(device.rtPrecision * 1000));
   });
 });
 
@@ -581,7 +971,7 @@ describe('B.6 undo, selection, view mode, and dialog behavior', () => {
       p.values = next;
     });
     const before = Object.fromEntries(ALL.map((id) => [id, { ...perf.values[id] }]));
-    const twistzz = PRO_PRESETS.find((p) => p.id === 'twistzz')!;
+    const twistzz = presetById('twistzz');
     const expected = planProPreset(twistzz, {
       keys: device.keys,
       layer0: device.layer0,
@@ -702,7 +1092,7 @@ describe('B.6 undo, selection, view mode, and dialog behavior', () => {
     const dlg = document.body.querySelector('[role="dialog"]')!;
     const group = dlg.querySelector<HTMLElement>('[role="radiogroup"]')!;
     const radios = [...group.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
-    expect(radios).toHaveLength(6);
+    expect(radios).toHaveLength(10);
     expect(dlg.querySelectorAll('img')).toHaveLength(0);
     expect(dlg.querySelectorAll('.dlg__foot button')).toHaveLength(1);
 
@@ -714,19 +1104,23 @@ describe('B.6 undo, selection, view mode, and dialog behavior', () => {
     // HID naming distinguishes Left Win as LWin (not raw "Left Win" JSON string).
     expect([...dlg.querySelectorAll('.pro__key')].map((el) => el.textContent)).toContain('LWin');
 
-    // Keyboard ArrowDown moves selection to kyousuke (no capped keys, LShift & LCtrl from HID naming).
+    // Keyboard ArrowDown moves selection to the next CS2 player (NiKo, no capped keys).
     radios[0].focus();
     radios[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
     await flushPromises();
     expect(radios[1].getAttribute('aria-checked')).toBe('true');
+    expect(dlg.querySelector('[data-testid="pro-capped"]')).toBeNull();
+
+    // kyousuke uses LShift & LCtrl from HID naming and has no capped keys.
+    playerRadio('kyousuke').click();
+    await flushPromises();
     expect(dlg.querySelector('[data-testid="pro-capped"]')).toBeNull();
     const kyoKeys = [...dlg.querySelectorAll('.pro__key')].map((el) => el.textContent);
     expect(kyoKeys).toContain('LShift');
     expect(kyoKeys).toContain('LCtrl');
 
     // TenZ (Valorant): shows TenZ note, hides CS2 note.
-    playerRadio('tenz').click();
-    await flushPromises();
+    await selectPlayer('tenz');
     expect(dlg.querySelector('[data-testid="pro-cs2"]')).toBeNull();
     expect(dlg.querySelector('[data-testid="pro-tenz"]')?.textContent).toBe(t('pro.tenzNote'));
   });

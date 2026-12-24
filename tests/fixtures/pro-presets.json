@@ -1,51 +1,54 @@
 {
-  "unit": "mm",
-  "read": "2026-12-20",
-  "note": "codes are HID usages on layer 0; no rt = Standard (no Rapid Trigger); date = last update on prosettings.net",
-  "presets": [
-    { "id": "donk", "player": "donk", "game": "CS2", "date": "2026-12-11", "continuous": false,
-      "source": "14867b251ec6bd47514f576aa547df5e7289",
-      "groups": [
-        { "keys": "W A S D", "codes": ["0x1A", "0x04", "0x16", "0x07"], "act": 1.5, "rt": 0.4 },
-        { "keys": "Left Win", "codes": ["0xE3"], "act": 4.0 }
-      ],
-      "rest": { "act": 1.5 } },
-    { "id": "kyousuke", "player": "kyousuke", "game": "CS2", "date": "2026-12-10", "continuous": false,
-      "source": "e3a4ff0a9ff22bd3ffc986f41675beb6fa45",
-      "groups": [
-        { "keys": "W A S D", "codes": ["0x1A", "0x04", "0x16", "0x07"], "act": 0.9, "rt": 0.4 },
-        { "keys": "Left Shift, Left Ctrl", "codes": ["0xE1", "0xE0"], "act": 1.5 },
-        { "keys": "Space", "codes": ["0x2C"], "act": 2.7 }
-      ],
-      "rest": { "act": 2.0 } },
-    { "id": "twistzz", "player": "Twistzz", "game": "CS2", "date": "2026-11-28", "continuous": false,
-      "source": "1bd596e9066fbd984d1c0e089a97b0b3d3ba",
-      "groups": [
-        { "keys": "W A S D", "codes": ["0x1A", "0x04", "0x16", "0x07"], "act": 1.1, "rt": 0.3 },
-        { "keys": "G, Left Shift, Left Win, Space", "codes": ["0x0A", "0xE1", "0xE3", "0x2C"], "act": 3.2 },
-        { "keys": "Esc ` Tab Q Caps Backspace Enter and arrows", "codes": ["0x29", "0x35", "0x2B", "0x14", "0x39", "0x2A", "0x28", "0x52", "0x50", "0x51", "0x4F"], "act": 1.8 }
-      ],
-      "rest": { "act": 1.3 } },
-    { "id": "yekindar", "player": "YEKINDAR", "game": "CS2", "date": "2026-12-15", "continuous": false,
-      "source": "0d9536f641358004ccc54e36a2409dc19784",
-      "groups": [
-        { "keys": "W A S D", "codes": ["0x1A", "0x04", "0x16", "0x07"], "act": 0.7, "rt": 0.7 },
-        { "keys": "Space", "codes": ["0x2C"], "act": 1.0 }
-      ],
-      "rest": { "act": 0.5, "rt": 0.5 } },
-    { "id": "tenz", "player": "TenZ", "game": "Valorant", "date": "2026-12-14", "continuous": true,
-      "source": "28cf2e9f936cd72fed9bc326a36c49eaf3ea",
-      "groups": [
-        { "keys": "W A S D, Left Ctrl", "codes": ["0x1A", "0x04", "0x16", "0x07", "0xE0"], "act": 0.4, "rt": 0.4 },
-        { "keys": "Esc Tab Caps Space", "codes": ["0x29", "0x2B", "0x39", "0x2C"], "act": 3.0, "rt": 0.4 }
-      ],
-      "rest": { "act": 1.0, "rt": 0.4 } },
-    { "id": "hyunmin", "player": "HYUNMIN", "game": "Valorant", "date": "2026-12-07", "continuous": false,
-      "source": "676f8ba4039a9124ce07d7c1a1b32ddc35d2",
-      "groups": [
-        { "keys": "W A S D", "codes": ["0x1A", "0x04", "0x16", "0x07"], "act": 0.1, "rt": 0.15 },
-        { "keys": "Left Ctrl", "codes": ["0xE0"], "act": 2.0, "rt": 0.15 }
-      ],
-      "rest": { "act": 1.5, "rt": 0.15 } }
-  ]
+ "unit": "mm",
+ "read": "2026-12-24",
+ "note": "codes = HID usages on layer 0; no rt = Standard; rel = release distance when it differs from press; cont = continuous RT for that rule. F-row and nav keys follow rest. snap = the original profile also turns on SOCD / Rappy Snappy, the preset does not.",
+ "presets": [
+  {"id":"donk","player":"donk","game":"CS2","source":{"kind":"prosettings","date":"2026-12-11","code":"14867b251ec6bd47514f576aa547df5e7289"},"rest":{"act":1.5},"groups":[{"codes":[26,4,22,7],"act":1.5,"rt":0.4},{"codes":[227],"act":4}]},
+  {"id":"niko","player":"NiKo","game":"CS2","source":{"kind":"interview","date":"2026-04-08"},"groups":[{"codes":[26,4,22,7],"act":1.2,"rt":0.3,"cont":true},{"codes":[44],"act":2}],"rest":{"act":1.5}},
+  {"id":"twistzz","player":"Twistzz","game":"CS2","source":{"kind":"prosettings","date":"2026-11-28","code":"1bd596e9066fbd984d1c0e089a97b0b3d3ba"},"rest":{"act":1.3},"groups":[{"codes":[26,4,22,7],"act":1.1,"rt":0.3},{"codes":[10,225,227,44],"act":3.2},{"codes":[41,53,43,20,57,42,40,82,80,81,79],"act":1.8}]},
+  {"id":"yekindar","player":"YEKINDAR","game":"CS2","source":{"kind":"prosettings","date":"2026-12-15","code":"0d9536f641358004ccc54e36a2409dc19784"},"rest":{"act":0.5,"rt":0.5},"groups":[{"codes":[26,4,22,7],"act":0.7,"rt":0.7},{"codes":[44],"act":1}]},
+  {"id":"kyousuke","player":"kyousuke","game":"CS2","source":{"kind":"prosettings","date":"2026-12-10","code":"e3a4ff0a9ff22bd3ffc986f41675beb6fa45"},"rest":{"act":2},"groups":[{"codes":[26,4,22,7],"act":0.9,"rt":0.4},{"codes":[225,224],"act":1.5},{"codes":[44],"act":2.7}]},
+  {"id":"elige","player":"EliGE","game":"CS2","source":{"kind":"prosettings","date":"2026-12-11","code":"64ae158e44ee0914e103cc5586fec1461d06"},"rest":{"act":2,"rt":0.3,"rel":0.4},"groups":[{"codes":[4,7,22,26],"act":0.2,"rt":0.3,"rel":0.4},{"codes":[6,13,17,20,21,23,25,27,29],"act":2.2,"rt":0.3,"rel":0.4},{"codes":[53,226,227,228,230],"act":3.5,"rt":0.3,"rel":0.4},{"codes":[8,224,225],"act":2.2},{"codes":[10,43,57],"act":2.7,"rt":0.3,"rel":0.4},{"codes":[41,44],"act":2}]},
+  {"id":"jks","player":"jks","game":"CS2","source":{"kind":"prosettings","date":"2026-12-20","code":"d43915b9ec117696830421c8ef34cd18d270"},"rest":{"act":1.5},"groups":[{"codes":[4,7,22,26],"act":1.5,"rt":0.15},{"codes":[79,80,81,82,226,227],"act":3.5},{"codes":[10,41,44,57,225],"act":3}]},
+  {"id":"tn1r","player":"tN1R","game":"CS2","source":{"kind":"prosettings","date":"2026-12-18","code":"0eef6b09008410824c93629efdf7298a034c"},"rest":{"act":0.4},"groups":[{"codes":[4,7,22,26,31,33,34],"act":0.4,"rt":0.4,"rel":0.55},{"codes":[30,32],"act":0.45,"rt":0.45,"rel":0.63},{"codes":[224,225],"act":1.15,"rt":1.15,"rel":1.31},{"codes":[44],"act":1.71,"rt":1.71,"rel":1.89}]},
+  {"id":"styko","player":"STYKO","game":"CS2","source":{"kind":"prosettings","date":"2026-10-28","code":"b55c36a53fc10c790cdee35e91470ce200bb"},"rest":{"act":0.4,"rt":0.4},"groups":[]},
+  {"id":"djoko","player":"Djoko","game":"CS2","source":{"kind":"prosettings","date":"2026-12-19","code":"0b147808b004e051f45cc4e0f37ae80092a2"},"rest":{"act":1,"rt":0.5},"groups":[{"codes":[20],"act":2.5,"rt":0.5}]},
+  {"id":"tenz","player":"TenZ","game":"Valorant","source":{"kind":"prosettings","date":"2026-12-14","code":"28cf2e9f936cd72fed9bc326a36c49eaf3ea"},"rest":{"act":1,"rt":0.4,"cont":true},"groups":[{"codes":[26,4,22,7,224],"act":0.4,"rt":0.4,"cont":true},{"codes":[41,43,57,44],"act":3,"rt":0.4,"cont":true}]},
+  {"id":"aspas","player":"aspas","game":"Valorant","source":{"kind":"prosettings","date":"2026-12-14","code":"78f7950fb2896b5528db0b9c86b632249822"},"rest":{"act":1,"rt":1},"groups":[]},
+  {"id":"f0rsaken","player":"f0rsakeN","game":"Valorant","source":{"kind":"prosettings","date":"2026-11-23","code":"db78b730fcd4a6edba1b489ca312b253ad57"},"rest":{"act":2,"rt":0.15,"cont":true},"groups":[{"codes":[4,7,22,26,224],"act":0.3,"rt":0.15,"cont":true}]},
+  {"id":"something","player":"something","game":"Valorant","source":{"kind":"prosettings","date":"2026-12-18","code":"7d3ea446f4fe4bf16a7be7ea9dd7a5d4944f"},"rest":{"act":0.1,"rt":0.15,"cont":true},"groups":[{"codes":[8,20,44],"act":0.8,"rt":0.15,"cont":true},{"codes":[225],"act":1.1,"rt":0.15,"cont":true}]},
+  {"id":"jinggg","player":"Jinggg","game":"Valorant","source":{"kind":"prosettings","date":"2026-12-14","code":"349268378ba365698de8048338d51e8ff402"},"rest":{"act":2,"rt":0.2,"cont":true},"groups":[{"codes":[4,7,22,26,224],"act":0.1,"rt":0.2,"cont":true},{"codes":[25],"act":2},{"codes":[225],"act":1,"rt":0.2,"cont":true}]},
+  {"id":"primmie","player":"Primmie","game":"Valorant","source":{"kind":"prosettings","date":"2026-12-14","code":"e85680a29743dfbf9e91327fb85328031ca7"},"rest":{"act":0.3,"rt":0.3,"cont":true},"groups":[{"codes":[224],"act":0.1,"rt":0.1,"cont":true}]},
+  {"id":"derke","player":"Derke","game":"Valorant","source":{"kind":"prosettings","date":"2026-12-14","code":"24ea00f09c65dc75e4b136eeabbfc2647ffd"},"rest":{"act":0.4},"groups":[{"codes":[4,7,22,26],"act":0.2,"rt":0.25},{"codes":[33],"act":1}]},
+  {"id":"chronicle","player":"Chronicle","game":"Valorant","source":{"kind":"prosettings","date":"2026-12-09","code":"397dd05d671cde00f3ad525907f4d6c158c4"},"rest":{"act":1},"groups":[{"codes":[4,7,22,26],"act":0.1,"rt":0.25}]},
+  {"id":"yay","player":"yay","game":"Valorant","source":{"kind":"prosettings","date":"2026-12-14","code":"4b161eb043fc4b152bb0c82bab6d49f236c1"},"rest":{"act":2,"rt":0.15},"groups":[{"codes":[4,6,7,22,26],"act":0.1,"rt":0.15},{"codes":[41,44,227],"act":4,"rt":0.15}],"snap":true},
+  {"id":"benjyfishy","player":"benjyfishy","game":"Valorant","source":{"kind":"prosettings","date":"2026-12-18","code":"3315deac1c1a005e4e0e07615bc59834dbaa"},"rest":{"act":0.1},"groups":[{"codes":[6,20,33],"act":1.2},{"codes":[8],"act":1.2,"rt":1.2,"cont":true},{"codes":[44],"act":2}]},
+  {"id":"oxy","player":"OXY","game":"Valorant","source":{"kind":"prosettings","date":"2026-12-18","code":"33c6b39c03e1b51c6edcd24d4b09bbec2141"},"rest":{"act":0.1,"rt":0.15},"groups":[{"codes":[8,20,27],"act":1,"rt":0.15}]},
+  {"id":"meteor","player":"Meteor","game":"Valorant","source":{"kind":"prosettings","date":"2026-12-01","code":"029ebafac876b1a89065b326b732cece4535"},"rest":{"act":1},"groups":[{"codes":[4,7,22,26],"act":0.3,"rt":0.15},{"codes":[44],"act":1,"rt":0.15},{"codes":[224],"act":0.1,"rt":0.15},{"codes":[225],"act":0.2}]},
+  {"id":"wo0t","player":"Wo0t","game":"Valorant","source":{"kind":"prosettings","date":"2026-11-30","code":"3293da9d509bf952ecbf7007f875fb7af8d7"},"rest":{"act":1.2,"rt":0.4},"groups":[]},
+  {"id":"miniboo","player":"MiniBoo","game":"Valorant","source":{"kind":"prosettings","date":"2026-11-16","code":"b9d92be365ee19519ac765f8a16488f3714e"},"rest":{"act":1.5},"groups":[{"codes":[4,7,22,26],"act":1,"rt":1},{"codes":[6,16],"act":2},{"codes":[57],"act":2.5}]},
+  {"id":"neon","player":"Neon","game":"Valorant","source":{"kind":"prosettings","date":"2026-12-14","code":"ef8780779eebaeca0177cfb57b46b6a6e682"},"rest":{"act":1.2},"groups":[{"codes":[4,7,22,26],"act":0.1,"rt":0.15,"cont":true},{"codes":[30,31],"act":0.1,"rt":0.3},{"codes":[6],"act":1.2,"rt":0.15,"cont":true},{"codes":[8],"act":2.5},{"codes":[32],"act":0.1,"rt":0.3,"cont":true},{"codes":[57],"act":4},{"codes":[224],"act":2,"rt":0.3}]},
+  {"id":"sato","player":"Sato","game":"Valorant","source":{"kind":"prosettings","date":"2026-12-18","code":"cf28a9e98ea980c54e3ab394f94b225b2ea4"},"rest":{"act":1,"rt":1,"cont":true},"groups":[{"codes":[4,7,22,26],"act":0.3,"rt":0.3},{"codes":[224],"act":0.1,"rt":0.15,"cont":true}]},
+  {"id":"trent","player":"trent","game":"Valorant","source":{"kind":"prosettings","date":"2026-11-03","code":"9ad1f5cc57a9057700b6a0222d3a1b4d729f"},"rest":{"act":0.7,"rt":0.8},"groups":[]},
+  {"id":"florescent","player":"florescent","game":"Valorant","source":{"kind":"prosettings","date":"2026-12-07","code":"88645138d453456d2f8901ab79c4f7451f1d"},"rest":{"act":1,"rt":0.4},"groups":[]},
+  {"id":"hyunmin","player":"HYUNMIN","game":"Valorant","source":{"kind":"prosettings","date":"2026-12-07","code":"676f8ba4039a9124ce07d7c1a1b32ddc35d2"},"rest":{"act":1.5,"rt":0.15},"groups":[{"codes":[26,4,22,7],"act":0.1,"rt":0.15},{"codes":[224],"act":2,"rt":0.15}]},
+  {"id":"shaiiko","player":"Shaiiko","game":"Rainbow Six","source":{"kind":"prosettings","date":"2026-11-03","code":"03d1f85429f88d19434ce65408584868651f"},"rest":{"act":1.7,"rt":0.15,"cont":true},"groups":[{"codes":[227],"act":4,"rt":0.15,"cont":true}]},
+  {"id":"spoit","player":"Spoit","game":"Rainbow Six","source":{"kind":"prosettings","date":"2026-12-07","code":"922d334ede6145e9950c0189079fa581351f"},"rest":{"act":0.1,"rt":0.15},"groups":[{"codes":[9,44],"act":0.5,"rt":0.15}],"snap":true},
+  {"id":"beaulo","player":"Beaulo","game":"Rainbow Six","source":{"kind":"prosettings","date":"2026-10-26","code":"b71428746525928a84861303092685984aa1"},"rest":{"act":0.4,"rt":0.4},"groups":[{"codes":[4,7,8,20,22,26,224],"act":0.1,"rt":0.4},{"codes":[44],"act":4,"rt":0.4}]},
+  {"id":"kronik","player":"Kronik","game":"Overwatch","source":{"kind":"wooting","date":"2026-12-24","code":"88880e9fadd950f5c17b65dab002d51a82a5"},"rest":{"act":0.3,"rt":0.3},"groups":[{"codes":[20,33,225],"act":0.85,"rt":0.3},{"codes":[44],"act":0.85},{"codes":[57],"act":0.8,"rt":0.3}],"snap":true},
+  {"id":"lukemino","player":"Lukemino","game":"Overwatch","source":{"kind":"wooting","date":"2026-12-24","code":"6c9bacad566f41d8027895228b6de665ecb3"},"rest":{"act":1},"groups":[{"codes":[4,7],"act":1,"rt":0.15}],"snap":true},
+  {"id":"cjay","player":"Cjay","game":"Overwatch","source":{"kind":"wooting","date":"2026-12-24","code":"4a90c8b2d094aec67f15b92195fef7d4843e"},"rest":{"act":1},"groups":[{"codes":[4,7,22,26],"act":1.5,"rt":1},{"codes":[225],"act":1.5}],"snap":true},
+  {"id":"mrekk","player":"mrekk","game":"osu!","source":{"kind":"osuconfigs","date":"2026-12-24"},"groups":[],"rest":{"act":0.8,"rt":0.6}},
+  {"id":"akolibed","player":"Akolibed","game":"osu!","source":{"kind":"osuconfigs","date":"2026-12-24"},"groups":[],"rest":{"act":0.8,"rt":0.2}},
+  {"id":"ninerik","player":"NINERIK","game":"osu!","source":{"kind":"osuconfigs","date":"2026-12-24"},"groups":[],"rest":{"act":0.8,"rt":0.4}},
+  {"id":"lifeline","player":"lifeline","game":"osu!","source":{"kind":"osuconfigs","date":"2026-12-24"},"groups":[],"rest":{"act":0.8,"rt":0.3}},
+  {"id":"nyanpotato","player":"NyanPotato","game":"osu!","source":{"kind":"osuconfigs","date":"2026-12-24"},"groups":[],"rest":{"act":0.5,"rt":0.15}},
+  {"id":"tgltn","player":"TGLTN","game":"PUBG","source":{"kind":"community","date":"2026-12-24","code":"03e91cca522d904a280fedb6925aae99130a"},"rest":{"act":0.2,"rt":0.2,"rel":0.45,"cont":true},"groups":[{"codes":[4,7,22,26,225],"act":0.4,"rt":0.2,"rel":0.45,"cont":true},{"codes":[40,41,42,56,79,80,81,82,229],"act":0.2},{"codes":[6,8,16,20,21,43],"act":0.1,"rt":0.2,"rel":0.45,"cont":true},{"codes":[5,9,13,24,29],"act":1,"rt":0.2,"rel":0.45,"cont":true},{"codes":[44,53],"act":3.5,"rt":0.2,"rel":0.45,"cont":true},{"codes":[27],"act":2,"rt":0.2,"rel":0.45,"cont":true}],"snap":true},
+  {"id":"feyerist","player":"feyerist","game":"PUBG","source":{"kind":"community","date":"2026-12-24","code":"e83cb12ec99fa118061d212f7bd503202890"},"rest":{"act":3},"groups":[{"codes":[4,7,8,20,22,26],"act":0.1,"rt":0.1,"cont":true},{"codes":[5,9,21,30,31,32,33,34,35,43,224],"act":1},{"codes":[16,17,29,44,226],"act":2},{"codes":[23,25,27],"act":1.5},{"codes":[6],"act":0.8,"rt":0.1,"cont":true},{"codes":[10],"act":1.6},{"codes":[56],"act":0.95},{"codes":[57],"act":4},{"codes":[225],"act":0.35,"rt":0.4}],"snap":true},
+  {"id":"peterbot","player":"Peterbot","game":"Fortnite","source":{"kind":"community","date":"2026-12-24","code":"76aa17ae91aa8c754f97197899409348edde"},"rest":{"act":1},"groups":[{"codes":[8],"act":0.1},{"codes":[9],"act":1,"rt":0.4,"cont":true}]},
+  {"id":"faide","player":"faide","game":"Apex Legends","source":{"kind":"community","date":"2026-12-24","code":"7efbdb8e8ae8fe080d40b7cc3b8d785db2c9"},"rest":{"act":0.1},"groups":[{"codes":[20,25,226,227],"act":4},{"codes":[27,29,44,224],"act":1.5},{"codes":[23,33],"act":1},{"codes":[34,43],"act":2.5},{"codes":[41,225],"act":3.2},{"codes":[6],"act":2},{"codes":[32],"act":0.5}]},
+  {"id":"necros","player":"Necros","game":"Marvel Rivals","source":{"kind":"community","date":"2026-12-24","code":"23387fd6f9babd3b17cd8593fed3bcda9d75"},"rest":{"act":0.8,"rt":0.4},"groups":[{"codes":[4,7,10,22,26,27,29,30,31,32,33,224],"act":0.1,"rt":0.4},{"codes":[8,225],"act":0.3,"rt":0.4},{"codes":[227],"act":4,"rt":0.4}]},
+  {"id":"zoink","player":"Zoink","game":"Geometry Dash","source":{"kind":"wooting","date":"2026-12-24","code":"26c5947d350ab4e8eb7a2acdf4a36a3d0c07"},"rest":{"act":1.6},"groups":[{"codes":[26],"act":0.4,"rt":0.4},{"codes":[4,7,225],"act":0.4,"rt":1},{"codes":[44,224],"act":0.4,"rt":0.3},{"codes":[82],"act":0.4,"rt":0.15,"rel":0.25}]},
+  {"id":"trausi","player":"trausi","game":"Rust","source":{"kind":"community","date":"2026-12-24","code":"491fc65c1323d38fd5296d45d958e3cb484c"},"rest":{"act":1},"groups":[{"codes":[22,26],"act":0.4,"rt":0.15,"cont":true},{"codes":[4,7,224],"act":0.2,"rt":0.15,"cont":true},{"codes":[41,43],"act":3},{"codes":[8],"act":0.1,"rt":0.15,"cont":true},{"codes":[44],"act":0.6,"rt":0.15,"cont":true}]}
+ ]
 }

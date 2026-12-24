@@ -140,7 +140,7 @@ const MAX_WIDTH_EXCEPTIONS: readonly string[] = [
   // New in EVD: Dialog teleports to <body>, where .shell--generic never matches, and it has to fit a narrow window on every
   // keyboard.
   'src/components/performance/ProPresetsDialog.vue | (max-width: 560px) | .pro | grid-template-columns: minmax(0, 1fr); gap: var(--s-3)',
-  'src/components/performance/ProPresetsDialog.vue | (max-width: 560px) | .pro__list | display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-1)',
+  'src/components/performance/ProPresetsDialog.vue | (max-width: 560px) | .pro__list | display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-1); max-height: 240px',
   'src/components/performance/ProPresetsDialog.vue | (max-width: 560px) | .pro__row | flex-direction: column; align-items: flex-start',
   'src/components/performance/ProPresetsDialog.vue | (max-width: 560px) | .pro__val | white-space: normal; overflow-wrap: break-word; max-width: 100%',
 ];
