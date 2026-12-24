@@ -23,7 +23,7 @@ import CustomSwitchForm from './CustomSwitchForm.vue';
 import type { LearnSpec } from './CustomSwitchForm.vue';
 import SwitchPackPanel from './SwitchPackPanel.vue';
 import SwitchPackImport from './SwitchPackImport.vue';
-import { groupKeys, identityOrder, swatchForKeySwitch } from './switchGroups';
+import { groupKeys, identityOrder, swatchForKeySwitch, swatchForOwnRow } from './switchGroups';
 import type { KeyGroup } from './switchGroups';
 import {
   CUSTOM_SWITCH_MAX, GENERIC_START, GENERIC_UID,
@@ -1580,7 +1580,7 @@ function onInnerEscape(e: KeyboardEvent) {
               @click="selectImported(item)"
               @keydown="onImportedKey"
             >
-              <SwitchSwatch :color="item.row.color" :id="item.row.id" />
+              <SwitchSwatch v-bind="swatchForOwnRow(item.row)" />
               <span class="sw-opt__text">
                 <span v-if="importedBrandOf(item)" class="sw-opt__brand">{{ importedBrandOf(item) }}</span>
                 <span class="sw-opt__name" :title="importedLabel(item)">{{ importedLabel(item) }}</span>
@@ -1684,7 +1684,7 @@ function onInnerEscape(e: KeyboardEvent) {
                   @click="selectImported(item)"
                   @keydown="onCustomKey"
                 >
-                  <SwitchSwatch :color="item.row.color" :id="item.row.id" />
+                  <SwitchSwatch v-bind="swatchForOwnRow(item.row)" />
                   <span class="sw-opt__text">
                     <span v-if="item.maker" class="sw-opt__brand">{{ item.maker }}</span>
                     <span class="sw-opt__name" :title="importedLabel(item)">{{ importedLabel(item) }}</span>
@@ -1931,7 +1931,7 @@ function onInnerEscape(e: KeyboardEvent) {
                   <span v-else class="nm">{{ t('sw.kinds', { n: keyGroups.length }) }}</span>
                   <IconArrowRight class="arrow" :size="16" aria-hidden="true" />
                 </template>
-                <SwitchSwatch v-if="chosen.kind === 'imported'" :color="chosen.row.color" :id="chosen.row.id" size="sm" />
+                <SwitchSwatch v-if="chosen.kind === 'imported'" v-bind="swatchForOwnRow(chosen.row)" size="sm" />
                 <SwitchSwatch v-else-if="chosenShared" :color="chosenShared.color" :id="chosenShared.id" size="sm" />
                 <SwitchSwatch v-else :color="chosenColor" custom size="sm" />
                 <span class="nm">{{ chosenDisplayName }}</span>
@@ -2300,7 +2300,9 @@ function onInnerEscape(e: KeyboardEvent) {
 .swp__subtabs { flex: none; margin-top: calc(var(--s-1) * -1); }
 .swp__subtabs--grow { flex: 1 1 auto; min-width: 0; }
 .swp__subtabs :deep(.tabs__tab) { padding-top: 6px; padding-bottom: 8px; }
-.swp__ownbar { display: flex; align-items: center; gap: var(--s-2); flex: none; }
+/* Too narrow for the tabs and "Remove this list" side by side: the button takes its own line. */
+.swp__ownbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1) var(--s-2); flex: none; }
+.swp__ownbar > .btn { margin-left: auto; }
 .swp__remove-ask {
   display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--s-2) var(--s-3);
   padding: var(--s-2) var(--s-3); border-radius: var(--r-control);

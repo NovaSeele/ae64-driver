@@ -4,6 +4,7 @@ import { findShared } from '../../data/sharedSwitches';
 import { makerOfGroup } from '../../data/switchDisplay';
 import { t } from '../../i18n/vi';
 import type { SwitchEntry } from '../../protocol/switches';
+import { ownRowDisplay } from '../../swl';
 import type { SwlRow } from '../../swl';
 import type { KeySwitch } from '../../stores/performance';
 
@@ -87,6 +88,11 @@ export function groupKeys(
   );
 }
 
+/** An own-list row shows the photo of its id only when it is that switch; ids collide, so any other row is drawn in its own colour. */
+export function swatchForOwnRow(row: SwlRow): SwatchProps {
+  return ownRowDisplay(row).known ? { color: row.color, id: row.id } : { color: row.color };
+}
+
 /** Resolves SwitchSwatch props for any KeySwitch identity (§9.4). */
 export function swatchForKeySwitch(ks: KeySwitch | undefined, customSwitches: readonly CustomSwitch[]): SwatchProps {
   if (!ks) return { color: '' };
@@ -98,9 +104,9 @@ export function swatchForKeySwitch(ks: KeySwitch | undefined, customSwitches: re
       const user = customSwitches.find((u) => u.uid === ks.custom.uid);
       return { color: user?.color ?? '', custom: true };
     }
-    case 'imported': return { color: ks.row.color, id: ks.row.id };
+    case 'imported': return swatchForOwnRow(ks.row);
     case 'catalog': return { color: ks.entry.color, id: ks.entry.id };
     case 'unnamed': return { color: '', custom: true };
-    case 'unknown': return { color: '', id: ks.triple.axisV2Id };
+    case 'unknown': return { color: '' }; // no photo: the id alone does not say which switch it is
   }
 }

@@ -10,6 +10,7 @@ import * as path from 'node:path';
 
 import fixture from './fixtures/su66max-own-list.json';
 import SwitchCard from '../src/components/performance/SwitchCard.vue';
+import { swatchForKeySwitch, swatchForOwnRow } from '../src/components/performance/switchGroups';
 import SwitchTab from '../src/components/switch/SwitchTab.vue';
 import SwitchListResult from '../src/components/switch/SwitchListResult.vue';
 import { installPerfTabGuard, routes } from '../src/router';
@@ -29,7 +30,7 @@ import {
   switchListKey,
 } from '../src/swl';
 import type { SwlRow, SwlRowTuple } from '../src/swl';
-import { OTHER_TAB, makerOfGroup, makerTabs, switchBrand, switchName } from '../src/data/switchDisplay';
+import { OTHER_TAB, makerOfGroup, makerTabs, switchBrand, switchImage, switchName } from '../src/data/switchDisplay';
 import { SHARED_SWITCHES, sharedById } from '../src/data/sharedSwitches';
 import { foldText } from '../src/data/customSwitch';
 import * as kbiSave from '../src/kbi/save';
@@ -777,5 +778,311 @@ describe('Guard: no .vue file reads row.name or row.group of an own-list row dir
       });
     }
     expect(violations).toEqual([]);
+  });
+});
+
+describe('Own-list swatch rule: photo only when ownRowDisplay(row).known, never for unknown', () => {
+  const UNKNOWN_18560: SwlRow = { id: 18560, rangeUm: 3300, coefficient: 15000, name: '别的轴', group: 'other', color: '#00ff00' };
+  const KNOWN_18560: SwlRow = { id: 18560, rangeUm: 3600, coefficient: 20224, name: '星瞳轴', group: 'other', color: '#ffffff' };
+
+  function normalizeCssColor(color: string): string {
+    const probe = document.createElement('div');
+    probe.style.color = color;
+    return probe.style.color;
+  }
+
+  function expectPhotoSwatch(el: Element | null, id: number, label: string) {
+    expect(el, `${label}: swatch missing`).not.toBeNull();
+    expect(el!.tagName.toLowerCase(), `${label}: expected img`).toBe('img');
+    expect(el!.getAttribute('src'), `${label}: img src`).toContain(String(id));
+  }
+
+  function expectDrawnSwatch(el: Element | null, color: string | null, label: string) {
+    expect(el, `${label}: swatch missing`).not.toBeNull();
+    expect(el!.tagName.toLowerCase(), `${label}: expected svg`).toBe('svg');
+    expect(el!.classList.contains('swatch'), `${label}: svg.swatch`).toBe(true);
+    const stem = el!.querySelector<SVGPathElement>('.swatch__stem');
+    expect(stem, `${label}: .swatch__stem`).not.toBeNull();
+    expect(stem!.style.fill, `${label}: stem fill`).toBe(color ? normalizeCssColor(color) : '');
+  }
+
+  function expectHostPhoto(host: Element, id: number, label: string) {
+    expect(host.querySelector('svg.swatch'), `${label}: unexpected svg.swatch`).toBeNull();
+    expectPhotoSwatch(host.querySelector('img.swatch'), id, label);
+  }
+
+  function expectHostDrawn(host: Element, color: string | null, label: string) {
+    expect(host.querySelector('img'), `${label}: unexpected img`).toBeNull();
+    expectDrawnSwatch(host.querySelector('svg.swatch'), color, label);
+  }
+
+  it('pure: swatchForOwnRow and swatchForKeySwitch include id only when ownRowDisplay(row).known, never for unknown', () => {
+    const byNumbers: SwlRow = { id: 18560, rangeUm: 3600, coefficient: 20224, name: '别的轴', group: 'other', color: '#112233' };
+    const byRawName: SwlRow = { id: 18560, rangeUm: 3300, coefficient: 15000, name: '星瞳轴', group: 'other', color: '#445566' };
+
+    expect(swatchForOwnRow(byNumbers)).toEqual({ color: '#112233', id: 18560 });
+    expect(swatchForOwnRow(byRawName)).toEqual({ color: '#445566', id: 18560 });
+    const unknownOwn = swatchForOwnRow(UNKNOWN_18560);
+    expect(unknownOwn).toEqual({ color: '#00ff00' });
+    expect('id' in unknownOwn).toBe(false);
+
+    expect(swatchForKeySwitch({ kind: 'imported', row: byNumbers }, [])).toEqual({ color: '#112233', id: 18560 });
+    expect(swatchForKeySwitch({ kind: 'imported', row: byRawName }, [])).toEqual({ color: '#445566', id: 18560 });
+    const unknownImported = swatchForKeySwitch({ kind: 'imported', row: UNKNOWN_18560 }, []);
+    expect(unknownImported).toEqual({ color: '#00ff00' });
+    expect('id' in unknownImported).toBe(false);
+
+    const unknownTriple = swatchForKeySwitch(
+      { kind: 'unknown', triple: { axisV2Id: 18560, axisRangeMax: 3300, axisCoefficient: 15000 } },
+      [],
+    );
+    expect(unknownTriple).toEqual({ color: '' });
+    expect('id' in unknownTriple).toBe(false);
+  });
+
+  it('mounted: unknown id-18560 own row draws its colour while known id-18560 shows photo across card, tab, picker, and return dialog', async () => {
+    const img18560 = switchImage(18560);
+    expect(img18560, 'switchImage(18560) must be defined under vitest').toBeDefined();
+    expect(img18560).toContain('18560');
+
+    installLocks();
+    try {
+      const { device, perf } = await setupGeneric(BOARD);
+      const mock = device.transport as unknown as {
+        storage: {
+          ram: { axis: Map<string, { axisV2Id: number; axisRangeMax: number; axisCoefficient: number }> };
+          flash: { axis: Map<string, { axisV2Id: number; axisRangeMax: number; axisCoefficient: number }> };
+        };
+      };
+      const k0 = device.keys[0];
+      const k1 = device.keys[1];
+      for (const k of device.keys) {
+        const pk = `${k.row}:${k.col}`;
+        const row = k.id === k0.id ? UNKNOWN_18560 : KNOWN_18560;
+        for (const bank of [mock.storage.ram, mock.storage.flash]) {
+          const ax = bank.axis.get(pk);
+          if (ax) {
+            ax.axisV2Id = row.id;
+            ax.axisRangeMax = row.rangeUm;
+            ax.axisCoefficient = row.coefficient;
+          }
+        }
+      }
+      const mkbw = useMkbwStore();
+      await waitForAutoWrites(mkbw);
+      await perf.load(true);
+      saveSwitchList(BOARD, { from: 'v2-dev.xsyd.top', kind: 'v2', rows: [UNKNOWN_18560, KNOWN_18560] });
+      await flushPromises();
+
+      // SwitchTab: key caps, list rows, and SwitchCard big swatch
+      const tabW = keep(mount(SwitchTab, {
+        global: { plugins: [activePinia, makeRouter()], stubs: { transition: true } },
+        attachTo: document.body,
+      }));
+      await flushPromises();
+
+      expectHostDrawn(tabW.find(`.kb__key[data-key="${k0.id}"]`).element, UNKNOWN_18560.color, 'SwitchTab unknown key cap');
+      expectHostPhoto(tabW.find(`.kb__key[data-key="${k1.id}"]`).element, 18560, 'SwitchTab known key cap');
+
+      const mapRows = tabW.findAll('.swp__list .swp__row');
+      expect(mapRows).toHaveLength(2);
+      const unknownMapRow = mapRows.find((r) => r.find('.swp__name').text() === '别的轴')!;
+      const knownMapRow = mapRows.find((r) => r.find('.swp__name').text() === 'Starry Pupil')!;
+      expectHostDrawn(unknownMapRow.element, UNKNOWN_18560.color, 'SwitchTab unknown list row');
+      expectHostPhoto(knownMapRow.element, 18560, 'SwitchTab known list row');
+
+      // Select unknown group -> SwitchCard big swatch
+      await unknownMapRow.trigger('click');
+      await flushPromises();
+      expectHostDrawn(tabW.find('.swc__current').element, UNKNOWN_18560.color, 'SwitchCard big swatch (unknown)');
+
+      // Select known group -> SwitchCard big swatch
+      await knownMapRow.trigger('click');
+      await flushPromises();
+      expectHostPhoto(tabW.find('.swc__current').element, 18560, 'SwitchCard big swatch (known)');
+
+      tabW.unmount();
+      document.body.innerHTML = '';
+
+      // SwitchCard rows with several switches
+      const multiCard = keep(mount(SwitchCard, {
+        props: { ids: [k0.id, k1.id] },
+        global: { plugins: [activePinia, makeRouter()], stubs: { transition: true } },
+        attachTo: document.body,
+      }));
+      await flushPromises();
+      const cardRows = multiCard.findAll('.swc__rows .swc__row');
+      expect(cardRows).toHaveLength(2);
+      expectHostDrawn(
+        cardRows.find((r) => r.find('.swc__name').text() === '别的轴')!.element,
+        UNKNOWN_18560.color,
+        'SwitchCard multi-row (unknown)',
+      );
+      expectHostPhoto(
+        cardRows.find((r) => r.find('.swc__name').text() === 'Starry Pupil')!.element,
+        18560,
+        'SwitchCard multi-row (known)',
+      );
+      multiCard.unmount();
+      document.body.innerHTML = '';
+
+      // SwitchPicker from k0 (unknown): tab tiles, search tiles, chosen line, and "from" swatch (unknown -> known)
+      const unkCard = keep(mount(SwitchCard, {
+        props: { ids: [k0.id] },
+        global: { plugins: [activePinia, makeRouter()], stubs: { transition: true } },
+        attachTo: document.body,
+      }));
+      await flushPromises();
+      await unkCard.findAll('.swc__foot button')[0].trigger('click');
+      await flushPromises();
+
+      const tabTiles = [...document.body.querySelectorAll<HTMLElement>('.swp__list .sw-opt[data-swl-id="18560"]')];
+      expect(tabTiles).toHaveLength(2);
+      const unkTabTile = tabTiles.find((el) => el.querySelector('.sw-opt__name')?.textContent?.trim() === '别的轴')!;
+      const knownTabTile = tabTiles.find((el) => el.querySelector('.sw-opt__name')?.textContent?.trim() === 'Starry Pupil')!;
+      expectHostDrawn(unkTabTile, UNKNOWN_18560.color, 'Picker tab tile (unknown)');
+      expectHostPhoto(knownTabTile, 18560, 'Picker tab tile (known)');
+
+      // Search tiles
+      const search = document.body.querySelector<HTMLInputElement>('.csw-search__in')!;
+      search.value = '别的轴';
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+      await flushPromises();
+      const unkSearchTiles = [...document.body.querySelectorAll<HTMLElement>('.csw-radios .sw-opt[data-swl-id="18560"]')];
+      expect(unkSearchTiles).toHaveLength(1);
+      expectHostDrawn(unkSearchTiles[0], UNKNOWN_18560.color, 'Picker search tile (unknown)');
+
+      search.value = 'Starry Pupil';
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+      await flushPromises();
+      const knownSearchTiles = [...document.body.querySelectorAll<HTMLElement>('.csw-radios .sw-opt[data-swl-id="18560"]')];
+      expect(knownSearchTiles).toHaveLength(1);
+      expectHostPhoto(knownSearchTiles[0], 18560, 'Picker search tile (known)');
+
+      search.value = '';
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+      await flushPromises();
+
+      // Chosen line (unknown alone, same switch as k0)
+      const unkTileNow = [...document.body.querySelectorAll<HTMLElement>('.swp__list .sw-opt[data-swl-id="18560"]')]
+        .find((el) => el.querySelector('.sw-opt__name')?.textContent?.trim() === '别的轴')!;
+      unkTileNow.click();
+      await flushPromises();
+      const changeSingleUnk = document.body.querySelector('.swp__change')!;
+      expectHostDrawn(changeSingleUnk, UNKNOWN_18560.color, 'Picker chosen line (unknown)');
+
+      // "from" swatch (unknown) -> chosen swatch (known)
+      const knownTileNow = [...document.body.querySelectorAll<HTMLElement>('.swp__list .sw-opt[data-swl-id="18560"]')]
+        .find((el) => el.querySelector('.sw-opt__name')?.textContent?.trim() === 'Starry Pupil')!;
+      knownTileNow.click();
+      await flushPromises();
+      const unkToKnownSwatches = [...document.body.querySelectorAll('.swp__change .swatch')];
+      expect(unkToKnownSwatches).toHaveLength(2);
+      expectDrawnSwatch(unkToKnownSwatches[0], UNKNOWN_18560.color, 'Picker "from" swatch (unknown)');
+      expectPhotoSwatch(unkToKnownSwatches[1], 18560, 'Picker chosen swatch (known)');
+
+      unkCard.unmount();
+      document.body.innerHTML = '';
+
+      // SwitchPicker from k1 (known): chosen line (known alone) and "from" swatch (known) -> chosen swatch (unknown)
+      const knownCard = keep(mount(SwitchCard, {
+        props: { ids: [k1.id] },
+        global: { plugins: [activePinia, makeRouter()], stubs: { transition: true } },
+        attachTo: document.body,
+      }));
+      await flushPromises();
+      await knownCard.findAll('.swc__foot button')[0].trigger('click');
+      await flushPromises();
+
+      const k1Tiles = [...document.body.querySelectorAll<HTMLElement>('.swp__list .sw-opt[data-swl-id="18560"]')];
+      const k1KnownTile = k1Tiles.find((el) => el.querySelector('.sw-opt__name')?.textContent?.trim() === 'Starry Pupil')!;
+      const k1UnkTile = k1Tiles.find((el) => el.querySelector('.sw-opt__name')?.textContent?.trim() === '别的轴')!;
+
+      k1KnownTile.click();
+      await flushPromises();
+      expectHostPhoto(document.body.querySelector('.swp__change')!, 18560, 'Picker chosen line (known)');
+
+      k1UnkTile.click();
+      await flushPromises();
+      const knownToUnkSwatches = [...document.body.querySelectorAll('.swp__change .swatch')];
+      expect(knownToUnkSwatches).toHaveLength(2);
+      expectPhotoSwatch(knownToUnkSwatches[0], 18560, 'Picker "from" swatch (known)');
+      expectDrawnSwatch(knownToUnkSwatches[1], UNKNOWN_18560.color, 'Picker chosen swatch (unknown)');
+
+      knownCard.unmount();
+      document.body.innerHTML = '';
+
+      // SwitchReturnDialog: swap k0 (unknown -> known) and k1 (known -> unknown) so both from & to cover unknown and known
+      const planK0 = perf.planGenericSwitch([k0.id], {
+        origin: 'list',
+        rangeUm: KNOWN_18560.rangeUm,
+        coefficient: KNOWN_18560.coefficient,
+        assign: null,
+      });
+      expect((await perf.applyGenericSwitch(planK0, { replaced: false })).ok).toBe(true);
+      const planK1 = perf.planGenericSwitch([k1.id], {
+        origin: 'list',
+        rangeUm: UNKNOWN_18560.rangeUm,
+        coefficient: UNKNOWN_18560.coefficient,
+        assign: null,
+      });
+      expect((await perf.applyGenericSwitch(planK1, { replaced: false })).ok).toBe(true);
+      await flushPromises();
+
+      const retCard = keep(mount(SwitchCard, {
+        props: { ids: [k0.id, k1.id] },
+        global: { plugins: [activePinia, makeRouter()], stubs: { transition: true } },
+        attachTo: document.body,
+      }));
+      await flushPromises();
+      await retCard.find('[data-testid="switch-return-btn"]').trigger('click');
+      await flushPromises();
+
+      const retRows = [...document.body.querySelectorAll<HTMLElement>('[data-testid="switch-return-rows"] .swr__row')];
+      expect(retRows).toHaveLength(2);
+      const knownToUnkRet = retRows.find((r) => {
+        const names = [...r.querySelectorAll('.swr__name')].map((n) => n.textContent?.trim());
+        return names[0] === 'Starry Pupil' && names[1] === '别的轴';
+      })!;
+      const unkToKnownRet = retRows.find((r) => {
+        const names = [...r.querySelectorAll('.swr__name')].map((n) => n.textContent?.trim());
+        return names[0] === '别的轴' && names[1] === 'Starry Pupil';
+      })!;
+      expect(knownToUnkRet, 'return row known -> unknown').toBeDefined();
+      expect(unkToKnownRet, 'return row unknown -> known').toBeDefined();
+
+      const k2uRetSwatches = [...knownToUnkRet.querySelectorAll('.swr__pair .swatch')];
+      expect(k2uRetSwatches).toHaveLength(2);
+      expectPhotoSwatch(k2uRetSwatches[0], 18560, 'Return dialog from (known)');
+      expectDrawnSwatch(k2uRetSwatches[1], UNKNOWN_18560.color, 'Return dialog to (unknown)');
+
+      const u2kRetSwatches = [...unkToKnownRet.querySelectorAll('.swr__pair .swatch')];
+      expect(u2kRetSwatches).toHaveLength(2);
+      expectDrawnSwatch(u2kRetSwatches[0], UNKNOWN_18560.color, 'Return dialog from (unknown)');
+      expectPhotoSwatch(u2kRetSwatches[1], 18560, 'Return dialog to (known)');
+    } finally {
+      removeLocks();
+    }
+  }, 15_000);
+
+  it('mounted: unknown triple with id 18560 and numbers outside every list shows no img on card and key cap', async () => {
+    const { device, perf } = await setupGeneric(BOARD);
+    saveSwitchList(BOARD, { from: 'v2-dev.xsyd.top', kind: 'v2', rows: SU66_ROWS });
+    setAllKeysTriple(perf, 18560, 3333, 15555);
+    await flushPromises();
+
+    const k0 = device.keys[0];
+    expect(perf.keySwitch(k0.id)?.kind).toBe('unknown');
+
+    const tabW = keep(mount(SwitchTab, {
+      global: { plugins: [activePinia, makeRouter()], stubs: { transition: true } },
+      attachTo: document.body,
+    }));
+    await flushPromises();
+
+    expectHostDrawn(tabW.find(`.kb__key[data-key="${k0.id}"]`).element, null, 'Unknown triple key cap');
+    await tabW.find('.swp__row').trigger('click');
+    await flushPromises();
+    expectHostDrawn(tabW.find('.swc__current').element, null, 'Unknown triple SwitchCard');
   });
 });
