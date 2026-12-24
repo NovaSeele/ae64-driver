@@ -20,7 +20,7 @@ import { findShared } from '../../data/sharedSwitches';
 import { switchBrand, switchName } from '../../data/switchDisplay';
 import { switchCellKey } from '../../lib/switchRecord';
 import { genericPlanRefusalText } from '../../lib/switchOpText';
-import { usableRowCount } from '../../swl';
+import { ownRowDisplay, usableRowCount } from '../../swl';
 import { useDeviceStore } from '../../stores/device';
 import { useMkbwStore } from '../../stores/mkbw';
 import { customSwitchName, usePerformanceStore } from '../../stores/performance';
@@ -216,7 +216,7 @@ function swatchOf(g: KeyGroup) {
 
 function nameOf(g: KeyGroup): string {
   switch (g.identity.kind) {
-    case 'imported': return g.identity.row.name || t('sw.unknown');
+    case 'imported': return ownRowDisplay(g.identity.row).name || t('sw.unknown');
     case 'catalog': return switchName(g.identity.entry);
     case 'custom': return customSwitchName(g.identity.custom);
     case 'unnamed': return t('csw.unnamed');
@@ -229,7 +229,8 @@ function metaOf(g: KeyGroup): string {
   const n = g.ids.length;
   switch (g.identity.kind) {
     case 'imported': {
-      return `${shownMaker(g.identity.row.group)} · ${t('sw.keys', { n })}`;
+      const what = ownRowDisplay(g.identity.row).maker ?? t('sw.groupOther');
+      return `${what} · ${t('sw.keys', { n })}`;
     }
     case 'catalog': {
       const e = g.identity.entry;
@@ -255,7 +256,7 @@ function metaOf(g: KeyGroup): string {
 
 function rowName(g: KeyGroup): string {
   switch (g.identity.kind) {
-    case 'imported': return g.identity.row.name || t('sw.unknownRow', { id: g.identity.row.id });
+    case 'imported': return ownRowDisplay(g.identity.row).name || t('sw.unknownRow', { id: g.identity.row.id });
     case 'catalog': return switchName(g.identity.entry);
     case 'custom': return customSwitchName(g.identity.custom);
     case 'unnamed': return t('csw.unnamed');

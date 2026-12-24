@@ -1,7 +1,7 @@
 // Shared by SwitchCard, SwitchPicker and SwitchTab: keys grouped by resolved switch identity (DESIGN CSW §9.3, §9.4).
 import type { CustomSwitch } from '../../data/customSwitch';
 import { findShared } from '../../data/sharedSwitches';
-import { groupName } from '../../data/switchDisplay';
+import { makerOfGroup } from '../../data/switchDisplay';
 import { t } from '../../i18n/vi';
 import type { SwitchEntry } from '../../protocol/switches';
 import type { SwlRow } from '../../swl';
@@ -18,8 +18,7 @@ export interface KeyGroup {
 
 /** The maker as the user sees it: our name for a group, or "Other" for none and for "other" in any case. */
 export function shownMaker(group: string): string {
-  const g = group.trim();
-  return !g || g.toLowerCase() === 'other' ? t('sw.groupOther') : groupName(g);
+  return makerOfGroup(group) ?? t('sw.groupOther');
 }
 
 export interface SwatchProps {

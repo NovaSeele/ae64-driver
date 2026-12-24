@@ -483,7 +483,7 @@ describe('SwitchPicker generic choices, exact frame counts, identity, and ok toa
 
     expect(perf.assignments[k0.id]).toBe(SHARED_1.uid);
     const secondToast = useToast().items.value.at(-1)?.text ?? '';
-    expect(secondToast).toBe(t('swl.op.ok', { n: 1, switch: SHARED_1.name }));
+    expect(secondToast).toBe(t('swl.op.ok', { n: 1, switch: switchName(SHARED_1) }));
     expect(secondToast).not.toContain(t('swl.op.replugHint'));
   });
 

@@ -409,7 +409,7 @@ export const performanceZh: Record<keyof typeof performanceVi, string> = {
   'swl.removeBody': '只会从此浏览器中移除，不会写入键盘。你随时可以重新获取。',
   'swl.removed': '已删除 {name} 的轴体列表。',
   'swl.fetch.btn': '获取此键盘的轴体列表',
-  'swl.fetch.line': 'EverDriver 服务器会打开厂商网站并按键盘型号获取列表。不会发送你的序列号或设置。',
+  'swl.fetch.line': 'EverDriver 服务器会打开厂商网站并按键盘型号获取列表。',
   'swl.fetch.working': '正在从厂商网站获取…可能需要 1–2 分钟',
   'swl.fetch.none': '厂商网站未返回此键盘的列表。共享列表仍可使用。',
   'swl.fetch.failed': '未能从厂商网站获取。共享列表仍可使用。',

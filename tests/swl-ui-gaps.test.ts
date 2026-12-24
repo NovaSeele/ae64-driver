@@ -345,11 +345,23 @@ describe('The keyboard’s own list: names, tabs, arrow keys, search', () => {
 
   it('U5: makers with the same shown name share one tab', async () => {
     const { board, id } = await setup();
-    saveSwitchList(board, { from: 'hub.xsyd.top', kind: 'v2', rows: [row(20001, 'One', 'Gateron'), row(20002, 'Two', 'GATERON'), row(20003, 'Three', 'Other'), row(20004, 'Four', '')] });
+    saveSwitchList(board, {
+      from: 'hub.xsyd.top',
+      kind: 'v2',
+      rows: [
+        row(20001, 'One', 'Gateron'),
+        row(20002, 'Two', 'GATERON'),
+        row(20003, 'Three', 'gateron'),
+        row(20004, 'Four', 'Gateron'),
+        row(20005, 'Five', 'GATERON'),
+        row(20006, 'Six', 'Other'),
+        row(20007, 'Seven', ''),
+      ],
+    });
     await openPicker(id);
     const labels = [...document.querySelectorAll('.swp__subtabs [role="tab"]')].map((e) => e.textContent!.replace(/\s*\d+\s*$/, '').trim());
     expect(labels).toEqual(['Gateron', 'Khác']);
-    expect(document.querySelectorAll('.swp__list .sw-opt')).toHaveLength(2);
+    expect(document.querySelectorAll('.swp__list .sw-opt')).toHaveLength(5);
   });
 
   it('G-23: arrow keys skip a row out of range, in the tab and in the search; the search counts own rows', async () => {

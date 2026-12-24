@@ -5,5 +5,6 @@ export * from './fragment';
 export * from './parse';
 export * from './store';
 export * from './rows';
+export * from './display';
 export * from './send';
 export * from './server';

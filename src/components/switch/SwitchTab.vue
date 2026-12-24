@@ -21,6 +21,7 @@ import { GENERIC_UID, switchCaps, writeSwitchCaps } from '../../data/customSwitc
 import type { SwitchCapsView } from '../../data/customSwitch';
 import { findShared } from '../../data/sharedSwitches';
 import { switchBrand, switchName } from '../../data/switchDisplay';
+import { ownRowDisplay } from '../../swl';
 import { switchCellKey } from '../../lib/switchRecord';
 import { useDeviceStore } from '../../stores/device';
 import { useMkbwStore } from '../../stores/mkbw';
@@ -132,7 +133,7 @@ function swatchOfKey(keyId: number) {
 
 function rowName(g: KeyGroup): string {
   switch (g.identity.kind) {
-    case 'imported': return g.identity.row.name || t('sw.unknownRow', { id: g.identity.row.id });
+    case 'imported': return ownRowDisplay(g.identity.row).name || t('sw.unknownRow', { id: g.identity.row.id });
     case 'catalog': return switchName(g.identity.entry);
     case 'custom': return customSwitchName(g.identity.custom);
     case 'unnamed': return t('csw.unnamed');
@@ -144,7 +145,8 @@ function rowName(g: KeyGroup): string {
 function metaOf(g: KeyGroup): string {
   switch (g.identity.kind) {
     case 'imported': {
-      return `${shownMaker(g.identity.row.group)} · ${mm(g.identity.row.rangeUm)} mm`;
+      const what = ownRowDisplay(g.identity.row).maker ?? t('sw.groupOther');
+      return `${what} · ${mm(g.identity.row.rangeUm)} mm`;
     }
     case 'catalog': {
       const e = g.identity.entry;
@@ -195,7 +197,7 @@ function nameOfKey(k: PhysicalKey): string | undefined {
   if (!ks) return undefined;
   switch (ks.kind) {
     case 'lost': return undefined; // travelAria already names lost keys as csw.lost
-    case 'imported': return ks.row.name || t('sw.unknown');
+    case 'imported': return ownRowDisplay(ks.row).name || t('sw.unknown');
     case 'custom': return ks.custom.uid === GENERIC_UID ? t('csw.generic') : ks.custom.name;
     case 'catalog': return switchName(ks.entry);
     case 'unnamed': return t('csw.unnamed');

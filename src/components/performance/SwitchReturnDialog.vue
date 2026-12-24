@@ -11,6 +11,7 @@ import SwitchSwatch from './SwitchSwatch.vue';
 import { switchIdentityKey, swatchForKeySwitch } from './switchGroups';
 import type { SwatchProps } from './switchGroups';
 import { switchName } from '../../data/switchDisplay';
+import { ownRowDisplay } from '../../swl';
 import { SETTINGS_MKBW_ROUTE } from '../../lib/mkbwUi';
 import { recoveryToastAction } from '../../lib/mkbwRoute';
 import {
@@ -70,7 +71,7 @@ function describeTriple(ks: KeySwitch, triple: SwitchTargetTriple): { key: strin
   const numbers = t('csw.metaUnnamed', { mm: formatUmMm3(triple.rangeUm), coef: triple.coefficient });
   let label: string;
   switch (ks.kind) {
-    case 'imported': label = ks.row.name || numbers; break;
+    case 'imported': label = ownRowDisplay(ks.row).name || numbers; break;
     case 'catalog': label = switchName(ks.entry); break;
     case 'custom': label = customSwitchName(ks.custom); break;
     default: label = numbers; break;

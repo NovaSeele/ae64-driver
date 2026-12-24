@@ -57,7 +57,6 @@ import {
   serializeForCopy,
   switchListKey,
 } from '../src/swl';
-import { sharedById } from '../src/data/sharedSwitches';
 import * as kbiSave from '../src/kbi/save';
 import { GenericMockTransport, MockTransport, SAVE_GROUP } from '../src/protocol';
 import { setLocale } from '../src/i18n/locale';
@@ -66,7 +65,6 @@ import { en as enDict } from '../src/i18n/en';
 import { zh as zhDict } from '../src/i18n/zh';
 import { isProfilePoll } from './helpers/profilePoll';
 
-const UR_ICE = sharedById(12432)!; // 12432, 3310 / 20500
 const G60_BOARD = '00550060';
 const OTHER_BOARD = '00990077';
 const AE64_MAX_BOARD = '0030000d';
@@ -939,14 +937,14 @@ describe('SWL-3C same-tab leaveForMaker, bookmark guard, copy code, and desktop 
 });
 
 describe('SWL-3C stored list on generic board: picker, live updates, key names, row states, search, removal & 0 HID', () => {
-  it('updates picker and SwitchTab key names at once via subscribeSwitchLists, prefers list name over shared, groups as in file, marks outside/fixedList & differsFromShared, searches, and removes after confirm', async () => {
+  it('updates picker and SwitchTab key names at once via subscribeSwitchLists, groups via makerTabs, marks outside/fixedList & differsFromShared, searches, and removes after confirm', async () => {
     const { device, mock, perf } = await setupGeneric();
     const board = device.info!.boardIdHex.toLowerCase();
 
-    // Put UR Ice exact triple (12432, 3310, 20500) on all keys: initially resolves to shared "UR Ice HE-Ex"
+    // Put an unlisted id with UR Ice's unique (R, c) (20001, 3310, 20500) on all keys: initially resolves to shared "UR Ice HE-Ex"
     const nextVals = { ...perf.values };
     for (const k of device.keys) {
-      nextVals[k.id] = { ...nextVals[k.id], axisV2Id: UR_ICE.id, axisRangeMax: UR_ICE.rangeMax, axisCoefficient: UR_ICE.coefficient };
+      nextVals[k.id] = { ...nextVals[k.id], axisV2Id: 20001, axisRangeMax: 3310, axisCoefficient: 20500 };
     }
     perf.values = nextVals;
     await flushPromises();
@@ -961,22 +959,26 @@ describe('SWL-3C stored list on generic board: picker, live updates, key names, 
     expect(tabW.find('[data-testid="switch-list-import"]').exists()).toBe(false);
 
     // Import a list for this board:
-    // - row 0: exact UR Ice triple with board's OWN name ("Board Own Ice") -> must win over shared!
-    // - row 1: known shared id 12464 with DIFFERENT numbers -> marked "khác danh mục chung"
-    // - row 2: out-of-bounds range (900 µm) -> greyed with "ngoài khoảng ứng dụng ghi được"
+    // - 5 TTC rows (including id 20001 "Board Own Ice") -> TTC gets its own tab
+    // - known shared id 12464 with DIFFERENT numbers and name -> in Khác, marked "khác danh mục chung"
+    // - out-of-bounds range (900 µm) -> in Khác, greyed with "ngoài khoảng ứng dụng ghi được"
     const swl = useSwitchListStore();
     swl.paste(makeListJson({
       board,
       kind: 'v2',
       rows: [
-        [UR_ICE.id, UR_ICE.rangeMax, UR_ICE.coefficient, 'Board Own Ice', 'TTC', '#88c0d0'],
+        [20001, 3310, 20500, 'Board Own Ice', 'TTC', '#88c0d0'],
+        [20002, 3400, 20000, 'Board TTC 2', 'TTC', '#88c0d0'],
+        [20003, 3400, 20000, 'Board TTC 3', 'TTC', '#88c0d0'],
+        [20004, 3400, 20000, 'Board TTC 4', 'TTC', '#88c0d0'],
+        [20005, 3400, 20000, 'Board TTC 5', 'TTC', '#88c0d0'],
         [12464, 3450, 21000, 'Modified Wukong', 'GATERON', '#d08770'],
         [19000, 900, 20000, 'Too Short Switch', 'GATERON', '#bf616a'],
       ],
     }));
     await flushPromises();
 
-    // Key name in SwitchTab updated AT ONCE to the list's own name (before shared list!)
+    // Key name in SwitchTab updated AT ONCE to the list's own name
     expect(tabW.find('.swp__name').text()).toBe('Board Own Ice');
     // SwitchListEmpty is gone, single SwitchListResult is shown in SwitchCard
     expect(tabW.find('[data-testid="switch-list-empty"]').exists()).toBe(false);
@@ -990,17 +992,17 @@ describe('SWL-3C stored list on generic board: picker, live updates, key names, 
     await flushPromises();
     expect(document.body.querySelectorAll('[data-testid="switch-list-result"]')).toHaveLength(1);
 
-    // Tab "Của phím này" shows count 3 and is selected
+    // Tab "Của phím này" shows count 7 and is selected
     const ownTab = document.body.querySelector<HTMLElement>('[role="tab"][data-id="own"]')!;
     expect(ownTab.getAttribute('aria-selected')).toBe('true');
-    expect(ownTab.querySelector('.tabs__n')?.textContent).toBe('3');
+    expect(ownTab.querySelector('.tabs__n')?.textContent).toBe('7');
 
-    // Groups preserve file order: TTC first, Gateron second
+    // Groups follow makerTabs: 5-row TTC tab first, remaining 2 rows under other last
     const subTabs = [...document.body.querySelectorAll<HTMLElement>('.swp__subtabs [role="tab"]')];
-    expect(subTabs.map((x) => x.dataset.id)).toEqual(['TTC', 'GATERON']);
-    expect(document.body.querySelector('[data-swl-id="12432"] .sw-opt__name')?.textContent).toBe('Board Own Ice');
+    expect(subTabs.map((x) => x.dataset.id)).toEqual(['TTC', 'other']);
+    expect(document.body.querySelector('[data-swl-id="20001"] .sw-opt__name')?.textContent).toBe('Board Own Ice');
 
-    // Switch to GATERON sub-tab -> check differsFromShared and outside rows
+    // Switch to Khác sub-tab -> check differsFromShared and outside rows
     subTabs[1].click();
     await flushPromises();
     const diffTile = document.body.querySelector<HTMLElement>('[data-swl-id="12464"]')!;
@@ -1025,7 +1027,7 @@ describe('SWL-3C stored list on generic board: picker, live updates, key names, 
     search.value = 'Board Own Ice';
     search.dispatchEvent(new Event('input', { bubbles: true }));
     await flushPromises();
-    expect(document.body.querySelector('.csw-radios [data-swl-id="12432"] .sw-opt__name')?.textContent).toBe('Board Own Ice');
+    expect(document.body.querySelector('.csw-radios [data-swl-id="20001"] .sw-opt__name')?.textContent).toBe('Board Own Ice');
     search.value = '';
     search.dispatchEvent(new Event('input', { bubbles: true }));
     await flushPromises();

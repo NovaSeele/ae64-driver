@@ -408,7 +408,7 @@ export const performanceVi = {
   'swl.removeBody': 'Chỉ xoá khỏi trình duyệt này, không ghi gì vào bàn phím. Bạn có thể lấy lại bất cứ lúc nào.',
   'swl.removed': 'Đã xoá danh sách switch của {name}.',
   'swl.fetch.btn': 'Lấy danh sách switch cho phím này',
-  'swl.fetch.line': 'Máy chủ EverDriver mở web hãng và lấy danh sách theo mã phím. Không gửi số seri hay cấu hình của bạn.',
+  'swl.fetch.line': 'Máy chủ EverDriver mở web hãng và lấy danh sách theo mã phím.',
   'swl.fetch.working': 'Đang lấy từ web hãng… có thể mất 1–2 phút',
   'swl.fetch.none': 'Web hãng chưa trả danh sách cho phím này. Danh mục chung vẫn dùng được.',
   'swl.fetch.failed': 'Chưa lấy được từ web hãng. Danh mục chung vẫn dùng được.',

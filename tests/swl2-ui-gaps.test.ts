@@ -16,6 +16,7 @@ import SwitchTab from '../src/components/switch/SwitchTab.vue';
 import { useToast } from '../src/components/ui/toast';
 import type { CustomSwitch } from '../src/data/customSwitch';
 import { SHARED_SWITCHES } from '../src/data/sharedSwitches';
+import { switchName } from '../src/data/switchDisplay';
 import { setLocale } from '../src/i18n/locale';
 import { t } from '../src/i18n/vi';
 import { GenericMockTransport } from '../src/protocol';
@@ -292,7 +293,7 @@ describe('U-2: own-list row', () => {
     await flushPromises();
     (w.findAll('.swc__foot button')[0].element as HTMLElement).click();
     await flushPromises();
-    [...body().querySelectorAll<HTMLElement>('.sw-opt')].find((x) => x.textContent?.includes('Maker name'))!.click();
+    [...body().querySelectorAll<HTMLElement>('.sw-opt')].find((x) => x.textContent?.includes(switchName(SHARED_0)))!.click();
     await flushPromises();
     expect(footBtn(t('csw.renameApply', { n: 1 }))).toBeUndefined();
     expect(footBtn(t('sw.applyBare'))!.disabled).toBe(true);
@@ -310,7 +311,7 @@ describe('U-2: own-list row', () => {
       ],
     })).toBe(true);
     await flushPromises();
-    for (const [name, uid] of [['Same as shared', SHARED_1.uid], ['Other travel', undefined]] as const) {
+    for (const [name, uid] of [[switchName(SHARED_1), SHARED_1.uid], ['Other travel', undefined]] as const) {
       w = mount(SwitchCard, { props: { ids: [0] }, global: { plugins: [makeRouter()] }, attachTo: document.body });
       await flushPromises();
       (w.findAll('.swc__foot button')[0].element as HTMLElement).click();

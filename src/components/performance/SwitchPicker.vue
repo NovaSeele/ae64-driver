@@ -23,7 +23,7 @@ import CustomSwitchForm from './CustomSwitchForm.vue';
 import type { LearnSpec } from './CustomSwitchForm.vue';
 import SwitchPackPanel from './SwitchPackPanel.vue';
 import SwitchPackImport from './SwitchPackImport.vue';
-import { groupKeys, identityOrder, shownMaker, swatchForKeySwitch } from './switchGroups';
+import { groupKeys, identityOrder, swatchForKeySwitch } from './switchGroups';
 import type { KeyGroup } from './switchGroups';
 import {
   CUSTOM_SWITCH_MAX, GENERIC_START, GENERIC_UID,
@@ -43,7 +43,7 @@ import type { Performance } from '../../protocol';
 import { serialReadable } from '../../protocol/firmware';
 import { SWITCH_BOUNDS } from '../../protocol/genericWrite';
 import type { KnownSwitchRow } from '../../protocol/genericWrite';
-import { differsFromShared, removeSwitchList, rowState } from '../../swl';
+import { differsFromShared, ownListTabs, ownRowDisplay, ownRowMatches, removeSwitchList, rowState } from '../../swl';
 import type { RowState, SwlRow } from '../../swl';
 import { SETTINGS_MKBW_ROUTE, downloadBaselineBackup } from '../../lib/mkbwUi';
 import { recoveryToastAction } from '../../lib/mkbwRoute';
@@ -108,45 +108,41 @@ interface ImportedItem {
   row: SwlRow;
   state: RowState;
   differs: boolean;
-  groupId: string;
-  groupLabel: string;
+  name: string;
+  maker: string | null;
+  tabId: string;
 }
 
 const entries = computed(() => perf.catalog ?? []);
 const grouped = computed(() => makerTabs(entries.value));
 const importedList = computed(() => perf.importedList);
-const importedItems = computed<ImportedItem[]>(() => {
+const importedGroups = computed<{ id: string; label: string | null; items: ImportedItem[] }[]>(() => {
   const list = importedList.value;
   if (!list) return [];
-  const idOfLabel = new Map<string, string>();
-  return list.rows.map((row, idx) => {
-    const grp = row.group.trim();
-    const groupLabel = shownMaker(grp);
-    // One tab per shown name: "GATERON" and "Gateron", or "Other" and no maker, are the same tab.
-    const shown = groupLabel.toLowerCase();
-    const groupId = idOfLabel.get(shown) ?? (grp || OTHER_TAB);
-    idOfLabel.set(shown, groupId);
+  const base: ImportedItem[] = list.rows.map((row, idx) => {
+    const d = ownRowDisplay(row);
     return {
       key: `imported:${row.id}:${row.rangeUm}:${row.coefficient}:${idx}`,
       row,
       state: rowState(row, list.kind),
       differs: differsFromShared(row),
-      groupId,
-      groupLabel,
+      name: d.name,
+      maker: d.maker,
+      tabId: OTHER_TAB,
     };
   });
+  return ownListTabs(base, (x) => x.row).map((tab) => ({
+    id: tab.id,
+    label: tab.label,
+    items: tab.entries.map((item) => {
+      item.tabId = tab.id;
+      return item;
+    }),
+  }));
 });
-const importedGroups = computed(() => {
-  const map = new Map<string, { id: string; label: string; items: ImportedItem[] }>();
-  for (const item of importedItems.value) {
-    const g = map.get(item.groupId);
-    if (g) g.items.push(item);
-    else map.set(item.groupId, { id: item.groupId, label: item.groupLabel, items: [item] });
-  }
-  return [...map.values()];
-});
+const importedItems = computed<ImportedItem[]>(() => importedGroups.value.flatMap((g) => g.items));
 const importedTabItems = computed<TabItem[]>(() =>
-  importedGroups.value.map((g) => ({ id: g.id, label: g.label, count: g.items.length })),
+  importedGroups.value.map((g) => ({ id: g.id, label: g.label ?? t('sw.groupOther'), count: g.items.length })),
 );
 const importedTabLabel = (id: string) => importedTabItems.value.find((x) => x.id === id)?.label ?? t('sw.groupOther');
 
@@ -215,6 +211,14 @@ const brandOf = (e: SwitchEntry) => {
   return b && b !== makerTab.value ? b : null;
 };
 
+const importedBrandOf = (item: ImportedItem) => {
+  const m = item.maker;
+  return m && m.toLowerCase() !== makerTab.value.toLowerCase() ? m : null;
+};
+
+const importedLabel = (item: Pick<ImportedItem, 'name' | 'row'>) =>
+  item.name || t('sw.unknownRow', { id: item.row.id });
+
 function importedInUseCount(row: SwlRow): number {
   return inUse.value.get(`imported:${row.id}:${row.rangeUm}:${row.coefficient}`) ?? 0;
 }
@@ -229,7 +233,7 @@ function defaultTabs(): { top: TopTab; maker: string } {
     const match = importedItems.value.find(
       (x) => x.row.id === r.id && x.row.rangeUm === r.rangeUm && x.row.coefficient === r.coefficient,
     );
-    return { top: TOP_OWN, maker: match?.groupId || firstMaker };
+    return { top: TOP_OWN, maker: match?.tabId || firstMaker };
   }
   if (firstKnown?.identity.kind === 'custom') {
     const sh = findShared(firstKnown.identity.custom.uid);
@@ -324,9 +328,7 @@ const ownFiltered = computed(() =>
 );
 const importedFiltered = computed(() =>
   foldedQuery.value
-    ? importedItems.value.filter((item) =>
-        foldText(`${item.row.group} ${item.groupLabel} ${item.row.name}`).includes(foldedQuery.value),
-      )
+    ? importedItems.value.filter((item) => ownRowMatches(item.row, foldedQuery.value))
     : [],
 );
 const sharedFiltered = computed(() =>
@@ -371,7 +373,7 @@ watch(query, (rawNext, rawPrev) => {
     if (c?.kind === 'imported') {
       const match = importedItems.value.find((x) => x.key === c.key);
       topTab.value = TOP_OWN;
-      makerTab.value = match?.groupId || importedGroups.value[0]?.id || OTHER_TAB;
+      makerTab.value = match?.tabId || importedGroups.value[0]?.id || OTHER_TAB;
     } else if (c?.kind === 'catalog' && findSwitch(perf.catalog, c.entry.id)) {
       topTab.value = TOP_OWN;
       makerTab.value = makerTabOf(grouped.value, c.entry.id) || grouped.value[0]?.id || OTHER_TAB;
@@ -713,8 +715,8 @@ function confirmRemoveList() {
 
 function importedAria(item: ImportedItem): string {
   return [
-    item.row.name || t('sw.unknownRow', { id: item.row.id }),
-    item.groupLabel,
+    importedLabel(item),
+    item.maker ?? t('sw.groupOther'),
     `${mm(item.row.rangeUm)} mm`,
     item.state !== 'ok' ? t('swl.rowOutside') : '',
     item.differs ? t('swl.rowDiffers') : '',
@@ -787,7 +789,7 @@ const chosenIsGeneric = computed(() =>
 const chosenColor = computed(() => chosenUser.value?.color ?? '');
 const chosenDisplayName = computed(() => {
   if (!chosen.value) return '';
-  if (chosen.value.kind === 'imported') return chosen.value.row.name || t('sw.unknownRow', { id: chosen.value.row.id });
+  if (chosen.value.kind === 'imported') return ownRowDisplay(chosen.value.row).name || t('sw.unknownRow', { id: chosen.value.row.id });
   if (chosen.value.kind === 'catalog') return switchName(chosen.value.entry);
   return chosenIsGeneric.value ? t('csw.generic') : chosen.value.custom.name;
 });
@@ -1002,7 +1004,7 @@ const fromName = computed(() => {
   const g = fromGroup.value;
   if (!g) return t('sw.unknown');
   switch (g.identity.kind) {
-    case 'imported': return g.identity.row.name || t('sw.unknown');
+    case 'imported': return ownRowDisplay(g.identity.row).name || t('sw.unknown');
     case 'catalog': return switchName(g.identity.entry);
     case 'custom': return g.identity.custom.uid === GENERIC_UID ? t('csw.generic') : g.identity.custom.name;
     case 'unnamed': return t('csw.unnamed');
@@ -1040,7 +1042,8 @@ const genericChosenLines = computed<string[]>(() => {
   if (!chosen.value || !pair) return [];
   const rc = t('csw.metaUnnamed', { mm: mm(pair.rangeUm), coef: pair.coefficient });
   if (chosen.value.kind === 'imported') {
-    const lines = [`${shownMaker(chosen.value.row.group)} · ${rc}`];
+    const maker = ownRowDisplay(chosen.value.row).maker ?? t('sw.groupOther');
+    const lines = [`${maker} · ${rc}`];
     if (differsFromShared(chosen.value.row)) lines.push(t('swl.rowDiffers'));
     return lines;
   }
@@ -1579,7 +1582,8 @@ function onInnerEscape(e: KeyboardEvent) {
             >
               <SwitchSwatch :color="item.row.color" :id="item.row.id" />
               <span class="sw-opt__text">
-                <span class="sw-opt__name" :title="item.row.name">{{ item.row.name || t('sw.unknownRow', { id: item.row.id }) }}</span>
+                <span v-if="importedBrandOf(item)" class="sw-opt__brand">{{ importedBrandOf(item) }}</span>
+                <span class="sw-opt__name" :title="importedLabel(item)">{{ importedLabel(item) }}</span>
                 <span class="sw-opt__meta">
                   <span class="sw-opt__mm">{{ mm(item.row.rangeUm) }}<small>mm</small></span>
                   <span v-if="importedInUseCount(item.row)" class="sw-opt__tag">
@@ -1682,8 +1686,8 @@ function onInnerEscape(e: KeyboardEvent) {
                 >
                   <SwitchSwatch :color="item.row.color" :id="item.row.id" />
                   <span class="sw-opt__text">
-                    <span class="sw-opt__brand">{{ item.groupLabel }}</span>
-                    <span class="sw-opt__name" :title="item.row.name">{{ item.row.name || t('sw.unknownRow', { id: item.row.id }) }}</span>
+                    <span v-if="item.maker" class="sw-opt__brand">{{ item.maker }}</span>
+                    <span class="sw-opt__name" :title="importedLabel(item)">{{ importedLabel(item) }}</span>
                     <span class="sw-opt__meta">
                       <span class="sw-opt__mm">{{ mm(item.row.rangeUm) }}<small>mm</small></span>
                       <span v-if="importedInUseCount(item.row)" class="sw-opt__tag">

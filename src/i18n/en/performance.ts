@@ -409,7 +409,7 @@ export const performanceEn: Record<keyof typeof performanceVi, string> = {
   'swl.removeBody': 'Removes it from this browser only; nothing is written to the keyboard. You can import it again any time.',
   'swl.removed': 'Removed the switch list for {name}.',
   'swl.fetch.btn': 'Get the switch list for this keyboard',
-  'swl.fetch.line': 'EverDriver\'s server opens the maker\'s site and gets the list by keyboard model. Your serial number and settings are not sent.',
+  'swl.fetch.line': 'EverDriver\'s server opens the maker\'s site and gets the list by keyboard model.',
   'swl.fetch.working': 'Getting it from the maker\'s site… it can take 1–2 minutes',
   'swl.fetch.none': 'The maker\'s site gave no list for this keyboard. The shared list still works.',
   'swl.fetch.failed': 'Could not get it from the maker\'s site. The shared list still works.',
