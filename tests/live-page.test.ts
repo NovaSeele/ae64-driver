@@ -41,6 +41,27 @@ describe('Live travel page wiring', () => {
     expect(suspend).toHaveBeenCalledWith(false);
   });
 
+  it('the simulation card names the key alone until its travel settings are read, then the key and the mode', async () => {
+    const device = useDeviceStore();
+    await device.connectDemo();
+    await usePerformanceStore().load();
+    const { w } = await mountPerformance('test');
+    await flushPromises();
+    const live = useLiveStore();
+    live.focusId = device.keys[0].id;
+    const perf = usePerformanceStore();
+    const saved = perf.values;
+    perf.values = {};
+    await flushPromises();
+    const sub = () => w.get('.simcard .card__sub').text();
+    const name = device.legend(device.keys[0]);
+    expect(sub()).toBe(name);
+    perf.values = saved;
+    await flushPromises();
+    expect(sub()).toMatch(/^\S+ · \S/);
+    expect(sub().startsWith(`${name} · `)).toBe(true);
+  });
+
   it('keeps the mismatch alert inside the simulation card and the sampling rate in its footer', async () => {
     const device = useDeviceStore();
     await device.connectDemo();

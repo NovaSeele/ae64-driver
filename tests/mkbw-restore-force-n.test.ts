@@ -678,7 +678,7 @@ describe('v6.48n N1: end-to-end restore verify & write jobs', () => {
     const start = mock.frameLog.length;
     const res = await mkbw.restoreFromBaseline(0);
     expect(res.ok, res.message).toBe(true);
-    expect(res.message).toBe(t('mkbw.restore.done', { n: 0 }));
+    expect(res.message).toBe(t('mkbw.restore.nothing'));
 
     const writes = mock.frameLog.slice(start).filter((e) => isWriteOrCommitFrame(e.req));
     expect(writes).toHaveLength(0);
@@ -709,7 +709,7 @@ describe('v6.48n N1: end-to-end restore verify & write jobs', () => {
     const start = mock.frameLog.length;
     const res = await mkbw.restoreFromBaseline(0);
     expect(res.ok, res.message).toBe(true);
-    expect(res.message).toBe(t('mkbw.restore.done', { n: 0 }));
+    expect(res.message).toBe(t('mkbw.restore.nothing'));
 
     const writes = mock.frameLog.slice(start).filter((e) => isWriteOrCommitFrame(e.req));
     expect(writes).toHaveLength(0);

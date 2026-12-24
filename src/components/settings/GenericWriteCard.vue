@@ -278,6 +278,11 @@ const filePickRefusal = computed<string | null>(() => {
   return r === t('mkbw.restore.invalidFile', { field: 'root' }) ? null : r;
 });
 
+/** The reason under a restore button. While a restore runs the progress line says it; the button keeps its title. */
+function refusalLine(reason: string | null): string | null {
+  return mkbw.value?.restoreRunning ? null : reason;
+}
+
 const baselineFitCount = computed<number>(() => {
   const s = mkbw.value;
   if (!s) return 0;
@@ -364,7 +369,7 @@ const showFactsErrorBar = computed(() => {
 const restoreStatusLine = computed(() => {
   const s = mkbw.value;
   if (!s || !s.restoreRunning) return '';
-  return s.restorePhase ? `${t('mkbw.restore.running')} — ${s.restorePhase}` : t('mkbw.restore.running');
+  return s.restorePhase ? t('mkbw.restore.runningPhase', { phase: s.restorePhase }) : t('mkbw.restore.running');
 });
 
 function atOnceWhat(entry: MkbwJournalEntry): string {
@@ -690,7 +695,7 @@ function onSaveReport() {
             {{ t('mkbw.replug.restoreK', { k: differsTargetCount }) }}
           </Button>
           <span
-            v-if="journalRestoreRefusal && !mkbw.denyEntry"
+            v-if="refusalLine(journalRestoreRefusal) && !mkbw.denyEntry"
             class="mkbw-refusal"
             data-testid="mkbw-restore-journal-reason"
           >{{ journalRestoreRefusal }}</span>
@@ -737,7 +742,7 @@ function onSaveReport() {
             {{ t('mkbw.stop.restoreFromBackup') }}
           </Button>
           <span
-            v-if="baselineRestoreRefusal && !mkbw.denyEntry"
+            v-if="refusalLine(baselineRestoreRefusal) && !mkbw.denyEntry"
             class="mkbw-refusal"
             data-testid="mkbw-restore-baseline-reason"
           >{{ baselineRestoreRefusal }}</span>
@@ -761,7 +766,7 @@ function onSaveReport() {
             {{ t('mkbw.backup.pickFile') }}
           </Button>
           <span
-            v-if="filePickRefusal && !mkbw.denyEntry"
+            v-if="refusalLine(filePickRefusal) && !mkbw.denyEntry"
             class="mkbw-refusal"
             data-testid="mkbw-restore-file-reason"
           >{{ filePickRefusal }}</span>
@@ -901,12 +906,12 @@ function onSaveReport() {
               {{ t('mkbw.stop.restoreFromBackup') }}
             </Button>
             <span
-              v-if="baselineRestoreRefusal"
+              v-if="refusalLine(baselineRestoreRefusal)"
               class="mkbw-refusal"
               data-testid="mkbw-restore-baseline-reason"
             >{{ baselineRestoreRefusal }}</span>
             <span
-              v-else-if="baselineFitCount > 0"
+              v-else-if="baselineFitCount > 0 && !baselineRestoreRefusal"
               id="mkbw-restore-baseline-fit"
               class="mkbw-refusal"
               data-testid="mkbw-restore-baseline-fit"
@@ -924,7 +929,7 @@ function onSaveReport() {
               {{ t('mkbw.backup.pickFile') }}
             </Button>
             <span
-              v-if="filePickRefusal"
+              v-if="refusalLine(filePickRefusal)"
               class="mkbw-refusal"
               data-testid="mkbw-restore-file-reason"
             >{{ filePickRefusal }}</span>

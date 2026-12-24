@@ -302,7 +302,7 @@ describe('DESIGN v6.47e — P3A-6 restore epoch & reload, P3A-7 gone ledPage, P3
     const res = await mkbw.restoreFromBaseline(0);
 
     expect(res.ok, res.message).toBe(true);
-    expect(res.message).toContain('Đã khôi phục');
+    expect(res.message).toBe('Không có giá trị nào cần khôi phục.');
     expect(writeFramesSince(mock, restoreStart)).toHaveLength(0);
     expect(mkbw.restoreEpoch).toBe(epochBefore);
     expect(perf.loadedProfile).toBe(0);

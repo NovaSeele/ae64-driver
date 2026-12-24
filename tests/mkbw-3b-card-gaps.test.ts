@@ -315,7 +315,7 @@ describe('R6: backup file size cap & mock backup size measurement', () => {
     await flushPromises();
 
     expect(atCapTextSpy).toHaveBeenCalledTimes(1);
-    expect(w.get('[data-testid="mkbw-restore-result"]').text()).toBe(t('mkbw.restore.done', { n: 0 }));
+    expect(w.get('[data-testid="mkbw-restore-result"]').text()).toBe(t('mkbw.restore.nothing'));
   });
 
   it('MKBW_BACKUP_FILE_MAX_BYTES is >= 1 MiB and >= 4x the largest pretty-printed mock backup', async () => {

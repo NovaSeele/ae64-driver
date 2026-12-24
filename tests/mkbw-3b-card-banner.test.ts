@@ -928,7 +928,7 @@ describe('GenericWriteCard: recovery (MW6-14), replug + gone Keep, restore progr
     mkbw.replugChecking = false;
   });
 
-  it('restore progress line shows restore.running + restorePhase; picked file handles invalid JSON and valid restore', async () => {
+  it('restore progress line names the phase, the running text is not repeated under the buttons; picked file handles invalid JSON and valid restore', async () => {
     const device = useDeviceStore();
     await device.connectGenericMock('g60', { latencyMs: 0 });
     const mkbw = useMkbwStore();
@@ -944,7 +944,7 @@ describe('GenericWriteCard: recovery (MW6-14), replug + gone Keep, restore progr
     await flushPromises();
     expect(w.get('[data-testid="mkbw-restore-result"]').text()).toBe(t('mkbw.restore.invalidFile', { field: 'json' }));
 
-    // Valid file runs restoreFromFile and shows progress line (running + restorePhase) while running, then result
+    // Valid file runs restoreFromFile and shows the progress line with its phase while running, then result
     const mockEx = device.transport as unknown as {
       exchange: (frame: Uint8Array, timeoutMs?: number) => Promise<Uint8Array>;
     };
@@ -968,14 +968,20 @@ describe('GenericWriteCard: recovery (MW6-14), replug + gone Keep, restore progr
 
     const statusWrap = w.get('[data-testid="mkbw-restore-status"]');
     expect(statusWrap.attributes('role')).toBe('status');
-    const runningText = w.get('[data-testid="mkbw-restore-running"]').text();
-    expect(runningText).toContain(t('mkbw.restore.running'));
-    expect(runningText).toContain(mkbw.restorePhase!);
+    expect(w.get('[data-testid="mkbw-restore-running"]').text()).toBe(t('mkbw.restore.runningPhase', { phase: mkbw.restorePhase! }));
+    expect(w.text()).not.toContain(t('mkbw.restore.running'));
+    for (const id of ['mkbw-restore-baseline', 'mkbw-restore-file']) {
+      const btn = w.get(`[data-testid="${id}"]`);
+      expect((btn.element as HTMLButtonElement).disabled, id).toBe(true);
+      expect(btn.attributes('title'), id).toBe(t('mkbw.restore.running'));
+      expect(w.find(`[data-testid="${id}-reason"]`).exists(), id).toBe(false);
+    }
+    expect(w.find('[data-testid="mkbw-restore-baseline-fit"]').exists()).toBe(false);
 
     release();
     await vi.waitFor(() => expect(mkbw.restoreRunning).toBe(false), { timeout: 10000 });
     await flushPromises();
-    expect(w.get('[data-testid="mkbw-restore-result"]').text()).toBe(t('mkbw.restore.done', { n: 0 }));
+    expect(w.get('[data-testid="mkbw-restore-result"]').text()).toBe(t('mkbw.restore.nothing'));
   });
 
   it('pre-click restore gates (kills MW7-7, MW7-11): addressFailures disable with mkbw.feat.noEcho; godd disables profile-tagged restore with mkbw.feat.profiles while rgbSleep-only journal stays enabled', async () => {

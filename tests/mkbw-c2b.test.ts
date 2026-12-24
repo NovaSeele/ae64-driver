@@ -993,7 +993,7 @@ describe('MKB-W i18n keys (DESIGN §14.2–§14.16)', () => {
       ['mkbw.restore.jobAdvancedClear', 'xoá phím nâng cao {keys}', 'clearing advanced key {keys}'],
       ['mkbw.restore.jobAdvanced', 'phím nâng cao {keys}', 'advanced key {keys}'],
       ['mkbw.restore.jobPerf', 'hành trình phím {key}', 'travel of key {key}'],
-      ['mkbw.restore.phaseVerify', 'lần đọc lại sau khôi phục', 'the read after the restore'],
+      ['mkbw.restore.phaseVerify', 'bước kiểm tra lại', 'the final check'],
       ['mkbw.restore.verifyMismatch',
         'Bàn phím vẫn khác bản sao lưu ở {n} giá trị.',
         'The keyboard still differs from the backup in {n|# value|# values}.'],

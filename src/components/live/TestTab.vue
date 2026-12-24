@@ -672,7 +672,7 @@ function onTypeKey(e: KeyboardEvent) {
     </div>
 
     <div class="grid">
-      <Card class="simcard" :title="t('live.sim')" :subtitle="focusKey ? `${keyName} · ${modeLabel}` : undefined">
+      <Card class="simcard" :title="t('live.sim')" :subtitle="focusKey ? [keyName, modeLabel].filter(Boolean).join(' · ') : undefined">
         <template #actions>
           <Button size="sm" variant="ghost" :icon="IconAdjustmentsHorizontal" :disabled="live.focusId === null" @click="editKey">
             {{ t('live.editKey') }}

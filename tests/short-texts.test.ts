@@ -32,6 +32,8 @@ import {
 } from '../src/protocol';
 import { routes } from '../src/router';
 import { useDeviceStore } from '../src/stores/device';
+import { useSyncStore } from '../src/stores/sync';
+import { useToast } from '../src/components/ui/toast';
 import { ALL_WRITE_KINDS, MKBW_RECORD_PREFIX, keyboardKeyFor, useMkbwStore } from '../src/stores/mkbw';
 import type { MkbwRecord } from '../src/stores/mkbw';
 import { installLocks, removeLocks } from './fake-locks';
@@ -383,6 +385,39 @@ describe('short-texts: GenericWriteCard, ViewModeBanner and MkbwPageLine', () =>
       expect(mkbw.firstFailedGlobalCheck?.id).toBe('E5');
       expect(w.get('[data-testid="mkbw-status"]').text()).toContain(mkbw.firstFailedGlobalCheck!.reason!);
       setSpy.mockRestore();
+    });
+
+    it.each(['vi', 'en', 'zh'] as const)('(%s) restore result: nothing to change has its own sentence, one value is counted; toast and card say the same', async (loc) => {
+      setLocale(loc);
+      const device = useDeviceStore();
+      const mkbw = useMkbwStore();
+      await device.connectGenericMock('g60', { latencyMs: 0 });
+      await waitForAutoWrites(mkbw);
+      const { w } = await mountWithRouter(GenericWriteCard, '/settings');
+      const mock = device.transport as GenericMockTransport;
+      const sleep = await mock.getRgbSleep();
+
+      for (const [n, expected] of [[0, t('mkbw.restore.nothing')], [1, t('mkbw.restore.done', { n: 1 })]] as const) {
+        if (n === 1) {
+          const minutes = sleep === 15 ? 16 : 15;
+          const sync = useSyncStore();
+          sync.enqueue({
+            key: 'settings:rgbSleep', kind: 'rgbSleep', atOnce: true, label: 'RGB sleep',
+            targets: [{ target: 'rgbSleep', before: sleep }],
+            write: async (tr) => { await tr.setRgbSleep(minutes); },
+            verify: async (tr) => (await tr.getRgbSleep()) === minutes,
+          });
+          await sync.flush();
+          expect(await mock.getRgbSleep()).toBe(minutes);
+        }
+        useToast().items.value.splice(0);
+        await w.get('[data-testid="mkbw-restore-baseline"]').trigger('click');
+        await vi.waitFor(() => expect(w.find('[data-testid="mkbw-restore-result"]').exists() && !mkbw.restoreRunning).toBe(true), { timeout: 15000 });
+        await vi.waitFor(() => expect(w.get('[data-testid="mkbw-restore-result"]').text()).toBe(expected), { timeout: 5000 });
+        expect(useToast().items.value.map((i) => i.text)).toContain(expected);
+      }
+      expect(await mock.getRgbSleep()).toBe(sleep);
+      expect(t('mkbw.restore.nothing')).not.toMatch(/0/);
     });
 
     it.each(LOCALES)('(%s) unlisted AE64 card title is mkbw.banner.pausedTitle', async (loc) => {
