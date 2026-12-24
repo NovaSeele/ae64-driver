@@ -9,6 +9,7 @@ import {
   MAX_REQUEST_BYTES,
   MAX_RESULT_BYTES,
   parseRequest,
+  PROGRESS_PAGES,
   REFUSED_BOARDS,
 } from '../server/switch-runner/lib/protocol.mjs';
 
@@ -174,42 +175,46 @@ describe('switch-runner protocol: cleanResult', () => {
 
 describe('switch-runner protocol: cleanProgress and formatProgress', () => {
   it('rebuilds valid progress snapshots and formats them cleanly', () => {
+    expect(PROGRESS_PAGES).toEqual(['-', 'start', 'spare']);
     const raw = {
       page: 'spare',
       clicks: 4,
-      hub: [-0, 5100, null],
+      start: [-0, 5100, null],
       spare: [75400, 80100, MAX_PROGRESS_MS],
     };
     const cleaned = cleanProgress(raw);
     expect(cleaned).toEqual({
       page: 'spare',
       clicks: 4,
-      hub: [0, 5100, null],
+      start: [0, 5100, null],
       spare: [75400, 80100, MAX_PROGRESS_MS],
     });
     expect(cleaned).not.toBe(raw);
-    expect(cleaned!.hub).not.toBe(raw.hub);
+    expect(cleaned!.start).not.toBe(raw.start);
     expect(cleaned!.spare).not.toBe(raw.spare);
-    expect(formatProgress(cleaned)).toBe(`page=spare clicks=4 hub=0,5100,- spare=75400,80100,${MAX_PROGRESS_MS}`);
+    expect(formatProgress(cleaned)).toBe(`page=spare clicks=4 start=0,5100,- spare=75400,80100,${MAX_PROGRESS_MS}`);
 
-    const hubOnly = cleanProgress({ page: 'hub', clicks: MAX_PROGRESS_CLICKS, hub: [820, 5100, 9900], spare: null });
-    expect(formatProgress(hubOnly)).toBe(`page=hub clicks=${MAX_PROGRESS_CLICKS} hub=820,5100,9900`);
+    const startOnly = cleanProgress({ page: 'start', clicks: MAX_PROGRESS_CLICKS, start: [820, 5100, 9900], spare: null });
+    expect(formatProgress(startOnly)).toBe(`page=start clicks=${MAX_PROGRESS_CLICKS} start=820,5100,9900`);
 
-    const none = cleanProgress({ page: '-', clicks: 0, hub: [null, null, null], spare: null });
-    expect(formatProgress(none)).toBe('page=- clicks=0 hub=-,-,-');
+    const none = cleanProgress({ page: '-', clicks: 0, start: [null, null, null], spare: null });
+    expect(formatProgress(none)).toBe('page=- clicks=0 start=-,-,-');
     expect(formatProgress(null)).toBe('');
   });
 
-  it('rejects hostile progress inputs: extra keys, strings, NaN, negative, huge, bad page, __proto__', () => {
-    const valid = { page: 'hub', clicks: 1, hub: [100, 200, null], spare: null };
+  it('rejects hostile progress inputs: extra keys, old hub name, strings, NaN, negative, huge, bad page, __proto__', () => {
+    const valid = { page: 'start', clicks: 1, start: [100, 200, null], spare: null };
     const hostile: unknown[] = [
       null,
       undefined,
-      'hub',
+      'start',
       [],
       Object.create(null),
       { ...valid, extra: 1 },
-      { page: 'hub', clicks: 1, hub: [100, 200, null] },
+      { page: 'start', clicks: 1, start: [100, 200, null] },
+      { ...valid, page: 'hub' },
+      { page: 'start', clicks: 1, hub: [100, 200, null], spare: null },
+      { page: 'hub', clicks: 1, hub: [100, 200, null], spare: null },
       { ...valid, page: 'other' },
       { ...valid, page: '' },
       { ...valid, page: 123 },
@@ -219,21 +224,21 @@ describe('switch-runner protocol: cleanProgress and formatProgress', () => {
       { ...valid, clicks: 1.5 },
       { ...valid, clicks: -1 },
       { ...valid, clicks: MAX_PROGRESS_CLICKS + 1 },
-      { ...valid, hub: ['100', 200, null] },
-      { ...valid, hub: [Number.NaN, 200, null] },
-      { ...valid, hub: [Infinity, 200, null] },
-      { ...valid, hub: [1.5, 200, null] },
-      { ...valid, hub: [-1, 200, null] },
-      { ...valid, hub: [MAX_PROGRESS_MS + 1, 200, null] },
-      { ...valid, hub: [100, 200] },
-      { ...valid, hub: [100, 200, null, 0] },
-      { ...valid, hub: [undefined, null, null] },
+      { ...valid, start: ['100', 200, null] },
+      { ...valid, start: [Number.NaN, 200, null] },
+      { ...valid, start: [Infinity, 200, null] },
+      { ...valid, start: [1.5, 200, null] },
+      { ...valid, start: [-1, 200, null] },
+      { ...valid, start: [MAX_PROGRESS_MS + 1, 200, null] },
+      { ...valid, start: [100, 200] },
+      { ...valid, start: [100, 200, null, 0] },
+      { ...valid, start: [undefined, null, null] },
       { ...valid, spare: undefined },
       { ...valid, spare: [100, 200] },
       { ...valid, spare: [-1, null, null] },
       { ...valid, spare: [MAX_PROGRESS_MS + 1, null, null] },
       { ...valid, spare: ['75400', null, null] },
-      JSON.parse('{"page":"hub","clicks":0,"hub":[null,null,null],"spare":null,"__proto__":{"polluted":true}}'),
+      JSON.parse('{"page":"start","clicks":0,"start":[null,null,null],"spare":null,"__proto__":{"polluted":true}}'),
     ];
     for (const item of hostile) {
       expect(cleanProgress(item), JSON.stringify(item)).toBeNull();

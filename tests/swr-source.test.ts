@@ -110,8 +110,8 @@ describe('switch-runner static source guards', () => {
     expect(Object.isFrozen(PRODUCTION_CONFIG)).toBe(true);
     expect(Object.isFrozen(PRODUCTION_CONFIG.allowedOrigins)).toBe(true);
     expect(Object.isFrozen(PRODUCTION_CONFIG.viewport)).toBe(true);
-    expect(PRODUCTION_CONFIG.startUrl).toBe('https://hub.xsyd.top/');
-    expect(PRODUCTION_CONFIG.spareUrl).toBe('https://v2-dev.xsyd.top/connect');
+    expect(PRODUCTION_CONFIG.startUrl).toBe('https://v2-dev.xsyd.top/connect');
+    expect(PRODUCTION_CONFIG.spareUrl).toBe('https://hub.xsyd.top/');
     expect(PRODUCTION_CONFIG.allowedOrigins).toEqual([
       'https://hub.xsyd.top',
       'https://v2-dev.xsyd.top',
@@ -123,6 +123,7 @@ describe('switch-runner static source guards', () => {
     expect(PRODUCTION_CONFIG.jobTimeoutMs).toBe(150_000);
     expect(PRODUCTION_CONFIG.visitTimeoutMs).toBe(148_000);
     expect(PRODUCTION_CONFIG.spareAfterMs).toBe(75_000);
+    expect(PRODUCTION_CONFIG.spareNoClickMs).toBe(30_000);
     expect(PRODUCTION_CONFIG.gotoTimeoutMs).toBe(30_000);
     expect(PRODUCTION_CONFIG.emptyWaitMs).toBe(20_000);
     expect(PRODUCTION_CONFIG.pollMs).toBe(250);
@@ -134,13 +135,26 @@ describe('switch-runner static source guards', () => {
     expect(PRODUCTION_CONFIG.baselineTimeoutMs).toBe(15_000);
 
     // Derived timing relations.
+    expect(PRODUCTION_CONFIG.spareNoClickMs).toBeLessThan(PRODUCTION_CONFIG.spareAfterMs);
     expect(PRODUCTION_CONFIG.spareAfterMs).toBeLessThan(PRODUCTION_CONFIG.visitTimeoutMs);
     expect(PRODUCTION_CONFIG.visitTimeoutMs).toBeLessThan(PRODUCTION_CONFIG.jobTimeoutMs);
     expect(PRODUCTION_CONFIG.spareAfterMs).toBeGreaterThan(2 * PRODUCTION_CONFIG.clickCooldownMs);
   });
 
   it('keeps the limits of app, API and runner in step', () => {
-    const { memWaitMaxMs, jobTimeoutMs, killWaitMaxMs, visitTimeoutMs, spareAfterMs } = PRODUCTION_CONFIG;
+    const {
+      memWaitMaxMs,
+      jobTimeoutMs,
+      killWaitMaxMs,
+      visitTimeoutMs,
+      spareAfterMs,
+      spareNoClickMs,
+      gotoTimeoutMs,
+      clickTimeoutMs,
+      clickCooldownMs,
+      emptyWaitMs,
+      settleMs,
+    } = PRODUCTION_CONFIG;
     // The app waits for a whole job and the 30 s gap between two visits.
     expect(POLL_MAX_MS).toBeGreaterThanOrEqual(jobTimeoutMs + 30_000);
     // The API gives up only after the runner must have answered.
@@ -148,6 +162,11 @@ describe('switch-runner static source guards', () => {
     expect(visitTimeoutMs).toBeLessThan(jobTimeoutMs);
     // The second page gets at least a minute.
     expect(spareAfterMs + 60_000).toBeLessThanOrEqual(visitTimeoutMs);
+    // No-click switch waits at least one goto timeout and still leaves the spare page a full round.
+    expect(spareNoClickMs).toBeGreaterThanOrEqual(gotoTimeoutMs);
+    expect(
+      spareNoClickMs + gotoTimeoutMs + clickTimeoutMs + clickCooldownMs + emptyWaitMs + settleMs,
+    ).toBeLessThanOrEqual(visitTimeoutMs);
   });
 
   it('enforces required systemd unit hardening, limits, DNS mount, and AppArmor profile values', () => {

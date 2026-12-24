@@ -359,7 +359,7 @@ export const performanceVi = {
   'swl.import.dragHint': 'Kéo nút này lên thanh dấu trang (Ctrl+Shift+B để hiện thanh).',
   'swl.import.step2': '2. Mở trang web của hãng (dùng cùng tab này):',
   'swl.import.openMaker': 'Mở web hãng',
-  'swl.import.openBackup': 'Trang chính bị treo? Mở trang dự phòng',
+  'swl.import.openBackup': 'Trang bị treo? Mở trang dự phòng',
   'swl.import.step3': '3. Kết nối bàn phím ở đó, mở trang chọn switch rồi bấm dấu trang vừa kéo. Tab sẽ tự quay lại đây.',
   'swl.import.copyCode': 'Chép đoạn mã',
   'swl.import.codeCopied': 'Đã chép đoạn mã để dán vào Console trên web hãng.',

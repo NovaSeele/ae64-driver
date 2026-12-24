@@ -360,7 +360,7 @@ export const performanceZh: Record<keyof typeof performanceVi, string> = {
   'swl.import.dragHint': '请将此按钮拖到书签栏（按 Ctrl+Shift+B 显示书签栏）。',
   'swl.import.step2': '2. 打开厂商网页（使用当前标签页）：',
   'swl.import.openMaker': '打开厂商网页',
-  'swl.import.openBackup': '主页面卡住了？打开备用页面',
+  'swl.import.openBackup': '页面卡住了？打开备用页面',
   'swl.import.step3': '3. 在那里连接键盘，打开轴体选择页面，然后点击刚才拖入的书签。此标签页会自动返回这里。',
   'swl.import.copyCode': '复制代码',
   'swl.import.codeCopied': '已复制代码，可粘贴到厂商网页的 Console 中运行。',

@@ -44,6 +44,7 @@ const CONFIG = {
   ...PRODUCTION_CONFIG,
   visitTimeoutMs: 1_000,
   spareAfterMs: 5_000,
+  spareNoClickMs: 5_000,
   pollMs: 5,
   readTimeoutMs: 30,
   clickTimeoutMs: 30,

@@ -32,13 +32,13 @@ export type JobResult =
   | { ok: true; kind: string; from: string; rows: SwitchRow[] }
   | { ok: false; reason: FailureReason };
 
-export type ProgressPage = '-' | 'hub' | 'spare';
+export type ProgressPage = '-' | 'start' | 'spare';
 export type ProgressTriple = [number | null, number | null, number | null];
 
 export interface VisitProgress {
   page: ProgressPage;
   clicks: number;
-  hub: ProgressTriple;
+  start: ProgressTriple;
   spare: ProgressTriple | null;
 }
 

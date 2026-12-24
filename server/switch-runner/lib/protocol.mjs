@@ -44,7 +44,7 @@ export const FAIL_STAGE_SET = new Set(FAIL_STAGES);
 export const REFUSED_BOARDS = Object.freeze(['0030000d', '0030000a']);
 const REFUSED_BOARD_SET = new Set(REFUSED_BOARDS);
 
-export const PROGRESS_PAGES = Object.freeze(['-', 'hub', 'spare']);
+export const PROGRESS_PAGES = Object.freeze(['-', 'start', 'spare']);
 export const PROGRESS_PAGE_SET = new Set(PROGRESS_PAGES);
 export const MAX_PROGRESS_MS = 600_000;
 export const MAX_PROGRESS_CLICKS = 99;
@@ -53,7 +53,7 @@ const HEX8_RE = /^[0-9a-f]{8}$/;
 const REQUEST_KEYS = ['board', 'vidPid'];
 const OK_RESULT_KEYS = ['ok', 'kind', 'from', 'rows'];
 const FAIL_RESULT_KEYS = ['ok', 'reason'];
-const PROGRESS_KEYS = ['page', 'clicks', 'hub', 'spare'];
+const PROGRESS_KEYS = ['page', 'clicks', 'start', 'spare'];
 
 function isPlainObjectWithExactKeys(val, expected) {
   if (val === null || typeof val !== 'object' || Array.isArray(val)) return false;
@@ -202,13 +202,13 @@ function cleanMsTriple(value) {
  */
 export function cleanProgress(value) {
   if (!isPlainObjectWithExactKeys(value, PROGRESS_KEYS)) return null;
-  const { page, clicks, hub, spare } = value;
+  const { page, clicks, start, spare } = value;
   if (typeof page !== 'string' || !PROGRESS_PAGE_SET.has(page)) return null;
   if (typeof clicks !== 'number' || !Number.isInteger(clicks) || clicks < 0 || clicks > MAX_PROGRESS_CLICKS) {
     return null;
   }
-  const cleanHub = cleanMsTriple(hub);
-  if (!cleanHub) return null;
+  const cleanStart = cleanMsTriple(start);
+  if (!cleanStart) return null;
   let cleanSpare = null;
   if (spare !== null) {
     cleanSpare = cleanMsTriple(spare);
@@ -217,7 +217,7 @@ export function cleanProgress(value) {
   return {
     page,
     clicks: clicks === 0 ? 0 : clicks,
-    hub: cleanHub,
+    start: cleanStart,
     spare: cleanSpare,
   };
 }
@@ -228,7 +228,7 @@ export function cleanProgress(value) {
 export function formatProgress(progress) {
   if (!progress) return '';
   const fmt = (triple) => triple.map((v) => (v === null ? '-' : String(v))).join(',');
-  let out = `page=${progress.page} clicks=${progress.clicks} hub=${fmt(progress.hub)}`;
+  let out = `page=${progress.page} clicks=${progress.clicks} start=${fmt(progress.start)}`;
   if (progress.spare !== null) {
     out += ` spare=${fmt(progress.spare)}`;
   }

@@ -277,7 +277,7 @@ export async function runVisit(job, config, { chromium, executablePath, onProgre
   const progress = {
     page: '-',
     clicks: 0,
-    hub: [null, null, null],
+    start: [null, null, null],
     spare: null,
   };
   const emitProgress = () => {
@@ -286,7 +286,7 @@ export async function runVisit(job, config, { chromium, executablePath, onProgre
         onProgress({
           page: progress.page,
           clicks: progress.clicks,
-          hub: [...progress.hub],
+          start: [...progress.start],
           spare: progress.spare ? [...progress.spare] : null,
         });
       } catch {
@@ -311,6 +311,12 @@ export async function runVisit(job, config, { chromium, executablePath, onProgre
   };
 
   try {
+    if (typeof config.spareAfterMs !== 'number' || !Number.isFinite(config.spareAfterMs) || config.spareAfterMs < 0) {
+      throw new Error('invalid spareAfterMs');
+    }
+    if (typeof config.spareNoClickMs !== 'number' || !Number.isFinite(config.spareNoClickMs) || config.spareNoClickMs < 0) {
+      throw new Error('invalid spareNoClickMs');
+    }
     const askedBoard = job.board.toLowerCase();
     const allowedOriginSet = new Set(config.allowedOrigins.map((o) => new URL(o).origin));
     const resolverRules = buildResolverRules(config.allowedOrigins);
@@ -355,7 +361,7 @@ export async function runVisit(job, config, { chromium, executablePath, onProgre
     const requestEpochs = new WeakMap();
     let primaryPage = null;
     let t0 = now();
-    let currentPage = 'hub';
+    let currentPage = 'start';
     const elapsed = () => Math.min(MAX_PROGRESS_MS, Math.max(0, Math.round(now() - t0)));
 
     context.on('page', (extra) => {
@@ -447,7 +453,7 @@ export async function runVisit(job, config, { chromium, executablePath, onProgre
       const bid = (u.searchParams.get('board_id') || '').toLowerCase();
       if (bid === askedBoard) {
         pageState.answered = true;
-        const slot = currentPage === 'spare' ? progress.spare : progress.hub;
+        const slot = currentPage === 'spare' ? progress.spare : progress.start;
         if (slot && slot[2] === null) {
           slot[2] = elapsed();
           emitProgress();
@@ -481,7 +487,7 @@ export async function runVisit(job, config, { chromium, executablePath, onProgre
         // Timed out or aborted before commit.
       }
       if (committed) {
-        const slot = which === 'spare' ? progress.spare : progress.hub;
+        const slot = which === 'spare' ? progress.spare : progress.start;
         if (slot && slot[0] === null) {
           slot[0] = elapsed();
           emitProgress();
@@ -491,22 +497,27 @@ export async function runVisit(job, config, { chromium, executablePath, onProgre
 
     const onClickTried = () => {
       if (progress.clicks < MAX_PROGRESS_CLICKS) progress.clicks++;
-      const slot = currentPage === 'spare' ? progress.spare : progress.hub;
+      const slot = currentPage === 'spare' ? progress.spare : progress.start;
       if (slot && slot[1] === null) slot[1] = elapsed();
       emitProgress();
     };
 
-    currentPage = 'hub';
-    progress.page = 'hub';
+    currentPage = 'start';
+    progress.page = 'start';
     emitProgress();
-    await navigateTo(config.startUrl, 'hub');
+    await navigateTo(config.startUrl, 'start');
     if (refused) return emitResult({ ok: false, reason: 'maker_refused' });
 
     let usedSpare = false;
     while (now() < visitDeadline) {
       if (refused) return emitResult({ ok: false, reason: 'maker_refused' });
 
-      if (!usedSpare && !pageState.answered && now() - t0 >= config.spareAfterMs) {
+      const elapsedMs = now() - t0;
+      if (
+        !usedSpare &&
+        !pageState.answered &&
+        (elapsedMs >= config.spareAfterMs || (elapsedMs >= config.spareNoClickMs && progress.clicks === 0))
+      ) {
         usedSpare = true;
         currentPage = 'spare';
         pageEpoch++;

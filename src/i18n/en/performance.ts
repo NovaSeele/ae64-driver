@@ -360,7 +360,7 @@ export const performanceEn: Record<keyof typeof performanceVi, string> = {
   'swl.import.dragHint': 'Drag this button to the bookmarks bar (Ctrl+Shift+B to show the bar).',
   'swl.import.step2': '2. Open the maker’s web page (uses this tab):',
   'swl.import.openMaker': 'Open maker page',
-  'swl.import.openBackup': 'Main page stuck? Open the backup page',
+  'swl.import.openBackup': 'Page stuck? Open the backup page',
   'swl.import.step3': '3. Connect the keyboard there, open the switch page, then click the bookmark. This tab will return here.',
   'swl.import.copyCode': 'Copy code',
   'swl.import.codeCopied': 'Copied the code to paste into the Console on the maker’s page.',

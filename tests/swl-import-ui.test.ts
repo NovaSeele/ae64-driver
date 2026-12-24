@@ -747,14 +747,16 @@ describe('SWL-3C same-tab leaveForMaker, bookmark guard, copy code, and desktop 
     await imp.find('[data-testid="swl-open-maker"]').trigger('click');
     await flushPromises();
 
-    expect(events).toEqual(['write', 'close', `assign:${MAKER_URLS.main}`]);
+    expect(events).toEqual(['write', 'close', 'assign:https://v2-dev.xsyd.top/connect']);
     expect(device.connected).toBe(false);
     expect(assignSpy).toHaveBeenCalledTimes(1);
 
     // Backup link works when disconnected too
-    await imp.find('[data-testid="swl-open-backup"]').trigger('click');
+    const backupBtn = imp.find('[data-testid="swl-open-backup"]');
+    expect(backupBtn.text()).toBe(t('swl.import.openBackup'));
+    await backupBtn.trigger('click');
     await flushPromises();
-    expect(assignSpy).toHaveBeenLastCalledWith(MAKER_URLS.backup);
+    expect(assignSpy).toHaveBeenLastCalledWith('https://hub.xsyd.top/');
   });
 
   it('a failing queued write keeps the user on the page, stays connected, and never calls location.assign', async () => {
@@ -1271,6 +1273,9 @@ describe('SWL-3C i18n: all keys exist and are non-empty in vi, en, zh, and every
       expect(zhDict[k], `zh vi-leak ${k}`).not.toMatch(VI_CHAR);
       expect(zhDict[k], `zh polite 您 ${k}`).not.toContain('您');
     }
+    expect(viDict['swl.import.openBackup']).toBe('Trang bị treo? Mở trang dự phòng');
+    expect(enDict['swl.import.openBackup']).toBe('Page stuck? Open the backup page');
+    expect(zhDict['swl.import.openBackup']).toBe('页面卡住了？打开备用页面');
   });
 
   it('every new key is referenced in src/ (no unused i18n keys)', () => {

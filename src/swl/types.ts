@@ -7,8 +7,8 @@ export const PRODUCTION_RETURN_TO = `${PRODUCTION_ORIGIN}/`;
 
 /** Official maker web configurator addresses (contract §1). */
 export const MAKER_URLS = Object.freeze({
-  main: 'https://hub.xsyd.top/',
-  backup: 'https://v2-dev.xsyd.top/connect',
+  main: 'https://v2-dev.xsyd.top/connect',
+  backup: 'https://hub.xsyd.top/',
 } as const);
 
 export const SWL_LIST_SCHEMA = 'everdriver.switch-list/1';

@@ -320,44 +320,53 @@ if (CFG.infiniteLoop) {
     return;
   }
 
-  if (CFG.layout === 'card-then-connect') {
-    const addBtn = document.createElement('button');
-    addBtn.textContent = 'Add Device';
-    addBtn.onclick = () => {
-      if (document.getElementById('connect-card')) return;
-      const card = document.createElement('div');
-      card.id = 'connect-card';
+  function mountButtons() {
+    if (CFG.layout === 'card-then-connect') {
+      const addBtn = document.createElement('button');
+      addBtn.textContent = 'Add Device';
+      addBtn.onclick = () => {
+        if (document.getElementById('connect-card')) return;
+        const card = document.createElement('div');
+        card.id = 'connect-card';
+        const connBtn = document.createElement('button');
+        connBtn.textContent = 'Connect Now';
+        connBtn.onclick = () => void connectAndFetch();
+        card.appendChild(connBtn);
+        appEl.appendChild(card);
+      };
+      appEl.appendChild(addBtn);
+    } else if (CFG.layout === 'connect-direct') {
       const connBtn = document.createElement('button');
       connBtn.textContent = 'Connect Now';
       connBtn.onclick = () => void connectAndFetch();
-      card.appendChild(connBtn);
-      appEl.appendChild(card);
-    };
-    appEl.appendChild(addBtn);
-    return;
-  }
-
-  if (CFG.layout === 'connect-direct') {
-    const connBtn = document.createElement('button');
-    connBtn.textContent = 'Connect Now';
-    connBtn.onclick = () => void connectAndFetch();
-    appEl.appendChild(connBtn);
-    return;
-  }
-
-  // Default: 'add-only'
-  const addBtn = document.createElement('button');
-  addBtn.textContent = 'Add Device';
-  addBtn.onclick = () => {
-    if (CFG.reloadOnClick) {
-      report({ clickedBeforeReload: true });
-      if (CFG.reloadDelayMs) setTimeout(() => window.location.reload(), CFG.reloadDelayMs);
-      else window.location.reload();
-      return;
+      appEl.appendChild(connBtn);
+    } else {
+      // Default: 'add-only'
+      const addBtn = document.createElement('button');
+      addBtn.textContent = 'Add Device';
+      addBtn.onclick = () => {
+        if (CFG.reloadOnClick) {
+          report({ clickedBeforeReload: true });
+          if (CFG.reloadDelayMs) setTimeout(() => window.location.reload(), CFG.reloadDelayMs);
+          else window.location.reload();
+          return;
+        }
+        void connectAndFetch();
+      };
+      appEl.appendChild(addBtn);
     }
-    void connectAndFetch();
-  };
-  appEl.appendChild(addBtn);
+    if (CFG.coverButton) {
+      const blocker = document.createElement('div');
+      blocker.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,0.01);';
+      document.body.appendChild(blocker);
+    }
+  }
+
+  if (CFG.buttonDelayMs) {
+    setTimeout(mountButtons, CFG.buttonDelayMs);
+  } else {
+    mountButtons();
+  }
 })();
 </script>
 </body>
@@ -366,15 +375,15 @@ if (CFG.infiniteLoop) {
 
 /**
  * Start four local HTTP servers on 127.0.0.1 representing:
- * - hub (`http://hub.localhost:<port>`)
+ * - start (`http://start.localhost:<port>`)
  * - spare (`http://spare.localhost:<port>`)
  * - api (`http://api.localhost:<port>`)
  * - evil (`http://evil.localhost:<port>`, NOT in allowedOrigins)
  */
 export async function startFakeMaker() {
   const state = {
-    hubPage: { layout: 'card-then-connect' },
-    hubPages: null,
+    startPage: { layout: 'card-then-connect' },
+    startPages: null,
     sparePage: { layout: 'add-only' },
     apiStatus: 200,
     apiDelayMs: 0,
@@ -383,11 +392,11 @@ export async function startFakeMaker() {
     apiRows: SAMPLE_ROWS_RAW,
     apiBodyExtra: {},
     apiRedirectTo: null,
-    hubStatus: 200,
+    startStatus: 200,
     cookieHeader: null,
     reset() {
-      this.hubPage = { layout: 'card-then-connect' };
-      this.hubPages = null;
+      this.startPage = { layout: 'card-then-connect' };
+      this.startPages = null;
       this.sparePage = { layout: 'add-only' };
       this.apiStatus = 200;
       this.apiDelayMs = 0;
@@ -396,7 +405,7 @@ export async function startFakeMaker() {
       this.apiRows = SAMPLE_ROWS_RAW;
       this.apiBodyExtra = {};
       this.apiRedirectTo = null;
-      this.hubStatus = 200;
+      this.startStatus = 200;
       this.cookieHeader = null;
       stats.reset();
     },
@@ -408,10 +417,11 @@ export async function startFakeMaker() {
     redirectHits: 0,
     wsHits: 0,
     swHits: 0,
-    hubPageLoads: 0,
+    startPageLoads: 0,
+    sparePageLoads: 0,
     apiRequests: [],
     statusHits: [],
-    hubUserAgents: [],
+    startUserAgents: [],
     probes: [],
     reset() {
       this.evilHits = 0;
@@ -419,15 +429,16 @@ export async function startFakeMaker() {
       this.redirectHits = 0;
       this.wsHits = 0;
       this.swHits = 0;
-      this.hubPageLoads = 0;
+      this.startPageLoads = 0;
+      this.sparePageLoads = 0;
       this.apiRequests = [];
       this.statusHits = [];
-      this.hubUserAgents = [];
+      this.startUserAgents = [];
       this.probes = [];
     },
   };
 
-  let hubPort = 0;
+  let startPort = 0;
   let sparePort = 0;
   let apiPort = 0;
   let evilPort = 0;
@@ -474,31 +485,32 @@ export async function startFakeMaker() {
         return;
       }
 
-      if (which === 'hub') {
-        if (req.headers['user-agent']) stats.hubUserAgents.push(req.headers['user-agent']);
-        if (state.hubStatus !== 200) {
-          res.writeHead(state.hubStatus, { 'Content-Type': 'text/plain' });
+      if (which === 'start') {
+        if (req.headers['user-agent']) stats.startUserAgents.push(req.headers['user-agent']);
+        if (state.startStatus !== 200) {
+          res.writeHead(state.startStatus, { 'Content-Type': 'text/plain' });
           res.end('refused');
           return;
         }
       }
 
       let pageCfg;
-      if (which === 'hub') {
-        const idx = stats.hubPageLoads++;
-        if (Array.isArray(state.hubPages) && state.hubPages.length > 0) {
-          pageCfg = state.hubPages[Math.min(idx, state.hubPages.length - 1)];
+      if (which === 'start') {
+        const idx = stats.startPageLoads++;
+        if (Array.isArray(state.startPages) && state.startPages.length > 0) {
+          pageCfg = state.startPages[Math.min(idx, state.startPages.length - 1)];
         } else {
-          pageCfg = state.hubPage;
+          pageCfg = state.startPage;
         }
       } else {
+        stats.sparePageLoads++;
         pageCfg = state.sparePage;
       }
       const html = renderMakerHtml({
         ...pageCfg,
         apiOrigin: `http://api.localhost:${apiPort}`,
         evilUrl: `http://evil.localhost:${evilPort}`,
-        wsUrl: `ws://${which}.localhost:${which === 'hub' ? hubPort : sparePort}/ws`,
+        wsUrl: `ws://${which}.localhost:${which === 'start' ? startPort : sparePort}/ws`,
       });
       const headers = { 'Content-Type': 'text/html; charset=utf-8' };
       if (state.cookieHeader) headers['Set-Cookie'] = state.cookieHeader;
@@ -513,7 +525,7 @@ export async function startFakeMaker() {
     return server;
   }
 
-  const hubServer = makePageServer('hub');
+  const startServer = makePageServer('start');
   const spareServer = makePageServer('spare');
 
   const apiServer = http.createServer(async (req, res) => {
@@ -583,14 +595,14 @@ export async function startFakeMaker() {
     res.end('evil-reached');
   });
 
-  [hubPort, sparePort, apiPort, evilPort] = await Promise.all([
-    listenOnLoopback(hubServer),
+  [startPort, sparePort, apiPort, evilPort] = await Promise.all([
+    listenOnLoopback(startServer),
     listenOnLoopback(spareServer),
     listenOnLoopback(apiServer),
     listenOnLoopback(evilServer),
   ]);
 
-  const hubOrigin = `http://hub.localhost:${hubPort}`;
+  const startOrigin = `http://start.localhost:${startPort}`;
   const spareOrigin = `http://spare.localhost:${sparePort}`;
   const apiOrigin = `http://api.localhost:${apiPort}`;
 
@@ -598,13 +610,13 @@ export async function startFakeMaker() {
     state,
     stats,
     urls: {
-      startUrl: `${hubOrigin}/`,
-      spareUrl: `${spareOrigin}/connect`,
-      allowedOrigins: [hubOrigin, spareOrigin, apiOrigin],
+      startUrl: `${startOrigin}/connect`,
+      spareUrl: `${spareOrigin}/`,
+      allowedOrigins: [startOrigin, spareOrigin, apiOrigin],
     },
     async close() {
       await Promise.all([
-        closeServer(hubServer),
+        closeServer(startServer),
         closeServer(spareServer),
         closeServer(apiServer),
         closeServer(evilServer),

@@ -96,8 +96,8 @@ afterEach(() => {
 describe('bookmark builder (bookmark.ts)', () => {
   it('exports the maker URLs and chooses production returnTo on desktop, origin + base path on web', () => {
     expect(MAKER_URLS).toEqual({
-      main: 'https://hub.xsyd.top/',
-      backup: 'https://v2-dev.xsyd.top/connect',
+      main: 'https://v2-dev.xsyd.top/connect',
+      backup: 'https://hub.xsyd.top/',
     });
 
     vi.stubGlobal('__DESKTOP__', true);

@@ -649,7 +649,7 @@ describe('switch-runner failure stages (log-only at=<stage>)', () => {
   it('reports load, launch, open, and page stages from runVisit', async () => {
     expect(FAIL_STAGES).toEqual(['temp', 'spawn', 'load', 'launch', 'open', 'page', 'result', 'abort']);
 
-    // load: bad allowedOrigins fails before launch
+    // load: bad allowedOrigins or missing spareNoClickMs fails before launch
     let loadStage: FailStage | null = null;
     const loadRes = await runVisit(JOB, { ...PRODUCTION_CONFIG, allowedOrigins: ['ftp://bad.invalid'] }, {
       chromium: { launch: async () => { throw new Error('should not launch'); } },
@@ -657,6 +657,16 @@ describe('switch-runner failure stages (log-only at=<stage>)', () => {
     });
     expect(loadRes).toEqual({ ok: false, reason: 'failed' });
     expect(loadStage).toBe('load');
+
+    let missingKeyStage: FailStage | null = null;
+    const cfgMissingNoClick = { ...PRODUCTION_CONFIG } as Record<string, unknown>;
+    delete cfgMissingNoClick.spareNoClickMs;
+    const missingKeyRes = await runVisit(JOB, cfgMissingNoClick as unknown as typeof PRODUCTION_CONFIG, {
+      chromium: { launch: async () => { throw new Error('should not launch'); } },
+      onResult: (_r, s) => { missingKeyStage = s; },
+    });
+    expect(missingKeyRes).toEqual({ ok: false, reason: 'failed' });
+    expect(missingKeyStage).toBe('load');
 
     // launch: chromium.launch rejects
     let launchStage: FailStage | null = null;
@@ -731,7 +741,7 @@ describe('switch-runner IPC progress and end log lines', () => {
   it('records valid progress without settling, ignores hostile progress, and logs ok, child timeout, parent-kill timeout, and failed', async () => {
     vi.useFakeTimers();
 
-    // 1. ok with hub progress + hostile progress messages ignored + unchanged socket answer.
+    // 1. ok with start progress + hostile progress messages ignored + unchanged socket answer.
     {
       const logs: string[] = [];
       let childRef: FakeChild | null = null;
@@ -750,24 +760,26 @@ describe('switch-runner IPC progress and end log lines', () => {
       expect(childRef).not.toBeNull();
 
       // Valid initial and updated progress.
-      childRef!.emit('message', { progress: { page: 'hub', clicks: 0, hub: [820, null, null], spare: null } });
-      childRef!.emit('message', { progress: { page: 'hub', clicks: 2, hub: [820, 1200, 4500], spare: null } });
+      childRef!.emit('message', { progress: { page: 'start', clicks: 0, start: [820, null, null], spare: null } });
+      childRef!.emit('message', { progress: { page: 'start', clicks: 2, start: [820, 1200, 4500], spare: null } });
 
       // Hostile progress messages: must not settle and must not overwrite valid progress or pollute Object.prototype.
       const hostile: unknown[] = [
-        { progress: { page: 'hub', clicks: 3, hub: [1, 2, 3], spare: null }, extra: 'leak' },
-        { progress: { page: 'hub', clicks: 3, hub: [1, 2, 3], spare: null, extra: 'https://evil.invalid' } },
-        { progress: { page: 'https://evil.invalid', clicks: 3, hub: [1, 2, 3], spare: null } },
-        { progress: { page: 'hub', clicks: '3', hub: [1, 2, 3], spare: null } },
-        { progress: { page: 'hub', clicks: Number.NaN, hub: [1, 2, 3], spare: null } },
-        { progress: { page: 'hub', clicks: -1, hub: [1, 2, 3], spare: null } },
-        { progress: { page: 'hub', clicks: 100, hub: [1, 2, 3], spare: null } },
-        { progress: { page: 'hub', clicks: 1, hub: [-5, 2, 3], spare: null } },
-        { progress: { page: 'hub', clicks: 1, hub: [600001, 2, 3], spare: null } },
-        { progress: { page: 'hub', clicks: 1, hub: ['820', 2, 3], spare: null } },
-        JSON.parse('{"progress":{"page":"hub","clicks":9,"hub":[1,2,3],"spare":null,"__proto__":{"polluted":true}}}'),
-        JSON.parse('{"progress":{"page":"hub","clicks":9,"hub":[1,2,3],"spare":null},"__proto__":{"polluted":true}}'),
-        Object.assign(Object.create(null), { progress: { page: 'hub', clicks: 9, hub: [1, 2, 3], spare: null } }),
+        { progress: { page: 'start', clicks: 3, start: [1, 2, 3], spare: null }, extra: 'leak' },
+        { progress: { page: 'start', clicks: 3, start: [1, 2, 3], spare: null, extra: 'https://evil.invalid' } },
+        { progress: { page: 'hub', clicks: 3, start: [1, 2, 3], spare: null } },
+        { progress: { page: 'start', clicks: 3, hub: [1, 2, 3], spare: null } },
+        { progress: { page: 'https://evil.invalid', clicks: 3, start: [1, 2, 3], spare: null } },
+        { progress: { page: 'start', clicks: '3', start: [1, 2, 3], spare: null } },
+        { progress: { page: 'start', clicks: Number.NaN, start: [1, 2, 3], spare: null } },
+        { progress: { page: 'start', clicks: -1, start: [1, 2, 3], spare: null } },
+        { progress: { page: 'start', clicks: 100, start: [1, 2, 3], spare: null } },
+        { progress: { page: 'start', clicks: 1, start: [-5, 2, 3], spare: null } },
+        { progress: { page: 'start', clicks: 1, start: [600001, 2, 3], spare: null } },
+        { progress: { page: 'start', clicks: 1, start: ['820', 2, 3], spare: null } },
+        JSON.parse('{"progress":{"page":"start","clicks":9,"start":[1,2,3],"spare":null,"__proto__":{"polluted":true}}}'),
+        JSON.parse('{"progress":{"page":"start","clicks":9,"start":[1,2,3],"spare":null},"__proto__":{"polluted":true}}'),
+        Object.assign(Object.create(null), { progress: { page: 'start', clicks: 9, start: [1, 2, 3], spare: null } }),
       ];
       for (const h of hostile) childRef!.emit('message', h);
       expect(({} as Record<string, unknown>).polluted).toBeUndefined();
@@ -783,7 +795,7 @@ describe('switch-runner IPC progress and end log lines', () => {
       const res = await p;
       expect(res).toEqual(GOOD_MSG);
       expect(Object.keys(res).sort()).toEqual(['from', 'kind', 'ok', 'rows']);
-      expect(logs[1]).toMatch(/^swr: end board=00300009 ok rows=1 page=hub clicks=2 hub=820,1200,4500 ms=\d+$/);
+      expect(logs[1]).toMatch(/^swr: end board=00300009 ok rows=1 page=start clicks=2 start=820,1200,4500 ms=\d+$/);
       expect(logs.join('\n')).not.toContain('evil.invalid');
     }
 
@@ -804,13 +816,13 @@ describe('switch-runner IPC progress and end log lines', () => {
       const p = runner.runJob(JOB);
       await Promise.resolve();
       childRef!.emit('message', {
-        progress: { page: 'spare', clicks: 4, hub: [820, 5100, null], spare: [75400, 80100, null] },
+        progress: { page: 'spare', clicks: 4, start: [820, 5100, null], spare: [75400, 80100, null] },
       });
       childRef!.emit('message', { result: { ok: false, reason: 'timeout' }, stage: null });
       childRef!.emit('exit', 0);
       expect(await p).toEqual({ ok: false, reason: 'timeout' });
       expect(logs[1]).toMatch(
-        /^swr: end board=00300009 reason=timeout page=spare clicks=4 hub=820,5100,- spare=75400,80100,- ms=\d+$/,
+        /^swr: end board=00300009 reason=timeout page=spare clicks=4 start=820,5100,- spare=75400,80100,- ms=\d+$/,
       );
     }
 
@@ -832,13 +844,13 @@ describe('switch-runner IPC progress and end log lines', () => {
       const p = runner.runJob(JOB);
       await Promise.resolve();
       childRef!.emit('message', {
-        progress: { page: 'spare', clicks: 4, hub: [820, 5100, null], spare: [75400, 80100, null] },
+        progress: { page: 'spare', clicks: 4, start: [820, 5100, null], spare: [75400, 80100, null] },
       });
       await vi.advanceTimersByTimeAsync(PRODUCTION_CONFIG.jobTimeoutMs);
       expect(await p).toEqual({ ok: false, reason: 'timeout' });
       expect(killed).toEqual([7103]);
       expect(logs[1]).toMatch(
-        /^swr: end board=00300009 reason=timeout page=spare clicks=4 hub=820,5100,- spare=75400,80100,- ms=\d+$/,
+        /^swr: end board=00300009 reason=timeout page=spare clicks=4 start=820,5100,- spare=75400,80100,- ms=\d+$/,
       );
     }
 
@@ -859,12 +871,12 @@ describe('switch-runner IPC progress and end log lines', () => {
       const p = runner.runJob(JOB);
       await Promise.resolve();
       childRef!.emit('message', {
-        progress: { page: 'hub', clicks: 1, hub: [400, 900, 2100], spare: null },
+        progress: { page: 'start', clicks: 1, start: [400, 900, 2100], spare: null },
       });
       childRef!.emit('message', { result: { ok: false, reason: 'failed' }, stage: 'page' });
       childRef!.emit('exit', 0);
       expect(await p).toEqual({ ok: false, reason: 'failed' });
-      expect(logs[1]).toMatch(/^swr: end board=00300009 reason=failed at=page page=hub clicks=1 hub=400,900,2100 ms=\d+$/);
+      expect(logs[1]).toMatch(/^swr: end board=00300009 reason=failed at=page page=start clicks=1 start=400,900,2100 ms=\d+$/);
     }
   });
 });
@@ -875,7 +887,7 @@ describe('switch-runner runVisit click safeguards', () => {
     let getByTextCalls = 0;
     const nullSnapRes = await runVisit(
       JOB,
-      { ...PRODUCTION_CONFIG, visitTimeoutMs: 120, spareAfterMs: 500, pollMs: 20, readTimeoutMs: 50 },
+      { ...PRODUCTION_CONFIG, visitTimeoutMs: 120, spareAfterMs: 500, spareNoClickMs: 500, pollMs: 20, readTimeoutMs: 50 },
       {
         chromium: {
           launch: async () => ({
@@ -906,7 +918,7 @@ describe('switch-runner runVisit click safeguards', () => {
     let addChecked = 0;
     const unknownVisRes = await runVisit(
       JOB,
-      { ...PRODUCTION_CONFIG, visitTimeoutMs: 120, spareAfterMs: 500, pollMs: 20, clickTimeoutMs: 50 },
+      { ...PRODUCTION_CONFIG, visitTimeoutMs: 120, spareAfterMs: 500, spareNoClickMs: 500, pollMs: 20, clickTimeoutMs: 50 },
       {
         chromium: {
           launch: async () => ({
@@ -951,6 +963,7 @@ describe('switch-runner runVisit click safeguards', () => {
         ...PRODUCTION_CONFIG,
         visitTimeoutMs: 450,
         spareAfterMs: 2_000,
+        spareNoClickMs: 2_000,
         pollMs: 20,
         clickCooldownMs: 30_000,
         clickRetryMs: 60,
