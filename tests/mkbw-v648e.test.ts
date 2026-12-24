@@ -516,6 +516,14 @@ describe('E3: TopBar save pill during boardStop, sessionStop, and paused', () =>
     // Tooltip shows sync.lastProblem when set, else sessionStopBody
     expect(sync.lastProblem).toBeTruthy();
     expect(await hoverPillTip(tb)).toEqual([sync.lastProblem!]);
+    // Cut to an ellipsis in a narrow window: keyboard focus shows the whole title first, then the reason
+    const cutText = tb.get('.pill__text').element;
+    Object.defineProperty(cutText, 'clientWidth', { configurable: true, value: 80 });
+    Object.defineProperty(cutText, 'scrollWidth', { configurable: true, value: 200 });
+    pill().element.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    expect(await hoverPillTip(tb)).toEqual([`${t('mkbw.banner.sessionStopTitle')}. ${sync.lastProblem!}`]);
+    Object.defineProperty(cutText, 'scrollWidth', { configurable: true, value: 80 });
+    pill().element.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
     sync.lastProblem = null;
     await nextTick();
     expect(await hoverPillTip(tb)).toEqual([

@@ -999,7 +999,7 @@ function onTypeKey(e: KeyboardEvent) {
   color: var(--fg-4);
 }
 
-@media (max-width: 899px) {
+@media (width < 900px) {
   .shell--generic .kbfoot { flex-wrap: wrap; }
   .shell--generic .kbfoot .sw,
   .shell--generic .klock .sw { flex: 0 1 auto; max-width: 100%; }

@@ -1,5 +1,7 @@
 // DESIGN H §3.2 + brief H point 5, §11 items 11, 12: the "Saved to keyboard" pill and its bubble, Tooltip's `disabled`,
 // and the toast App shows after an app-settings import / reset reloaded the page.
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
@@ -128,6 +130,39 @@ describe('item 11: the pill', () => {
     await flushPromises();
     expect(p.tips()).toEqual(['USB']);
     expect(p.pill().querySelector('.pill__retry')).not.toBeNull();
+  });
+
+  it('error cut to an ellipsis (narrow window): the bubble starts with the whole text; fitting again, it does not', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const p = await topBar();
+    p.sync.state = 'error';
+    p.sync.lastError = 'USB';
+    await flushPromises();
+    const text = p.pill().querySelector<HTMLElement>('.pill__text')!;
+    expect(text.textContent).toBe(t('sync.error'));
+    let scroll = 90;
+    Object.defineProperty(text, 'clientWidth', { configurable: true, get: () => 60 });
+    Object.defineProperty(text, 'scrollWidth', { configurable: true, get: () => scroll });
+    const tip = p.pill().querySelector('.tip')!;
+    const open = async () => {
+      p.pill().dispatchEvent(new Event('pointerenter'));
+      tip.dispatchEvent(new Event('pointerenter'));
+      vi.advanceTimersByTime(400);
+      await flushPromises();
+      const tips = p.tips();
+      tip.dispatchEvent(new Event('pointerleave'));
+      await flushPromises();
+      return tips;
+    };
+    expect(await open()).toEqual([`${t('sync.error')}. USB`]);
+    scroll = 60;
+    expect(await open()).toEqual(['USB']);
+  });
+
+  it('narrow windows hide the "saved" text from sight only: it stays in the live region, never display: none', () => {
+    const css = readFileSync(resolve('src/components/shell/TopBar.vue'), 'utf8').split('@media (width < 480px)')[1];
+    expect(css).toMatch(/\.shell--generic \.pill--saved \.pill__text \{ position: absolute;[^}]*clip-path: inset\(50%\);/);
+    expect(css).not.toMatch(/display:\s*none|visibility:\s*hidden/);
   });
 
   it('a bubble open on "saved" closes when the state turns to writing', async () => {

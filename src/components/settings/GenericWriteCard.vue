@@ -1194,7 +1194,7 @@ function onSaveReport() {
   color: var(--fg-2);
   overflow-wrap: anywhere;
 }
-@media (max-width: 899px) {
+@media (width < 900px) {
   .shell--generic .mkbw-recovery {
     padding: var(--s-3);
   }

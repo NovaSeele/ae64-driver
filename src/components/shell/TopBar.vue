@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
 import { useRoute } from 'vue-router';
 import { IconAlertTriangle, IconArrowBackUp, IconArrowForwardUp, IconCircleCheck, IconLoader2, IconRefresh } from '@tabler/icons-vue';
 import IconButton from '../ui/IconButton.vue';
@@ -88,6 +88,15 @@ const busy = computed(() => sync.state === 'pending' || sync.state === 'writing'
 // "Saved": the pill takes focus and has one bubble, the last save's problem if any, else the promise (DESIGN H §3.2).
 const saved = computed(() => sync.state === 'saved');
 const savedTip = computed(() => (sync.lastProblem ? t('sync.lastProblem', { msg: sync.lastProblem }) : t(isGeneric.value ? 'mkbw.sync.savedHelp' : 'sync.savedHelp')));
+// In a narrow window the pill's text can end in an ellipsis: the bubble then starts with the whole text. Measured when
+// the pointer or the focus arrives, before the bubble opens.
+const pillEl = ref<HTMLElement | null>(null);
+const cut = ref(false);
+function measurePill() {
+  const el = pillEl.value?.querySelector<HTMLElement>('.pill__text');
+  cut.value = !!el && el.scrollWidth > el.clientWidth;
+}
+const withCut = (text: string, tip: string) => (cut.value ? [text, tip].filter(Boolean).join('. ') : tip);
 </script>
 
 <template>
@@ -98,31 +107,34 @@ const savedTip = computed(() => (sync.lastProblem ? t('sync.lastProblem', { msg:
     </div>
     <div v-if="showRight" class="top__right">
       <!-- Always wrapped (disabled when not saved): the live region is never re-created, so "Saved" is still announced. -->
-      <Tooltip :text="stopPill ? stopPill.tip : savedTip" placement="bottom" :disabled="!!fwPill || (!stopPill && !saved)">
+      <Tooltip :text="stopPill ? withCut(stopPill.text, stopPill.tip) : savedTip" class="top__sync" placement="bottom" :disabled="!!fwPill || (!stopPill && !saved)">
         <div
+          ref="pillEl"
           class="pill"
           :class="fwPill ? 'pill--fw' : stopPill ? 'pill--stop' : `pill--${sync.state}`"
           role="status"
           :aria-live="stopPill && !fwPill ? 'off' : 'polite'"
           :tabindex="!fwPill && (stopPill || saved) ? 0 : undefined"
+          @pointerenter="measurePill"
+          @focusin="measurePill"
           :aria-describedby="saved && !fwPill && !stopPill ? 'sync-saved-help' : undefined"
         >
           <template v-if="fwPill">
             <IconAlertTriangle :size="15" stroke-width="1.5" aria-hidden="true" />
-            <span>{{ fwPill }}</span>
+            <span class="pill__text">{{ fwPill }}</span>
           </template>
           <template v-else-if="stopPill">
             <IconAlertTriangle :size="15" stroke-width="1.5" aria-hidden="true" />
-            <span>{{ stopPill.text }}</span>
+            <span class="pill__text">{{ stopPill.text }}</span>
           </template>
           <template v-else>
             <IconLoader2 v-if="busy" class="pill__spin" :size="15" stroke-width="1.5" aria-hidden="true" />
             <IconAlertTriangle v-else-if="sync.state === 'error'" :size="15" stroke-width="1.5" aria-hidden="true" />
             <IconCircleCheck v-else :size="15" stroke-width="1.5" aria-hidden="true" />
-            <Tooltip v-if="sync.state === 'error'" :text="sync.lastError ?? ''" placement="bottom">
-              <span>{{ t('sync.error') }}</span>
+            <Tooltip v-if="sync.state === 'error'" :text="withCut(t('sync.error'), sync.lastError ?? '')" class="pill__errtip" placement="bottom">
+              <span class="pill__text">{{ t('sync.error') }}</span>
             </Tooltip>
-            <span v-else>{{ busy ? t('sync.writing') : t(isGeneric ? 'mkbw.sync.saved' : 'sync.saved') }}</span>
+            <span v-else class="pill__text">{{ busy ? t('sync.writing') : t(isGeneric ? 'mkbw.sync.saved' : 'sync.saved') }}</span>
             <span v-if="saved" id="sync-saved-help" hidden>{{ savedTip }}</span>
             <button v-if="!isGeneric && sync.state === 'error'" type="button" class="pill__retry" :aria-label="t('sync.retry')" :title="t('sync.retry')" @click="sync.retry()">
               <IconRefresh :size="14" stroke-width="1.5" />
@@ -190,6 +202,7 @@ const savedTip = computed(() => (sync.lastProblem ? t('sync.lastProblem', { msg:
   border: 1px solid var(--line-1);
   background: var(--bg-2);
   color: var(--fg-2);
+  white-space: nowrap;
   transition: color var(--t-med) var(--ease), background var(--t-med) var(--ease), border-color var(--t-med) var(--ease);
 }
 .pill--saved { color: var(--ok); }
@@ -212,8 +225,21 @@ const savedTip = computed(() => (sync.lastProblem ? t('sync.lastProblem', { msg:
   color: var(--danger);
 }
 .pill__retry:hover { background: color-mix(in srgb, var(--danger) 22%, transparent); }
-@media (max-width: 899px) {
+@media (width < 900px) {
   .shell--generic .top { padding: 0 var(--s-4); gap: var(--s-2); }
   .shell--generic .top__title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* One line always: the title gives way first (down to its icon), then the pill's text ends in an ellipsis. */
+  .shell--generic .top__head { flex: 0 1 auto; min-width: 26px; }
+  .shell--generic .top__right { flex: none; max-width: calc(100% - 26px - var(--s-2)); gap: var(--s-2); }
+  .shell--generic .top__hist { flex: none; padding-left: var(--s-2); }
+  .shell--generic .top__sync, .shell--generic .pill, .shell--generic .pill__errtip { min-width: 0; }
+  .shell--generic .pill > svg { flex: none; }
+  .shell--generic .pill__text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+}
+/* "Saved" is the resting state: its icon alone, so the title stays readable. The text stays for screen readers (live region). */
+@media (width < 480px) {
+  .shell--generic .pill { padding: 0 7px; gap: 4px; }
+  .shell--generic .pill--saved { width: 28px; padding: 0; justify-content: center; }
+  .shell--generic .pill--saved .pill__text { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
 }
 </style>

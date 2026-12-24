@@ -1252,7 +1252,7 @@ const modeOptions = computed(() => [
 .save__label { display: grid; gap: var(--s-2); color: var(--fg-2); }
 .save__input { height: 34px; padding: 0 10px; border: 1px solid var(--line-2); border-radius: var(--r-control); background: var(--bg-1); color: var(--fg-1); }
 
-@media (max-width: 899px) {
+@media (width < 900px) {
   .shell--generic .wb__bar { white-space: normal; max-width: 100%; }
   .shell--generic .wb__group { flex: 0 1 auto; flex-wrap: wrap; min-width: 0; max-width: 100%; }
   .shell--generic .chips { flex-wrap: wrap; max-width: 100%; }

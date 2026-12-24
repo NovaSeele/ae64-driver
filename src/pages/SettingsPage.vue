@@ -435,7 +435,7 @@ const shakeModel = computed({
   font-weight: 500;
 }
 
-@media (max-width: 899px) {
+@media (width < 900px) {
   .shell--generic .settings-rate { flex-wrap: wrap; }
   .shell--generic .settings-rate :deep(.seg) { flex-wrap: wrap; max-width: 100%; }
 }

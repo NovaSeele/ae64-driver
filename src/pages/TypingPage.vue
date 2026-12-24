@@ -407,7 +407,7 @@ const progress = computed(() => {
 
 @media (prefers-reduced-motion: reduce) { .tt-text__in { transition: none; } }
 
-@media (max-width: 899px) {
+@media (width < 900px) {
   .shell--generic .tt-status { flex-wrap: wrap; }
   .shell--generic .tt-mode { margin-left: 0; }
 }

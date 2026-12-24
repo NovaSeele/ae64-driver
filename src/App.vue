@@ -173,7 +173,7 @@ onBeforeUnmount(() => {
 }
 .shell--collapsed { min-width: 900px; }
 /* Generic boards must fit 75%/80% grids at 360 and 768 px without horizontal page scroll (DESIGN MKB §8.8). */
-@media (max-width: 899px) {
+@media (width < 900px) {
   .shell--generic { min-width: 0; }
 }
 .main {

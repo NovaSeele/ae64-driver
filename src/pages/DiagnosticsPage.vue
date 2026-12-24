@@ -776,7 +776,7 @@ async function doRestore() {
   color: var(--fg-1);
 }
 
-@media (max-width: 899px) {
+@media (width < 900px) {
   .shell--generic .diag-log-toolbar { flex-wrap: wrap; }
   .shell--generic .diag-log-search { min-width: 0; max-width: 100%; }
 }

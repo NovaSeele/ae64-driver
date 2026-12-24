@@ -1,5 +1,5 @@
 // MKB-V narrow-viewport layout (DESIGN MKB §8.8): all narrow wrapping/stacking rules are scoped under
-// `.shell--generic` inside `@media (max-width: 899px)`, leaving AE64 unchanged at every viewport width.
+// `.shell--generic` inside `@media (width < 900px)`, leaving AE64 unchanged at every viewport width.
 import { describe, expect, it } from 'vitest';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -74,7 +74,7 @@ function normalizeDeclBody(raw: string): string {
     .trim();
 }
 
-/** Extract every style rule inside any `@media` block whose prelude contains `max-width:`. */
+/** Extract every style rule inside any `@media` block that caps the width: `max-width:` or `width <`. */
 function extractMaxWidthMediaRules(css: string): MediaRule[] {
   const clean = css.replace(/\/\*[\s\S]*?\*\//g, '');
   const out: MediaRule[] = [];
@@ -93,7 +93,7 @@ function extractMaxWidthMediaRules(css: string): MediaRule[] {
       j++;
     }
     const inner = clean.slice(open + 1, j - 1);
-    if (/max-width\s*:/i.test(prelude)) {
+    if (/max-width\s*:|\bwidth\s*<|>=?\s*width\b/i.test(prelude)) {
       for (const match of inner.matchAll(/([^{}@]+)\{([^{}]*)\}/g)) {
         const body = normalizeDeclBody(match[2]);
         for (const rawSel of match[1].split(',')) {
@@ -147,7 +147,7 @@ const MAX_WIDTH_EXCEPTIONS: readonly string[] = [
 
 describe('mkb narrow-viewport CSS scoping', () => {
   for (const f of FILES) {
-    it(`${f.path} scopes all narrow rules under .shell--generic inside @media (max-width: 899px)`, () => {
+    it(`${f.path} scopes all narrow rules under .shell--generic inside @media (width < 900px)`, () => {
       const src = readFileSync(resolve(f.path), 'utf8');
       const { descriptor } = parse(src);
       const scopedBlock = descriptor.styles.find((s) => s.scoped);
@@ -161,7 +161,7 @@ describe('mkb narrow-viewport CSS scoping', () => {
       });
       expect(compiled.errors).toEqual([]);
 
-      const mediaIdx = compiled.code.indexOf('@media (max-width: 899px)');
+      const mediaIdx = compiled.code.indexOf('@media (width < 900px)');
       expect(mediaIdx).toBeGreaterThan(-1);
       const narrowBlock = compiled.code.slice(mediaIdx);
 
@@ -204,14 +204,19 @@ describe('mkb narrow-viewport CSS scoping', () => {
     }
   });
 
-  it('src/App.vue keeps .shell min-width: 1044px and sets .shell--generic { min-width: 0 } at max-width: 899px', () => {
+  it('src/App.vue keeps .shell min-width: 1044px and sets .shell--generic { min-width: 0 } below 900px', () => {
     const src = readFileSync(resolve('src/App.vue'), 'utf8');
     expect(src).toContain("'shell--generic': device.support === 'generic'");
     expect(src).toMatch(/\.shell\s*\{[^}]*min-width:\s*1044px/s);
-    expect(src).toMatch(/@media\s*\(max-width:\s*899px\)\s*\{[^}]*\.shell--generic\s*\{\s*min-width:\s*0;\s*\}/s);
+    expect(src).toMatch(/@media\s*\(width\s*<\s*900px\)\s*\{[^}]*\.shell--generic\s*\{\s*min-width:\s*0;\s*\}/s);
   });
 
-  it('RV9: every @media (max-width: ...) rule across all src/**/*.vue files is a .shell--generic descendant', () => {
+  it('no file under src uses (max-width: 899px): a page 899.33 px wide would match neither it nor the 900 px shell', () => {
+    const files = collectVueFiles(resolve('src')).concat(readdirSync(resolve('src/styles')).map((n) => resolve('src/styles', n)));
+    expect(files.filter((x) => /max-width:\s*899(\.\d+)?px/.test(readFileSync(x, 'utf8')))).toEqual([]);
+  });
+
+  it('RV9: every @media (max-width: ...) or (width < ...) rule across all src/**/*.vue files is a .shell--generic descendant', () => {
     const srcRoot = resolve('src');
     const vueFiles = collectVueFiles(srcRoot);
     expect(vueFiles.length).toBeGreaterThan(0);
