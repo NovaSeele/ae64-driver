@@ -1126,7 +1126,11 @@ describe('DESIGN v6.14 S2PB-4 & D2 (MW9-29, MW9-33)', () => {
     const afterA = JSON.parse(localStorage.getItem(storageKey)!);
     expect(afterA.optIn).toBeNull();
     expect(afterA.stop).toEqual(externalStop);
-    expect(mkbw.boardStop).toEqual(externalStop);
+    // Same record; only the shown sentence is rebuilt in this page's language.
+    expect(mkbw.boardStop).toEqual({
+      ...externalStop,
+      reason: tr('mkbw.stop.boardToast', { name: useDeviceStore().displayName, what: tr('mkbw.kind.perf') }),
+    });
   });
 });
 
@@ -3454,7 +3458,7 @@ describe('DESIGN v6.20–v6.23 S2F-R1, S2F-R3, S2F-R4, N1 & Reviewer T6/T8', () 
     const f0 = mock.frameLog.length;
     const noClick = mkbw.enableWrites({ tryAgainAfterUpdate: true });
     expect(noClick.ok).toBe(false);
-    expect(noClick.reason).toBe('old mismatch');
+    expect(noClick.reason).toBe(tr('mkbw.stop.boardToast', { name: useDeviceStore().displayName, what: tr('mkbw.kind.perf') }));
     expect(mkbw.boardStop).not.toBeNull();
     expect(JSON.parse(localStorage.getItem(storageKey)!).stop).not.toBeNull();
     expect(mock.hasGenericGrant).toBe(false);

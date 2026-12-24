@@ -454,6 +454,131 @@ describe('short-texts: GenericWriteCard, ViewModeBanner and MkbwPageLine', () =>
     });
   });
 
+  describe('stop state', () => {
+    const LANGS = ['vi', 'en', 'zh'] as const;
+    const SERIAL = '333333333333333333333333';
+    const count = (w: VueWrapper, text: string) => w.text().split(text).length - 1;
+    const buttons = (w: VueWrapper, label: string) => w.findAll('button').filter((b) => b.text() === label).length;
+
+    async function seed(rec: Partial<MkbwRecord>): Promise<string> {
+      const probe = createGenericMock('g60', { latencyMs: 0, quirks: { serial: SERIAL } });
+      const info = await probe.getDeviceInfo();
+      const storageKey = `${MKBW_RECORD_PREFIX}${keyboardKeyFor(info.boardIdHex, info.serialHex).key}`;
+      const full: MkbwRecord = {
+        v: 1, rulesVersion: 0, optIn: null, stop: null, journal: [], baselines: {}, timeouts: {},
+        noserialUnchecked: {}, noserialOpen: {}, ...rec,
+      };
+      localStorage.setItem(storageKey, JSON.stringify(full));
+      return storageKey;
+    }
+
+    function stopRecord(result: 'mismatch' | 'timeout', reason: string): MkbwRecord['stop'] {
+      return {
+        at: '2026-12-24T10:00:00.000Z', build: '0.8.1', kind: 'board', reason,
+        job: { kind: 'rgbSleep', targets: [{ target: 'rgbSleep', before: 5 }] },
+        frames: { t: 1, kind: 'rgbSleep', target: 'rgbSleep', written: ['02 0D 02'], readBack: [], result },
+      };
+    }
+
+    async function connectSeeded() {
+      const device = useDeviceStore();
+      const mkbw = useMkbwStore();
+      await device.connectGenericMock('g60', { latencyMs: 0, quirks: { serial: SERIAL } });
+      await mkbw.waitForFactsRead();
+      await flushPromises();
+      return { device, mkbw };
+    }
+
+    it.each([
+      ['mismatch', 'Mock 60 trả về giá trị khác giá trị vừa ghi (Thời gian tắt đèn RGB khi rảnh). Đã dừng ghi.'],
+      ['mismatch', 'Mock 60 chưa nhận đúng “Thời gian tắt đèn RGB khi rảnh”. Đã dừng ghi.'],
+      ['timeout', 'Bàn phím lại không trả lời khi ghi Thời gian tắt đèn RGB khi rảnh. Đã dừng ghi.'],
+    ] as const)('a board stop saved in Vietnamese (%s: %s) shows in the language of the new page, once; the record stays as it was', async (result, saved) => {
+      const storageKey = await seed({ stop: stopRecord(result, saved) });
+      const before = JSON.parse(localStorage.getItem(storageKey)!).stop;
+      const { device, mkbw } = await connectSeeded();
+      const { w: card } = await mountWithRouter(GenericWriteCard, '/settings');
+      const { w: banner } = await mountWithRouter(ViewModeBanner, '/overview');
+      for (const loc of LANGS) {
+        setLocale(loc);
+        await nextTick();
+        const what = t('mkbw.kind.rgbSleep');
+        const sentence = result === 'timeout'
+          ? t('mkbw.stop.timeoutAgainToast', { what })
+          : t('mkbw.stop.boardToast', { name: device.displayName, what });
+        expect(mkbw.boardStop?.reason, loc).toBe(sentence);
+        expect(mkbw.globalChecks.find((c) => c.id === 'E7')!.reason, loc).toBe(sentence);
+        expect(normalisedBannerTextWithoutLink(banner), loc).toBe(`${t('mkbw.banner.boardStopTitle')} — ${sentence}`);
+        expect(card.get('[data-testid="mkbw-status"]').text(), loc).toBe(sentence);
+        expect(count(card, sentence), loc).toBe(1);
+        const report = mkbw.buildWriteReport().payload.stop!;
+        expect(report.reason, loc).toBe(sentence);
+        expect({ ...report, reason: saved }, loc).toEqual(before);
+      }
+      expect(JSON.parse(localStorage.getItem(storageKey)!).stop).toEqual(before);
+    });
+
+    it.each(LANGS)('(%s) session stop: the status line has the full reason, the panel does not repeat it', async (loc) => {
+      setLocale(loc);
+      const device = useDeviceStore();
+      const mkbw = useMkbwStore();
+      await device.connectGenericMock('g60', { latencyMs: 0 });
+      await waitForAutoWrites(mkbw);
+      const { w } = await mountWithRouter(GenericWriteCard, '/settings');
+      const reason = t('mkbw.stop.timeoutSessionToast', { name: device.displayName, what: t('mkbw.kind.perf') });
+      mkbw.sessionStop = { at: '2026-12-25T00:00:00.000Z', kind: 'timeout', reason };
+      await nextTick();
+      expect(w.find('[data-testid="mkbw-recovery-panel"]').exists()).toBe(true);
+      expect(w.get('[data-testid="mkbw-status"]').text()).toBe(reason);
+      expect(count(w, reason)).toBe(1);
+      expect(w.text()).not.toContain(t('mkbw.refusal.sessionStopped'));
+    });
+
+    it('another check in the status line: the panel still gives the stop reason', async () => {
+      await seed({ stop: stopRecord('mismatch', 'x') });
+      const { mkbw } = await connectSeeded();
+      vi.spyOn(mkbw, 'firstFailedGlobalCheck', 'get').mockReturnValue({ id: 'E6', ok: false, reason: t('mkbw.e6.noLocks') } as never);
+      const { w } = await mountWithRouter(GenericWriteCard, '/settings');
+      expect(w.get('[data-testid="mkbw-status"]').text()).toBe(t('mkbw.e6.noLocks'));
+      expect(w.get('[data-testid="mkbw-stop-reason"]').text()).toBe(mkbw.boardStop!.reason);
+    });
+
+    it.each(LOCALES)('(%s) "save report" and "back up again" are there exactly once in every state that offers them', async (loc) => {
+      setLocale(loc);
+      const journal: MkbwRecord['journal'] = [{
+        id: 'aa:1', profile: null, kind: 'rgbSleep', applied: 'atOnce',
+        targets: [{ target: 'rgbSleep', before: 55 }], state: 'stray',
+      }];
+      const states: [string, Partial<MkbwRecord>, string, string][] = [
+        ['normal', {}, 'mkbw-save-report', 'mkbw-rebackup'],
+        ['board stop', { stop: stopRecord('mismatch', 'x') }, 'mkbw-stop-report', 'mkbw-rebackup'],
+        ['value differs', { journal }, 'mkbw-stop-report', 'mkbw-keep-rebackup'],
+        ['board stop, value differs', { stop: stopRecord('mismatch', 'x'), journal }, 'mkbw-stop-report', 'mkbw-keep-rebackup'],
+      ];
+      for (const [name, rec, reportId, rebackupId] of states) {
+        resetTestEnv();
+        setLocale(loc);
+        // A first connection stores the backup; the state is seeded on top of its record.
+        await seed({});
+        const first = await connectSeeded();
+        const storageKey = `${MKBW_RECORD_PREFIX}${first.mkbw.activeKbKey!}`;
+        const stored = JSON.parse(localStorage.getItem(storageKey)!) as MkbwRecord;
+        expect(Object.keys(stored.baselines), name).toEqual(['0']);
+        await first.device.disconnect({ flush: false });
+        localStorage.setItem(storageKey, JSON.stringify({ ...stored, ...rec }));
+        pinia = createPinia();
+        setActivePinia(pinia);
+        const { device } = await connectSeeded();
+        const { w } = await mountWithRouter(GenericWriteCard, '/settings');
+        expect(buttons(w, t('mkbw.report.save')), name).toBe(1);
+        expect(buttons(w, t('mkbw.backup.again')), name).toBe(1);
+        expect(w.find(`[data-testid="${reportId}"]`).exists(), name).toBe(true);
+        expect(w.find(`[data-testid="${rebackupId}"]`).exists(), name).toBe(true);
+        await device.disconnect({ flush: false });
+      }
+    });
+  });
+
   // ------------------------------------------------------------------ 3. ViewModeBanner
 
   describe('ViewModeBanner', () => {

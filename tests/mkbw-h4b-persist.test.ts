@@ -200,10 +200,10 @@ describe('v6.48i (a)–(b): interrupted edit batch + replug with persistUncommit
 describe('v6.48i (d): exact texts for the 5 changed keys and forbidden-promise scan', () => {
   it('pins all 5 changed keys in vi and en to the exact strings (kills MI-3)', () => {
     expect(mkbwVi['mkbw.stop.refusalSessionToast']).toBe(
-      'Một phần của {what} không an toàn cho bàn phím nên đã dừng ghi. Rút cáp rồi cắm lại để kiểm tra và khôi phục.',
+      'Một phần của “{what}” không an toàn cho bàn phím nên đã dừng ghi. Rút cáp rồi cắm lại để kiểm tra và khôi phục.',
     );
     expect(mkbwEn['mkbw.stop.refusalSessionToast']).toBe(
-      'Part of {what} is not safe for the keyboard, so writes stopped. Unplug and replug it to check and restore.',
+      'Part of “{what}” is not safe for the keyboard, so writes stopped. Unplug and replug it to check and restore.',
     );
 
     expect(mkbwVi['mkbw.stop.retryReplugPrompt']).toBe(
@@ -236,8 +236,8 @@ describe('v6.48i (d): exact texts for the 5 changed keys and forbidden-promise s
   });
 
   it('pins mkbw.stop.stepAtOnce in vi and en (kills MJ-1 / ML-4)', () => {
-    expect(mkbwVi['mkbw.stop.stepAtOnce']).toBe('{what} vẫn khác giá trị cũ. Bấm Khôi phục để trả lại.');
-    expect(mkbwEn['mkbw.stop.stepAtOnce']).toBe('{what} still differs from the old value. Use Restore to put it back.');
+    expect(mkbwVi['mkbw.stop.stepAtOnce']).toBe('Mục “{what}” vẫn khác giá trị cũ. Bấm Khôi phục để trả lại.');
+    expect(mkbwEn['mkbw.stop.stepAtOnce']).toBe('“{what}” still differs from the old value. Use Restore to put it back.');
   });
 
   it('scans all mkbw.* and diagnostics.restoreFailed* strings (vi and en) for any drop-on-unplug promise', () => {

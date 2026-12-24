@@ -24,6 +24,7 @@ import { le16, storedProfileName } from '../protocol/codec';
 import { t as tr, vi as viMessages } from '../i18n/vi';
 import type { MessageKey } from '../i18n/vi';
 import { deniedDesc, deniedText } from '../lib/deniedText';
+import { WRITE_KIND_KEY } from '../lib/writeKindLabel';
 import { captureRawReply } from '../lib/rawCapture';
 import {
   MkbwSentenceError, formatMessage, hasRawMessage, labelDescOf, msg, readErrorDesc, sentenceError,
@@ -1676,20 +1677,22 @@ export const useMkbwStore = defineStore('mkbw', () => {
     && !pendingDiscardUnreadable.value
   ));
 
-  function boardStopMsgFor(stop: MkbwStopRecord): MessageDesc | null {
+  /** The stop sentence in the app's language: as this page made it, else rebuilt from the record (its stored text has the language and wording of the page that saved it). */
+  function boardStopMsgFor(stop: MkbwStopRecord): MessageDesc {
     const kbKey = activeKbKey.value;
     const saved = kbKey ? pageMap.get(kbKey)?.stopReasonMsg : null;
     if (saved && saved.at === stop.at && saved.build === stop.build && saved.reason === stop.reason) {
       return saved.msg;
     }
-    return null;
+    const what = msg(WRITE_KIND_KEY[stop.job.kind]);
+    return stop.frames.result === 'timeout'
+      ? msg('mkbw.stop.timeoutAgainToast', { what })
+      : msg('mkbw.stop.boardToast', { name: device.displayName, what });
   }
 
   const boardStop = computed<MkbwStopRecord | null>(() => {
     const stop = currentRecord.value?.stop ?? null;
-    if (!stop) return null;
-    const desc = boardStopMsgFor(stop);
-    return desc ? { ...stop, reason: formatMessage(desc) } : stop;
+    return stop ? { ...stop, reason: formatMessage(boardStopMsgFor(stop)) } : null;
   });
   const journal = computed<readonly MkbwJournalEntry[]>(() => currentRecord.value?.journal ?? []);
   const effectiveSwitchState = computed<{ cells: SwitchRecordCells; state: SwitchRecordState }>(() => {
@@ -1857,9 +1860,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
     if (un !== null) {
       e7ReasonMsg = un.kind === 'newerVersion' ? msg('mkbw.e7.newerVersion') : msg('mkbw.e7.unreadable');
     } else if (bs !== null) {
-      // v6.37 §14.18: E7's reason for a board stop is the stop record's own reason (already a sentence).
-      const rawStop = currentRecord.value?.stop;
-      e7ReasonMsg = (rawStop ? boardStopMsgFor(rawStop) : null) ?? { raw: bs.reason };
+      // v6.37 §14.18: E7's reason for a board stop is the stop sentence itself. The stored record, not `bs`: its reason is already in the app's language.
+      e7ReasonMsg = boardStopMsgFor(currentRecord.value?.stop ?? bs);
     } else if (newerBackup) {
       e7ReasonMsg = msg('mkbw.e7.newerVersion');
     }

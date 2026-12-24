@@ -46,7 +46,7 @@ export const mkbwEn: Record<keyof typeof mkbwVi, string> = {
 
   // §14.4.2, §14.4.3, §14.5 storage, noserial & backup (DESIGN v6.49 P6 / P8)
   'mkbw.storage.stopSaveFailed': "The browser could not save this page's data. Allow it to save data and keep this page open.",
-  'mkbw.storage.journalStartFailed': 'The browser blocks saving data, so {what} was not written. Writes stopped; connect again.',
+  'mkbw.storage.journalStartFailed': 'The browser blocks saving data, so “{what}” was not written. Writes stopped; connect again.',
   'mkbw.storage.backupSaveFailed': 'The browser blocks saving data, so there is no backup and nothing can be edited.',
   'mkbw.storage.discardAction': 'Discard the stored state',
   'mkbw.storage.discardConfirm': "Discard this keyboard's saved data? The app will no longer offer to restore wrong values from last time, if there are any. Then unplug the keyboard and plug it back in.",
@@ -64,11 +64,11 @@ export const mkbwEn: Record<keyof typeof mkbwVi, string> = {
   'mkbw.refusal.switching': 'Changing switches. Edit again when it is done.',
 
   // §14.10, §14.11 stops, timeouts, F4 & replug check
-  'mkbw.stop.boardToast': '{name} did not take {what} correctly. Writes stopped.',
-  'mkbw.stop.timeoutAgainToast': 'The keyboard did not answer while writing {what}. Writes stopped.',
-  'mkbw.stop.timeoutSessionToast': '{name} did not answer while writing {what}. Writes stopped; connect again.',
+  'mkbw.stop.boardToast': '{name} did not take “{what}” correctly. Writes stopped.',
+  'mkbw.stop.timeoutAgainToast': 'The keyboard did not answer while writing “{what}”. Writes stopped.',
+  'mkbw.stop.timeoutSessionToast': '{name} did not answer while writing “{what}”. Writes stopped; connect again.',
   'mkbw.stop.f4Toast': 'The keyboard switched to profile {n} while saving, so writes stopped. Unplug and replug it, then connect again to continue.',
-  'mkbw.stop.refusalSessionToast': 'Part of {what} is not safe for the keyboard, so writes stopped. Unplug and replug it to check and restore.',
+  'mkbw.stop.refusalSessionToast': 'Part of “{what}” is not safe for the keyboard, so writes stopped. Unplug and replug it to check and restore.',
   'mkbw.contract.refused': 'The app ran into an error, so this change was not saved.',
   'mkbw.stop.howToRecover': 'How to recover',
   'mkbw.stop.updatedSince': 'The app was updated since writes stopped.',
@@ -122,7 +122,7 @@ export const mkbwEn: Record<keyof typeof mkbwVi, string> = {
   'mkbw.stop.journalItem': '{what} ({profile}) may differ from the saved value.',
   'mkbw.stop.stepUnplug': 'Unplug the keyboard and plug it back in.',
   'mkbw.stop.stepReconnect': 'Connect again to see which values still differ.',
-  'mkbw.stop.stepAtOnce': '{what} still differs from the old value. Use Restore to put it back.',
+  'mkbw.stop.stepAtOnce': '“{what}” still differs from the old value. Use Restore to put it back.',
   'mkbw.stop.restoreFromBackup': 'Restore from backup',
   'mkbw.stop.tryAgain': 'Try writes again',
   'mkbw.profile.global': 'all profiles',
@@ -188,7 +188,7 @@ export const mkbwEn: Record<keyof typeof mkbwVi, string> = {
   'mkbw.banner.why': 'Why?',
   'mkbw.banner.onTitle': 'Keyboard not verified',
   'mkbw.banner.onBody': 'If {name} does not work right, press Restore to go back to the backup.',
-  'mkbw.banner.boardStopTitle': 'Writes stopped',
+  'mkbw.banner.boardStopTitle': 'Write failed',
   'mkbw.banner.boardStopBody': '{name} did not take the last value correctly.',
   'mkbw.banner.sessionStopTitle': 'Writes stopped',
   'mkbw.banner.sessionStopBody': '{why}. Connect again.',

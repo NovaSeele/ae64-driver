@@ -756,7 +756,7 @@ describe('DESIGN v6.49 gate F-G-1..F-G-4: banner, error wrapping, refusal text, 
     expect(Array.from(adv.raw)).toEqual([0x06, 0x01, 1, 0, 4]);
   });
 
-  it('F-G-4 compat: r148-shaped plain-sentence board stop (no reasonMsg) loads, renders as is, allows replug check and Restore; live stop with reasonMsg round-trips with and without it', async () => {
+  it('F-G-4 compat: r148-shaped plain-sentence board stop (no reasonMsg) loads, renders in the app language, allows replug check and Restore; live stop with reasonMsg round-trips with and without it', async () => {
     const d0 = useDeviceStore();
     const s0 = useSyncStore();
     const m0 = useMkbwStore();
@@ -817,9 +817,11 @@ describe('DESIGN v6.49 gate F-G-1..F-G-4: banner, error wrapping, refusal text, 
     await m1.waitForFactsRead();
 
     expect(m1.unreadableRecord).toBeNull();
-    expect(m1.boardStop?.reason).toBe(r148Sentence);
+    const rebuilt = () => tr('mkbw.stop.boardToast', { name: d1.displayName, what: tr('mkbw.kind.perf') });
+    expect(m1.boardStop?.reason).toBe(rebuilt());
     setLocale('en');
-    expect(m1.boardStop?.reason).toBe(r148Sentence);
+    expect(m1.boardStop?.reason).toBe(rebuilt());
+    expect(m1.boardStop?.reason).not.toBe(r148Sentence);
     expect(m1.lastReplugCheck?.failed).toBe(false);
     expect(m1.lastReplugCheck?.checkedCount).toBe(1);
     expect(m1.lastReplugCheck?.stillDifferentCount).toBe(1);

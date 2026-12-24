@@ -732,7 +732,7 @@ describe('DESIGN v6.49 P9: generic auto-on suite', () => {
     const mkbw = useMkbwStore();
     await device.adoptFromFirmware(mock1, true);
     await mkbw.waitForFactsRead();
-    expect(mkbw.boardStop?.reason).toBe('old mismatch');
+    expect(mkbw.boardStop?.reason).toBe(tr('mkbw.stop.boardToast', { name: device.displayName, what: tr('mkbw.kind.perf') }));
     expect(mkbw.writesActive).toBe(false);
 
     // Replug WITHOUT pressing "Thử ghi lại": stop unchanged in map and record, no grant.
@@ -740,7 +740,7 @@ describe('DESIGN v6.49 P9: generic auto-on suite', () => {
     const mock2 = mock1.replug({});
     await device.adoptFromFirmware(mock2, true);
     await mkbw.waitForFactsRead();
-    expect(mkbw.boardStop?.reason).toBe('old mismatch');
+    expect(mkbw.boardStop?.reason).toBe(tr('mkbw.stop.boardToast', { name: device.displayName, what: tr('mkbw.kind.perf') }));
     expect(localStorage.getItem(storageKey)).toBe(rawSeeded);
     expect(mock2.hasGenericGrant).toBe(false);
     expect(mkbw.writesActive).toBe(false);
@@ -796,7 +796,7 @@ describe('DESIGN v6.49 P9: generic auto-on suite', () => {
     await device.adoptFromFirmware(mock2, true);
     await mkbw.waitForFactsRead();
 
-    expect(mkbw.boardStop?.reason).toBe('denied board stop');
+    expect(mkbw.boardStop?.reason).toBe(tr('mkbw.stop.boardToast', { name: device.displayName, what: tr('mkbw.kind.perf') }));
     expect(localStorage.getItem(storageKey)).toBe(rawSeeded);
     expect(mock2.hasGenericGrant).toBe(false);
     expect(mkbw.writesActive).toBe(false);

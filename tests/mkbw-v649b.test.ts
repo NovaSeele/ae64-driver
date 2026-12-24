@@ -174,7 +174,8 @@ describe('DESIGN v6.49b: locale-reactive job & history labels', () => {
         const foreignLabelWord = loc === 'vi' ? 'Travel ' : 'Hành trình ';
         const foreignStopWord = loc === 'vi' ? 'did not answer' : 'không trả lời';
 
-        const cardReason = card.get('[data-testid="mkbw-stop-reason"]').text();
+        const cardReason = card.get('[data-testid="mkbw-status"]').text();
+        expect(card.text().split(expectedReason).length - 1, loc).toBe(1);
         const bannerEl = banner.get('[data-testid="view-mode-banner"]');
         const bannerText = banner.get('.vmb__text').text();
 
@@ -234,7 +235,8 @@ describe('DESIGN v6.49b: locale-reactive job & history labels', () => {
       expect(mkbw.boardStop?.reason, loc).toBe(expectedReason);
       expect(banner.get('[data-testid="view-mode-banner"]').attributes('data-banner-state'), loc).toBe('boardStop');
       expect(banner.get('.vmb__text').text(), loc).toContain(expectedReason);
-      expect(card.get('[data-testid="mkbw-stop-reason"]').text(), loc).toBe(expectedReason);
+      expect(card.get('[data-testid="mkbw-status"]').text(), loc).toBe(expectedReason);
+      expect(card.text().split(expectedReason).length - 1, loc).toBe(1);
       expect(mkbw.buildWriteReport().payload.stop?.reason, loc).toBe(expectedReason);
     }
   });
@@ -860,12 +862,13 @@ describe('DESIGN v6.49b: locale-reactive job & history labels', () => {
     await flushPromises();
     await nextTick();
 
-    // Stored r148 Vietnamese stop reason stays verbatim in 'en' across store, banner, and card,
-    // while journal UI rows render in English.
+    // A stop stored in Vietnamese shows in English across store, banner, card and journal rows.
+    const r148EnStop = tr('mkbw.stop.boardToast', { name: d1.displayName, what: tr('mkbw.kind.perf') });
     expect(m1.unreadableRecord).toBeNull();
-    expect(m1.boardStop?.reason).toBe(r148ViStopReason);
-    expect(banner.get('.vmb__text').text()).toContain(r148ViStopReason);
-    expect(card.get('[data-testid="mkbw-stop-reason"]').text()).toBe(r148ViStopReason);
+    expect(m1.boardStop?.reason).toBe(r148EnStop);
+    expect(banner.get('.vmb__text').text()).toContain(r148EnStop);
+    expect(card.get('[data-testid="mkbw-status"]').text()).toBe(r148EnStop);
+    expect(card.text()).not.toContain(r148ViStopReason);
     expect(card.get('[data-testid="mkbw-journal-list"]').text()).toContain(tr('mkbw.kind.perf'));
 
     // 2. Plain history entry without labelMsg renders verbatim across locale switches
@@ -991,7 +994,7 @@ describe('DESIGN v6.49b: locale-reactive job & history labels', () => {
       }
     }
 
-    // Stored stop.reason keeps the plain string written at stop time ('en') and renders unchanged after a fresh reload in 'vi'.
+    // Stored stop.reason keeps the plain string written at stop time ('en') and a fresh page in 'vi' shows its own sentence.
     const finalRaw = localStorage.getItem(storageKey)!;
     const finalParsed = JSON.parse(finalRaw) as MkbwRecord;
     expect(finalParsed.stop?.reason).toBe(expectedEnStop);
@@ -1003,7 +1006,7 @@ describe('DESIGN v6.49b: locale-reactive job & history labels', () => {
     const m3 = useMkbwStore();
     await d3.connectGenericMock('g60', { latencyMs: 0 });
     expect(m3.unreadableRecord).toBeNull();
-    expect(m3.boardStop?.reason).toBe(expectedEnStop);
+    expect(m3.boardStop?.reason).toBe(tr('mkbw.stop.boardToast', { name: d3.displayName, what: tr('mkbw.kind.perf') }));
     await d3.disconnect({ flush: false });
 
     // 3. RestoreJob descriptors also re-translate dynamically via their label getter

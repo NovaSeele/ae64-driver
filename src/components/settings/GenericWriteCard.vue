@@ -21,7 +21,6 @@ import type {
   RestoreResult,
 } from '../../stores/mkbw';
 import { ReportedError, isReported } from '../../stores/sync';
-import type { WriteKind } from '../../protocol/genericWrite';
 import {
   downloadBaselineBackup,
   downloadJsonFile,
@@ -30,22 +29,10 @@ import {
   isMkbwUnlistedCardShown,
 } from '../../lib/mkbwUi';
 import { deniedText } from '../../lib/deniedText';
+import { WRITE_KIND_KEY } from '../../lib/writeKindLabel';
 import { MkbwSentenceError, formatMessage, msg, readErrorDesc } from '../../lib/readErrorText';
 import type { StoredMessage } from '../../lib/readErrorText';
 import { t } from '../../i18n/vi';
-import type { MessageKey } from '../../i18n/vi';
-
-const KIND_KEY: Record<WriteKind, MessageKey> = {
-  lightBase: 'mkbw.kind.lightBase',
-  palette: 'mkbw.kind.palette',
-  ledPage: 'mkbw.kind.ledPage',
-  keymap: 'mkbw.kind.keymap',
-  perf: 'mkbw.kind.perf',
-  advanced: 'mkbw.kind.advanced',
-  profileSelect: 'mkbw.kind.profileSelect',
-  profileName: 'mkbw.kind.profileName',
-  rgbSleep: 'mkbw.kind.rgbSleep',
-};
 
 const device = useDeviceStore();
 const showGeneric = computed(() => isMkbwUiShown(device));
@@ -318,6 +305,9 @@ const inlineWriteError = computed(() =>
   mkbw.value?.enableError ?? mkbw.value?.baselineError ?? null,
 );
 
+/** The recovery panel has its own "back up again" button; the one in the backups section is hidden meanwhile. */
+const panelOffersRebackup = computed(() => showRecoveryPanel.value && canOfferKeep.value && activeBaseline.value !== null);
+
 interface CardStatus {
   text: string;
   warn: boolean;
@@ -339,7 +329,7 @@ const cardStatus = computed<CardStatus | null>(() => {
     return reason ? { text: reason, warn: true, canRetry: false } : null;
   }
   if (s.sessionStop !== null) {
-    return { text: s.refusalReason(), warn: true, canRetry: false };
+    return { text: s.sessionStop.reason || s.refusalReason(), warn: true, canRetry: false };
   }
   if (s.journalPaused) return null;
   if (s.backupReading) {
@@ -352,6 +342,25 @@ const cardStatus = computed<CardStatus | null>(() => {
   const reason = s.refusalReason();
   return { text: reason === t('mkbw.refusal.blocked') ? t('mkbw.auto.notOn') : reason, warn: true, canRetry: true };
 });
+
+/** A sentence for a place below the status line, or null when the status line already says it. */
+function unlessInStatus(text: string | null | undefined): string | null {
+  return text && text !== cardStatus.value?.text ? text : null;
+}
+
+const stopReasonLine = computed(() => unlessInStatus(mkbw.value?.boardStop?.reason ?? mkbw.value?.sessionStop?.reason));
+
+const unreadableLine = computed(() => {
+  const un = mkbw.value?.unreadableRecord;
+  return un ? unlessInStatus(t(un.kind === 'newerVersion' ? 'mkbw.e7.newerVersion' : 'mkbw.e7.unreadable')) : null;
+});
+
+const killedLine = computed(() => {
+  const entry = mkbw.value?.denyEntry;
+  return entry ? unlessInStatus(deniedText(entry)) : null;
+});
+
+const writeErrorLine = computed(() => unlessInStatus(inlineWriteError.value));
 
 /** Features that are off; not the ones still being read, and none while a global check fails (the status line has that reason). */
 const offFeatures = computed(() => {
@@ -380,7 +389,7 @@ function atOnceWhat(entry: MkbwJournalEntry): string {
     const parsed = raw !== undefined && /^\d+$/.test(raw) ? Number(raw) : (entry.profile ?? device.activeProfile);
     return t('mkbw.restore.jobName', { n: parsed + 1 });
   }
-  return t(KIND_KEY[entry.kind]);
+  return t(WRITE_KIND_KEY[entry.kind]);
 }
 
 function journalProfileLabel(entry: MkbwJournalEntry): string {
@@ -617,9 +626,7 @@ function onSaveReport() {
 
       <!-- Unreadable stored record (S2PB-5 / V14-2) -->
       <template v-if="mkbw.unreadableRecord">
-        <p class="mkbw-warn" role="note" data-testid="mkbw-unreadable-msg">
-          {{ t(mkbw.unreadableRecord.kind === 'newerVersion' ? 'mkbw.e7.newerVersion' : 'mkbw.e7.unreadable') }}
-        </p>
+        <p v-if="unreadableLine" class="mkbw-warn" role="note" data-testid="mkbw-unreadable-msg">{{ unreadableLine }}</p>
         <div v-if="mkbw.canDiscardUnreadableRecord" class="mkbw-row">
           <Button variant="danger" size="sm" data-testid="mkbw-discard-record" @click="discardOpen = true">
             {{ t('mkbw.storage.discardAction') }}
@@ -630,9 +637,8 @@ function onSaveReport() {
         {{ t('mkbw.storage.discardReplugPrompt') }}
       </p>
 
-      <!-- Stop reason -->
-      <p v-if="mkbw.boardStop" class="mkbw-warn" data-testid="mkbw-stop-reason">{{ mkbw.boardStop.reason }}</p>
-      <p v-else-if="mkbw.sessionStop" class="mkbw-warn" data-testid="mkbw-stop-reason">{{ mkbw.sessionStop.reason }}</p>
+      <!-- Stop reason, when the status line above says something else -->
+      <p v-if="stopReasonLine" class="mkbw-warn" data-testid="mkbw-stop-reason">{{ stopReasonLine }}</p>
 
       <!-- Replug check status & result (profile-scoped, C3-R5, v6.47e) -->
       <div class="mkbw-replug-live" role="status" data-testid="mkbw-replug-status">
@@ -656,7 +662,7 @@ function onSaveReport() {
       <!-- Open journal entries (v6.48m M2: one line per uncovered target set, oldest first) -->
       <ul v-if="shownJournalLines.length > 0" class="mkbw-list" data-testid="mkbw-journal-list">
         <li v-for="line in shownJournalLines" :key="line.entry.id" class="mkbw-journal-item">
-          <span>{{ t('mkbw.stop.journalItem', { what: t(KIND_KEY[line.entry.kind]), profile: journalProfileLabel(line.entry) }) }}</span>
+          <span>{{ t('mkbw.stop.journalItem', { what: t(WRITE_KIND_KEY[line.entry.kind]), profile: journalProfileLabel(line.entry) }) }}</span>
           <span
             v-if="line.showStillDiffTag"
             class="mkbw-tag"
@@ -718,7 +724,7 @@ function onSaveReport() {
             {{ t('mkbw.replug.keep') }}
           </Button>
           <Button
-            v-if="activeBaseline"
+            v-if="panelOffersRebackup"
             variant="ghost"
             size="sm"
             :disabled="mkbw.restoreRunning || backupBusy"
@@ -800,7 +806,7 @@ function onSaveReport() {
 
       <!-- KS1 killed-board notices directly underneath disabled restore & retry buttons -->
       <div v-if="mkbw.denyEntry !== null" class="mkbw-killed" data-testid="mkbw-killed-block">
-        <p class="mkbw-warn" data-testid="mkbw-killed-reason">{{ deniedText(mkbw.denyEntry) }}</p>
+        <p v-if="killedLine" class="mkbw-warn" data-testid="mkbw-killed-reason">{{ killedLine }}</p>
         <p class="mkbw-note" data-testid="mkbw-killed-backup">{{ t('mkbw.e3.killedBackup') }}</p>
       </div>
     </section>
@@ -826,7 +832,7 @@ function onSaveReport() {
         <h4 class="mkbw-subhead">{{ t('mkbw.card.featuresHeading') }}</h4>
         <ul class="mkbw-checks" data-testid="mkbw-feature-checks">
           <li v-for="f in offFeatures" :key="f.kind" class="mkbw-checks__row" :data-feature="f.kind">
-            <span class="mkbw-checks__name">{{ t(KIND_KEY[f.kind]) }}</span>
+            <span class="mkbw-checks__name">{{ t(WRITE_KIND_KEY[f.kind]) }}</span>
             <span class="mkbw-checks__state">{{ f.reason }}</span>
           </li>
         </ul>
@@ -848,7 +854,7 @@ function onSaveReport() {
     </section>
 
     <!-- WR5 / S2F-R2 noserial notice and inline backup/write errors (opt-in steps and turn-off removed; DESIGN v6.49 P5) -->
-    <section v-if="noserialCount > 0 || backupError || inlineWriteError" class="mkbw-section">
+    <section v-if="noserialCount > 0 || backupError || writeErrorLine" class="mkbw-section">
       <div v-if="noserialCount > 0" class="mkbw-noserial" role="note" data-testid="mkbw-noserial-notice">
         <p class="mkbw-warn">{{ t('mkbw.noserial.unchecked', { k: noserialCount }) }}</p>
         <Button size="sm" variant="secondary" data-testid="mkbw-noserial-dismiss" @click="onDismissNoserial">
@@ -856,8 +862,8 @@ function onSaveReport() {
         </Button>
       </div>
       <p v-if="backupError" class="mkbw-warn" role="alert" data-testid="mkbw-backup-error">{{ backupError }}</p>
-      <p v-if="inlineWriteError" class="mkbw-warn" role="alert" data-testid="mkbw-write-error">
-        {{ inlineWriteError }}
+      <p v-if="writeErrorLine" class="mkbw-warn" role="alert" data-testid="mkbw-write-error">
+        {{ writeErrorLine }}
       </p>
     </section>
 
@@ -882,7 +888,7 @@ function onSaveReport() {
           {{ t('mkbw.backup.download', { n: item.profile + 1 }) }}
         </Button>
         <Button
-          v-if="mkbw.unreadableRecord === null && !device.unknown.profiles"
+          v-if="!panelOffersRebackup && mkbw.unreadableRecord === null && !device.unknown.profiles"
           size="sm"
           variant="secondary"
           :disabled="mkbw.restoreRunning || backupBusy"
@@ -938,8 +944,8 @@ function onSaveReport() {
       </div>
     </section>
 
-    <!-- Always-available error report footer (§14.16) -->
-    <div class="mkbw-footer">
+    <!-- Error report footer (§14.16); while the recovery panel is shown, its own button is the one -->
+    <div v-if="!showRecoveryPanel" class="mkbw-footer">
       <Button size="sm" variant="ghost" data-testid="mkbw-save-report" @click="onSaveReport">
         {{ t('mkbw.report.save') }}
       </Button>

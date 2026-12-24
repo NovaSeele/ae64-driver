@@ -272,12 +272,13 @@ describe('ViewModeBanner: 6 MKB-W states, board-stop reason, announcements & act
     expect(getStrip().text()).toContain(t('mkbw.e7.unreadable'));
   });
 
-  it('boardStop shows boardStop.reason verbatim (v6.48), falls back to boardStopBody when empty, and beats E7 offFail', async () => {
+  it('boardStop shows the stop sentence rebuilt from the record, also when the stored one is empty, and beats E7 offFail', async () => {
     const device = useDeviceStore();
     await device.connectGenericMock('g60', { latencyMs: 0 });
     const mkbw = useMkbwStore();
     const kbKey = mkbw.activeKbKey!;
     const customReason = 'Bàn phím lại không trả lời khi ghi hành trình. Đã dừng ghi.';
+    const sentence = t('mkbw.stop.boardToast', { name: device.displayName, what: t('mkbw.kind.perf') });
     writeStoredRecord(kbKey, blankRecord({ stop: makeBoardStop({ reason: customReason }) }));
     await device.disconnect({ flush: false });
     await device.connectGenericMock('g60', { latencyMs: 0 });
@@ -287,10 +288,11 @@ describe('ViewModeBanner: 6 MKB-W states, board-stop reason, announcements & act
     expect(strip.attributes('data-banner-state')).toBe('boardStop');
     expect(strip.classes()).toContain('vmb--warn');
     expect(strip.text()).toContain(t('mkbw.banner.boardStopTitle'));
-    expect(strip.text()).toContain(customReason);
+    expect(strip.text()).toContain(sentence);
+    expect(strip.text()).not.toContain(customReason);
     expect(w.get('[data-testid="view-mode-recover"]').attributes('href')).toBe('/settings?card=write');
 
-    // Empty boardStop.reason falls back to mkbw.banner.boardStopBody
+    // An empty stored reason gives the same sentence
     const emptySerial = '222222222222222222222222';
     const emptyKey = keyboardKeyFor('00f00001', emptySerial).key;
     writeStoredRecord(emptyKey, blankRecord({ stop: makeBoardStop({ reason: '' }) }));
@@ -298,7 +300,7 @@ describe('ViewModeBanner: 6 MKB-W states, board-stop reason, announcements & act
     await device.connectGenericMock('g60', { latencyMs: 0, quirks: { serial: emptySerial } });
     await flushPromises();
     expect(w.get('[data-testid="view-mode-banner"]').text()).toContain(
-      t('mkbw.banner.boardStopBody', { name: device.displayName }),
+      t('mkbw.stop.boardToast', { name: device.displayName, what: t('mkbw.kind.perf') }),
     );
   });
 
@@ -703,16 +705,18 @@ describe('GenericWriteCard: checks, auto-on status, F13, noserial (MWR5-5/8), un
     localStorage.setItem(`${MKBW_RECORD_PREFIX}${kbKey}`, JSON.stringify({ ...blankRecord(), v: 2 }));
     mkbw.refresh();
     const { w } = await mountWithRouter(GenericWriteCard, '/settings');
-    expect(w.get('[data-testid="mkbw-unreadable-msg"]').text()).toBe(t('mkbw.e7.newerVersion'));
+    expect(w.get('[data-testid="mkbw-status"]').text()).toBe(t('mkbw.e7.newerVersion'));
+    expect(w.find('[data-testid="mkbw-unreadable-msg"]').exists()).toBe(false);
     expect(w.find('[data-testid="mkbw-discard-record"]').exists()).toBe(false);
-    expect((w.get('[data-testid="mkbw-save-report"]').element as HTMLButtonElement).disabled).toBe(false);
+    expect((w.get('[data-testid="mkbw-stop-report"]').element as HTMLButtonElement).disabled).toBe(false);
     expect((w.get('[data-testid="mkbw-restore-baseline"]').element as HTMLButtonElement).disabled).toBe(true);
 
     // corrupt record -> discard button -> confirm dialog -> pendingDiscardUnreadable prompt
     localStorage.setItem(`${MKBW_RECORD_PREFIX}${kbKey}`, '{corrupt');
     mkbw.refresh();
     await nextTick();
-    expect(w.get('[data-testid="mkbw-unreadable-msg"]').text()).toBe(t('mkbw.e7.unreadable'));
+    expect(w.get('[data-testid="mkbw-status"]').text()).toBe(t('mkbw.e7.unreadable'));
+    expect(w.find('[data-testid="mkbw-unreadable-msg"]').exists()).toBe(false);
     await w.get('[data-testid="mkbw-discard-record"]').trigger('click');
     await flushPromises();
     const dlg = document.body.querySelector('[role="dialog"]');
@@ -1170,8 +1174,9 @@ describe('GenericWriteCard: recovery (MW6-14), replug + gone Keep, restore progr
     expect((w.get('[data-testid="mkbw-restore-file"]').element as HTMLButtonElement).disabled).toBe(true);
     expect((w.get('[data-testid="mkbw-try-again"]').element as HTMLButtonElement).disabled).toBe(true);
 
-    // Both E3 sentence and mkbw.e3.killedBackup shown directly underneath
-    expect(w.get('[data-testid="mkbw-killed-reason"]').text()).toBe(deniedText(entry));
+    // The E3 sentence is in the status line, once; mkbw.e3.killedBackup under the buttons
+    expect(w.get('[data-testid="mkbw-status"]').text()).toBe(deniedText(entry));
+    expect(w.text().split(deniedText(entry)).length - 1).toBe(1);
     expect(w.get('[data-testid="mkbw-killed-backup"]').text()).toBe(t('mkbw.e3.killedBackup'));
 
     // Baseline download button & "Giữ giá trị hiện tại" remain ENABLED
@@ -1216,7 +1221,7 @@ describe('GenericWriteCard: recovery (MW6-14), replug + gone Keep, restore progr
     const dlSpy = vi.mocked(keyboardExportMod.downloadKeyboardExport);
     dlSpy.mockClear();
 
-    await w.get('[data-testid="mkbw-save-report"]').trigger('click');
+    await w.get('[data-testid="mkbw-stop-report"]').trigger('click');
     await flushPromises();
 
     expect(dlSpy).toHaveBeenCalledTimes(1);

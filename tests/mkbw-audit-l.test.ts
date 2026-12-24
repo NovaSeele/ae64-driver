@@ -73,10 +73,10 @@ describe('v6.48l L1: exact strings in vi and en, and forbidden-claim scan', () =
     );
 
     expect(mkbwVi['mkbw.stop.stepAtOnce']).toBe(
-      '{what} vẫn khác giá trị cũ. Bấm Khôi phục để trả lại.',
+      'Mục “{what}” vẫn khác giá trị cũ. Bấm Khôi phục để trả lại.',
     );
     expect(mkbwEn['mkbw.stop.stepAtOnce']).toBe(
-      '{what} still differs from the old value. Use Restore to put it back.',
+      '“{what}” still differs from the old value. Use Restore to put it back.',
     );
 
     expect(mkbwVi['mkbw.restore.axisDiffers']).toBe(

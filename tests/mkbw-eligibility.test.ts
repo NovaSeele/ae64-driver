@@ -489,7 +489,7 @@ describe('RG9 global eligibility checks E1–E7 (DESIGN v6.12 §14.3, §14.15)',
 
     const e7 = mkbw.globalChecks.find((c) => c.id === 'E7')!;
     expect(e7.ok).toBe(false);
-    expect(e7.reason).toContain('read-back mismatch');
+    expect(e7.reason).toBe(tr('mkbw.stop.boardToast', { name: device.displayName, what: tr('mkbw.kind.perf') }));
     expect(mkbw.writesActive).toBe(false);
   });
 });

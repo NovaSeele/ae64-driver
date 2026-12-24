@@ -44,7 +44,7 @@ export const mkbwVi = {
 
   // §14.4.2, §14.4.3, §14.5 storage, noserial & backup (DESIGN v6.49 P6 / P8)
   'mkbw.storage.stopSaveFailed': 'Trình duyệt không lưu được dữ liệu của trang. Hãy cho phép lưu và giữ trang này mở.',
-  'mkbw.storage.journalStartFailed': 'Trình duyệt chặn lưu dữ liệu nên chưa ghi {what}. Đã dừng ghi; hãy kết nối lại.',
+  'mkbw.storage.journalStartFailed': 'Trình duyệt chặn lưu dữ liệu nên chưa ghi “{what}”. Đã dừng ghi; hãy kết nối lại.',
   'mkbw.storage.backupSaveFailed': 'Trình duyệt chặn lưu dữ liệu nên chưa sao lưu được và chưa chỉnh được.',
   'mkbw.storage.discardAction': 'Bỏ trạng thái đã lưu',
   'mkbw.storage.discardConfirm': 'Bỏ dữ liệu đã lưu của bàn phím này? Ứng dụng sẽ không còn nhắc khôi phục giá trị lỗi từ lần trước (nếu có). Sau đó hãy rút cáp rồi cắm lại.',
@@ -62,11 +62,11 @@ export const mkbwVi = {
   'mkbw.refusal.switching': 'Đang đổi switch. Sửa tiếp khi xong.',
 
   // §14.10, §14.11 stops, timeouts, F4 & replug check
-  'mkbw.stop.boardToast': '{name} chưa nhận đúng {what}. Đã dừng ghi.',
-  'mkbw.stop.timeoutAgainToast': 'Bàn phím không trả lời khi ghi {what}. Đã dừng ghi.',
-  'mkbw.stop.timeoutSessionToast': '{name} không trả lời khi ghi {what}. Đã dừng ghi; hãy kết nối lại.',
+  'mkbw.stop.boardToast': '{name} chưa nhận đúng “{what}”. Đã dừng ghi.',
+  'mkbw.stop.timeoutAgainToast': 'Bàn phím không trả lời khi ghi “{what}”. Đã dừng ghi.',
+  'mkbw.stop.timeoutSessionToast': '{name} không trả lời khi ghi “{what}”. Đã dừng ghi; hãy kết nối lại.',
   'mkbw.stop.f4Toast': 'Bàn phím đổi sang profile {n} trong lúc lưu nên đã dừng ghi. Rút cáp, cắm lại rồi kết nối lại để tiếp tục.',
-  'mkbw.stop.refusalSessionToast': 'Một phần của {what} không an toàn cho bàn phím nên đã dừng ghi. Rút cáp rồi cắm lại để kiểm tra và khôi phục.',
+  'mkbw.stop.refusalSessionToast': 'Một phần của “{what}” không an toàn cho bàn phím nên đã dừng ghi. Rút cáp rồi cắm lại để kiểm tra và khôi phục.',
   'mkbw.contract.refused': 'Ứng dụng gặp lỗi nên chưa lưu thay đổi này.',
   'mkbw.stop.howToRecover': 'Cách khôi phục',
   'mkbw.stop.updatedSince': 'Đã có bản ứng dụng mới từ lần dừng ghi.',
@@ -120,7 +120,7 @@ export const mkbwVi = {
   'mkbw.stop.journalItem': '{what} ({profile}) có thể khác giá trị đã lưu.',
   'mkbw.stop.stepUnplug': 'Rút cáp bàn phím ra rồi cắm lại.',
   'mkbw.stop.stepReconnect': 'Kết nối lại để xem giá trị nào còn khác.',
-  'mkbw.stop.stepAtOnce': '{what} vẫn khác giá trị cũ. Bấm Khôi phục để trả lại.',
+  'mkbw.stop.stepAtOnce': 'Mục “{what}” vẫn khác giá trị cũ. Bấm Khôi phục để trả lại.',
   'mkbw.stop.restoreFromBackup': 'Khôi phục từ bản sao lưu',
   'mkbw.stop.tryAgain': 'Thử ghi lại',
   'mkbw.profile.global': 'mọi profile',
@@ -186,7 +186,7 @@ export const mkbwVi = {
   'mkbw.banner.why': 'Vì sao?',
   'mkbw.banner.onTitle': 'Bàn phím chưa kiểm chứng',
   'mkbw.banner.onBody': 'Nếu {name} chạy sai, bấm Khôi phục để trả về bản sao lưu.',
-  'mkbw.banner.boardStopTitle': 'Đã dừng ghi',
+  'mkbw.banner.boardStopTitle': 'Ghi không thành công',
   'mkbw.banner.boardStopBody': '{name} chưa nhận đúng giá trị vừa lưu.',
   'mkbw.banner.sessionStopTitle': 'Đã dừng ghi',
   'mkbw.banner.sessionStopBody': '{why}. Hãy kết nối lại.',

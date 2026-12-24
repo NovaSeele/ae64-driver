@@ -46,7 +46,7 @@ export const mkbwZh: Record<keyof typeof mkbwVi, string> = {
 
   // §14.4.2, §14.4.3, §14.5 storage, noserial & backup (DESIGN v6.49 P6 / P8)
   'mkbw.storage.stopSaveFailed': '浏览器无法保存此页面的数据。请允许保存数据，并保持此页面打开。',
-  'mkbw.storage.journalStartFailed': '浏览器阻止保存数据，因此未写入{what}。写入已停止；请重新连接。',
+  'mkbw.storage.journalStartFailed': '浏览器阻止保存数据，因此未写入「{what}」。写入已停止；请重新连接。',
   'mkbw.storage.backupSaveFailed': '浏览器阻止保存数据，无法备份，因此无法设置。',
   'mkbw.storage.discardAction': '丢弃已保存的状态',
   'mkbw.storage.discardConfirm': '丢弃此键盘的已保存数据？应用将不再提示恢复上次的错误数值（如有）。之后请拔下键盘并重新插入。',
@@ -64,11 +64,11 @@ export const mkbwZh: Record<keyof typeof mkbwVi, string> = {
   'mkbw.refusal.switching': '正在更换轴体。完成后可继续编辑。',
 
   // §14.10, §14.11 stops, timeouts, F4 & replug check
-  'mkbw.stop.boardToast': '{name} 未正确接受{what}。写入已停止。',
-  'mkbw.stop.timeoutAgainToast': '键盘在写入{what}时未响应。写入已停止。',
-  'mkbw.stop.timeoutSessionToast': '{name} 在写入{what}时未响应。写入已停止；请重新连接。',
+  'mkbw.stop.boardToast': '{name} 未正确接受「{what}」。写入已停止。',
+  'mkbw.stop.timeoutAgainToast': '键盘在写入「{what}」时未响应。写入已停止。',
+  'mkbw.stop.timeoutSessionToast': '{name} 在写入「{what}」时未响应。写入已停止；请重新连接。',
   'mkbw.stop.f4Toast': '保存期间键盘切换到了配置 {n}，写入已停止。请拔下并重新插入键盘，然后重新连接以继续。',
-  'mkbw.stop.refusalSessionToast': '{what}的部分内容对键盘不安全，写入已停止。请拔下并重新插入键盘，以检查并恢复。',
+  'mkbw.stop.refusalSessionToast': '「{what}」的部分内容对键盘不安全，写入已停止。请拔下并重新插入键盘，以检查并恢复。',
   'mkbw.contract.refused': '应用出错，此更改未保存。',
   'mkbw.stop.howToRecover': '如何恢复',
   'mkbw.stop.updatedSince': '自写入停止以来，应用已更新。',
@@ -122,7 +122,7 @@ export const mkbwZh: Record<keyof typeof mkbwVi, string> = {
   'mkbw.stop.journalItem': '{what}（{profile}）可能与已保存的值不同。',
   'mkbw.stop.stepUnplug': '拔下键盘并重新插入。',
   'mkbw.stop.stepReconnect': '重新连接，查看哪些数值仍不同。',
-  'mkbw.stop.stepAtOnce': '{what}仍与旧值不同。请使用「恢复」改回。',
+  'mkbw.stop.stepAtOnce': '「{what}」仍与旧值不同。请使用「恢复」改回。',
   'mkbw.stop.restoreFromBackup': '从备份恢复',
   'mkbw.stop.tryAgain': '重试写入',
   'mkbw.profile.global': '所有配置',
@@ -188,7 +188,7 @@ export const mkbwZh: Record<keyof typeof mkbwVi, string> = {
   'mkbw.banner.why': '为什么？',
   'mkbw.banner.onTitle': '键盘未经验证',
   'mkbw.banner.onBody': '如果 {name} 工作异常，请点击「恢复」还原到备份。',
-  'mkbw.banner.boardStopTitle': '写入已停止',
+  'mkbw.banner.boardStopTitle': '写入失败',
   'mkbw.banner.boardStopBody': '{name} 未正确接受刚保存的数值。',
   'mkbw.banner.sessionStopTitle': '写入已停止',
   'mkbw.banner.sessionStopBody': '{why}。请重新连接。',
