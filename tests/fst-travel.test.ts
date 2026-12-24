@@ -725,15 +725,15 @@ describe('FST test 13: i18n keys and removal of perf.fineHint', () => {
   it('both vi and en have the four new keys with DESIGN §6 texts; perf.fineHint is removed everywhere', () => {
     const expectedVi = {
       'perf.fineStep': 'Bước 0.001 mm',
-      'perf.fineStepOn': '− / +, phím mũi tên và các thanh kéo bên dưới chỉnh từng 0.001 mm.',
-      'perf.fineStepOff': '− / +, phím mũi tên và các thanh kéo bên dưới chỉnh từng 0.01 mm.',
-      'perf.fineStepTip': 'Trên thanh kéo, PageUp / PageDown luôn chỉnh 0.1 mm. Gõ thẳng vào ô để đặt giá trị bất kỳ.',
+      'perf.fineStepOn': 'Mỗi bước chỉnh 0.001 mm.',
+      'perf.fineStepOff': 'Mỗi bước chỉnh 0.01 mm.',
+      'perf.fineStepTip': 'PageUp / PageDown chỉnh 0.1 mm. Gõ vào ô để đặt giá trị bất kỳ.',
     };
     const expectedEn = {
       'perf.fineStep': '0.001 mm steps',
-      'perf.fineStepOn': '− / +, the arrow keys and the sliders below move 0.001 mm at a time.',
-      'perf.fineStepOff': '− / +, the arrow keys and the sliders below move 0.01 mm at a time.',
-      'perf.fineStepTip': 'On a slider, PageUp / PageDown always move 0.1 mm. Type in a box to set any value.',
+      'perf.fineStepOn': 'Each step is 0.001 mm.',
+      'perf.fineStepOff': 'Each step is 0.01 mm.',
+      'perf.fineStepTip': 'PageUp / PageDown move 0.1 mm. Type in a box to set any value.',
     };
 
     for (const [k, v] of Object.entries(expectedVi)) expect((viDict as Record<string, string>)[k], `vi ${k}`).toBe(v);

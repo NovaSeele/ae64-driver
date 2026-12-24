@@ -349,7 +349,8 @@ describe('U-3: texts of a stop', () => {
     await vi.waitFor(() => expect(alertText()).not.toBe(''), WAIT);
     expect(mkbw.sessionStop?.kind).toBe('timeout');
     expect(mkbw.journal).toHaveLength(0);
-    expect(alertText()).toContain('không trả lời');
+    expect(alertText()).toBe(t('swl.op.stoppedAfter', { card: t('mkbw.card.title'), page: t('page.settings') }) + t('mkbw.stop.howToRecover'));
+    expect(alertText()).not.toMatch(/chưa nhận đúng|giá trị khác|sai/i);
   });
 
   it('G-57 a read before the first write gets no answer: the dialog says why, not only "no key changed"', async () => {

@@ -984,13 +984,13 @@ describe('C.2 & C.4: waiting (400 ms), busy, timeout (4 s), retry, late answers,
     expect(w.get('[data-test="move-failed"]').text()).toBe('Chưa lấy được dữ liệu từ địa chỉ cũ.');
     expect(w.get('[data-test="move-retry"]').text()).toBe('Thử lại');
     expect(w.get('[data-test="move-skip"]').text()).toBe('Tiếp tục không có dữ liệu cũ');
-    expect(w.get('[data-test="move-skip-note"]').text()).toBe('Cài đặt, bản sao lưu tự động và trạng thái dừng ghi ở địa chỉ cũ sẽ không được mang sang.');
+    expect(w.get('[data-test="move-skip-note"]').text()).toBe('Cài đặt và bản sao lưu ở địa chỉ cũ sẽ không được mang sang.');
     locale.value = 'en';
     await flushPromises();
     expect(w.get('[data-test="move-failed"]').text()).toBe('Could not get the data from the old address.');
     expect(w.get('[data-test="move-retry"]').text()).toBe('Try again');
     expect(w.get('[data-test="move-skip"]').text()).toBe('Continue without the old data');
-    expect(w.get('[data-test="move-skip-note"]').text()).toBe('Settings, automatic backups and the stopped-writes state of the old address will not be moved.');
+    expect(w.get('[data-test="move-skip-note"]').text()).toBe('Settings and backups of the old address will not be moved.');
     locale.value = 'vi';
     w.unmount();
 

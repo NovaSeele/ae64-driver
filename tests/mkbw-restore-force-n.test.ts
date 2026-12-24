@@ -16,7 +16,6 @@ vi.mock('../src/protocol/constants', async (importOriginal) => {
 });
 
 import TopBar from '../src/components/shell/TopBar.vue';
-import DataLocation from '../src/components/settings/DataLocation.vue';
 import GenericWriteCard from '../src/components/settings/GenericWriteCard.vue';
 import { mkbwVi } from '../src/i18n/mkbw';
 import { mkbwEn } from '../src/i18n/en/mkbw';
@@ -720,11 +719,11 @@ describe('v6.48n N1: end-to-end restore verify & write jobs', () => {
 
   it('(n4-a) same-connection chain on plain gmax: stopped edit + stopped journal restore drops nothing, says notProven 1 (never allMatched), steps 1-2 shown & no tag; next restore verifies (04 01 -> 02 02 02, no 04 02), flash=2.0, "Restored 1 value." (kills MN-9)', async () => {
     // Pin exact mkbw.replug.notProven literals and English plural forms
-    expect(mkbwVi['mkbw.replug.notProven']).toBe('{n} giá trị sẽ được đọc lại ở lần kết nối sau.');
-    expect(mkbwEn['mkbw.replug.notProven']).toBe('{n|# value|# values} will be read again on the next connection.');
+    expect(mkbwVi['mkbw.replug.notProven']).toBe('{n} giá trị sẽ được kiểm tra ở lần kết nối sau.');
+    expect(mkbwEn['mkbw.replug.notProven']).toBe('{n|# value|# values} will be checked at the next connection.');
     setLocale('en');
-    expect(t('mkbw.replug.notProven', { n: 1 })).toBe('1 value will be read again on the next connection.');
-    expect(t('mkbw.replug.notProven', { n: 2 })).toBe('2 values will be read again on the next connection.');
+    expect(t('mkbw.replug.notProven', { n: 1 })).toBe('1 value will be checked at the next connection.');
+    expect(t('mkbw.replug.notProven', { n: 2 })).toBe('2 values will be checked at the next connection.');
     setLocale('vi');
 
     const { device, perf, sync, mkbw, mock } = await connectReady('gmax');
@@ -944,9 +943,9 @@ describe('v6.48n N1: end-to-end restore verify & write jobs', () => {
   });
 });
 
-// ------------------------------------------------------------------ N2: TopBar & DataLocation texts per support level
+// ------------------------------------------------------------------ N2: TopBar saved texts on AE64 and generic
 
-describe('v6.48n N2: TopBar and DataLocation saved texts on AE64 vs generic (vi and en)', () => {
+describe('TopBar saved texts on AE64 and generic (vi and en)', () => {
   const pinias = createPiniaTracker();
   const mounted: VueWrapper[] = [];
   let restorePoll: (() => void) | null = null;
@@ -983,43 +982,30 @@ describe('v6.48n N2: TopBar and DataLocation saved texts on AE64 vs generic (vi 
     return w;
   }
 
-  it('(f) pins exact vi/en literals and renders sync.saved/sync.savedHelp on AE64 and mkbw.sync.saved/mkbw.sync.savedHelp on generic', async () => {
-    // 1. Exact literals in mkbw dictionaries
-    expect(mkbwVi['mkbw.sync.saved']).toBe('Đã ghi và đọc lại');
-    expect(mkbwEn['mkbw.sync.saved']).toBe('Written and read back');
-    expect(mkbwVi['mkbw.sync.savedHelp']).toBe(
-      'Mỗi thay đổi được ghi rồi đọc lại từ phím để kiểm tra; ứng dụng không ghi các cài đặt khác của phím.',
-    );
-    expect(mkbwEn['mkbw.sync.savedHelp']).toBe(
-      'Every change is written, then read back from the keyboard to check it; the app does not write the keyboard\'s other settings.',
-    );
-
-    // 2. AE64 (demo max): TopBar and DataLocation use sync.saved / sync.savedHelp in vi and en
+  it('(f) renders sync.saved and sync.savedHelp in TopBar on both AE64 and generic (vi and en)', async () => {
+    // 1. AE64 (demo max): TopBar uses sync.saved / sync.savedHelp in vi and en
     const dAe64 = useDeviceStore();
     await dAe64.connectDemo('max');
     expect(dAe64.support).toBe('ae64');
 
     const tbAe64 = await mountWithRouter(TopBar, '/overview');
-    const dlAe64 = await mountWithRouter(DataLocation, '/settings');
 
     for (const loc of ['vi', 'en'] as const) {
       setLocale(loc);
       await flushPromises();
       const expectedSaved = loc === 'vi' ? 'Đã lưu vào phím' : 'Saved to keyboard';
       const expectedHelp = loc === 'vi'
-        ? 'Mỗi thay đổi được ghi rồi đọc lại từ phím để kiểm tra; các cài đặt khác của phím được giữ nguyên.'
-        : 'Every change is written, then read back from the keyboard to check it; the keyboard’s other settings stay as they are.';
+        ? 'Mọi thay đổi đã lưu vào bàn phím.'
+        : 'All changes are saved to the keyboard.';
       expect(tbAe64.get('.pill').text()).toContain(expectedSaved);
       expect(tbAe64.get('#sync-saved-help').text()).toBe(expectedHelp);
-      expect(dlAe64.get('.dl__promise').text()).toBe(expectedHelp);
     }
 
     tbAe64.unmount();
-    dlAe64.unmount();
     mounted.length = 0;
     await dAe64.disconnect({ flush: false });
 
-    // 3. Generic (g60 with writes enabled): TopBar and DataLocation use mkbw.sync.saved / mkbw.sync.savedHelp in vi and en
+    // 2. Generic (g60 with writes enabled): TopBar uses sync.saved / sync.savedHelp in vi and en
     pinias.freshPinia();
     setLocale('vi');
     const dGen = useDeviceStore();
@@ -1030,18 +1016,16 @@ describe('v6.48n N2: TopBar and DataLocation saved texts on AE64 vs generic (vi 
     clearToasts();
 
     const tbGen = await mountWithRouter(TopBar, '/overview');
-    const dlGen = await mountWithRouter(DataLocation, '/settings');
 
     for (const loc of ['vi', 'en'] as const) {
       setLocale(loc);
       await flushPromises();
-      const expectedSaved = loc === 'vi' ? 'Đã ghi và đọc lại' : 'Written and read back';
+      const expectedSaved = loc === 'vi' ? 'Đã lưu vào phím' : 'Saved to keyboard';
       const expectedHelp = loc === 'vi'
-        ? 'Mỗi thay đổi được ghi rồi đọc lại từ phím để kiểm tra; ứng dụng không ghi các cài đặt khác của phím.'
-        : 'Every change is written, then read back from the keyboard to check it; the app does not write the keyboard\'s other settings.';
+        ? 'Mọi thay đổi đã lưu vào bàn phím.'
+        : 'All changes are saved to the keyboard.';
       expect(tbGen.get('.pill').text()).toContain(expectedSaved);
       expect(tbGen.get('#sync-saved-help').text()).toBe(expectedHelp);
-      expect(dlGen.get('.dl__promise').text()).toBe(expectedHelp);
     }
   });
 });

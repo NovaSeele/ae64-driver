@@ -231,8 +231,8 @@ describe('FST test 24: i18n keys of DESIGN §10.4 and perf.kept English plurals'
     expect(enDict['perf.lowAct']).toBe('Below 0.05 mm a key can fire from a light touch or a bump to the desk.');
     expect(viDict['perf.lowRt']).toBe('Dưới 0.05 mm, Rapid Trigger có thể tự nhấn / nhả vì rung nhẹ.');
     expect(enDict['perf.lowRt']).toBe('Below 0.05 mm Rapid Trigger can press and release on its own from small vibrations.');
-    expect(viDict['perf.kept']).toBe('{field}: bàn phím lưu {got} mm thay vì {wanted} mm trên {n} phím. Có lẽ đó là mức nhỏ nhất nó nhận.');
-    expect(enDict['perf.kept']).toBe('{field}: the keyboard stored {got} mm instead of {wanted} mm on {n|# key|# keys}. That is probably the lowest value it takes.');
+    expect(viDict['perf.kept']).toBe('{field}: bàn phím lưu {got} mm thay vì {wanted} mm trên {n} phím.');
+    expect(enDict['perf.kept']).toBe('{field}: the keyboard stored {got} mm instead of {wanted} mm on {n|# key|# keys}.');
     expect(viDict['perf.keptHide']).toBe('Ẩn thông báo');
     expect(enDict['perf.keptHide']).toBe('Hide this note');
     expect(viDict['diagnostics.vBelowMin']).toBe(
@@ -244,10 +244,10 @@ describe('FST test 24: i18n keys of DESIGN §10.4 and perf.kept English plurals'
 
     setLocale('en');
     expect(t('perf.kept', { field: 'Press sensitivity', got: '0.01', wanted: '0.001', n: 1 })).toBe(
-      'Press sensitivity: the keyboard stored 0.01 mm instead of 0.001 mm on 1 key. That is probably the lowest value it takes.',
+      'Press sensitivity: the keyboard stored 0.01 mm instead of 0.001 mm on 1 key.',
     );
     expect(t('perf.kept', { field: 'Press sensitivity', got: '0.01', wanted: '0.001', n: 2 })).toBe(
-      'Press sensitivity: the keyboard stored 0.01 mm instead of 0.001 mm on 2 keys. That is probably the lowest value it takes.',
+      'Press sensitivity: the keyboard stored 0.01 mm instead of 0.001 mm on 2 keys.',
     );
   });
 });

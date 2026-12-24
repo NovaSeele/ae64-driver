@@ -412,7 +412,7 @@ async function discard() {
             <span v-else-if="macro.waiting.has(s.id)" class="slot__dirty" :title="t('macro.waiting')" />
           </button>
         </div>
-        <p class="note">{{ t('macro.capacityNote', { total: macro.space.capacity, slots: macro.slotCount, n: macro.limit }) }}</p>
+        <p class="note">{{ t('macro.capacityNote', { n: macro.limit }) }}</p>
       </Card>
 
       <div id="macro-panel" class="main" role="tabpanel" :aria-labelledby="`macro-tab-${current}`">

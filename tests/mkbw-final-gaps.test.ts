@@ -258,10 +258,10 @@ describe('MKB-W final gap tests', () => {
 
   it('F2: pins appcfg.busyWrite (vi + en) and busyNow() while MKB-W opt-in backup holds the exclusive slot', async () => {
     expect(viDict['appcfg.busyWrite']).toBe(
-      'Ứng dụng đang làm việc với bàn phím: chờ xong rồi mới nhập hoặc đặt lại.',
+      'Đang lưu vào bàn phím. Hãy thử lại khi xong.',
     );
     expect(en['appcfg.busyWrite']).toBe(
-      'The app is working with the keyboard: wait for it to finish before importing or resetting.',
+      'Saving to the keyboard. Try again when it is done.',
     );
 
     let releaseRead!: () => void;
@@ -292,7 +292,7 @@ describe('MKB-W final gap tests', () => {
     await vi.waitFor(() => expect(device.exclusiveActive).toBe(true), { timeout: 10000 });
 
     expect(appSettings.busyNow()).toBe(
-      'Ứng dụng đang làm việc với bàn phím: chờ xong rồi mới nhập hoặc đặt lại.',
+      'Đang lưu vào bàn phím. Hãy thử lại khi xong.',
     );
 
     releaseRead();

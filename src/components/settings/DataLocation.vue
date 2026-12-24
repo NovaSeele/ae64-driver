@@ -4,8 +4,8 @@
 // page only once every write to the keyboard is done (useAppSettings().applyAndReload).
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import {
-  IconAlertCircle, IconAlertTriangle, IconArrowRight, IconCircleCheck, IconDeviceLaptop, IconDownload, IconKeyboard,
-  IconRestore, IconShieldCheck, IconUpload,
+  IconAlertCircle, IconAlertTriangle, IconArrowRight, IconDeviceLaptop, IconDownload, IconKeyboard,
+  IconRestore, IconUpload,
 } from '@tabler/icons-vue';
 import Card from '../ui/Card.vue';
 import Button from '../ui/Button.vue';
@@ -16,7 +16,6 @@ import {
   APP_SETTING_GROUPS, MAX_IMPORT_BYTES, PRESETS_KEY, buildExport, groupsOf, parseImport, presetCount, storedSettings,
   useAppSettings, type AppSettingGroup,
 } from '../../data/appSettings';
-import { useDeviceStore } from '../../stores/device';
 import { useUserPresetsStore } from '../../stores/userPresets';
 import { useFirmwareStore } from '../../stores/firmware';
 import { FIRMWARE_UI_HIDDEN } from '../../config/firmwareUi';
@@ -31,8 +30,6 @@ const ON_KEYBOARD = ([
 const groupLabel = (g: AppSettingGroup) => t(`data.c.${g}` as const);
 
 const { busyReason, applyAndReload } = useAppSettings();
-const device = useDeviceStore();
-const isGeneric = computed(() => device.support === 'generic');
 // "Experimental features" (DESIGN FW §3.8): the Firmware page switch, a choice of this computer (never exported or imported).
 const firmware = useFirmwareStore();
 const labsFirmware = computed({ get: () => firmware.enabled, set: (v: boolean) => firmware.setEnabled(v) });
@@ -179,7 +176,6 @@ async function run(kind: 'import' | 'reset'): Promise<void> {
           <li v-for="k in ON_KEYBOARD" :key="k">{{ t(k) }}</li>
         </ul>
         <div class="dl__foot">
-          <p class="dl__promise"><IconShieldCheck :size="16" stroke-width="1.75" aria-hidden="true" /><span>{{ t(isGeneric ? 'mkbw.sync.savedHelp' : 'sync.savedHelp') }}</span></p>
           <RouterLink class="dl__link" :to="{ path: '/diagnostics', query: { focus: 'backup' } }">
             {{ t('data.keyboardBackup') }}<IconArrowRight :size="15" stroke-width="1.75" aria-hidden="true" />
           </RouterLink>
@@ -235,7 +231,6 @@ async function run(kind: 'import' | 'reset'): Promise<void> {
       <p v-if="importPresets" class="ac__warn">
         <IconAlertTriangle :size="16" stroke-width="1.75" aria-hidden="true" /><span>{{ t('appcfg.importPresets', importPresets) }}</span>
       </p>
-      <p class="ac__safe"><IconCircleCheck :size="16" stroke-width="2" aria-hidden="true" /><span>{{ t('appcfg.keyboardSafe') }}</span></p>
     </div>
     <template #footer>
       <Button variant="ghost" :disabled="applying" @click="setImportOpen(false)">{{ t('appcfg.cancel') }}</Button>
@@ -252,7 +247,6 @@ async function run(kind: 'import' | 'reset'): Promise<void> {
       <p v-if="resetWallpaper" class="ac__warn" data-test="reset-wallpaper">
         <IconAlertTriangle :size="16" stroke-width="1.75" aria-hidden="true" /><span>{{ t('appcfg.resetWallpaper') }}</span>
       </p>
-      <p class="ac__safe"><IconCircleCheck :size="16" stroke-width="2" aria-hidden="true" /><span>{{ t('appcfg.keyboardSafe') }}</span></p>
     </div>
     <template #footer>
       <Button variant="ghost" :disabled="applying" @click="setResetOpen(false)">{{ t('appcfg.cancel') }}</Button>
@@ -320,8 +314,6 @@ async function run(kind: 'import' | 'reset'): Promise<void> {
   padding-top: var(--s-3);
   border-top: 1px solid var(--line-1);
 }
-.dl__promise { display: flex; align-items: flex-start; gap: 6px; margin: 0; font-size: var(--fs-label); line-height: 18px; color: var(--fg-2); }
-.dl__promise svg { flex: none; margin-top: 1px; color: var(--ok); }
 .dl__link {
   display: inline-flex;
   align-items: center;
@@ -377,7 +369,6 @@ async function run(kind: 'import' | 'reset'): Promise<void> {
   columns: 2;
   column-gap: var(--s-4);
 }
-.ac__safe { display: flex; align-items: center; gap: 6px; color: var(--ok); font-size: var(--fs-label); font-weight: 500; }
 .ac__warn {
   display: flex;
   gap: 6px;
@@ -389,5 +380,5 @@ async function run(kind: 'import' | 'reset'): Promise<void> {
   font-size: var(--fs-label);
   line-height: 18px;
 }
-.ac__warn svg, .ac__safe svg { flex: none; }
+.ac__warn svg { flex: none; }
 </style>

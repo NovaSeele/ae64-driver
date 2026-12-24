@@ -48,27 +48,25 @@ const FORBIDDEN = [
 const NO_THIS_BROWSER = [/this browser/i, /trình duyệt này/i];
 
 describe('v6.49 help, README Safety, mkbw texts, and removed UI controls (P8, D-3)', () => {
-  it('en help.body names EverDriver, view mode and Device settings with no forbidden phrases', () => {
+  it('en help.body names EverDriver and Ctrl+Z with no forbidden phrases', () => {
     const body = en['help.body'];
     expect(body).toContain('EverDriver');
-    expect(body).toContain('written straight to the keyboard');
+    expect(body).toContain('saved straight to the keyboard');
     expect(body).toContain('Ctrl+Z');
-    expect(body).toContain(`stays in view mode; ${en['page.settings']} says why`);
     for (const re of [...FORBIDDEN, ...NO_THIS_BROWSER]) expect(body).not.toMatch(re);
   });
 
-  it('vi help.body names EverDriver, view mode and Device settings with no forbidden phrases', () => {
+  it('vi help.body names EverDriver and Ctrl+Z with no forbidden phrases', () => {
     const body = vi['help.body'];
     expect(body).toContain('EverDriver');
-    expect(body).toContain('ghi thẳng vào bàn phím');
+    expect(body).toContain('lưu thẳng vào bàn phím');
     expect(body).toContain('Ctrl+Z');
-    expect(body).toContain(`ở chế độ xem; lý do nằm trong ${vi['page.settings']}`);
     for (const re of [...FORBIDDEN, ...NO_THIS_BROWSER]) expect(body).not.toMatch(re);
   });
 
-  it('mkb.banner.body (R148-1) uses EverDriver in en and vi', () => {
-    expect(en['mkb.banner.body']).toBe('{name} has not been verified with EverDriver. Writes are off.');
-    expect(vi['mkb.banner.body']).toBe('{name} chưa được kiểm chứng với EverDriver. Ghi đang tắt.');
+  it('mkb.banner.body (R148-1) pins view-only text in en and vi', () => {
+    expect(en['mkb.banner.body']).toBe('{name} is view only for now.');
+    expect(vi['mkb.banner.body']).toBe('{name} chỉ xem được, chưa chỉnh được.');
   });
 
   it('every mkbw.* string in vi and en avoids forbidden phrases, and readingBody avoids this browser', () => {
@@ -78,8 +76,8 @@ describe('v6.49 help, README Safety, mkbw texts, and removed UI controls (P8, D-
     for (const [k, val] of Object.entries(mkbwEn)) {
       for (const re of FORBIDDEN) expect(val, `en ${k}`).not.toMatch(re);
     }
-    expect(mkbwVi['mkbw.banner.readingBody']).toContain('trên máy này');
-    expect(mkbwEn['mkbw.banner.readingBody']).toContain('on this computer');
+    expect(mkbwVi['mkbw.banner.readingBody']).toBe('Đang đọc và sao lưu {name}. Có thể chỉnh khi xong.');
+    expect(mkbwEn['mkbw.banner.readingBody']).toBe('Reading and backing up {name}. You can edit it when this is done.');
     for (const re of NO_THIS_BROWSER) {
       expect(mkbwVi['mkbw.banner.readingBody']).not.toMatch(re);
       expect(mkbwEn['mkbw.banner.readingBody']).not.toMatch(re);

@@ -400,7 +400,6 @@ const growers = computed<Set<CardId>>(() => {
   return new Set<CardId>(colCount.value === 3 ? ['act', 'presets', ...mid] : ['dead', ...mid]);
 });
 const rawMaxTravel = computed(() => (recs.value.length ? Math.min(...recs.value.map(rangeMm)) : 3.31));
-const maxReportedRange = computed(() => (recs.value.length ? Math.max(...recs.value.map(rangeMm)) : 0));
 const capped4mm = computed(() => showMkbw.value && recs.value.some((p) => rangeMm(p) > 4.0 + 1e-9));
 const editMaxTravel = computed(() => (showMkbw.value && !ro.value ? Math.min(rawMaxTravel.value, 4.0) : rawMaxTravel.value));
 const rtMax = computed(() => (showMkbw.value ? Math.min(LIMITS.rtMax, editMaxTravel.value) : LIMITS.rtMax));
@@ -855,7 +854,7 @@ const modeOptions = computed(() => [
               />
               <span class="hint num">{{ t('perf.range', { max: fmt(editMaxTravel) }) }}</span>
               <p v-if="showMkbw && !device.unknown.rtPrecision" class="hint mkbw-note" data-testid="travel-min-note">{{ t('mkbw.limit.minTravel') }}</p>
-              <p v-if="capped4mm" class="hint mkbw-note" data-testid="travel-cap4mm">{{ t('mkbw.limit.cap4mm', { range: fmt(maxReportedRange) }) }}</p>
+              <p v-if="capped4mm" class="hint mkbw-note" data-testid="travel-cap4mm">{{ t('mkbw.limit.cap4mm') }}</p>
             </div>
           </div>
           <div class="low-wrap" role="status">

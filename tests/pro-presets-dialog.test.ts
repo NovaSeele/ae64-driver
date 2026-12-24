@@ -298,37 +298,37 @@ describe('ProPresetsDialog (PRO47)', () => {
       {
         id: 'donk',
         date: '2026-12-11',
-        vi: 'Số lấy từ profile Wooting mà prosettings.net ghi cho tuyển thủ này (2026-12-11).',
-        en: 'Values from the Wooting profile that prosettings.net lists for this player (2026-12-11).',
-        zh: '数值取自 prosettings.net 为该选手列出的 Wooting 配置（2026-12-11）。',
+        vi: 'Nguồn: prosettings.net (2026-12-11).',
+        en: 'Source: prosettings.net (2026-12-11).',
+        zh: '来源：prosettings.net（2026-12-11）。',
       },
       {
         id: 'kronik',
         date: '2026-12-24',
-        vi: 'Số lấy từ profile của tuyển thủ trong bài hướng dẫn của Wooting (đọc ngày 2026-12-24).',
-        en: "Values from the player's profile in Wooting's own game guide (read on 2026-12-24).",
-        zh: '数值取自 Wooting 官方游戏指南中该选手的配置（读取于 2026-12-24）。',
+        vi: 'Nguồn: Wooting (2026-12-24).',
+        en: 'Source: Wooting (2026-12-24).',
+        zh: '来源：Wooting（2026-12-24）。',
       },
       {
         id: 'niko',
         date: '2026-04-08',
-        vi: 'Số do báo chí và blog của Razer ghi lại (2026-04-08), không có profile gốc.',
-        en: "Values reported by the press and Razer's blog (2026-04-08). There is no original profile.",
-        zh: '数值来自媒体报道和 Razer 博客（2026-04-08），没有原始配置。',
+        vi: 'Nguồn: báo chí và blog của Razer (2026-04-08).',
+        en: 'Source: press and the Razer blog (2026-04-08).',
+        zh: '来源：媒体报道与 Razer 博客（2026-04-08）。',
       },
       {
         id: 'mrekk',
         date: '2026-12-24',
-        vi: 'Số lấy từ osuconfigs.com, nơi gom cấu hình của người chơi osu! (đọc ngày 2026-12-24). Nguồn chỉ ghi một con số cho các phím gõ, mẫu áp con số đó cho mọi phím.',
-        en: "Values from osuconfigs.com, which collects osu! players' setups (read on 2026-12-24). It lists one value for the tapping keys; the preset uses it for every key.",
-        zh: '数值取自收集 osu! 玩家配置的 osuconfigs.com（读取于 2026-12-24）。来源仅列出击打键的一个数值，此预设将其用于所有按键。',
+        vi: 'Nguồn: osuconfigs.com (2026-12-24).',
+        en: 'Source: osuconfigs.com (2026-12-24).',
+        zh: '来源：osuconfigs.com（2026-12-24）。',
       },
       {
         id: 'tgltn',
         date: '2026-12-24',
-        vi: 'Profile do cộng đồng đăng trên Wootabase dưới tên tuyển thủ này (đọc ngày 2026-12-24), chưa được xác nhận chính thức.',
-        en: "A profile the community posted on Wootabase under this player's name (read on 2026-12-24). Nobody official has confirmed it.",
-        zh: '社区在 Wootabase 上以该选手名义发布的配置（读取于 2026-12-24），未经官方确认。',
+        vi: 'Nguồn: cộng đồng Wootabase (2026-12-24), chưa xác nhận chính thức.',
+        en: 'Source: the Wootabase community (2026-12-24), not officially confirmed.',
+        zh: '来源：Wootabase 社区（2026-12-24），未经官方确认。',
       },
     ] as const;
 
@@ -368,22 +368,22 @@ describe('ProPresetsDialog (PRO47)', () => {
       '3 phím có hành trình ngắn hơn, nên điểm nhận được giảm cho vừa.',
     );
     expect(document.body.querySelector('[data-testid="pro-no-mode2"]')?.textContent).toBe(
-      'Firmware này chỉ có Rapid Trigger liên tục, nên mẫu dùng chế độ đó.',
+      'Bàn phím này chỉ có Rapid Trigger liên tục, nên mẫu dùng chế độ đó.',
     );
     expect(document.body.querySelector('[data-testid="pro-sensitive"]')?.textContent).toBe(
       'Có phím nhận ở dưới 0.2 mm: rất nhạy, để hờ tay cũng có thể nhận phím.',
     );
     expect(document.body.querySelector('[data-testid="pro-snap"]')?.textContent).toBe(
-      'Profile gốc còn bật SOCD cho vài cặp phím. Mẫu này không bật.',
+      'Mẫu này không bật SOCD như profile gốc.',
     );
     expect(document.body.querySelector('[data-testid="pro-scope"]')?.textContent).toBe(
-      'Ghi lên mọi phím của profile đang dùng, không theo vùng đang chọn. Keymap, phím nâng cao và đèn giữ nguyên. Một lần Ctrl+Z là hoàn tác hết.',
+      'Áp dụng cho mọi phím của profile đang dùng. Ctrl+Z để hoàn tác.',
     );
     expect(document.body.querySelector('[data-testid="pro-source"]')?.textContent).toBe(
-      'Số lấy từ profile Wooting mà prosettings.net ghi cho tuyển thủ này (2026-12-14).',
+      'Nguồn: prosettings.net (2026-12-14).',
     );
     expect(document.body.querySelector('[data-testid="pro-disclaimer"]')?.textContent).toBe(
-      'Switch khác nhau nên cảm giác có thể khác. EverDriver không liên kết với tuyển thủ hay hãng bàn phím của họ.',
+      'Switch khác nhau nên cảm giác có thể khác. Đây không phải mẫu chính thức của tuyển thủ.',
     );
     expect(document.body.querySelector('[data-testid="pro-sensitive"]')?.classList.contains('pro__note--info')).toBe(true);
     expect(document.body.querySelector('[data-testid="pro-source"]')?.classList.contains('pro__note--source')).toBe(true);
@@ -402,7 +402,7 @@ describe('ProPresetsDialog (PRO47)', () => {
       'pro-disclaimer',
     ]);
     expect(document.body.querySelector('[data-testid="pro-cs2"]')?.textContent).toBe(
-      'Máy chủ CS2 của Valve có thể kick người dùng SOCD hoặc Rappy Snappy. Mẫu này không bật chúng.',
+      'Mẫu này không bật SOCD và Rappy Snappy vì CS2 có thể kick người dùng chúng.',
     );
 
     // tenz triggers TenZ note right between capped (4 keys) and scope (all cont -> no no-mode2).
@@ -431,13 +431,13 @@ describe('ProPresetsDialog (PRO47)', () => {
       'Some keys actuate below 0.2 mm. That is very sensitive: a resting finger can press them.',
     );
     expect(document.body.querySelector('[data-testid="pro-snap"]')?.textContent).toBe(
-      'The original profile also turns on SOCD for some key pairs. This preset does not.',
+      'This preset does not turn on SOCD like the original profile.',
     );
     expect(document.body.querySelector('[data-testid="pro-source"]')?.textContent).toBe(
-      "A profile the community posted on Wootabase under this player's name (read on 2026-12-24). Nobody official has confirmed it.",
+      'Source: the Wootabase community (2026-12-24), not officially confirmed.',
     );
     expect(document.body.querySelector('[data-testid="pro-disclaimer"]')?.textContent).toBe(
-      "Switches differ, so it may feel different. EverDriver is not affiliated with the player or their keyboard's maker.",
+      'Switches differ, so it may feel different. This is not an official preset of the player.',
     );
 
     await setLocale('zh');
@@ -447,13 +447,13 @@ describe('ProPresetsDialog (PRO47)', () => {
       '部分按键的触发点低于 0.2 mm，非常灵敏，手指轻放也可能触发。',
     );
     expect(document.body.querySelector('[data-testid="pro-snap"]')?.textContent).toBe(
-      '原配置还为部分按键对开启了 SOCD。此预设不会开启。',
+      '此预设不会像原配置那样开启 SOCD。',
     );
     expect(document.body.querySelector('[data-testid="pro-source"]')?.textContent).toBe(
-      '社区在 Wootabase 上以该选手名义发布的配置（读取于 2026-12-24），未经官方确认。',
+      '来源：Wootabase 社区（2026-12-24），未经官方确认。',
     );
     expect(document.body.querySelector('[data-testid="pro-disclaimer"]')?.textContent).toBe(
-      '轴体不同，手感可能不同。EverDriver 与该选手及其键盘厂商无关联。',
+      '轴体不同，手感可能不同。这不是该选手的官方预设。',
     );
   });
 
@@ -696,39 +696,39 @@ describe('PRO47 i18n texts (vi, en, zh)', () => {
         zh: '部分按键的触发点低于 0.2 mm，非常灵敏，手指轻放也可能触发。',
       },
       'pro.snapNote': {
-        vi: 'Profile gốc còn bật SOCD cho vài cặp phím. Mẫu này không bật.',
-        en: 'The original profile also turns on SOCD for some key pairs. This preset does not.',
-        zh: '原配置还为部分按键对开启了 SOCD。此预设不会开启。',
+        vi: 'Mẫu này không bật SOCD như profile gốc.',
+        en: 'This preset does not turn on SOCD like the original profile.',
+        zh: '此预设不会像原配置那样开启 SOCD。',
       },
       'pro.src.prosettings': {
-        vi: 'Số lấy từ profile Wooting mà prosettings.net ghi cho tuyển thủ này ({date}).',
-        en: 'Values from the Wooting profile that prosettings.net lists for this player ({date}).',
-        zh: '数值取自 prosettings.net 为该选手列出的 Wooting 配置（{date}）。',
+        vi: 'Nguồn: prosettings.net ({date}).',
+        en: 'Source: prosettings.net ({date}).',
+        zh: '来源：prosettings.net（{date}）。',
       },
       'pro.src.wooting': {
-        vi: 'Số lấy từ profile của tuyển thủ trong bài hướng dẫn của Wooting (đọc ngày {date}).',
-        en: "Values from the player's profile in Wooting's own game guide (read on {date}).",
-        zh: '数值取自 Wooting 官方游戏指南中该选手的配置（读取于 {date}）。',
+        vi: 'Nguồn: Wooting ({date}).',
+        en: 'Source: Wooting ({date}).',
+        zh: '来源：Wooting（{date}）。',
       },
       'pro.src.interview': {
-        vi: 'Số do báo chí và blog của Razer ghi lại ({date}), không có profile gốc.',
-        en: "Values reported by the press and Razer's blog ({date}). There is no original profile.",
-        zh: '数值来自媒体报道和 Razer 博客（{date}），没有原始配置。',
+        vi: 'Nguồn: báo chí và blog của Razer ({date}).',
+        en: 'Source: press and the Razer blog ({date}).',
+        zh: '来源：媒体报道与 Razer 博客（{date}）。',
       },
       'pro.src.osuconfigs': {
-        vi: 'Số lấy từ osuconfigs.com, nơi gom cấu hình của người chơi osu! (đọc ngày {date}). Nguồn chỉ ghi một con số cho các phím gõ, mẫu áp con số đó cho mọi phím.',
-        en: "Values from osuconfigs.com, which collects osu! players' setups (read on {date}). It lists one value for the tapping keys; the preset uses it for every key.",
-        zh: '数值取自收集 osu! 玩家配置的 osuconfigs.com（读取于 {date}）。来源仅列出击打键的一个数值，此预设将其用于所有按键。',
+        vi: 'Nguồn: osuconfigs.com ({date}).',
+        en: 'Source: osuconfigs.com ({date}).',
+        zh: '来源：osuconfigs.com（{date}）。',
       },
       'pro.src.community': {
-        vi: 'Profile do cộng đồng đăng trên Wootabase dưới tên tuyển thủ này (đọc ngày {date}), chưa được xác nhận chính thức.',
-        en: "A profile the community posted on Wootabase under this player's name (read on {date}). Nobody official has confirmed it.",
-        zh: '社区在 Wootabase 上以该选手名义发布的配置（读取于 {date}），未经官方确认。',
+        vi: 'Nguồn: cộng đồng Wootabase ({date}), chưa xác nhận chính thức.',
+        en: 'Source: the Wootabase community ({date}), not officially confirmed.',
+        zh: '来源：Wootabase 社区（{date}），未经官方确认。',
       },
       'pro.disclaimer': {
-        vi: 'Switch khác nhau nên cảm giác có thể khác. EverDriver không liên kết với tuyển thủ hay hãng bàn phím của họ.',
-        en: "Switches differ, so it may feel different. EverDriver is not affiliated with the player or their keyboard's maker.",
-        zh: '轴体不同，手感可能不同。EverDriver 与该选手及其键盘厂商无关联。',
+        vi: 'Switch khác nhau nên cảm giác có thể khác. Đây không phải mẫu chính thức của tuyển thủ.',
+        en: 'Switches differ, so it may feel different. This is not an official preset of the player.',
+        zh: '轴体不同，手感可能不同。这不是该选手的官方预设。',
       },
     } as const;
 

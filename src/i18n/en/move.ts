@@ -7,7 +7,7 @@ export const moveEn: Record<keyof typeof moveVi, string> = {
   'move.failed': 'Could not get the data from the old address.',
   'move.retry': 'Try again',
   'move.skip': 'Continue without the old data',
-  'move.skipNote': 'Settings, automatic backups and the stopped-writes state of the old address will not be moved.',
+  'move.skipNote': 'Settings and backups of the old address will not be moved.',
   'move.doneToast': 'Your settings and backups were moved from the old address. Press “Connect keyboard” and pick your keyboard once more.',
   'move.wallFailed': 'The wallpaper could not be moved; please choose it again.',
 };

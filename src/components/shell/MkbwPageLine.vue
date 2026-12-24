@@ -25,10 +25,10 @@ const state = computed<LineState | null>(() => {
   if (mkbw.backupReading && reason === t('mkbw.auto.reading')) {
     return { mode: 'reading' };
   }
-  // F-G-7: render full self-contained refusal sentences (factsReadError, e5.noStorage) verbatim without mkbw.page.unavailable.
-  const raw = (mkbw.factsReadError !== null && reason === mkbw.factsReadError)
-    || reason === t('mkbw.e5.noStorage');
-  return { mode: 'unavailable', reason, raw };
+  // Only the kind's own feature reason needs the "cannot be edited yet" prefix; every other reason says it by itself.
+  const raw = reason !== mkbw.featureChecks[props.kind].reason;
+  // Nothing was written here, so the "this value was not saved" fallback would be wrong (same rule as the card and the banner).
+  return { mode: 'unavailable', reason: reason === t('mkbw.refusal.blocked') ? t('mkbw.auto.notOn') : reason, raw };
 });
 </script>
 

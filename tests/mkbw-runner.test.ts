@@ -952,8 +952,8 @@ describe('runGenericBatch failure modes, F4, KS1 rule 5 (MW9-12), and KS3f b (MW
 
     const assertPlainContractToast = (text: string, label: string, loc: 'vi' | 'en') => {
       const expected = loc === 'vi'
-        ? 'Ứng dụng gặp lỗi khi chuẩn bị lần ghi này nên không gửi gì vào bàn phím.'
-        : 'The app made a mistake preparing this write, so nothing was sent to the keyboard.';
+        ? 'Ứng dụng gặp lỗi nên chưa lưu thay đổi này.'
+        : 'The app ran into an error, so this change was not saved.';
       expect(text, label).toContain(expected);
       expect(text, `${label} no field names`).not.toMatch(/\b(kind|targets|verify|atOnce)\b/);
     };

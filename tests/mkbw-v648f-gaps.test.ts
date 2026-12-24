@@ -184,7 +184,7 @@ describe('MKB-W v6.48f re-review gaps (G-F1-1..5)', () => {
     expect(mkbw.writesActive).toBe(true);
     expect(bannerEl().attributes('data-banner-state')).toBe('on');
     expect(announceEl().text()).toBe(initialAnnounce);
-    expect(tb.get('.pill').text()).toContain(t('mkbw.sync.saved'));
+    expect(tb.get('.pill').text()).toContain(t('sync.saved'));
   });
 
   it('G-F1-2 (kills V1, C3, C5, C4): other-profile stray entry keeps banner on, list and unplug step clean mid-batch; settled replug panel hides recovery steps mid-save', async () => {

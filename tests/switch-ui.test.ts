@@ -11,6 +11,7 @@ import { usePerformanceStore } from '../src/stores/performance';
 import { findSwitch } from '../src/protocol/switches';
 import { switchName } from '../src/data/switchDisplay';
 import { locale } from '../src/i18n/locale';
+import { t } from '../src/i18n/vi';
 
 const ALL = PHYSICAL_KEYS.map((k) => k.id);
 const named = (n: string) => PHYSICAL_KEYS.find((k) => k.name === n)!.id;
@@ -146,10 +147,10 @@ describe('switch selector UI', () => {
     await flushPromises();
     const change = w!.find('.swc__foot button');
     expect(change.attributes('disabled')).toBeDefined();
-    expect(change.attributes('title')).toContain('0030000B');
+    expect(change.attributes('title')).toBe(t('sw.unsupported'));
     // SWL names switches from the shared list even without a board catalog, while keeping the card read-only.
     expect(w!.find('.swc__name').text()).toBe('UR Ice HE-Ex');
     expect(w!.find('.swc__meta').text()).toBe('Ur Studio · 64 phím');
-    expect(w!.find('.swc__note').text()).toContain('0030000B');
+    expect(w!.find('.swc__note').text()).toBe(t('sw.unsupported'));
   });
 });

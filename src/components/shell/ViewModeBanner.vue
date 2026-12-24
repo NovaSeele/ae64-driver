@@ -95,6 +95,11 @@ const currentTitle = computed(() => {
   }
 });
 
+/** The reason itself; `mkbw.auto.notOn` when there is none or it is the "this value was not saved" fallback (nothing was written here). */
+function reasonOrNotOn(reason: string | null | undefined): string {
+  return !reason || reason === t('mkbw.refusal.blocked') ? t('mkbw.auto.notOn') : reason;
+}
+
 const currentBody = computed(() => {
   const s = mkbw.value;
   const name = device.displayName;
@@ -116,25 +121,15 @@ const currentBody = computed(() => {
       // DESIGN v6.49 P6: append memory-only backup hint after body while writes are on for noserial keyboards.
       return s.activeNoSerial ? `${base} ${t('mkbw.noserial.memoryOnly')}` : base;
     }
-    case 'offFail': {
-      const reason = s.firstFailedGlobalCheck?.reason ?? '';
-      // F-G-7: e5.noStorage already states writes are not available; avoid repeating the phrase via offFailBody.
-      return reason === t('mkbw.e5.noStorage')
-        ? t('mkbw.banner.readFailedBody', { name, reason })
-        : t('mkbw.banner.offFailBody', { name, reason });
-    }
+    // Reasons are whole sentences, shown as they are.
+    case 'offFail':
+      return reasonOrNotOn(s.firstFailedGlobalCheck?.reason);
     case 'reading':
       return t('mkbw.banner.readingBody', { name });
     case 'readFailed':
-      // F-P2-1: factsReadError is already a whole sentence; never wrap it in offFailBody again.
-      return t('mkbw.banner.readFailedBody', { name, reason: s.factsReadError ?? '' });
-    case 'blocked': {
-      // F-G-1: use dedicated blockedBody when reason is the generic refusal.blocked fallback so "not available" is not repeated.
-      const reason = s.refusalReason();
-      return reason === t('mkbw.refusal.blocked')
-        ? t('mkbw.banner.blockedBody', { name })
-        : t('mkbw.banner.offFailBody', { name, reason });
-    }
+      return reasonOrNotOn(s.factsReadError);
+    case 'blocked':
+      return reasonOrNotOn(s.refusalReason());
     case 'mkbv':
       return t('mkb.banner.body', { name });
   }

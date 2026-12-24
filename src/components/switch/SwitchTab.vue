@@ -425,7 +425,7 @@ const verifyMm = computed(() => (perf.verify ? mm(perf.verify.rangeUm) : ''));
           <div v-else-if="isGeneric && perf.needsCal.length" class="swp__recal" role="status" data-testid="switch-generic-recal">
             <IconAlertTriangle :size="16" aria-hidden="true" />
             <span class="swp__recal-text">
-              {{ t('swl.recalStatus', { n: perf.needsCal.length, keys: uncalKeys, name: device.displayName }) }}
+              {{ t('swl.recalStatus', { n: perf.needsCal.length, keys: uncalKeys }) }}
               <Button variant="secondary" size="sm" data-testid="switch-recal-clear-all" @click="perf.clearRecal([...perf.needsCal])">{{ t('swl.recalDone') }}</Button>
             </span>
           </div>

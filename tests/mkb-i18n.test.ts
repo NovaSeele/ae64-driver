@@ -49,16 +49,16 @@ describe('mkb-i18n', () => {
 
   it('formats key placeholders cleanly in all locales', async () => {
     await setLocale('vi');
-    expect(t('mkb.name.cardSub', { board: '1CA6', fw: 'F004' })).toBe('Chế độ xem · bo mạch 1CA6 · firmware F004');
+    expect(t('mkb.name.cardSub', { board: '1CA6', fw: 'F004' })).toBe('Chỉ xem · bo mạch 1CA6 · firmware F004');
     expect(t('mkb.light.extraArea', { n: 2, m: 5 })).toBe('Vùng 2: 5 chế độ');
 
     await setLocale('en');
-    expect(t('mkb.name.cardSub', { board: '1CA6', fw: 'F004' })).toBe('View mode · board 1CA6 · firmware F004');
+    expect(t('mkb.name.cardSub', { board: '1CA6', fw: 'F004' })).toBe('View only · board 1CA6 · firmware F004');
     expect(t('mkb.light.extraArea', { n: 2, m: 1 })).toBe('Area 2: 1 mode');
     expect(t('mkb.light.extraArea', { n: 2, m: 5 })).toBe('Area 2: 5 modes');
 
     await setLocale('zh');
-    expect(t('mkb.name.cardSub', { board: '1CA6', fw: 'F004' })).toBe('查看模式 · 板卡 1CA6 · 固件 F004');
+    expect(t('mkb.name.cardSub', { board: '1CA6', fw: 'F004' })).toBe('仅查看 · 板卡 1CA6 · 固件 F004');
     expect(t('mkb.light.extraArea', { n: 2, m: 1 })).toBe('区域 2：1 种模式');
     expect(t('mkb.light.extraArea', { n: 2, m: 5 })).toBe('区域 2：5 种模式');
 

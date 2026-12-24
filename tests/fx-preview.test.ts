@@ -203,7 +203,7 @@ describe('FXP: the effect buttons', () => {
     for (const n of [6, 7, 9]) {
       expect(tile(n).classes()).toContain('effect-btn--unknown');
       expect(tile(n).find('.effect-btn__name').text()).toBe('Chưa rõ');
-      expect(tile(n).attributes('title')).toBe(`Hiệu ứng ${n} — Chưa có hình xem trước: chưa rõ hiệu ứng này trông thế nào trên phím thật.`);
+      expect(tile(n).attributes('title')).toBe(`Hiệu ứng ${n} — Chưa có hình xem trước.`);
     }
     await viewOpt('detail').trigger('click');
     await nextTick();
@@ -239,7 +239,7 @@ describe('FXP: the effect buttons', () => {
     setLocale('en');
     await nextTick();
     expect(tile(18).attributes('title')).toBe('Effect 18 · Reactive spread — Lights up as you type');
-    expect(tile(6).attributes('title')).toBe("Effect 6 — No preview yet: we don't know how this effect looks on a real keyboard.");
+    expect(tile(6).attributes('title')).toBe('Effect 6 — No preview yet.');
   });
 });
 
@@ -303,7 +303,7 @@ describe('FXP: "Xem thử" on the big keyboard', () => {
     expect(cue()).toBeNull();
     expect(chip()).toBe(chip0);
     await advance(1);
-    expect(cue()).toBe(`Đang xem thử ${a} · ${tile(a).find('.effect-btn__name').text()}: mô phỏng, chưa ghi vào phím`);
+    expect(cue()).toBe(`Đang xem thử ${a} · ${tile(a).find('.effect-btn__name').text()}`);
     expect(chip()).toBe('Xem thử');
     expect(tryTiles()).toEqual([a]);
     expect(paintedFaces().length).toBeGreaterThan(0);
@@ -767,11 +767,11 @@ describe('FXP v2.1: the hint says only what works (H1, H1a)', () => {
     }
   });
 
-  it('the ⓘ of the view toggle says Tắt has no preview, in vi and en; Tắt has its own hint in both', async () => {
-    expect(viMsgs['lighting.fx.viewTip']).toBe('Cách vẽ các nút hiệu ứng. Ở Sơ lược và Chi tiết, rê chuột lên một nút hoặc Tab tới nút đó để xem thử trên bàn phím phía trên; Tắt chỉ hiện số, không xem thử. Chỉ khi bấm chọn mới ghi vào phím.');
-    expect(en['lighting.fx.viewTip']).toBe('How the effect buttons are drawn. In Simple and Detailed, rest the pointer on a button, or Tab to it, to try it on the keyboard above; Off shows numbers only, with no preview. Only a click writes to the keyboard.');
-    expect(OFF).toBe('Bấm vào một hiệu ứng để chọn. Muốn xem thử trước khi chọn, đổi Hình minh hoạ sang Sơ lược hoặc Chi tiết.');
-    expect(en['lighting.fx.gridHintOff']).toBe('Click an effect to choose it. To try effects before choosing, set Previews to Simple or Detailed.');
+  it('the ⓘ of the view toggle and Tắt hint match vi and en', async () => {
+    expect(viMsgs['lighting.fx.viewTip']).toBe('Cách vẽ các nút hiệu ứng. Ở Sơ lược và Chi tiết, rê chuột lên một nút để xem thử.');
+    expect(en['lighting.fx.viewTip']).toBe('How the effect buttons are drawn. In Simple and Detailed, point at a button to try it.');
+    expect(OFF).toBe('Bấm vào một hiệu ứng để chọn. Đổi Hình minh hoạ sang Sơ lược hoặc Chi tiết để xem thử.');
+    expect(en['lighting.fx.gridHintOff']).toBe('Click an effect to choose it. Set Previews to Simple or Detailed to try effects first.');
     await mountPage();
     const tips = () => page!.find('.fx__head').findAllComponents(InfoTip).map((c: { props: (k: string) => unknown }) => c.props('text'));
     expect(tips()).toContain(viMsgs['lighting.fx.viewTip']);

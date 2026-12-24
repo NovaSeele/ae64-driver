@@ -11,7 +11,6 @@ import { useToast } from '../ui/toast';
 import { panelApplied, veilApplied, wallState } from '../../data/wallpaperState';
 import { BLUR_MAX, PANEL_MIN, type WallFit } from '../../data/wallpaperPrefs';
 import { bootWallpaper, chooseFile, removeWallpaper, setWallPrefs, type WallError } from '../../data/wallpaperRuntime';
-import { resolvedTheme } from '../../theme';
 import { t, type MessageKey } from '../../i18n/vi';
 
 const ACCEPT = 'image/png,image/jpeg,image/webp,image/avif,image/gif';
@@ -29,8 +28,6 @@ const veilPct = computed(() => pct(veilApplied.value));
 const veilFloor = computed(() => pct(wallState.floor.veil));
 const panelPct = computed(() => pct(panelApplied.value));
 const panelFloor = computed(() => Math.max(pct(PANEL_MIN), pct(wallState.floor.panel)));
-const themeKey = (id: string) => id.replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase());
-const themeName = computed(() => t(`theme.${themeKey(resolvedTheme.value)}` as MessageKey));
 
 const fitOptions = computed(() => [
   { value: 'cover' as WallFit, label: t('wall.fitCover') },
@@ -168,7 +165,7 @@ const miniImg = computed(() => {
           <p class="wp__help">{{ t('wall.veilHelp') }}</p>
           <p id="wp-floor" class="wp__floor">
             <IconInfoCircle :size="14" stroke-width="1.8" aria-hidden="true" />
-            <span>{{ t('wall.floor', { theme: themeName, veil: veilFloor }) }}</span>
+            <span>{{ t('wall.floor', { veil: veilFloor }) }}</span>
           </p>
         </div>
         <div class="wp__field">
@@ -202,7 +199,7 @@ const miniImg = computed(() => {
           <p class="wp__help">{{ t('wall.panelHelp') }}</p>
           <p v-if="panelFloor > 75" class="wp__floor">
             <IconInfoCircle :size="14" stroke-width="1.8" aria-hidden="true" />
-            <span>{{ t('wall.floorPanel', { theme: themeName, panel: panelFloor }) }}</span>
+            <span>{{ t('wall.floorPanel', { panel: panelFloor }) }}</span>
           </p>
         </div>
         <p v-if="wallState.hint" class="wp__hint">

@@ -521,9 +521,9 @@ describe('identityMismatch (DESIGN §14.12, §14.18 order, no serial)', () => {
       params: { source: '1CA6:F001', keyboard: '38A6:F002' },
     });
     setLocale('vi');
-    expect(tr(m1!.key, m1!.params)).toBe('Không khôi phục được: bản sao lưu dành cho VID:PID 1CA6:F001, còn bàn phím này là 38A6:F002.');
+    expect(tr(m1!.key, m1!.params)).toBe('Không khôi phục được: bản sao lưu của bàn phím khác (1CA6:F001, bàn phím này là 38A6:F002).');
     setLocale('en');
-    expect(tr(m1!.key, m1!.params)).toBe('Cannot restore: the backup is for VID:PID 1CA6:F001, and this keyboard is 38A6:F002.');
+    expect(tr(m1!.key, m1!.params)).toBe('Cannot restore: the backup is from another keyboard (1CA6:F001; this one is 38A6:F002).');
 
     // 2) Match VID:PID -> board wins next
     const diffFromBoard: RestoreIdentity = { ...allDiff, vendorId: id60.vendorId, productId: id60.productId };

@@ -391,7 +391,8 @@ describe('WX5 8 P3: a read-only board says so and offers no edit on Travel, Adva
       await adv.load();
       ({ w } = await mountPerformance(tab));
       await settle(10);
-      expect(w.text()).toMatch(/allowlist|danh sách được phép ghi/);
+      const roKey = tab === 'travel' ? 'perf.readOnly' : tab === 'advanced' ? 'advanced.boardReadOnly' : 'swp.readOnly';
+      expect(w.text()).toContain(t(roKey));
       if (tab === 'travel') {
         expect(w.find('.ro-note').exists()).toBe(true);
         for (const b of w.findAll('button.preset')) expect(b.attributes('disabled')).toBeDefined();

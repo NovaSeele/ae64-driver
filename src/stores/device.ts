@@ -792,7 +792,7 @@ export const useDeviceStore = defineStore('device', () => {
       status.value = 'connected';
       watchKeyboardProfile(t);
       if (!isDemo) rememberDevice(t.identity.vendorId, t.productId);
-      if (!boardAllowed.value) useToast().show(tr('device.notAllowed', { board: info.value.boardIdHex.toUpperCase() }), 'warn');
+      if (!boardAllowed.value) useToast().show(tr('device.notAllowed'), 'warn');
     } catch (err) {
       if (await closeIfIdentityChanged(t, mine, err)) return;
       reset();

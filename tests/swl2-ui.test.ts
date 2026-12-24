@@ -717,8 +717,6 @@ describe('SwitchPicker generic summary lines 1-7 (present & absent) and noSerial
     expect(body().querySelector('[data-testid="generic-leftout-mode"]')?.textContent?.trim()).toBe(t('swl.leftOut.mode', { n: 1 }));
     expect(body().querySelector('[data-testid="generic-leftout-unread"]')?.textContent?.trim()).toBe(t('swl.leftOut.unread', { n: 1 }));
     expect(body().querySelector('[data-testid="generic-profile-note"]')?.textContent?.trim()).toBe(t('swl.profileNote', { n: 1 }));
-    // 2 writable keys (k0, k1) -> first-key note says 1 remaining key
-    expect(body().querySelector('[data-testid="generic-first-key-note"]')?.textContent?.trim()).toBe(t('swl.firstKeyNote', { n: 1 }));
   });
 
   it('noSerial board shows item 7 with backup download button and second line only when all known triples would vanish', async () => {
@@ -1653,7 +1651,6 @@ describe('AE64 invariance and SWL-2d i18n completeness', () => {
       'swl.leftOut.idChanged',
       'swl.leftOut.noFirst',
       'swl.profileNote',
-      'swl.firstKeyNote',
       'swl.noSerialNote',
       'swl.downloadBackup',
       'swl.noSerialAllUnknown',

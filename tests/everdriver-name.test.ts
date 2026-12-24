@@ -93,10 +93,10 @@ describe('EVD A.6 & A.5: EverDriver texts and guards', () => {
     expect(enDict['help.title']).toBe('EverDriver');
     expect(zhDict['help.title']).toBe('EverDriver');
     expect(viDict['help.body']).toBe(
-      'EverDriver chỉnh các bàn phím nam châm (Hall) của Everglide và bàn phím cùng nền tảng. Thay đổi được ghi thẳng vào bàn phím, hầu hết hoàn tác được bằng Ctrl+Z. Nếu chưa ghi an toàn được, bàn phím ở chế độ xem; lý do nằm trong Cài đặt thiết bị.',
+      'EverDriver chỉnh bàn phím nam châm (Hall) của Everglide và bàn phím cùng nền tảng. Thay đổi lưu thẳng vào bàn phím; bấm Ctrl+Z để hoàn tác.',
     );
     expect(enDict['help.body']).toBe(
-      'EverDriver sets up magnetic (Hall) keyboards from Everglide and others on the same platform. Changes are written straight to the keyboard, and most can be undone with Ctrl+Z. If a keyboard cannot be written safely, it stays in view mode; Device settings says why.',
+      'EverDriver sets up magnetic (Hall) keyboards from Everglide and others on the same platform. Changes are saved straight to the keyboard; press Ctrl+Z to undo.',
     );
     expect(zhDict['help.body']).toContain('EverDriver');
     expect(zhDict['help.body']).toContain('Everglide');
@@ -107,18 +107,17 @@ describe('EVD A.6 & A.5: EverDriver texts and guards', () => {
       'Plug in your Everglide keyboard, or another keyboard on the same platform, via USB and click connect.',
     );
     expect(zhDict['connect.subtitle']).toContain('Everglide');
-    expect(viDict['error.boardNotAllowed']).toBe(
-      'Bo mạch này chưa có trong danh sách AE64 đã kiểm chứng (Max 0030000D, Pro 0030000A), nên ứng dụng không ghi.',
+    expect(viDict['error.boardNotAllowed']).toBe('Bàn phím này chỉ xem được, chưa chỉnh được.');
+    expect(enDict['error.boardNotAllowed']).toBe('This keyboard is view only for now.');
+    expect(zhDict['error.boardNotAllowed']).toBeTruthy();
+    expect(zhDict['error.boardNotAllowed']).not.toMatch(/ae64/i);
+    expect(viDict['error.noConfigEndpoint']).toBe(
+      'Thiết bị đã chọn không chỉnh được bằng EverDriver. Hãy chọn thiết bị khác.',
     );
-    expect(enDict['error.boardNotAllowed']).toBe(
-      'This board is not on the verified AE64 list (Max 0030000D, Pro 0030000A), so the app does not write to it.',
+    expect(enDict['error.noConfigEndpoint']).toBe(
+      'EverDriver cannot set up the selected device. Choose another one.',
     );
-    expect(zhDict['error.boardNotAllowed']).toContain('AE64');
-    expect(zhDict['error.boardNotAllowed']).toContain('0030000D');
-    expect(zhDict['error.boardNotAllowed']).toContain('0030000A');
-    expect(viDict['error.noConfigEndpoint']).toBe('Thiết bị đã chọn không có cổng cấu hình FFB0:0001.');
-    expect(enDict['error.noConfigEndpoint']).toBe('The selected device has no config endpoint FFB0:0001.');
-    expect(zhDict['error.noConfigEndpoint']).toContain('FFB0:0001');
+    expect(zhDict['error.noConfigEndpoint']).toContain('EverDriver');
     expect(zhDict['error.noConfigEndpoint']).not.toMatch(/ae64/i);
     expect(viDict['live.startHint']).toBe('Nhấn một phím bất kỳ trên bàn phím để bắt đầu đo');
     expect(enDict['live.startHint']).toBe('Press any key on the keyboard to start measuring');

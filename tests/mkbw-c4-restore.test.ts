@@ -3368,22 +3368,22 @@ describe('v6.45d/v6.45e (C4D-R1, C4D-R2, C4D-R3, MW7-43): journal before validat
 
     setLocale('vi');
     expect(tr('mkbw.restore.journalUnusable', { m: 1 })).toBe(
-      '1 giá trị trong nhật ký không đọc được nên ứng dụng không dùng và vẫn giữ trong nhật ký; nếu phím đang đúng, chọn “Giữ giá trị hiện tại”.',
+      '1 giá trị không đọc được. Nếu phím đang đúng, chọn “Giữ giá trị hiện tại”.',
     );
     const resVi = await mkbw.restoreJournal();
     expect(resVi.ok).toBe(true);
     expect(resVi.message).toBe(
-      'Đã khôi phục 0 giá trị. 1 giá trị trong nhật ký không đọc được nên ứng dụng không dùng và vẫn giữ trong nhật ký; nếu phím đang đúng, chọn “Giữ giá trị hiện tại”.',
+      'Đã khôi phục 0 giá trị. 1 giá trị không đọc được. Nếu phím đang đúng, chọn “Giữ giá trị hiện tại”.',
     );
 
     setLocale('en');
     expect(tr('mkbw.restore.journalUnusable', { m: 1 })).toBe(
-      '1 value in the journal could not be read, so the app did not use it and kept it in the journal; if the keyboard is right, choose “Keep the keyboard\'s values”.',
+      '1 value could not be read. If the keyboard is right, choose “Keep the keyboard\'s values”.',
     );
     const resEn = await mkbw.restoreJournal();
     expect(resEn.ok).toBe(true);
     expect(resEn.message).toBe(
-      'Restored 0 values. 1 value in the journal could not be read, so the app did not use it and kept it in the journal; if the keyboard is right, choose “Keep the keyboard\'s values”.',
+      'Restored 0 values. 1 value could not be read. If the keyboard is right, choose “Keep the keyboard\'s values”.',
     );
   }, 30000);
 

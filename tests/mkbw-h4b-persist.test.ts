@@ -198,46 +198,46 @@ describe('v6.48i (a)–(b): interrupted edit batch + replug with persistUncommit
 });
 
 describe('v6.48i (d): exact texts for the 5 changed keys and forbidden-promise scan', () => {
-  it('pins all 5 changed keys in vi and en to the exact DESIGN v6.48i I2 strings (kills MI-3)', () => {
+  it('pins all 5 changed keys in vi and en to the exact strings (kills MI-3)', () => {
     expect(mkbwVi['mkbw.stop.refusalSessionToast']).toBe(
-      'Ứng dụng đã chặn một phần của lần ghi {what} để giữ an toàn cho bàn phím. Đã dừng ghi cho lần kết nối này. Hãy rút cáp rồi cắm lại: ứng dụng sẽ đọc lại các giá trị và cho bạn khôi phục những giá trị còn khác.',
+      'Một phần của {what} không an toàn cho bàn phím nên đã dừng ghi. Rút cáp rồi cắm lại để kiểm tra và khôi phục.',
     );
     expect(mkbwEn['mkbw.stop.refusalSessionToast']).toBe(
-      'The app blocked part of writing {what} to keep the keyboard safe. Writes are stopped for this connection. Unplug the keyboard and plug it back in: the app reads the values again and offers to restore any that still differ.',
+      'Part of {what} is not safe for the keyboard, so writes stopped. Unplug and replug it to check and restore.',
     );
 
     expect(mkbwVi['mkbw.stop.retryReplugPrompt']).toBe(
-      'Rút phím ra rồi cắm lại. Sau đó ứng dụng kiểm tra và đọc lại bàn phím trước khi ghi.',
+      'Rút phím ra rồi cắm lại.',
     );
     expect(mkbwEn['mkbw.stop.retryReplugPrompt']).toBe(
-      'Unplug the keyboard and plug it back in. The app then checks and reads the keyboard again before it writes.',
+      'Unplug the keyboard and plug it back in.',
     );
 
     expect(mkbwVi['mkbw.stop.stepUnplug']).toBe(
-      'Rút cáp bàn phím ra rồi cắm lại. Giá trị chưa lưu có thể vẫn còn trên bàn phím sau đó; nếu còn khác, hãy dùng Khôi phục.',
+      'Rút cáp bàn phím ra rồi cắm lại.',
     );
     expect(mkbwEn['mkbw.stop.stepUnplug']).toBe(
-      'Unplug the keyboard and plug it back in. Unsaved values may still be on the keyboard after that; if any still differ, use Restore.',
+      'Unplug the keyboard and plug it back in.',
     );
 
     expect(diagnosticsVi['diagnostics.restoreFailedMayReturn']).toBe(
-      'Phần {section} bị lỗi ({msg}); những gì phần đó đã ghi được trả lại như cũ, nhưng lưu lại lỗi: bàn phím có thể giữ giá trị cũ hoặc giá trị của file, kể cả sau khi rút cáp. Hãy kiểm tra lại phần này.',
+      'Không khôi phục được phần {section} ({msg}). Hãy rút cáp, cắm lại rồi kiểm tra phần này.',
     );
     expect(diagnosticsEn['diagnostics.restoreFailedMayReturn']).toBe(
-      '{section} failed ({msg}); what it had written was put back as it was, but saving that failed: the keyboard may keep either its old values or the file’s, even after you unplug it. Check this section again.',
+      '{section} could not be restored ({msg}). Unplug the keyboard, plug it back in, then check this section.',
     );
 
     expect(diagnosticsVi['diagnostics.restoreFailedUnsaved']).toBe(
-      'Phần {section} bị lỗi ({msg}) và trả lại cũng lỗi: một phần của nó có thể vẫn nằm trên bàn phím, kể cả sau khi rút cáp. Hãy kiểm tra lại phần này.',
+      'Không khôi phục được phần {section} ({msg}). Hãy rút cáp, cắm lại rồi kiểm tra phần này.',
     );
     expect(diagnosticsEn['diagnostics.restoreFailedUnsaved']).toBe(
-      '{section} failed ({msg}), and putting it back failed too: part of it may stay on the keyboard, even after you unplug it. Check this section again.',
+      '{section} could not be restored ({msg}). Unplug the keyboard, plug it back in, then check this section.',
     );
   });
 
-  it('pins mkbw.stop.stepAtOnce in vi and en to the DESIGN v6.48l L1 strings (kills MJ-1 / ML-4)', () => {
-    expect(mkbwVi['mkbw.stop.stepAtOnce']).toBe('Trên bàn phím, {what} vẫn khác giá trị cũ. Hãy dùng Khôi phục để trả lại giá trị cũ.');
-    expect(mkbwEn['mkbw.stop.stepAtOnce']).toBe('On the keyboard, {what} still differs from the old value. Use Restore to put the old value back.');
+  it('pins mkbw.stop.stepAtOnce in vi and en (kills MJ-1 / ML-4)', () => {
+    expect(mkbwVi['mkbw.stop.stepAtOnce']).toBe('{what} vẫn khác giá trị cũ. Bấm Khôi phục để trả lại.');
+    expect(mkbwEn['mkbw.stop.stepAtOnce']).toBe('{what} still differs from the old value. Use Restore to put it back.');
   });
 
   it('scans all mkbw.* and diagnostics.restoreFailed* strings (vi and en) for any drop-on-unplug promise', () => {

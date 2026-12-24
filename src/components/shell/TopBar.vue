@@ -87,7 +87,7 @@ const nav = computed(() => NAV.flatMap((g) => g.items).find((it) => it.path === 
 const busy = computed(() => sync.state === 'pending' || sync.state === 'writing');
 // "Saved": the pill takes focus and has one bubble, the last save's problem if any, else the promise (DESIGN H §3.2).
 const saved = computed(() => sync.state === 'saved');
-const savedTip = computed(() => (sync.lastProblem ? t('sync.lastProblem', { msg: sync.lastProblem }) : t(isGeneric.value ? 'mkbw.sync.savedHelp' : 'sync.savedHelp')));
+const savedTip = computed(() => (sync.lastProblem ? t('sync.lastProblem', { msg: sync.lastProblem }) : t('sync.savedHelp')));
 // In a narrow window the pill's text can end in an ellipsis: the bubble then starts with the whole text. Measured when
 // the pointer or the focus arrives, before the bubble opens.
 const pillEl = ref<HTMLElement | null>(null);
@@ -134,7 +134,7 @@ const withCut = (text: string, tip: string) => (cut.value ? [text, tip].filter(B
             <Tooltip v-if="sync.state === 'error'" :text="withCut(t('sync.error'), sync.lastError ?? '')" class="pill__errtip" placement="bottom">
               <span class="pill__text">{{ t('sync.error') }}</span>
             </Tooltip>
-            <span v-else class="pill__text">{{ busy ? t('sync.writing') : t(isGeneric ? 'mkbw.sync.saved' : 'sync.saved') }}</span>
+            <span v-else class="pill__text">{{ busy ? t('sync.writing') : t('sync.saved') }}</span>
             <span v-if="saved" id="sync-saved-help" hidden>{{ savedTip }}</span>
             <button v-if="!isGeneric && sync.state === 'error'" type="button" class="pill__retry" :aria-label="t('sync.retry')" :title="t('sync.retry')" @click="sync.retry()">
               <IconRefresh :size="14" stroke-width="1.5" />

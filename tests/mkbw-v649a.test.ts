@@ -348,7 +348,7 @@ describe('DESIGN v6.49 gate F-G-5: per-request raw capture & backup validation g
 });
 
 describe('DESIGN v6.49 gate F-G-1..F-G-4: banner, error wrapping, refusal text, and locale switching', () => {
-  it('F-G-1: blocked banner uses dedicated blockedBody in en and vi without repeating "not available" / "Chưa ghi được", while dirty map keeps offFailBody', async () => {
+  it('F-G-1: blocked banner shows mkbw.auto.notOn for refusal.blocked without repeating it, and shows dirty-map stopSaveFailed verbatim', async () => {
     const device = useDeviceStore();
     const mkbw = useMkbwStore();
     const { banner } = await mountUi();
@@ -367,18 +367,13 @@ describe('DESIGN v6.49 gate F-G-1..F-G-4: banner, error wrapping, refusal text, 
       await nextTick();
       const strip = banner.get('[data-testid="view-mode-banner"]');
       const text = strip.get('.vmb__text').text();
-      const expectedBody = tr('mkbw.banner.blockedBody', { name: device.displayName });
+      const expectedBody = tr('mkbw.auto.notOn');
       expect(strip.attributes('data-banner-state'), loc).toBe('blocked');
-      expect(text, loc).toContain(expectedBody);
-      expect(text.split(expectedBody).length - 1, loc).toBe(1);
-      if (loc === 'en') {
-        expect(text).not.toContain('not available');
-      } else {
-        expect(text).not.toContain('Chưa ghi được');
-      }
+      expect(text.replace(/\s+/g, ' ').trim(), loc).toBe(`${tr('mkbw.banner.viewTitle')} — ${expectedBody}`);
+      expect(text, loc).not.toContain(tr('mkbw.refusal.blocked'));
     }
 
-    // Dirty pageMap reason (not mkbw.auto.notOn) still wraps via offFailBody.
+    // Dirty pageMap reason (not mkbw.refusal.blocked) shows the reason itself.
     await device.disconnect({ flush: false });
     while (mounted.length) mounted.pop()!.unmount();
     localStorage.clear();
@@ -406,8 +401,8 @@ describe('DESIGN v6.49 gate F-G-1..F-G-4: banner, error wrapping, refusal text, 
     await flushPromises();
     await nextTick();
     expect(ui2.banner.get('[data-testid="view-mode-banner"]').attributes('data-banner-state')).toBe('blocked');
-    expect(ui2.banner.get('.vmb__text').text()).toContain(
-      tr('mkbw.banner.offFailBody', { name: d2.displayName, reason: tr('mkbw.storage.stopSaveFailed') }),
+    expect(ui2.banner.get('.vmb__text').text().replace(/\s+/g, ' ').trim()).toBe(
+      `${tr('mkbw.banner.viewTitle')} — ${tr('mkbw.storage.stopSaveFailed')}`,
     );
   });
 
@@ -474,8 +469,8 @@ describe('DESIGN v6.49 gate F-G-1..F-G-4: banner, error wrapping, refusal text, 
       });
 
       const expectedRefusal = loc === 'en'
-        ? 'Reading and backing up the keyboard; try again when it is done.'
-        : 'Đang đọc và sao lưu bàn phím; thử lại khi xong.';
+        ? 'Reading and backing up the keyboard. Try again when it is done.'
+        : 'Đang đọc và sao lưu bàn phím. Hãy thử lại khi xong.';
       expect(mkbw.refusalReason('profileSelect'), loc).toBe(expectedRefusal);
       expect(sync.enqueueRefusal('profileSelect'), loc).toBe(expectedRefusal);
       expect(dropped, loc).toEqual([`Profile: ${expectedRefusal}`]);
@@ -516,7 +511,7 @@ describe('DESIGN v6.49 gate F-G-1..F-G-4: banner, error wrapping, refusal text, 
         const cardText = card.get('[data-testid="mkbw-status"]').text();
         const lineText = pageLine.get('[data-testid="mkbw-page-line-perf"]').text();
         expect(mkbw.factsReadError, loc).toBe(expectedErr);
-        expect(bannerText, loc).toContain(tr('mkbw.banner.readFailedBody', { name: device.displayName, reason: expectedErr }));
+        expect(bannerText.replace(/\s+/g, ' ').trim(), loc).toBe(`${tr('mkbw.banner.viewTitle')} — ${expectedErr}`);
         expect(cardText, loc).toContain(expectedErr);
         expect(lineText, loc).toBe(expectedErr);
         expect(bannerText, loc).not.toContain(foreignSnippet);

@@ -557,8 +557,8 @@ describe('No serial (WR5) — DESIGN v6.12 §14.4.2 & §16.3', () => {
           setLocale(loc);
           clearToasts();
           const expectedF13 = loc === 'vi'
-            ? 'Không lưu được trạng thái ghi của bàn phím vào trình duyệt; hãy giữ trang này mở cho tới khi khôi phục xong.'
-            : 'The keyboard\'s write state could not be saved in the browser; keep this page open until you have recovered.';
+            ? 'Trình duyệt không lưu được dữ liệu của trang. Hãy cho phép lưu và giữ trang này mở.'
+            : "The browser could not save this page's data. Allow it to save data and keep this page open.";
           const f0 = mock.frameLog.length;
           s.enqueue({
             key: 'settings:rgbSleep', kind: 'rgbSleep', atOnce: true, label: 'RGB sleep',

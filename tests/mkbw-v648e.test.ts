@@ -164,17 +164,17 @@ describe('E1: English count plurals (11 §14 keys)', () => {
     [
       'mkbw.replug.allMatched',
       'n',
-      'Read 1 value again: it is back to its saved value.',
-      'Read 2 values again: all are back to their saved values.',
+      '1 value is back to what was saved.',
+      '2 values are back to what was saved.',
     ],
     ['mkbw.replug.stillDiff', 'k', '1 value still differs', '2 values still differ'],
-    ['mkbw.replug.gone', 'k', '1 LED page no longer exists', '2 LED pages no longer exist'],
+    ['mkbw.replug.gone', 'k', '1 light item no longer exists', '2 light items no longer exist'],
     ['mkbw.replug.restoreK', 'k', 'Restore 1 value', 'Restore 2 values'],
     [
       'mkbw.restore.journalUnusable',
       'm',
-      '1 value in the journal could not be read, so the app did not use it and kept it',
-      '2 values in the journal could not be read, so the app did not use them and kept them',
+      '1 value could not be read.',
+      '2 values could not be read.',
     ],
     ['mkbw.restore.done', 'n', 'Restored 1 value.', 'Restored 2 values.'],
     ['mkbw.restore.verifyMismatch', 'n', '1 value.', '2 values.'],
@@ -187,7 +187,7 @@ describe('E1: English count plurals (11 §14 keys)', () => {
       setLocale('en');
       const en1 = t(key, { [param]: 1 });
       const en2 = t(key, { [param]: 2 });
-      expect(en1, `${key} (en, 1)`).not.toMatch(/\b1 (values|profiles|LED pages)\b/);
+      expect(en1, `${key} (en, 1)`).not.toMatch(/\b1 (values|profiles|light items)\b/);
       expect(en1, `${key} (en, 1)`).not.toContain('|');
       expect(en1, `${key} (en, 1)`).toContain(en1Sub);
       expect(en2, `${key} (en, 2)`).not.toContain('|');
@@ -200,14 +200,14 @@ describe('E1: English count plurals (11 §14 keys)', () => {
       expect(t(key, { [param]: 2 })).toBe(viTemplate.replace(`{${param}}`, '2'));
     }
 
-    // Extra pronoun checks for mkbw.replug.gone
+    // Exact English singular/plural forms for mkbw.replug.gone
     setLocale('en');
-    const gone1 = t('mkbw.replug.gone', { k: 1 });
-    expect(gone1).toContain('it was written');
-    expect(gone1).toContain('this entry.');
-    const gone2 = t('mkbw.replug.gone', { k: 2 });
-    expect(gone2).toContain('they were written');
-    expect(gone2).toContain('these entries.');
+    expect(t('mkbw.replug.gone', { k: 1 })).toBe(
+      "1 light item no longer exists on this keyboard. If the lights look right, choose “Keep the keyboard's values”.",
+    );
+    expect(t('mkbw.replug.gone', { k: 2 })).toBe(
+      "2 light items no longer exist on this keyboard. If the lights look right, choose “Keep the keyboard's values”.",
+    );
   });
 
   it('E1: mkbw.restore.done exact English forms for n=1, n=0, n=2', () => {
@@ -487,9 +487,9 @@ describe('E3: TopBar save pill during boardStop, sessionStop, and paused', () =>
     const pill = () => tb.get('.pill');
     const bannerTitle = () => banner.get('.vmb__title').text();
 
-    // 1. Writes on, no stop -> pill shows mkbw.sync.saved with aria-live="polite"
+    // 1. Writes on, no stop -> pill shows sync.saved with aria-live="polite"
     expect(banner.get('[data-testid="view-mode-banner"]').attributes('data-banner-state')).toBe('on');
-    expect(pill().text()).toContain(t('mkbw.sync.saved'));
+    expect(pill().text()).toContain(t('sync.saved'));
     expect(pill().attributes('aria-live')).toBe('polite');
     expect(pill().classes()).not.toContain('pill--stop');
 
@@ -505,7 +505,6 @@ describe('E3: TopBar save pill during boardStop, sessionStop, and paused', () =>
       expect(pill().text()).toBe(t('mkbw.banner.sessionStopTitle'));
       expect(pill().text()).toBe(bannerTitle());
       expect(pill().text()).not.toContain(t('sync.saved'));
-      expect(pill().text()).not.toContain(t('mkbw.sync.saved'));
       expect(pill().text()).not.toContain('Saved to keyboard');
       expect(pill().text()).not.toContain('Written and read back');
       expect(pill().attributes('aria-live')).toBe('off');
@@ -544,7 +543,6 @@ describe('E3: TopBar save pill during boardStop, sessionStop, and paused', () =>
       expect(pill().text()).toBe(t('mkbw.banner.pausedTitle'));
       expect(pill().text()).toBe(bannerTitle());
       expect(pill().text()).not.toContain(t('sync.saved'));
-      expect(pill().text()).not.toContain(t('mkbw.sync.saved'));
       expect(pill().attributes('aria-live')).toBe('off');
       expect(pill().classes()).toContain('pill--stop');
       expect(tb.find('.pill__retry').exists()).toBe(false);
@@ -567,7 +565,6 @@ describe('E3: TopBar save pill during boardStop, sessionStop, and paused', () =>
       expect(pill().text()).toBe(t('mkbw.banner.boardStopTitle'));
       expect(pill().text()).toBe(bannerTitle());
       expect(pill().text()).not.toContain(t('sync.saved'));
-      expect(pill().text()).not.toContain(t('mkbw.sync.saved'));
       expect(pill().text()).not.toContain('Saved to keyboard');
       expect(pill().text()).not.toContain('Written and read back');
       expect(pill().attributes('aria-live')).toBe('off');

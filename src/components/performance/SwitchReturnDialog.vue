@@ -276,7 +276,7 @@ async function runReturn(replaced: boolean) {
         <IconAlertTriangle :size="16" aria-hidden="true" />
         <div class="swr__ask-text">
           <b :id="askTitleId">{{ t('swl.ret.askTitle') }}</b>
-          <span :id="askBodyId">{{ t('swl.askBody', { name: device.displayName }) }}</span>
+          <span :id="askBodyId">{{ t('swl.askBody') }}</span>
         </div>
       </div>
 

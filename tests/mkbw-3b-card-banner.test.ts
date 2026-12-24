@@ -37,7 +37,6 @@ import { routes } from '../src/router';
 import { useDeviceStore } from '../src/stores/device';
 import { useHistoryStore } from '../src/stores/history';
 import {
-  ALL_WRITE_KINDS,
   MKBW_BACKUP_PREFIX,
   MKBW_RECORD_PREFIX,
   MKBW_REPORT_SCHEMA,
@@ -618,30 +617,23 @@ describe('SettingsPage: ?card=write focus, ae64-unlisted F8 card, rgbSleep gatin
 // ================================================================== 4. GenericWriteCard: checks, steps 1-4, noserial, unreadable, backups
 
 describe('GenericWriteCard: checks, auto-on status, F13, noserial (MWR5-5/8), unreadable, backups', () => {
-  it('renders two real <ul> check lists (7 E + 9 features), auto-on status line, F13 inline write error, and facts-read failure + Đọc lại', async () => {
+  it('omits global/feature check lists while reading and when all ok, shows auto-on status line, F13 inline write error, and facts-read failure + Đọc lại', async () => {
     const device = useDeviceStore();
     await device.connectGenericMock('g60', { latencyMs: 0 });
     const releaseRead = holdNextAutoRead(device.transport as GenericMockTransport);
     const mkbw = useMkbwStore();
     const { w } = await mountWithRouter(GenericWriteCard, '/settings');
 
-    // Two real <ul> check lists while initial auto-backup reads
-    const eList = w.get('ul[data-testid="mkbw-global-checks"]');
-    const fList = w.get('ul[data-testid="mkbw-feature-checks"]');
-    expect(eList.findAll('li')).toHaveLength(7);
-    expect(fList.findAll('li')).toHaveLength(ALL_WRITE_KINDS.length);
-    for (const li of eList.findAll('li')) {
-      expect(li.text()).toContain(t('mkbw.check.passed'));
-    }
-    for (const li of fList.findAll('li')) {
-      expect(li.text()).toContain(t('mkbw.check.failed', { reason: t('mkbw.feat.notRead') }));
-    }
+    // No global check list, and feature list is omitted while every row is notRead
+    expect(w.find('[data-testid="mkbw-global-checks"]').exists()).toBe(false);
+    expect(w.find('[data-testid="mkbw-feature-checks"]').exists()).toBe(false);
     expect(w.get('[data-testid="mkbw-status"]').text()).toContain(t('mkbw.auto.reading'));
 
-    // Auto-on finishes without opt-in steps or turn-off control
+    // Auto-on finishes without opt-in steps or turn-off control, and feature list stays absent when all features pass
     releaseRead();
     await waitForAutoWrites(mkbw);
     await nextTick();
+    expect(w.find('[data-testid="mkbw-feature-checks"]').exists()).toBe(false);
     expect(w.find('[data-testid="mkbw-step1"]').exists()).toBe(false);
     expect(w.find('[data-testid="mkbw-step2"]').exists()).toBe(false);
     expect(w.find('[data-testid="mkbw-step3"]').exists()).toBe(false);

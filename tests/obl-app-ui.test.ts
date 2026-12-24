@@ -190,7 +190,7 @@ describe('OBL UI texts (vi, en, zh), themes (light/dark), and widths (320 px / 9
   it('pins exact contract texts in vi & en, checks zh rules, confirms all keys used and swl.connectLink removed', () => {
     // Contract §4.2 & §4.5 exact strings
     expect(viDict['swl.fetch.btn']).toBe('Lấy danh sách switch cho phím này');
-    expect(viDict['swl.fetch.line']).toBe('Máy chủ EverDriver mở web hãng và lấy danh sách theo mã phím.');
+    expect(viDict['swl.fetch.line']).toBe('Lấy danh sách switch của bàn phím này từ web hãng.');
     expect(viDict['swl.fetch.working']).toBe('Đang lấy từ web hãng… có thể mất 1–2 phút');
     expect(viDict['swl.res.used']).toBe('Đã thêm {n} switch cho {name}.');
     expect(viDict['swl.fetch.none']).toBe('Web hãng chưa trả danh sách cho phím này. Danh mục chung vẫn dùng được.');
@@ -199,7 +199,7 @@ describe('OBL UI texts (vi, en, zh), themes (light/dark), and widths (320 px / 9
     expect(viDict['swl.fetch.manual']).toBe('Cách thủ công');
 
     expect(enDict['swl.fetch.btn']).toBe('Get the switch list for this keyboard');
-    expect(enDict['swl.fetch.line']).toBe('EverDriver\'s server opens the maker\'s site and gets the list by keyboard model.');
+    expect(enDict['swl.fetch.line']).toBe("Gets this keyboard's switch list from the maker's site.");
     expect(enDict['swl.fetch.working']).toBe('Getting it from the maker\'s site… it can take 1–2 minutes');
     expect(enDict['swl.fetch.none']).toBe('The maker\'s site gave no list for this keyboard. The shared list still works.');
     expect(enDict['swl.fetch.failed']).toBe('Could not get it from the maker\'s site. The shared list still works.');
@@ -221,7 +221,7 @@ describe('OBL UI texts (vi, en, zh), themes (light/dark), and widths (320 px / 9
       expect(zhDict[k], `zh vi-leak ${k}`).not.toMatch(VI_CHAR);
       expect(zhDict[k], `zh polite 您 ${k}`).not.toContain('您');
     }
-    expect(zhDict['swl.fetch.line']).toBe('EverDriver 服务器会打开厂商网站并按键盘型号获取列表。');
+    expect(zhDict['swl.fetch.line']).toBe('从厂商网站获取此键盘的轴体列表。');
 
     // Every new key referenced in src/
     const walk = (dir: string): string[] =>

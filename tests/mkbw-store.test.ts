@@ -1433,7 +1433,7 @@ describe('DESIGN v6.16 S2F-2 & S2F-3 end-to-end with mkbw store & report', () =>
     expect(mkbw.boardStop).toBeNull();
     expect(mkbw.writesActive).toBe(true);
     const toastText = useToast().items.value[0]?.text ?? '';
-    expect(toastText).toContain('Ứng dụng gặp lỗi khi chuẩn bị lần ghi này nên không gửi gì vào bàn phím.');
+    expect(toastText).toContain('Ứng dụng gặp lỗi nên chưa lưu thay đổi này.');
     expect(toastText).not.toMatch(/\b(kind|targets|verify|atOnce)\b/);
 
     const report = mkbw.buildWriteReport();
@@ -1959,8 +1959,8 @@ describe('DESIGN v6.17 S2F-4 & S2F-5 (MW6-29, MW6-30, MW6-31) + Reviewer T1 & T4
     for (const loc of ['vi', 'en'] as const) {
       setLocale(loc);
       const expected = loc === 'vi'
-        ? 'Rút phím ra rồi cắm lại. Sau đó ứng dụng kiểm tra và đọc lại bàn phím trước khi ghi.'
-        : 'Unplug the keyboard and plug it back in. The app then checks and reads the keyboard again before it writes.';
+        ? 'Rút phím ra rồi cắm lại.'
+        : 'Unplug the keyboard and plug it back in.';
       expect(m.retryAfterUpdatePrompt).toBe(expected);
     }
     setLocale('vi');
@@ -2237,7 +2237,7 @@ describe('RG6 v6.19 (S2F-6): No write frame outside a job', () => {
     let errEn: unknown;
     try { await mock.setActiveProfile(1); } catch (e) { errEn = e; }
     expect(errEn).toBeInstanceOf(GenericWriteOutsideJobError);
-    expect((errEn as Error).message).toBe('The app made a mistake preparing this write, so nothing was sent to the keyboard.');
+    expect((errEn as Error).message).toBe('The app ran into an error, so this change was not saved.');
     setLocale('vi');
 
     // 0 mock frames sent across ALL direct transport calls, no journal entry, never a stop!
@@ -4135,7 +4135,7 @@ describe('Reviewer G4 (S2F-R3 per-target rules)', () => {
     // Verify exact DESIGN v6.37 en text too
     setLocale('en');
     expect(mkbw.checkJobRow('advanced', [{ target: 'adv:1,2', before: a12 }]))
-      .toBe('This key is read-only here: its advanced-key data could not be read, or the key it pairs with is not in the layout.');
+      .toBe('This key is view only.');
   });
 
   it('RG6 v6.24 (kills MW6-44): g60 with areas: 3 drops lightBase (and ledPage) for area 2 with mkbw.light.areaReadOnly (never lightingMissing or led.areaReadOnly), 0 frames, no stop', async () => {
@@ -4198,9 +4198,9 @@ describe('Reviewer G4 (S2F-R3 per-target rules)', () => {
     // Verify exact DESIGN v6.37 en texts for light.areaReadOnly & led.areaReadOnly
     setLocale('en');
     expect(mkbw.checkJobRow('lightBase', [{ target: 'lightBase:2', before: base0 }]))
-      .toBe('This light area is read-only here: its lighting settings or lighting palette could not be read.');
+      .toBe('This light area is view only.');
     expect(mkbw.checkJobRow('ledPage', [{ target: 'ledPage:1,0', before: [] }]))
-      .toBe('Per-key colors of this area are read-only here: it is a light strip with unknown positions, or not all its per-key colors could be read.');
+      .toBe('Per-key colors of this area are view only.');
   });
 
   it.each([

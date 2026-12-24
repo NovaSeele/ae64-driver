@@ -293,7 +293,6 @@ function selectAll(e: FocusEvent): void {
 <template>
   <Dialog v-model:open="open" :title="t('kbi.dialog.title')" :width="500">
     <div class="kbi-dlg">
-      <p class="kbi-dlg__safe">{{ t('kbi.dialog.safeNote') }}</p>
 
       <dl class="kbi-dlg__meta" data-test="kbi-device-meta">
         <dt>{{ t('kbi.meta.product') }}</dt>
@@ -342,7 +341,6 @@ function selectAll(e: FocusEvent): void {
             data-test="kbi-input-software"
           />
         </div>
-        <p class="kbi-dlg__privacy">{{ t('kbi.field.privacyNote') }}</p>
       </div>
 
       <div v-if="channelsPending" ref="channelsEl" class="kbi-dlg__channels" data-test="kbi-channels-section">
@@ -471,10 +469,6 @@ function selectAll(e: FocusEvent): void {
   gap: var(--s-3);
   min-width: 0;
 }
-.kbi-dlg__safe {
-  font-size: var(--fs-label);
-  color: var(--fg-3);
-}
 .kbi-dlg__meta {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
@@ -526,10 +520,6 @@ function selectAll(e: FocusEvent): void {
 }
 .kbi-dlg__input::placeholder {
   color: var(--fg-4);
-}
-.kbi-dlg__privacy {
-  font-size: var(--fs-caption);
-  color: var(--fg-3);
 }
 .kbi-dlg__channels {
   display: flex;

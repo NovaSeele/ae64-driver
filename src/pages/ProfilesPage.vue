@@ -30,9 +30,7 @@ const showMkbw = computed(() => isMkbwUiShown(device));
 const mkbw = computed(() => (showMkbw.value ? useMkbwStore() : null));
 const profilesUnknown = computed(() => isGeneric.value && device.unknown.profiles);
 const cardsSub = computed(() => {
-  if (!isGeneric.value) return t('pf.cardsSub');
-  if (profilesUnknown.value) return t('mkbw.pf.cardsSubUnknown');
-  return t('mkbw.pf.cardsSubGeneric', { n: device.profileCount });
+  return t(profilesUnknown.value ? 'mkbw.pf.cardsSubUnknown' : 'pf.cardsSub');
 });
 const canSwitch = computed(() => device.canWrite('profileSelect'));
 function canRenameOf(i: number): boolean {

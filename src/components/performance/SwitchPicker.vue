@@ -1069,13 +1069,6 @@ function readyNoteText(r: ReadySwitch, n: ReadyNote): string {
   }
 }
 
-const fallbackName = computed(() => {
-  const id = plan.value?.fallbackId;
-  if (id == null) return '';
-  const e = findSwitch(perf.catalog, id) ?? sharedById(id);
-  return e ? switchName(e) : String(id);
-});
-
 const applyLabel = computed(() => {
   if (!hasAction.value) return t('sw.applyBare');
   if (isGeneric.value) {
@@ -1650,11 +1643,7 @@ function onInnerEscape(e: KeyboardEvent) {
           </p>
           <div v-if="!searching && whyOpen" :id="whyId" class="csw-whybody">
             <p>{{ t('csw.explain') }}</p>
-            <template v-if="!isGeneric">
-              <p>{{ t('csw.whyWrite') }}</p>
-              <p>{{ t('csw.whyEst') }}</p>
-              <p>{{ t('csw.whyCheck') }}</p>
-            </template>
+            <p v-if="!isGeneric">{{ t('csw.whyCheck') }}</p>
           </div>
           <SwitchPackPanel
             v-if="!searching && packOpen"
@@ -1950,7 +1939,7 @@ function onInnerEscape(e: KeyboardEvent) {
                 <IconAlertTriangle :size="16" aria-hidden="true" />
                 <div class="csw-ask__text">
                   <b :id="askTitleId">{{ t('swl.askTitle', { n: genericShownPlan.keys.length }) }}</b>
-                  <span :id="askBodyId">{{ t('swl.askBody', { name: device.displayName }) }}</span>
+                  <span :id="askBodyId">{{ t('swl.askBody') }}</span>
                 </div>
               </div>
               <p v-if="running" class="swp__info" role="status" data-testid="switch-op-running">
@@ -2014,12 +2003,7 @@ function onInnerEscape(e: KeyboardEvent) {
                 <IconInfoCircle :size="15" aria-hidden="true" />{{ t('swl.profileNote', { n: genericShownPlan.profile + 1 }) }}
               </p>
 
-              <!-- 6. Two or more keys -->
-              <p v-if="genericShownPlan.keys.length >= 2" class="swp__info" data-testid="generic-first-key-note">
-                <IconInfoCircle :size="15" aria-hidden="true" />{{ t('swl.firstKeyNote', { n: genericShownPlan.keys.length - 1 }) }}
-              </p>
-
-              <!-- 7. No serial -->
+              <!-- 6. No serial -->
               <template v-if="genericShownPlan.noSerial">
                 <div class="swp__warn swp__noserial" data-testid="generic-noserial-note">
                   <IconAlertTriangle :size="15" aria-hidden="true" />
@@ -2034,7 +2018,7 @@ function onInnerEscape(e: KeyboardEvent) {
                   >{{ t('swl.downloadBackup') }}</Button>
                 </div>
                 <p v-if="genericNoSerialAllUnknown" class="swp__warn" data-testid="generic-noserial-unknown">
-                  <IconAlertTriangle :size="15" aria-hidden="true" />{{ t('swl.noSerialAllUnknown', { name: device.displayName }) }}
+                  <IconAlertTriangle :size="15" aria-hidden="true" />{{ t('swl.noSerialAllUnknown') }}
                 </p>
               </template>
             </template>
@@ -2170,7 +2154,7 @@ function onInnerEscape(e: KeyboardEvent) {
                 <IconAlertTriangle :size="15" aria-hidden="true" />{{ t('sw.clampOther', { n: clampLines.other, max: limit }) }}
               </p>
               <p v-if="plan.idNew > 0" class="swp__warn">
-                <IconAlertTriangle :size="15" aria-hidden="true" />{{ t('csw.idNew', { n: plan.idNew, name: fallbackName }) }}
+                <IconAlertTriangle :size="15" aria-hidden="true" />{{ t('csw.idNew', { n: plan.idNew }) }}
               </p>
               <p v-if="plan.deeper" class="swp__info">
                 <IconInfoCircle :size="15" aria-hidden="true" />{{ t('sw.otherProfiles', { max: limit }) }}

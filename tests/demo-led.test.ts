@@ -191,11 +191,11 @@ describe('Lighting page labels', () => {
     setLocale('vi');
     const page = await mountPage(true);
     expect(page.find('.lighting-live-badge').text()).toBe('Mô phỏng');
-    expect(page.text()).toContain('Demo: khung xem trước chỉ mô phỏng');
+    expect(page.text()).toContain('Demo: hiệu ứng trên bàn phím thật có thể trông khác.');
     setLocale('en');
     await flushPromises();
     expect(page.find('.lighting-live-badge').text()).toBe('Simulated');
-    expect(page.text()).toContain('Demo: the preview only simulates motion');
+    expect(page.text()).toContain('Demo: effects may look different on a real keyboard.');
     page.unmount();
   });
 
@@ -203,7 +203,7 @@ describe('Lighting page labels', () => {
     setLocale('vi');
     const page = await mountPage(false);
     expect(page.find('.lighting-live-badge').text()).toBe('Trực tiếp');
-    expect(page.text()).not.toContain('Demo: khung xem trước');
+    expect(page.text()).not.toContain('Demo: hiệu ứng trên bàn phím thật');
     page.unmount();
   });
 });

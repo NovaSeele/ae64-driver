@@ -16,7 +16,6 @@ import {
   useMkbwStore,
 } from '../../stores/mkbw';
 import type {
-  GlobalCheckId,
   MkbwBackup,
   MkbwJournalEntry,
   RestoreResult,
@@ -35,16 +34,6 @@ import { MkbwSentenceError, formatMessage, msg, readErrorDesc } from '../../lib/
 import type { StoredMessage } from '../../lib/readErrorText';
 import { t } from '../../i18n/vi';
 import type { MessageKey } from '../../i18n/vi';
-
-const CHECK_KEY: Record<GlobalCheckId, MessageKey> = {
-  E1: 'mkbw.check.e1',
-  E2: 'mkbw.check.e2',
-  E3: 'mkbw.check.e3',
-  E4: 'mkbw.check.e4',
-  E5: 'mkbw.check.e5',
-  E6: 'mkbw.check.e6',
-  E7: 'mkbw.check.e7',
-};
 
 const KIND_KEY: Record<WriteKind, MessageKey> = {
   lightBase: 'mkbw.kind.lightBase',
@@ -359,6 +348,20 @@ const cardStatus = computed<CardStatus | null>(() => {
   return { text: reason === t('mkbw.refusal.blocked') ? t('mkbw.auto.notOn') : reason, warn: true, canRetry: true };
 });
 
+/** Features that are off, once the facts are read; none while a global check fails (the status line has that reason). */
+const offFeatures = computed(() => {
+  const s = mkbw.value;
+  if (!s || !s.allGlobalChecksPass) return [];
+  const off = ALL_WRITE_KINDS.map((kind) => s.featureChecks[kind]).filter((f) => !f.ok);
+  const notRead = t('mkbw.feat.notRead');
+  return off.length === ALL_WRITE_KINDS.length && off.every((f) => f.reason === notRead) ? [] : off;
+});
+
+const showFactsErrorBar = computed(() => {
+  const s = mkbw.value;
+  return !!s?.factsReadError && !s.backupReading && cardStatus.value?.text !== s.factsReadError;
+});
+
 const restoreStatusLine = computed(() => {
   const s = mkbw.value;
   if (!s || !s.restoreRunning) return '';
@@ -561,7 +564,7 @@ function onSaveReport() {
   <!-- Variant A: ae64-unlisted (F8, §14.3.3) -->
   <Card v-if="showUnlisted" data-testid="mkbw-unlisted-card">
     <template #title>
-      <span ref="headingEl" tabindex="-1" class="mkbw-heading" data-testid="mkbw-card-heading">{{ t('mkbw.card.title') }}</span>
+      <span ref="headingEl" tabindex="-1" class="mkbw-heading" data-testid="mkbw-card-heading">{{ t('mkbw.banner.pausedTitle') }}</span>
     </template>
     <p class="mkbw-body">
       {{ t('mkbw.e1.unlisted', { board: (device.info?.boardIdHex ?? '').toUpperCase() }) }}
@@ -576,6 +579,7 @@ function onSaveReport() {
   <!-- Variant B: generic keyboard (MKB-W) -->
   <Card
     v-else-if="showGeneric && mkbw"
+    class="mkbw-card"
     :class="{ 'mkbw-card--warn': hasStopOrPause }"
     data-testid="mkbw-write-card"
   >
@@ -812,39 +816,19 @@ function onSaveReport() {
       </p>
     </div>
 
-    <!-- Checks lists (§14.3.1, §14.4.1, §14.18): two real <ul> lists with text status -->
-    <section class="mkbw-section">
-      <h4 class="mkbw-subhead">{{ t('mkbw.card.checksHeading') }}</h4>
-      <ul class="mkbw-checks" data-testid="mkbw-global-checks">
-        <li v-for="c in mkbw.globalChecks" :key="c.id" class="mkbw-checks__row" :data-check="c.id">
-          <span class="mkbw-checks__name">{{ t(CHECK_KEY[c.id]) }}</span>
-          <span
-            class="mkbw-checks__state"
-            :class="c.ok ? 'mkbw-checks__state--ok' : 'mkbw-checks__state--fail'"
-          >
-            {{ c.ok ? t('mkbw.check.passed') : t('mkbw.check.failed', { reason: c.reason ?? '' }) }}
-          </span>
-        </li>
-      </ul>
+    <!-- Features that cannot be edited, with their reasons (§14.3.1, §14.18); global checks show in the status line above -->
+    <section v-if="offFeatures.length > 0 || showFactsErrorBar" class="mkbw-section">
+      <template v-if="offFeatures.length > 0">
+        <h4 class="mkbw-subhead">{{ t('mkbw.card.featuresHeading') }}</h4>
+        <ul class="mkbw-checks" data-testid="mkbw-feature-checks">
+          <li v-for="f in offFeatures" :key="f.kind" class="mkbw-checks__row" :data-feature="f.kind">
+            <span class="mkbw-checks__name">{{ t(KIND_KEY[f.kind]) }}</span>
+            <span class="mkbw-checks__state">{{ f.reason }}</span>
+          </li>
+        </ul>
+      </template>
 
-      <h4 class="mkbw-subhead">{{ t('mkbw.card.featuresHeading') }}</h4>
-      <ul class="mkbw-checks" data-testid="mkbw-feature-checks">
-        <li v-for="kind in ALL_WRITE_KINDS" :key="kind" class="mkbw-checks__row" :data-feature="kind">
-          <span class="mkbw-checks__name">{{ t(KIND_KEY[kind]) }}</span>
-          <span
-            class="mkbw-checks__state"
-            :class="mkbw.featureChecks[kind].ok ? 'mkbw-checks__state--ok' : 'mkbw-checks__state--fail'"
-          >
-            {{
-              mkbw.featureChecks[kind].ok
-                ? t('mkbw.check.passed')
-                : t('mkbw.check.failed', { reason: mkbw.featureChecks[kind].reason ?? '' })
-            }}
-          </span>
-        </li>
-      </ul>
-
-      <div v-if="mkbw.factsReadError && !mkbw.backupReading && cardStatus?.text !== mkbw.factsReadError" class="mkbw-facts-err" data-testid="mkbw-facts-error-bar">
+      <div v-if="showFactsErrorBar" class="mkbw-facts-err" data-testid="mkbw-facts-error-bar">
         <p class="mkbw-warn" data-testid="mkbw-facts-error">{{ mkbw.factsReadError }}</p>
         <Button
           size="sm"
@@ -1019,6 +1003,14 @@ function onSaveReport() {
 </template>
 
 <style scoped>
+/* A long label wraps instead of pushing the card wider than a narrow screen. */
+.mkbw-card :deep(.btn) {
+  max-width: 100%;
+  height: auto;
+  min-height: 28px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .mkbw-card--warn {
   border-left: 3px solid var(--warn);
 }
@@ -1159,11 +1151,8 @@ function onSaveReport() {
   color: var(--fg-1);
 }
 .mkbw-checks__state {
-  color: var(--fg-2);
-  overflow-wrap: anywhere;
-}
-.mkbw-checks__state--fail {
   color: var(--fg-1);
+  overflow-wrap: anywhere;
 }
 .mkbw-status,
 .mkbw-facts-err,

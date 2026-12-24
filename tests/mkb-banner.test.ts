@@ -103,7 +103,7 @@ describe('ViewModeBanner (DESIGN MKB §9.1)', () => {
 
     const banner = w.find('[data-testid="view-mode-banner"]');
     expect(banner.text()).toContain('Chế độ xem');
-    expect(banner.text()).toContain('Mock 60 chưa được kiểm chứng với EverDriver. Chưa ghi được: Trình duyệt không hỗ trợ Web Locks, hoặc trang này chưa giữ khoá của bàn phím.');
+    expect(banner.text()).toContain('Chưa chỉnh được ở tab này. Hãy dùng Chrome hoặc Edge bản mới và đóng các tab EverDriver khác.');
 
     const icon = banner.find('.vmb__icon');
     expect(icon.exists()).toBe(true);
@@ -130,7 +130,7 @@ describe('ViewModeBanner (DESIGN MKB §9.1)', () => {
     setLocale('en');
     await nextTick();
     expect(banner.text()).toContain('View mode');
-    expect(banner.text()).toContain('Mock 60 has not been verified with EverDriver. Writes are not available: The browser does not support Web Locks, or this page does not hold the keyboard\'s lock.');
+    expect(banner.text()).toContain('Nothing can be edited in this tab. Use a current Chrome or Edge and close other EverDriver tabs.');
     expect(whyBtn.text()).toBe('Why?');
   });
 
@@ -142,7 +142,7 @@ describe('ViewModeBanner (DESIGN MKB §9.1)', () => {
     const liveRegion = w.find('[data-testid="view-mode-announce"]');
     expect(liveRegion.exists()).toBe(true);
     expect(liveRegion.attributes('role')).toBe('status');
-    expect(liveRegion.text()).toBe('Chế độ xem: Mock 60 chưa được kiểm chứng với EverDriver. Chưa ghi được: Trình duyệt không hỗ trợ Web Locks, hoặc trang này chưa giữ khoá của bàn phím.');
+    expect(liveRegion.text()).toBe('Chế độ xem: Chưa chỉnh được ở tab này. Hãy dùng Chrome hoặc Edge bản mới và đóng các tab EverDriver khác.');
 
     // Observe any DOM / text mutation on the live region across navigation and locale changes
     const mutations: MutationRecord[] = [];
@@ -165,12 +165,12 @@ describe('ViewModeBanner (DESIGN MKB §9.1)', () => {
     await nextTick();
     await flushPromises();
     expect(mutations).toHaveLength(0);
-    expect(liveRegion.text()).toBe('Chế độ xem: Mock 60 chưa được kiểm chứng với EverDriver. Chưa ghi được: Trình duyệt không hỗ trợ Web Locks, hoặc trang này chưa giữ khoá của bàn phím.');
+    expect(liveRegion.text()).toBe('Chế độ xem: Chưa chỉnh được ở tab này. Hãy dùng Chrome hoặc Edge bản mới và đóng các tab EverDriver khác.');
 
     // Connecting another generic keyboard DOES announce once for the new connection
     await device.connectGenericMock('g75', { latencyMs: 0 });
     await flushPromises();
-    expect(liveRegion.text()).toBe('Chế độ xem: Mock 75 chưa được kiểm chứng với EverDriver. Chưa ghi được: Trình duyệt không hỗ trợ Web Locks, hoặc trang này chưa giữ khoá của bàn phím.');
+    expect(liveRegion.text()).toBe('Chế độ xem: Chưa chỉnh được ở tab này. Hãy dùng Chrome hoặc Edge bản mới và đóng các tab EverDriver khác.');
     expect(mutations.length).toBeGreaterThan(0);
 
     mo.disconnect();

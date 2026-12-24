@@ -1,7 +1,7 @@
 // Profiles page strings (Vietnamese, DESIGN G §14). Merged into the dictionary in ./vi.ts.
 export const profilesVi = {
   'pf.cardsTitle': 'Profile trên bàn phím',
-  'pf.cardsSub': 'Bàn phím lưu 4 profile trong bộ nhớ trên phím. Chuyển profile ở đây hoặc ở thanh bên.',
+  'pf.cardsSub': 'Chuyển profile ở đây hoặc ở thanh bên.',
   'pf.active': 'Đang dùng',
   'pf.use': 'Dùng profile này',
   'pf.renameName': 'Đổi tên {name}',
@@ -14,7 +14,7 @@ export const profilesVi = {
   'pf.notOpenedSub': 'Dùng profile này một lần để đọc số liệu của nó.',
   'pf.locked': 'Đang hiệu chuẩn: hoàn tất hoặc huỷ hiệu chuẩn để chuyển hoặc đổi tên profile.',
   'cmp.title': 'So sánh profile',
-  'cmp.sub': 'So chế độ, actuation, Rapid Trigger, deadzone và switch của từng phím. Chỉ so được profile đã mở trong phiên này, vì bàn phím chỉ cho đọc profile đang dùng.',
+  'cmp.sub': 'So chế độ, actuation, Rapid Trigger, deadzone và switch của từng phím. Mở mỗi profile một lần trước khi so.',
   'cmp.a': 'Profile A',
   'cmp.b': 'Profile B',
   'cmp.notOpenedTip': 'Mở profile này một lần để có dữ liệu so sánh',
@@ -29,11 +29,11 @@ export const profilesVi = {
   'cmp.caption': 'Khác biệt giữa A ({a}) và B ({b})',
   'cmp.on': 'Bật',
   'cmp.off': 'Tắt',
-  'cmp.rtNote': 'Độ nhạy nhấn, độ nhạy nhả và Rapid Trigger liên tục chỉ được so khi cả hai profile đều dùng Rapid Trigger cho phím đó.',
+  'cmp.rtNote': 'Rapid Trigger chỉ được so khi cả hai profile đều bật cho phím đó.',
   'cmp.notCompared': 'Không so: phím nâng cao, keymap, đèn, macro.',
   'cmp.same': 'Hai profile giống nhau ở mọi thiết lập được so.',
   'cmp.needTwo': 'Cần ít nhất 2 profile đã mở để so sánh.',
-  'cmp.needTwoSub': 'Mới mở: {name}. Bấm “Dùng profile này” trên một thẻ phía trên: ứng dụng đọc profile đó, rồi bạn so được.',
+  'cmp.needTwoSub': 'Mới mở: {name}. Bấm “Dùng profile này” trên một thẻ khác để so.',
   'cmp.noMatch': 'Không có phím nào khớp “{q}”.',
   'cmp.shown': 'Đang hiện {n}/{total} dòng',
 } as const;

@@ -167,7 +167,7 @@ describe('F10 locked-page lines and Macro out-of-scope notice (MW10a-1, MW10a-2)
     },
   );
 
-  it('gmiss (E4 fail) and g60 protocol 1.4 (E2 fail): all 5 pages show mkbw.page.unavailable and 0 turn-on links', async () => {
+  it('gmiss (E4 fail) and g60 protocol 1.4 (E2 fail): all 5 pages show the global check reason as it is and 0 turn-on links', async () => {
     const cases: { name: GenericMockName; opts?: GenericMockOptions; expectedReason: () => string }[] = [
       { name: 'gmiss', expectedReason: () => t('mkbw.e4.missingLayout') },
       {
@@ -184,7 +184,7 @@ describe('F10 locked-page lines and Macro out-of-scope notice (MW10a-1, MW10a-2)
         const { wrapper } = await mountComp(p.comp, p.path);
         const line = wrapper.find(`[data-testid="mkbw-page-line-${p.kind}"]`);
         expect(line.exists(), `${c.name}/${p.name}`).toBe(true);
-        expect(line.text()).toBe(t('mkbw.page.unavailable', { reason: c.expectedReason() }));
+        expect(line.text()).toBe(c.expectedReason());
         expect(line.find('a').exists()).toBe(false);
         wrapper.unmount();
         mounted.pop();
@@ -259,7 +259,7 @@ describe('TravelTab: 0.1 mm floor, W2 4.0 mm cap, and preset gating (kills MW3-5
 
     // Writes off: read-only displays 4.5 mm, min note & cap4mm note shown, preset delete/save disabled
     expect(wrapper.find('[data-testid="travel-min-note"]').text()).toBe(t('mkbw.limit.minTravel'));
-    expect(wrapper.find('[data-testid="travel-cap4mm"]').text()).toBe(t('mkbw.limit.cap4mm', { range: '4.5' }));
+    expect(wrapper.find('[data-testid="travel-cap4mm"]').text()).toBe(t('mkbw.limit.cap4mm'));
     const nfsOff = wrapper.findAllComponents(NumberField);
     expect(nfsOff[0].props('min')).toBe(0.1);
     expect(nfsOff[0].props('max')).toBe(4.5);

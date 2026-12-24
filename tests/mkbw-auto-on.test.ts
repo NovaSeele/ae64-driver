@@ -848,8 +848,8 @@ describe('DESIGN v6.49 P9: generic auto-on suite', () => {
       const strip = banner.get('[data-testid="view-mode-banner"]');
       expect(strip.attributes('data-banner-state'), locale).toBe('readFailed');
       const body = strip.get('.vmb__text').text();
-      expect(body, locale).toContain(tr('mkbw.banner.readFailedBody', { name: device.displayName, reason: err }));
-      expect(body, locale).not.toContain(locale === 'vi' ? 'Chưa ghi được:' : 'Writes are not available:');
+      expect(body.replace(/\s+/g, ' ').trim(), locale).toBe(`${tr('mkbw.banner.viewTitle')} — ${err}`);
+      expect(body, locale).not.toContain(locale === 'vi' ? 'Chưa chỉnh được:' : 'Cannot be edited yet:');
       expect(body.split(err).length - 1, locale).toBe(1);
     }
   });

@@ -19,7 +19,7 @@ export const lightingVi = {
 
   // Live preview
   'lighting.livePreview': 'Xem trực tiếp',
-  'lighting.livePreviewHint': 'Đọc liên tục từ bàn phím (tới ~60 Hz)',
+  'lighting.livePreviewHint': 'Hiện màu đèn đang có trên bàn phím.',
   'lighting.liveStatus': 'Trực tiếp',
   'lighting.simStatus': 'Mô phỏng',
   'lighting.pausedStatus': 'Tạm dừng',
@@ -32,7 +32,7 @@ export const lightingVi = {
   'lighting.modeTop': 'Phía trên',
   'lighting.modeBoth': 'Cả hai',
   'lighting.modeOn': 'Bật',
-  'lighting.readOnly': 'Bo mạch không nằm trong danh sách được phép ghi: chỉ xem, không thể chỉnh đèn.',
+  'lighting.readOnly': 'Bàn phím này chỉ xem được, chưa chỉnh được đèn.',
   'lighting.powerHintKeys': 'Mỗi phím có LED phía dưới và phía trên; chọn phía nào sáng.',
   'lighting.powerHintStrip': 'Bật hoặc tắt dải đèn viền.',
   'lighting.powerHintKeysGeneric': 'Bật hoặc tắt đèn phím.',
@@ -43,7 +43,7 @@ export const lightingVi = {
   'lighting.effectsTitle': 'Hiệu ứng ánh sáng',
   'lighting.effectsShort': 'Hiệu ứng',
   'lighting.effectsDesc': 'Chọn kiểu chiếu sáng cho vùng đang chọn.',
-  'lighting.demoSimNote': 'Demo: khung xem trước chỉ mô phỏng chuyển động để bạn thấy hiệu ứng, độ sáng, tốc độ, hướng và màu thay đổi thế nào. Trên bàn phím thật, khung này đọc đèn trực tiếp từ phím nên hiệu ứng có thể trông khác.',
+  'lighting.demoSimNote': 'Demo: hiệu ứng trên bàn phím thật có thể trông khác.',
   'lighting.effectN': 'Hiệu ứng {n}',
 
   // Effect previews (FXP): the buttons' view, the "Xem thử" preview on the big keyboard
@@ -51,12 +51,12 @@ export const lightingVi = {
   'lighting.fx.viewOff': 'Tắt',
   'lighting.fx.viewLite': 'Sơ lược',
   'lighting.fx.viewDetail': 'Chi tiết',
-  'lighting.fx.viewTip': 'Cách vẽ các nút hiệu ứng. Ở Sơ lược và Chi tiết, rê chuột lên một nút hoặc Tab tới nút đó để xem thử trên bàn phím phía trên; Tắt chỉ hiện số, không xem thử. Chỉ khi bấm chọn mới ghi vào phím.',
+  'lighting.fx.viewTip': 'Cách vẽ các nút hiệu ứng. Ở Sơ lược và Chi tiết, rê chuột lên một nút để xem thử.',
   'lighting.fx.gridHint': 'Rê chuột hoặc Tab tới một hiệu ứng để xem thử trên bàn phím. Bấm để chọn.',
-  'lighting.fx.gridHintOff': 'Bấm vào một hiệu ứng để chọn. Muốn xem thử trước khi chọn, đổi Hình minh hoạ sang Sơ lược hoặc Chi tiết.',
+  'lighting.fx.gridHintOff': 'Bấm vào một hiệu ứng để chọn. Đổi Hình minh hoạ sang Sơ lược hoặc Chi tiết để xem thử.',
   'lighting.fx.unknown': 'Chưa rõ',
-  'lighting.fx.noPreview': 'Chưa có hình xem trước: chưa rõ hiệu ứng này trông thế nào trên phím thật.',
-  'lighting.fx.trying': 'Đang xem thử {label}: mô phỏng, chưa ghi vào phím',
+  'lighting.fx.noPreview': 'Chưa có hình xem trước.',
+  'lighting.fx.trying': 'Đang xem thử {label}',
   'lighting.fx.tryingNone': 'Hiệu ứng {n} chưa có hình xem trước',
   'lighting.liveBadge.try': 'Xem thử',
 
@@ -71,11 +71,11 @@ export const lightingVi = {
 
   // Palette
   'lighting.paletteTitle': 'Bảng màu',
-  'lighting.paletteDesc': '8 màu firmware. Ô 0 là Cầu vồng; các ô 1–7 có thể chỉnh màu tuỳ ý.',
+  'lighting.paletteDesc': 'Ô 0 là Cầu vồng, ô 1–7 chỉnh màu tuỳ ý.',
   'lighting.rainbow': 'Cầu vồng',
   'lighting.rainbowSlot': 'RGB Cầu vồng',
   'lighting.paletteSlot': 'Màu {n}',
-  'lighting.rainbowHint': 'Chế độ cầu vồng được firmware tính toán tự động qua dải phổ.',
+  'lighting.rainbowHint': 'Màu tự chạy qua dải cầu vồng.',
   'lighting.editColorBtn': 'Sửa màu…',
   'lighting.editColorAria': 'Sửa màu {n}',
   'lighting.editColorTitle': 'Sửa màu {n} · Bảng màu {area}',
@@ -94,12 +94,12 @@ export const lightingVi = {
   'lighting.clearAllKeyColors': 'Xoá tất cả màu riêng',
   'lighting.confirmClearKeysTitle': 'Xoá tất cả màu riêng của phím?',
   'lighting.confirmClearKeysBody': 'Mọi phím sẽ quay lại theo hiệu ứng nền. Có thể hoàn tác bằng Ctrl+Z.',
-  'lighting.spaceNote': 'Phím Space chiếm 5 bóng LED trên mạch; màu được áp dụng đồng bộ cho cả 5 bóng.',
+  'lighting.spaceNote': '5 đèn dưới phím Space dùng chung một màu.',
 
   // Strip custom colors
   'lighting.stripHint': 'Click một LED trên viền để chọn hoặc bỏ chọn',
   'lighting.stripCustomTitle': 'Màu riêng từng LED viền',
-  'lighting.stripCustomDesc': 'Gán màu tĩnh riêng cho từng bóng LED trên dải viền 38 bóng.',
+  'lighting.stripCustomDesc': 'Gán màu riêng cho từng đèn trên dải viền.',
   'lighting.selectedLedNone': 'Chưa chọn LED',
   'lighting.selectedLedOne': 'Đã chọn 1 LED',
   'lighting.selectedLeds': 'Đã chọn {count} LED',

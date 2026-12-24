@@ -136,7 +136,7 @@ for (const model of ['max', 'pro'] as const) {
       expect(warn.textContent).toContain('0xF200');
       // keymap and travel → the active profile; system mode, lighting sleep, shake optimization → the whole keyboard
       expect(d.panel().querySelector('[data-test="restore-scope"]')!.textContent).toBe(t('diagnostics.importScope'));
-      expect(text).toContain('whole keyboard');
+      expect(text).toContain('every profile');
       expect(d.apply().disabled).toBe(true); // d028465: on, and nothing said about the factory key
       const writes = writesOf(mock);
       d.apply().click();
@@ -325,10 +325,10 @@ describe('Diagnostics texts', () => {
   });
 
   it('the "not restored" note names the polling rate and why; refusal texts in vi and en', async () => {
-    expect(t('diagnostics.importUnsupportedNotice')).toMatch(/polling rate.*restarts the keyboard.s USB.*Device settings/);
+    expect(t('diagnostics.importUnsupportedNotice')).toBe('Lighting, advanced keys, macros and the polling rate cannot be restored yet.');
     setLocale('vi');
-    expect(t('diagnostics.importUnsupportedNotice')).toMatch(/polling rate.*khởi động lại.*Cài đặt thiết bị/);
-    expect(t('diagnostics.vRefused', { msg: 'x' })).toBe('Từ chối khôi phục, chưa ghi gì: x');
+    expect(t('diagnostics.importUnsupportedNotice')).toBe('Chưa khôi phục được đèn, phím nâng cao, macro và polling rate.');
+    expect(t('diagnostics.vRefused', { msg: 'x' })).toBe('Chưa khôi phục: x');
   });
 });
 
@@ -412,7 +412,7 @@ describe('WX4 item 0a: the section commit sent, its reply lost', () => {
     const writes = writesOf(s.mock);
     const msg = await s.diag.applyRestore(s.diff).then(() => 'ok', (e: Error) => e.message);
     expect(msg).toBe(t('diagnostics.restoreFailedMayReturn', { section: t('diagnostics.secPerformance'), msg: 'lost reply' }));
-    expect(msg).toContain('unplug');
+    expect(msg).toMatch(/unplug/i);
     expect(writes.filter((x) => x === `02 02 0${SAVE_GROUP.PERFORMANCE}`).length).toBe(2); // once more only, no loop
   });
 

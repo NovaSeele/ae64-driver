@@ -166,7 +166,7 @@ const sw = (id: string) => SWATCHES.findIndex((s) => s.id === id);
         <Button variant="ghost" size="sm" :icon="IconRestore" @click="resetToTheme">{{ t('acc.reset') }}</Button>
         <p v-if="result.adjusted" class="acc__note">
           <IconInfoCircle :size="16" stroke-width="1.8" aria-hidden="true" />
-          <span>{{ t('acc.adjusted', { picked: result.picked, theme: themeName, applied: result.vars['--acc'] }) }}</span>
+          <span>{{ t('acc.adjusted', { theme: themeName, applied: result.vars['--acc'] }) }}</span>
         </p>
         <p v-if="nearText" class="acc__warn">
           <IconAlertTriangle :size="16" stroke-width="1.8" aria-hidden="true" />

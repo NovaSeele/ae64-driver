@@ -3,7 +3,7 @@ import type { profilesVi } from '../profiles';
 
 export const profilesZh: Record<keyof typeof profilesVi, string> = {
   'pf.cardsTitle': '键盘上的配置',
-  'pf.cardsSub': '键盘在板载内存中保存 4 个配置。在此或侧边栏切换。',
+  'pf.cardsSub': '在此或侧边栏切换配置。',
   'pf.active': '使用中',
   'pf.use': '使用此配置',
   'pf.renameName': '重命名 {name}',
@@ -16,7 +16,7 @@ export const profilesZh: Record<keyof typeof profilesVi, string> = {
   'pf.notOpenedSub': '先使用一次此配置以读取其设置。',
   'pf.locked': '校准中：完成或取消校准后才能切换或重命名配置。',
   'cmp.title': '对比配置',
-  'cmp.sub': '对比每个按键的模式、触发行程、Rapid Trigger、死区和轴体。只能对比本次会话打开过的配置：键盘只允许应用读取当前配置。',
+  'cmp.sub': '对比每个按键的模式、触发行程、Rapid Trigger、死区和轴体。请先将每个配置打开一次。',
   'cmp.a': '配置 A',
   'cmp.b': '配置 B',
   'cmp.notOpenedTip': '先打开一次此配置才有数据可对比',
@@ -31,11 +31,11 @@ export const profilesZh: Record<keyof typeof profilesVi, string> = {
   'cmp.caption': 'A（{a}）与 B（{b}）之间的差异',
   'cmp.on': '开',
   'cmp.off': '关',
-  'cmp.rtNote': '仅在两个配置对该键都使用 Rapid Trigger 时，才对比按下灵敏度、抬起灵敏度和连续 RT。',
+  'cmp.rtNote': '仅在两个配置对该键都使用 Rapid Trigger 时才对比。',
   'cmp.notCompared': '不对比：高级键、按键映射、灯光、宏。',
   'cmp.same': '两个配置在所有对比项上一致。',
   'cmp.needTwo': '对比至少需要 2 个已打开的配置。',
-  'cmp.needTwoSub': '目前已打开：{name}。在上方卡片点击「使用此配置」：应用读取后即可对比。',
+  'cmp.needTwoSub': '目前已打开：{name}。在其他卡片上点击「使用此配置」即可对比。',
   'cmp.noMatch': '没有匹配「{q}」的按键。',
   'cmp.shown': '显示 {n}/{total} 行',
 };

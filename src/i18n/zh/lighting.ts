@@ -20,7 +20,7 @@ export const lightingZh: Record<keyof typeof lightingVi, string> = {
 
   // Live preview
   'lighting.livePreview': '实时预览',
-  'lighting.livePreviewHint': '持续从键盘读取（最高约 60 Hz）',
+  'lighting.livePreviewHint': '显示键盘当前的灯光颜色。',
   'lighting.liveStatus': '实时',
   'lighting.simStatus': '模拟',
   'lighting.pausedStatus': '已暂停',
@@ -33,7 +33,7 @@ export const lightingZh: Record<keyof typeof lightingVi, string> = {
   'lighting.modeTop': '上方',
   'lighting.modeBoth': '两者',
   'lighting.modeOn': '开',
-  'lighting.readOnly': '板卡不在写入白名单：仅查看，无法更改灯光。',
+  'lighting.readOnly': '此键盘仅可查看，无法修改灯光。',
   'lighting.powerHintKeys': '每个按键上下都有 LED；选择点亮哪些。',
   'lighting.powerHintStrip': '开关边缘灯带。',
   'lighting.powerHintKeysGeneric': '开启或关闭按键灯光。',
@@ -44,7 +44,7 @@ export const lightingZh: Record<keyof typeof lightingVi, string> = {
   'lighting.effectsTitle': '灯光效果',
   'lighting.effectsShort': '灯效',
   'lighting.effectsDesc': '为当前灯光区域选择灯效模式。',
-  'lighting.demoSimNote': '演示：预览仅模拟运动，以便你查看灯效、亮度、速度、方向和颜色的变化。在真实键盘上，它直接读取键盘 LED，灯效可能看起来不同。',
+  'lighting.demoSimNote': '演示：真实键盘上的灯效可能看起来不同。',
   'lighting.effectN': '灯效 {n}',
 
   // Effect previews (FXP)
@@ -52,12 +52,12 @@ export const lightingZh: Record<keyof typeof lightingVi, string> = {
   'lighting.fx.viewOff': '关',
   'lighting.fx.viewLite': '简洁',
   'lighting.fx.viewDetail': '详细',
-  'lighting.fx.viewTip': '灯效按钮的绘制方式。在「简洁」和「详细」中，将指针悬停或 Tab 到按钮上，即可在上方键盘上试用；「关」仅显示数字，无预览。只有点击才会写入键盘。',
+  'lighting.fx.viewTip': '灯效按钮的绘制方式。在「简洁」和「详细」中，将指针悬停在按钮上即可试用。',
   'lighting.fx.gridHint': '将指针悬停或 Tab 到灯效上，即可在键盘上试用。点击选择。',
-  'lighting.fx.gridHintOff': '点击灯效进行选择。要在选择前试用，请将预览设为「简洁」或「详细」。',
+  'lighting.fx.gridHintOff': '点击灯效进行选择。将预览设为「简洁」或「详细」即可先试用。',
   'lighting.fx.unknown': '未知',
-  'lighting.fx.noPreview': '暂无预览：我们尚不清楚此灯效在真实键盘上的样子。',
-  'lighting.fx.trying': '正在试用 {label}：模拟，未写入键盘',
+  'lighting.fx.noPreview': '暂无预览。',
+  'lighting.fx.trying': '正在试用 {label}',
   'lighting.fx.tryingNone': '灯效 {n} 暂无预览',
   'lighting.liveBadge.try': '预览',
 
@@ -72,11 +72,11 @@ export const lightingZh: Record<keyof typeof lightingVi, string> = {
 
   // Palette
   'lighting.paletteTitle': '调色板',
-  'lighting.paletteDesc': '八个固件颜色。槽位 0 为彩虹；槽位 1–7 为可自定义 RGB 颜色。',
+  'lighting.paletteDesc': '槽位 0 为彩虹；槽位 1–7 可自定义颜色。',
   'lighting.rainbow': '彩虹',
   'lighting.rainbowSlot': 'RGB 彩虹',
   'lighting.paletteSlot': '颜色 {n}',
-  'lighting.rainbowHint': '彩虹模式的色谱由固件自动计算。',
+  'lighting.rainbowHint': '颜色会自动在彩虹色谱中变化。',
   'lighting.editColorBtn': '编辑…',
   'lighting.editColorAria': '编辑颜色 {n}',
   'lighting.editColorTitle': '编辑颜色 {n} · {area} 调色板',
@@ -95,12 +95,12 @@ export const lightingZh: Record<keyof typeof lightingVi, string> = {
   'lighting.clearAllKeyColors': '清除所有按键覆盖',
   'lighting.confirmClearKeysTitle': '清除所有按键颜色覆盖？',
   'lighting.confirmClearKeysBody': '每个按键将恢复为跟随基础灯效。可用 Ctrl+Z 撤销。',
-  'lighting.spaceNote': '空格键在 PCB 上跨 5 颗 RGB LED；颜色在全部 5 颗 LED 上同步。',
+  'lighting.spaceNote': '空格键下的 5 颗灯使用同一颜色。',
 
   // Strip custom colors
   'lighting.stripHint': '点击边缘的 LED 进行选中或取消',
   'lighting.stripCustomTitle': '逐 LED 颜色',
-  'lighting.stripCustomDesc': '为 38 颗 LED 的边缘灯带逐颗指定静态颜色。',
+  'lighting.stripCustomDesc': '为边缘灯带的每颗灯单独设置颜色。',
   'lighting.selectedLedNone': '未选择 LED',
   'lighting.selectedLedOne': '已选 1 颗 LED',
   'lighting.selectedLeds': '已选 {count} 颗 LED',

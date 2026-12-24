@@ -139,7 +139,7 @@ describe('RG9 global eligibility checks E1–E7 (DESIGN v6.12 §14.3, §14.15)',
     setLocale('en');
     const e1En = mkbw.globalChecks.find((c) => c.id === 'E1')!;
     expect(e1En.reason).toContain('0030000F');
-    expect(e1En.reason).toContain('not on the verified list');
+    expect(e1En.reason).toContain('cannot be edited yet');
   });
 
   it('E2: protocol 1.1.0.0 and 1.4.0.0 fail E2 with version; g12 (1.2.1.0), gtwin (1.2.0.0) and g60 (1.3.0.0) pass (kills MW9-1)', async () => {
@@ -297,13 +297,13 @@ describe('RG9 global eligibility checks E1–E7 (DESIGN v6.12 §14.3, §14.15)',
       setLocale('vi');
       const e3Vi = mkbw.globalChecks.find((x) => x.id === 'E3')!;
       expect(e3Vi.ok).toBe(false);
-      expect(e3Vi.reason).toBe('Ghi đã bị tắt cho bàn phím này từ bản 0.3.2: Phát hiện lỗi ghi trên bo mạch này.');
+      expect(e3Vi.reason).toBe('Tạm ngừng chỉnh bàn phím này từ bản 0.3.2: Phát hiện lỗi ghi trên bo mạch này.');
       expect(e3Vi.reason).not.toContain('testKill');
 
       setLocale('en');
       const e3En = mkbw.globalChecks.find((x) => x.id === 'E3')!;
       expect(e3En.ok).toBe(false);
-      expect(e3En.reason).toBe('Writes were turned off for this keyboard in version 0.3.2: A write problem was found on this board.');
+      expect(e3En.reason).toBe('Editing this keyboard is paused since version 0.3.2: A write problem was found on this board.');
       expect(e3En.reason).not.toContain('testKill');
       setLocale('vi');
 
@@ -336,13 +336,13 @@ describe('RG9 global eligibility checks E1–E7 (DESIGN v6.12 §14.3, §14.15)',
       setLocale('vi');
       const e3Vi = mkbw.globalChecks.find((x) => x.id === 'E3')!;
       expect(e3Vi.ok).toBe(false);
-      expect(e3Vi.reason).toBe('Ghi đã bị tắt cho bàn phím này từ bản 0.3.2.');
+      expect(e3Vi.reason).toBe('Tạm ngừng chỉnh bàn phím này từ bản 0.3.2.');
       expect(e3Vi.reason).not.toContain('testKill');
 
       setLocale('en');
       const e3En = mkbw.globalChecks.find((x) => x.id === 'E3')!;
       expect(e3En.ok).toBe(false);
-      expect(e3En.reason).toBe('Writes were turned off for this keyboard in version 0.3.2.');
+      expect(e3En.reason).toBe('Editing this keyboard is paused since version 0.3.2.');
       expect(e3En.reason).not.toContain('testKill');
       setLocale('vi');
 
@@ -839,7 +839,7 @@ describe('DESIGN v6.14 S2PB-1, D1, S2PB-3 & S2PB-5 (MW9-24..28, MW9-30..32)', ()
     expect(mock.hasGenericGrant).toBe(false);
     expect(m.boardStop).toBeNull();
     expect(m.sessionStop).toBeNull();
-    expect(m.factsReadError).toContain('Không đọc được dữ liệu của bàn phím nên chưa ghi được:');
+    expect(m.factsReadError).toContain('Không đọc được dữ liệu của bàn phím:');
     expect(mock.frameLog.some((e) => e.req[0] === 0x04 && e.req[1] === 0x02)).toBe(false);
 
     // Clearing override and clicking "Đọc lại" (retryFactsRead) succeeds and turns writes on!
@@ -979,7 +979,7 @@ describe('DESIGN v6.14 S2PB-1, D1, S2PB-3 & S2PB-5 (MW9-24..28, MW9-30..32)', ()
         clearToasts();
         s.enqueue(perfJobForElig(1, 0, p0, 1.4));
         await expect(s.flush()).rejects.toThrow();
-        const exp = loc === 'vi' ? 'Đã dừng ghi cho lần kết nối này.' : 'Writes are stopped for this connection.';
+        const exp = loc === 'vi' ? 'Đã dừng ghi. Hãy kết nối lại.' : 'Writes stopped. Connect again.';
         expect(m.refusalReason('perf')).toBe(exp);
         assertToastNotBoardNotAllowed(exp, `item 2 ${loc}`);
       }
@@ -1048,8 +1048,8 @@ describe('DESIGN v6.14 S2PB-1, D1, S2PB-3 & S2PB-5 (MW9-24..28, MW9-30..32)', ()
           });
           await expect(s.flush()).rejects.toThrow();
           const exp = loc === 'vi'
-            ? 'Không lưu được trạng thái ghi của bàn phím vào trình duyệt; hãy giữ trang này mở cho tới khi khôi phục xong.'
-            : 'The keyboard\'s write state could not be saved in the browser; keep this page open until you have recovered.';
+            ? 'Trình duyệt không lưu được dữ liệu của trang. Hãy cho phép lưu và giữ trang này mở.'
+            : "The browser could not save this page's data. Allow it to save data and keep this page open.";
           expect(m.refusalReason('rgbSleep')).toBe(exp);
           expect(m.refusalReason('perf')).toBe(exp);
           assertToastNotBoardNotAllowed(exp, `item 4 ${loc}`);
@@ -1082,7 +1082,7 @@ describe('DESIGN v6.14 S2PB-1, D1, S2PB-3 & S2PB-5 (MW9-24..28, MW9-30..32)', ()
         clearToasts();
         s.enqueue(perfJobForElig(1, 0, p0, 1.5));
         await expect(s.flush()).rejects.toThrow();
-        const exp = loc === 'vi' ? '2 giá trị có thể khác bản sao lưu.' : '2 values may differ from the backup.';
+        const exp = loc === 'vi' ? 'Chưa chỉnh được vì 2 giá trị có thể khác bản sao lưu.' : 'Nothing can be edited yet: 2 values may differ from the backup.';
         expect(m.refusalReason('perf')).toBe(exp);
         assertToastNotBoardNotAllowed(exp, `item 5 ${loc}`);
       }
@@ -1132,8 +1132,8 @@ describe('DESIGN v6.14 S2PB-1, D1, S2PB-3 & S2PB-5 (MW9-24..28, MW9-30..32)', ()
       for (const loc of ['vi', 'en'] as const) {
         setLocale(loc);
         const notRead = loc === 'vi'
-          ? 'Dữ liệu của tính năng này chưa được đọc trong lần kết nối này.'
-          : 'This feature\'s data has not been read on this connection yet.';
+          ? 'Chưa đọc được dữ liệu của mục này.'
+          : 'The data of this item is not read yet.';
         expect(m.refusalReason('perf')).toBe(notRead);
       }
       setLocale('vi');
@@ -1170,8 +1170,8 @@ describe('DESIGN v6.14 S2PB-1, D1, S2PB-3 & S2PB-5 (MW9-24..28, MW9-30..32)', ()
         s.enqueue(perfJobForElig(1, 0, p0, 1.5));
         await expect(s.flush()).rejects.toThrow();
         const exp = loc === 'vi'
-          ? 'Ứng dụng đã chặn lần ghi này để giữ an toàn cho bàn phím.'
-          : 'The app blocked this write to keep the keyboard safe.';
+          ? 'Chưa lưu vì giá trị này không an toàn cho bàn phím.'
+          : 'Not saved: this value is not safe for the keyboard.';
         expect(m.refusalReason('perf')).toBe(exp);
         assertToastNotBoardNotAllowed(exp, `item 8 ${loc}`);
       }
@@ -1400,7 +1400,7 @@ describe('DESIGN v6.15 V14-2 … V14-5 (MW9-37, MW9-38)', () => {
     for (const loc of ['vi', 'en'] as const) {
       setLocale(loc);
       clearToasts();
-      const exp = loc === 'vi' ? 'Đã dừng ghi cho lần kết nối này.' : 'Writes are stopped for this connection.';
+      const exp = loc === 'vi' ? 'Đã dừng ghi. Hãy kết nối lại.' : 'Writes stopped. Connect again.';
       expect(m.refusalReason('perf')).toBe(exp);
       s.enqueue(perfJobForElig(1, 0, p0, 1.4));
       await expect(s.flush()).rejects.toThrow(exp);
@@ -1428,7 +1428,7 @@ describe('DESIGN v6.15 V14-2 … V14-5 (MW9-37, MW9-38)', () => {
     expect(m2.sessionStop?.kind).toBe('timeout');
     expect(m2.allGlobalChecksPass).toBe(true);
     expect(m2.globalChecks.find((c) => c.id === 'E7')).toEqual({ id: 'E7', ok: true, reason: null });
-    expect(m2.refusalReason('perf')).toBe('Đã dừng ghi cho lần kết nối này.');
+    expect(m2.refusalReason('perf')).toBe('Đã dừng ghi. Hãy kết nối lại.');
   });
 
   it('V14-5 (kills V14-5-rgbSleep, V14-5-profileSelect): before the facts read ends, EVERY feature row (rgbSleep and profileSelect included) shows notRead; on case-3 profile change, only profile-tagged rows return to notRead while rgbSleep stays on', async () => {
@@ -1452,8 +1452,8 @@ describe('DESIGN v6.15 V14-2 … V14-5 (MW9-37, MW9-38)', () => {
       for (const loc of ['vi', 'en'] as const) {
         setLocale(loc);
         const expectedNotRead = loc === 'vi'
-          ? 'Dữ liệu của tính năng này chưa được đọc trong lần kết nối này.'
-          : 'This feature\'s data has not been read on this connection yet.';
+          ? 'Chưa đọc được dữ liệu của mục này.'
+          : 'The data of this item is not read yet.';
         for (const k of ALL) {
           expect(m.featureChecks[k].ok, `${loc} before read ${k}`).toBe(false);
           expect(m.featureChecks[k].reason, `${loc} before read ${k}`).toBe(expectedNotRead);

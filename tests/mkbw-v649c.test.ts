@@ -390,8 +390,8 @@ describe('F-G-6 usable-baseline invariant', () => {
     expect(validateBackupFile(JSON.parse(localStorage.getItem(newKey)!)).ok).toBe(true);
     expect(mkbw.writesActive).toBe(true);
 
-    const expectedEn = 'The backup of profile 1 on this computer could not be read; a new backup was taken now.';
-    const expectedVi = 'Bản sao lưu của profile 1 trên máy này không đọc được; ứng dụng đã sao lưu lại.';
+    const expectedEn = 'The old backup of profile 1 was damaged and has been replaced with a new one.';
+    const expectedVi = 'Bản sao lưu cũ của profile 1 bị hỏng nên đã được thay bằng bản mới.';
     const matchingToasts = useToast().items.value.filter((item) => item.text === expectedEn);
     expect(matchingToasts).toHaveLength(1);
     expect(card.get('[data-testid="mkbw-backup-replaced-notice"]').text()).toBe(expectedEn);

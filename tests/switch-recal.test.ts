@@ -71,7 +71,7 @@ describe('switch change resets calibration', () => {
     expect(perf.uncalibrated).toEqual([W.id]);
     expect(status().exists()).toBe(true);
     expect(status().attributes('role')).toBe('status');
-    expect(status().text()).toContain('1 phím cần hiệu chuẩn: W. Hành trình đo chưa đúng cho tới khi hiệu chuẩn lại.');
+    expect(status().text()).toContain('1 phím cần hiệu chuẩn lại: W.');
     expect(status().text()).toContain('Hiệu chuẩn ngay');
     expect(status().find('.swp__recal-x').exists()).toBe(false); // no Hide
     expect(status().element.closest('.card')?.textContent).toContain('Switch trên bàn phím');
@@ -106,7 +106,7 @@ describe('switch change resets calibration', () => {
     // The selection holds another key: the status is still shown, and names the uncalibrated one.
     await page();
     await flushPromises();
-    expect(status().text()).toContain('1 phím cần hiệu chuẩn: A.');
+    expect(status().text()).toContain('1 phím cần hiệu chuẩn lại: A.');
   });
 
   it('names the first 8 uncalibrated keys in board order, then +m', async () => {
@@ -120,7 +120,7 @@ describe('switch change resets calibration', () => {
     await flushPromises();
     expect(perf.uncalibrated).toHaveLength(10);
     const first8 = keys.slice(0, 8).map((k) => device.legend(k)).join(', ');
-    expect(status().text()).toContain(`10 phím cần hiệu chuẩn: ${first8} +2. Hành trình`);
+    expect(status().text()).toContain(`10 phím cần hiệu chuẩn lại: ${first8} +2.`);
   });
 
   it('a non-switch edit does not add a key', async () => {
@@ -153,7 +153,7 @@ describe('switch change resets calibration', () => {
       await flushPromises();
       opt('Apollo').click();
       await flushPromises();
-      expect(warns()).toContain('Đổi switch sẽ xoá hiệu chuẩn của 2 phím. Cần hiệu chuẩn lại sau đó; hoàn tác không khôi phục được hiệu chuẩn.');
+      expect(warns()).toContain('Đổi switch sẽ xoá hiệu chuẩn của 2 phím, hoàn tác cũng không lấy lại được. Hãy hiệu chuẩn lại sau khi đổi.');
     });
 
     it('does not show it when no triple changes', async () => {

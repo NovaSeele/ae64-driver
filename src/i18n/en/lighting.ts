@@ -20,7 +20,7 @@ export const lightingEn: Record<keyof typeof lightingVi, string> = {
 
   // Live preview
   'lighting.livePreview': 'Live preview',
-  'lighting.livePreviewHint': 'Continuous read from keyboard (up to ~60 Hz)',
+  'lighting.livePreviewHint': 'Shows the colors the keyboard has now.',
   'lighting.liveStatus': 'Live',
   'lighting.simStatus': 'Simulated',
   'lighting.pausedStatus': 'Paused',
@@ -33,7 +33,7 @@ export const lightingEn: Record<keyof typeof lightingVi, string> = {
   'lighting.modeTop': 'Top',
   'lighting.modeBoth': 'Both',
   'lighting.modeOn': 'On',
-  'lighting.readOnly': 'This board is not in the write allowlist: view only, lighting cannot be changed.',
+  'lighting.readOnly': 'This keyboard is view only: lighting cannot be changed.',
   'lighting.powerHintKeys': 'Each key has LEDs below and above it; choose which light up.',
   'lighting.powerHintStrip': 'Turn the edge strip on or off.',
   'lighting.powerHintKeysGeneric': 'Turn the key lights on or off.',
@@ -44,7 +44,7 @@ export const lightingEn: Record<keyof typeof lightingVi, string> = {
   'lighting.effectsTitle': 'Lighting effects',
   'lighting.effectsShort': 'Effects',
   'lighting.effectsDesc': 'Select an effect pattern for the active lighting zone.',
-  'lighting.demoSimNote': 'Demo: the preview only simulates motion so you can see how effect, brightness, speed, direction and color change it. On a real keyboard it reads the LEDs straight from the keyboard, so effects may look different.',
+  'lighting.demoSimNote': 'Demo: effects may look different on a real keyboard.',
   'lighting.effectN': 'Effect {n}',
 
   // Effect previews (FXP)
@@ -52,12 +52,12 @@ export const lightingEn: Record<keyof typeof lightingVi, string> = {
   'lighting.fx.viewOff': 'Off',
   'lighting.fx.viewLite': 'Simple',
   'lighting.fx.viewDetail': 'Detailed',
-  'lighting.fx.viewTip': 'How the effect buttons are drawn. In Simple and Detailed, rest the pointer on a button, or Tab to it, to try it on the keyboard above; Off shows numbers only, with no preview. Only a click writes to the keyboard.',
+  'lighting.fx.viewTip': 'How the effect buttons are drawn. In Simple and Detailed, point at a button to try it.',
   'lighting.fx.gridHint': 'Rest the pointer on an effect, or Tab to it, to try it on the keyboard. Click to choose.',
-  'lighting.fx.gridHintOff': 'Click an effect to choose it. To try effects before choosing, set Previews to Simple or Detailed.',
+  'lighting.fx.gridHintOff': 'Click an effect to choose it. Set Previews to Simple or Detailed to try effects first.',
   'lighting.fx.unknown': 'Unknown',
-  'lighting.fx.noPreview': "No preview yet: we don't know how this effect looks on a real keyboard.",
-  'lighting.fx.trying': 'Trying {label}: simulated, not written to the keyboard',
+  'lighting.fx.noPreview': 'No preview yet.',
+  'lighting.fx.trying': 'Trying {label}',
   'lighting.fx.tryingNone': 'Effect {n} has no preview yet',
   'lighting.liveBadge.try': 'Preview',
 
@@ -72,11 +72,11 @@ export const lightingEn: Record<keyof typeof lightingVi, string> = {
 
   // Palette
   'lighting.paletteTitle': 'Palette',
-  'lighting.paletteDesc': 'Eight firmware colors. Slot 0 is Rainbow; slots 1–7 are customizable RGB colors.',
+  'lighting.paletteDesc': 'Slot 0 is Rainbow; slots 1–7 take any color.',
   'lighting.rainbow': 'Rainbow',
   'lighting.rainbowSlot': 'RGB rainbow',
   'lighting.paletteSlot': 'Color {n}',
-  'lighting.rainbowHint': 'Rainbow mode spectrum is computed automatically by firmware.',
+  'lighting.rainbowHint': 'Colors run through the rainbow by themselves.',
   'lighting.editColorBtn': 'Edit…',
   'lighting.editColorAria': 'Edit color {n}',
   'lighting.editColorTitle': 'Edit color {n} · {area} palette',
@@ -95,12 +95,12 @@ export const lightingEn: Record<keyof typeof lightingVi, string> = {
   'lighting.clearAllKeyColors': 'Clear all key overrides',
   'lighting.confirmClearKeysTitle': 'Clear all key color overrides?',
   'lighting.confirmClearKeysBody': 'Every key goes back to following the base effect. You can undo with Ctrl+Z.',
-  'lighting.spaceNote': 'Spacebar spans 5 RGB LEDs on the PCB; the color is synchronized across all 5 LEDs.',
+  'lighting.spaceNote': 'The 5 lights under the Spacebar share one color.',
 
   // Strip custom colors
   'lighting.stripHint': 'Click an LED on the edge to select or deselect it',
   'lighting.stripCustomTitle': 'Per-LED colors',
-  'lighting.stripCustomDesc': 'Assign static colors to individual LEDs on the 38-LED edge strip.',
+  'lighting.stripCustomDesc': 'Give each light on the edge strip its own color.',
   'lighting.selectedLedNone': 'No LEDs selected',
   'lighting.selectedLedOne': '1 LED selected',
   'lighting.selectedLeds': '{count|# LED|# LEDs} selected',

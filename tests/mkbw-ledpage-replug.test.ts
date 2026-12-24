@@ -152,7 +152,7 @@ describe('MKB-W replug check for ledPage targets on a fresh connection', () => {
     expect(mkbw.lastReplugCheck?.checkedCount).toBe(1);
     expect(mkbw.lastReplugCheck?.stillDifferentCount).toBe(0);
     expect(mkbw.lastReplugCheck?.message).toBe(tr('mkbw.replug.allMatched', { n: 1 }));
-    expect(mkbw.lastReplugCheck?.message).toContain('tất cả đã trở về');
+    expect(mkbw.lastReplugCheck?.message).toContain('đã trở về như đã lưu');
   });
 
   it('keeps the entry as differs and reports stillDiff when before differs from the board', async () => {

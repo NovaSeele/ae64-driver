@@ -174,7 +174,6 @@ describe('CustomSwitchForm (DESIGN §19 Test 15)', () => {
       t('csw.fTravelClamp', { min: '3.13', max: '4.015', used: '3.13', diff: '0.13' }),
     );
     expect(body().querySelector('.csw-preview')?.textContent).toContain('Skyline V3');
-    expect(body().querySelector('.csw-preview')?.textContent).toContain(t('csw.saveNote'));
 
     // Travel 3.5 -> suggested Skyline V3 (3500 / 17536) -> sameAsCatalog note
     await setInput(travelIn, '3.5', true);

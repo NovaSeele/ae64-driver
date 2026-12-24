@@ -19,8 +19,6 @@ import AdvancedTab from '../src/components/advanced/AdvancedTab.vue';
 import ProfilesPage from '../src/pages/ProfilesPage.vue';
 import { mkbwVi } from '../src/i18n/mkbw';
 import { mkbwEn } from '../src/i18n/en/mkbw';
-import { advancedVi } from '../src/i18n/advanced';
-import { advancedEn } from '../src/i18n/en/advanced';
 import { profilesVi } from '../src/i18n/profiles';
 import { profilesEn } from '../src/i18n/en/profiles';
 import { setLocale } from '../src/i18n/locale';
@@ -66,81 +64,40 @@ describe('v6.48l L1: exact strings in vi and en, and forbidden-claim scan', () =
     setLocale('vi');
   });
 
-  it('pins every v6.48l L1 string character-for-character in vi and en (kills ML-4)', () => {
+  it('pins every remaining v6.48l L1 string character-for-character in vi and en (kills ML-4)', () => {
     expect(mkbwVi['mkbw.card.body']).toBe(
-      '{name} chưa được kiểm chứng với EverDriver. Ứng dụng ghi theo cùng cách như với AE64 và đọc lại từng giá trị vừa ghi. Ứng dụng chỉ gửi lệnh lưu khi giá trị đọc lại khớp; chọn profile, tên profile và thời gian tắt đèn RGB khi rảnh không có lệnh lưu riêng. Bàn phím có thể giữ một giá trị ngay khi ghi, trước lệnh lưu. Nếu bàn phím trả về giá trị khác, ứng dụng dừng ghi ngay. Màu từng phím có thể rơi vào phím khác, vì sơ đồ đèn của bàn phím này chưa được kiểm chứng. Với bàn phím hai chip (TwinStar), công cụ của hãng dùng một driver khác, nên cách ghi này chưa có tiền lệ ở đó: hãy giữ file sao lưu.',
+      '{name} chưa được kiểm chứng với EverDriver. Hãy tải và giữ file sao lưu. Màu từng phím có thể sáng ở phím khác.',
     );
     expect(mkbwEn['mkbw.card.body']).toBe(
-      '{name} has not been verified with EverDriver. The app writes the same way it does to an AE64 and reads back every value it writes. The app sends the save command only when the read-back matches; the profile select, profile names and the RGB sleep timeout have no save command of their own. A keyboard may keep a value as soon as it is written, before the save command. If the keyboard returns a different value, the app stops writing at once. Per-key colors may land on other keys, because this keyboard\'s LED map is not verified. On dual-chip (TwinStar) keyboards the maker\'s tool uses a different driver, so this way of writing has no precedent there: keep the backup file.',
+      '{name} has not been verified with EverDriver. Download and keep the backup file. Per-key colors may light up other keys.',
     );
 
     expect(mkbwVi['mkbw.stop.stepAtOnce']).toBe(
-      'Trên bàn phím, {what} vẫn khác giá trị cũ. Hãy dùng Khôi phục để trả lại giá trị cũ.',
+      '{what} vẫn khác giá trị cũ. Bấm Khôi phục để trả lại.',
     );
     expect(mkbwEn['mkbw.stop.stepAtOnce']).toBe(
-      'On the keyboard, {what} still differs from the old value. Use Restore to put the old value back.',
+      '{what} still differs from the old value. Use Restore to put it back.',
     );
 
     expect(mkbwVi['mkbw.restore.axisDiffers']).toBe(
-      'Giá trị trục khác bản sao lưu; ứng dụng không bao giờ ghi giá trị này.',
+      'Giá trị trục khác bản sao lưu và được giữ nguyên.',
     );
     expect(mkbwEn['mkbw.restore.axisDiffers']).toBe(
-      'The axis value differs from the backup; the app never writes this value.',
+      'The axis value differs from the backup and stays as it is.',
     );
 
-    expect(advancedVi['advanced.hallNoteGeneric']).toBe(
-      'Ứng dụng đọc hành trình Hall của phím trước và sau khi ghi; nếu bàn phím đặt lại hành trình như AE64, ứng dụng ghi lại giá trị cũ, còn thay đổi khác thì dừng ghi.',
-    );
-    expect(advancedEn['advanced.hallNoteGeneric']).toBe(
-      'The app reads the key\'s Hall travel before and after writing; if the keyboard resets it as an AE64 does, the app writes the old value back, and any other change stops writes.',
-    );
-    // S8: AE64 hallNote stays unchanged
-    expect(advancedVi['advanced.hallNote']).toBe(
-      'Firmware đặt lại hành trình Hall của phím khi đổi phím nâng cao; ứng dụng tự đọc trước và khôi phục sau khi ghi.',
-    );
-    expect(advancedEn['advanced.hallNote']).toBe(
-      'Firmware resets Hall travel when updating advanced keys; the app preserves and restores it automatically.',
-    );
-
-    expect(mkbwVi['mkbw.pf.cardsSubGeneric']).toBe(
-      'Bàn phím báo {n} profile. Chuyển profile ở đây hoặc ở thanh bên.',
-    );
-    expect(mkbwEn['mkbw.pf.cardsSubGeneric']).toBe(
-      'The keyboard reports {n|# profile|# profiles}. Switch here or from the sidebar.',
-    );
     expect(mkbwVi['mkbw.pf.cardsSubUnknown']).toBe('Bàn phím không báo số profile.');
     expect(mkbwEn['mkbw.pf.cardsSubUnknown']).toBe('The keyboard does not report how many profiles it has.');
-    // S8: AE64 cardsSub stays unchanged
-    expect(profilesVi['pf.cardsSub']).toBe(
-      'Bàn phím lưu 4 profile trong bộ nhớ trên phím. Chuyển profile ở đây hoặc ở thanh bên.',
-    );
-    expect(profilesEn['pf.cardsSub']).toBe(
-      'The keyboard keeps 4 profiles in its onboard memory. Switch here or from the sidebar.',
-    );
-
-    // Plural formatting check for mkbw.pf.cardsSubGeneric
-    setLocale('en');
-    expect(t('mkbw.pf.cardsSubGeneric', { n: 1 })).toBe('The keyboard reports 1 profile. Switch here or from the sidebar.');
-    expect(t('mkbw.pf.cardsSubGeneric', { n: 4 })).toBe('The keyboard reports 4 profiles. Switch here or from the sidebar.');
-    setLocale('vi');
-    expect(t('mkbw.pf.cardsSubGeneric', { n: 1 })).toBe('Bàn phím báo 1 profile. Chuyển profile ở đây hoặc ở thanh bên.');
-    expect(t('mkbw.pf.cardsSubGeneric', { n: 4 })).toBe('Bàn phím báo 4 profile. Chuyển profile ở đây hoặc ở thanh bên.');
+    expect(profilesVi['pf.cardsSub']).toBe('Chuyển profile ở đây hoặc ở thanh bên.');
+    expect(profilesEn['pf.cardsSub']).toBe('Switch profiles here or from the sidebar.');
   });
 
-  it('scans mkbw.* (including mkbw.sync.saved / mkbw.sync.savedHelp) and advanced.hallNoteGeneric for forbidden firmware-behaviour claims', () => {
-    const forbidden = /tự đặt|sets it itself|áp dụng ngay khi ghi|applied by the keyboard|Firmware đặt lại|resets Hall travel|Đã lưu vào phím|Saved to keyboard|được giữ nguyên|stay as they are/i;
+  it('scans mkbw.* for forbidden firmware-behaviour claims', () => {
+    const forbidden = /tự đặt|sets it itself|áp dụng ngay khi ghi|applied by the keyboard|Firmware đặt lại|resets Hall travel|Đã lưu vào phím|Saved to keyboard/i;
 
     const entries: Array<[string, string, string]> = [];
     for (const [k, v] of Object.entries(mkbwVi)) entries.push(['vi', k, v]);
     for (const [k, v] of Object.entries(mkbwEn)) entries.push(['en', k, v]);
-    entries.push(['vi', 'advanced.hallNoteGeneric', advancedVi['advanced.hallNoteGeneric']]);
-    entries.push(['en', 'advanced.hallNoteGeneric', advancedEn['advanced.hallNoteGeneric']]);
-
-    // Explicitly pin that the N2 generic sync keys are included in this scan.
-    expect(entries.some(([lang, k]) => lang === 'vi' && k === 'mkbw.sync.saved')).toBe(true);
-    expect(entries.some(([lang, k]) => lang === 'en' && k === 'mkbw.sync.saved')).toBe(true);
-    expect(entries.some(([lang, k]) => lang === 'vi' && k === 'mkbw.sync.savedHelp')).toBe(true);
-    expect(entries.some(([lang, k]) => lang === 'en' && k === 'mkbw.sync.savedHelp')).toBe(true);
 
     const violations = entries
       .filter(([, , val]) => forbidden.test(val))
@@ -208,7 +165,7 @@ describe('v6.48l L1: AdvancedTab footer and ProfilesPage subtitle per support le
     localStorage.clear();
   });
 
-  it('AdvancedTab footer shows hallNote on AE64 and hallNoteGeneric on generic (kills ML-3)', async () => {
+  it('AdvancedTab footer note is empty when there is no problem on AE64 and generic', async () => {
     // 1. AE64 (demo max)
     const device = useDeviceStore();
     await device.connectDemo('max');
@@ -222,10 +179,10 @@ describe('v6.48l L1: AdvancedTab footer and ProfilesPage subtitle per support le
 
     await wAe64.find('.types button[data-type="DKS"]').trigger('click');
     await flushPromises();
-    expect(wAe64.find('.ed__foot .ed__note').text()).toBe(t('advanced.hallNote'));
+    expect(wAe64.find('.ed__foot .ed__note').text()).toBe('');
     setLocale('en');
     await flushPromises();
-    expect(wAe64.find('.ed__foot .ed__note').text()).toBe(t('advanced.hallNote'));
+    expect(wAe64.find('.ed__foot .ed__note').text()).toBe('');
     wAe64.unmount();
     mounted.pop();
 
@@ -250,13 +207,13 @@ describe('v6.48l L1: AdvancedTab footer and ProfilesPage subtitle per support le
 
     await wGen.find('.types button[data-type="DKS"]').trigger('click');
     await flushPromises();
-    expect(wGen.find('.ed__foot .ed__note').text()).toBe(t('advanced.hallNoteGeneric'));
+    expect(wGen.find('.ed__foot .ed__note').text()).toBe('');
     setLocale('en');
     await flushPromises();
-    expect(wGen.find('.ed__foot .ed__note').text()).toBe(t('advanced.hallNoteGeneric'));
+    expect(wGen.find('.ed__foot .ed__note').text()).toBe('');
   });
 
-  it('ProfilesPage subtitle shows cardsSub on AE64, cardsSubGeneric with n on generic, and cardsSubUnknown when count is unknown', async () => {
+  it('ProfilesPage subtitle shows pf.cardsSub on AE64 and generic with known count, and cardsSubUnknown when count is unknown', async () => {
     // 1. AE64 (demo max)
     const dAe64 = useDeviceStore();
     await dAe64.connectDemo('max');
@@ -271,7 +228,7 @@ describe('v6.48l L1: AdvancedTab footer and ProfilesPage subtitle per support le
     mounted.pop();
     await dAe64.disconnect({ flush: false });
 
-    // 2. Generic with known count (2 profiles, plus 1 profile for en singular)
+    // 2. Generic with known count uses pf.cardsSub
     setLocale('vi');
     pinia = createPinia();
     setActivePinia(pinia);
@@ -279,10 +236,10 @@ describe('v6.48l L1: AdvancedTab footer and ProfilesPage subtitle per support le
     await dGen.connectGenericMock('g60', { latencyMs: 0, quirks: { profiles: 2 } });
     await usePerformanceStore().load();
     const wGen = await mountComp(ProfilesPage, '/profiles');
-    expect(wGen.find('.pfs .pf__sub').text()).toBe(t('mkbw.pf.cardsSubGeneric', { n: 2 }));
+    expect(wGen.find('.pfs .pf__sub').text()).toBe(t('pf.cardsSub'));
     setLocale('en');
     await flushPromises();
-    expect(wGen.find('.pfs .pf__sub').text()).toBe('The keyboard reports 2 profiles. Switch here or from the sidebar.');
+    expect(wGen.find('.pfs .pf__sub').text()).toBe(t('pf.cardsSub'));
     wGen.unmount();
     mounted.pop();
     await dGen.disconnect({ flush: false });

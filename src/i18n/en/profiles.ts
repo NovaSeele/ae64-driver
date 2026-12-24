@@ -3,7 +3,7 @@ import type { profilesVi } from '../profiles';
 
 export const profilesEn: Record<keyof typeof profilesVi, string> = {
   'pf.cardsTitle': 'Profiles on the keyboard',
-  'pf.cardsSub': 'The keyboard keeps 4 profiles in its onboard memory. Switch here or from the sidebar.',
+  'pf.cardsSub': 'Switch profiles here or from the sidebar.',
   'pf.active': 'Active',
   'pf.use': 'Use this profile',
   'pf.renameName': 'Rename {name}',
@@ -16,7 +16,7 @@ export const profilesEn: Record<keyof typeof profilesVi, string> = {
   'pf.notOpenedSub': 'Use this profile once to read its settings.',
   'pf.locked': 'Calibrating: finish or cancel calibration to switch or rename profiles.',
   'cmp.title': 'Compare profiles',
-  'cmp.sub': 'Compares mode, actuation, Rapid Trigger, deadzones and switch on every key. Only profiles opened this session can be compared: the keyboard only lets the app read the active profile.',
+  'cmp.sub': 'Compares mode, actuation, Rapid Trigger, deadzones and switch on every key. Open each profile once first.',
   'cmp.a': 'Profile A',
   'cmp.b': 'Profile B',
   'cmp.notOpenedTip': 'Open this profile once to have data to compare',
@@ -32,11 +32,11 @@ export const profilesEn: Record<keyof typeof profilesVi, string> = {
   'cmp.caption': 'Differences between A ({a}) and B ({b})',
   'cmp.on': 'On',
   'cmp.off': 'Off',
-  'cmp.rtNote': 'Press sensitivity, release sensitivity and continuous Rapid Trigger are compared only where both profiles use Rapid Trigger on that key.',
+  'cmp.rtNote': 'Rapid Trigger is compared only where both profiles use it on that key.',
   'cmp.notCompared': 'Not compared: advanced keys, keymap, lighting, macros.',
   'cmp.same': 'The two profiles match on every compared setting.',
   'cmp.needTwo': 'Compare needs at least 2 opened profiles.',
-  'cmp.needTwoSub': 'Opened so far: {name}. Press “Use this profile” on a card above: the app reads that profile, then you can compare.',
+  'cmp.needTwoSub': 'Opened so far: {name}. Press “Use this profile” on another card to compare.',
   'cmp.noMatch': 'No key matches “{q}”.',
   'cmp.shown': 'Showing {n}/{total} rows',
 };

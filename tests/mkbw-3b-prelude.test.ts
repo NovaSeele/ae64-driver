@@ -181,7 +181,7 @@ describe('MkbwPageLine', () => {
     expect(sleepWrapper.find('[data-testid="mkbw-page-line-rgbSleep"]').exists()).toBe(false);
   });
 
-  it('§2.4 step 1 (running restore): shows unavailable with mkbw.restore.running', async () => {
+  it('§2.4 step 1 (running restore): shows mkbw.restore.running verbatim', async () => {
     const device = useDeviceStore();
     const mkbw = useMkbwStore();
     await device.connectGenericMock('g60', { latencyMs: 0 });
@@ -211,16 +211,14 @@ describe('MkbwPageLine', () => {
     const { wrapper } = await mountPageLine('perf');
     const line = wrapper.get('[data-testid="mkbw-page-line-perf"]');
     expect(line.classes()).toContain('mkbw-line--warn');
-    expect(line.text()).toBe(
-      t('mkbw.page.unavailable', { reason: t('mkbw.restore.running') }),
-    );
+    expect(line.text()).toBe(t('mkbw.restore.running'));
     expect(wrapper.find('[data-testid="mkbw-turn-on-link"]').exists()).toBe(false);
 
     releaseFirstFrame();
     await restorePromise;
   });
 
-  it('§2.4 step 2 (failed global check): shows unavailable with firstFailedGlobalCheck reason', async () => {
+  it('§2.4 step 2 (failed global check): shows firstFailedGlobalCheck reason verbatim', async () => {
     removeLocks();
     const device = useDeviceStore();
     await device.connectGenericMock('g60', { latencyMs: 0 });
@@ -228,13 +226,11 @@ describe('MkbwPageLine', () => {
     const { wrapper } = await mountPageLine('perf');
     const line = wrapper.get('[data-testid="mkbw-page-line-perf"]');
     expect(line.classes()).toContain('mkbw-line--warn');
-    expect(line.text()).toBe(
-      t('mkbw.page.unavailable', { reason: t('mkbw.e6.noLocks') }),
-    );
+    expect(line.text()).toBe(t('mkbw.e6.noLocks'));
     expect(wrapper.find('[data-testid="mkbw-turn-on-link"]').exists()).toBe(false);
   });
 
-  it('§2.4 step 3 (session stop): shows unavailable with mkbw.refusal.sessionStopped', async () => {
+  it('§2.4 step 3 (session stop): shows mkbw.refusal.sessionStopped verbatim', async () => {
     const device = useDeviceStore();
     const mkbw = useMkbwStore();
     const sync = useSyncStore();
@@ -268,13 +264,11 @@ describe('MkbwPageLine', () => {
     const { wrapper } = await mountPageLine('perf');
     const line = wrapper.get('[data-testid="mkbw-page-line-perf"]');
     expect(line.classes()).toContain('mkbw-line--warn');
-    expect(line.text()).toBe(
-      t('mkbw.page.unavailable', { reason: t('mkbw.refusal.sessionStopped') }),
-    );
+    expect(line.text()).toBe(t('mkbw.refusal.sessionStopped'));
     expect(wrapper.find('[data-testid="mkbw-turn-on-link"]').exists()).toBe(false);
   });
 
-  it('§2.4 step 4 (blocking journal): shows unavailable with mkbw.refusal.journalBlocking', async () => {
+  it('§2.4 step 4 (blocking journal): shows mkbw.refusal.journalBlocking verbatim', async () => {
     const device = useDeviceStore();
     const mkbw = useMkbwStore();
     const sync = useSyncStore();
@@ -314,9 +308,7 @@ describe('MkbwPageLine', () => {
     const { wrapper } = await mountPageLine('perf');
     const line = wrapper.get('[data-testid="mkbw-page-line-perf"]');
     expect(line.classes()).toContain('mkbw-line--warn');
-    expect(line.text()).toBe(
-      t('mkbw.page.unavailable', { reason: t('mkbw.refusal.journalBlocking', { k: mkbw.blockingTargetCount }) }),
-    );
+    expect(line.text()).toBe(t('mkbw.refusal.journalBlocking', { k: mkbw.blockingTargetCount }));
     expect(wrapper.find('[data-testid="mkbw-turn-on-link"]').exists()).toBe(false);
   });
 

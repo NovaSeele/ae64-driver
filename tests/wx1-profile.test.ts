@@ -102,7 +102,7 @@ describe('W-01: the keyboard switches profile by itself, then the queue writes',
     useToast().items.value = [];
     await t.setActiveProfile(0);
     await device.profileChangedOnKeyboard(0, 2);
-    expect(toasts()).toEqual(['warn: The keyboard switched to profile 1 by itself. Dropped 2 unsaved changes to profile 4, not written to profile 1.']);
+    expect(toasts()).toEqual(['warn: The keyboard switched to profile 1. 2 unsaved changes to profile 4 were dropped.']);
   });
 
   it('keymap: the key keeps its code in the profile the keyboard went to', async () => {

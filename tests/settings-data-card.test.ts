@@ -111,7 +111,6 @@ describe('the card', () => {
     expect(c.findAll('.dl__list li').map((li) => li.text())).toEqual(
       ['theme', 'accent', 'wallpaper', 'locale', 'presets', 'tabs', 'toggles', 'colors', 'sidebar', 'demo', 'typing', 'switches'].map((g) => t(`data.c.${g}` as never)),
     );
-    expect(k.get('.dl__promise').text()).toBe(t('sync.savedHelp'));
     expect(k.get('a.dl__link').attributes('href')).toBe('/diagnostics?focus=backup');
     expect(c.get('.dl__note').text()).toBe(t('appcfg.note'));
     // Tab order in the card: link → Export → Import → Reset → the Firmware page switch (labs row, DESIGN FW §3.8)
@@ -245,7 +244,6 @@ describe('Import', () => {
     expect(warn).toBe(t('appcfg.importPresets', { n: 3, m: 2 }));
     expect(warn).toContain('3');
     expect(warn).toContain('2');
-    expect(d.querySelector('.ac__safe')!.textContent).toBe(t('appcfg.keyboardSafe'));
     expect(document.activeElement).toBe(dlgButton(t('appcfg.importConfirm')));
     expect(p.out).toEqual([]);
   });

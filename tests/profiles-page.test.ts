@@ -138,7 +138,7 @@ describe('Profiles: cards (DESIGN G §3.3, §4)', () => {
     }
     expect(pencil(w, 0).attributes('title')).toBe('Đổi tên profile');
     expect(w.find('.cmp__pick').exists()).toBe(false);
-    expect(w.find('.cmp .cmp__empty').text()).toBe('Cần ít nhất 2 profile đã mở để so sánh.Mới mở: 1 · Default. Bấm “Dùng profile này” trên một thẻ phía trên: ứng dụng đọc profile đó, rồi bạn so được.');
+    expect(w.find('.cmp .cmp__empty').text()).toBe('Cần ít nhất 2 profile đã mở để so sánh.Mới mở: 1 · Default. Bấm “Dùng profile này” trên một thẻ khác để so.');
   });
 
   it('another opened profile shows its snapshot figures and the time the app left it (24 h)', async () => {

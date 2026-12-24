@@ -88,7 +88,6 @@ onBeforeUnmount(() => clearTimeout(timer));
       :value="text"
       @focus="area?.select()"
     />
-    <p class="ci__privacy">{{ t('info.privacy') }}</p>
     <template #footer>
       <Button variant="secondary" @click="open = false">{{ t('info.close') }}</Button>
     </template>
@@ -114,5 +113,4 @@ onBeforeUnmount(() => clearTimeout(timer));
 }
 .ci__text:focus { border-color: var(--acc-line); box-shadow: var(--focus-ring); outline: none; }
 .ci__text::selection { background: color-mix(in srgb, var(--acc) 35%, transparent); color: var(--fg-1); }
-.ci__privacy { margin: var(--s-2) 0 0; font-size: var(--fs-caption); color: var(--fg-3); }
 </style>

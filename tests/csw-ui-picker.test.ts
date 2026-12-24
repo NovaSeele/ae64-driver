@@ -128,7 +128,7 @@ describe('SwitchPicker & SwitchCard (DESIGN §19 Test 16)', () => {
     const whyBody = body().querySelector('.csw-whybody')!;
     expect(whyBody).not.toBeNull();
     expect(whyBody.closest('[role="radiogroup"]')).toBeNull();
-    expect(whyBody.querySelectorAll('p')).toHaveLength(4);
+    expect(whyBody.querySelectorAll('p')).toHaveLength(2);
     expect(whyBtn.getAttribute('aria-expanded')).toBe('true');
 
     packBtn.click();

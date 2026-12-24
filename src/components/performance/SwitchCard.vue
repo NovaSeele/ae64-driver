@@ -205,7 +205,7 @@ const learnTarget = computed<LearnSpec | null>(() => {
   return { ...pair, keyLabel: device.legend(key) };
 });
 
-const unsupportedText = computed(() => t('sw.unsupported', { board: (device.info?.boardIdHex ?? '').toUpperCase() }));
+const unsupportedText = computed(() => t('sw.unsupported'));
 const normalisedN = computed(() => new Set(perf.switchNotices.map((x) => x.id)).size);
 
 const mm = (rangeMax: number) => formatMm(rangeMax / 1000, 3);

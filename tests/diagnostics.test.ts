@@ -411,7 +411,7 @@ describe('diagnostics store', () => {
     payload.keymap[0][PHYSICAL_KEYS[0].id] = payload.keymap[0][PHYSICAL_KEYS[0].id] === 0x0004 ? 0x0005 : 0x0004;
     const setKeycode = vi.spyOn(mock, 'setKeycode');
     vi.spyOn(mock, 'getKeymapRow').mockRejectedValueOnce(new Error('usb hiccup'));
-    await expect(diag.applyRestore({ payload } as never)).rejects.toThrow(/nothing was written|chưa ghi gì/);
+    await expect(diag.applyRestore({ payload } as never)).rejects.toThrow(tr('diagnostics.importUnreadable'));
     expect(setKeycode).not.toHaveBeenCalled();
 
     // A key in an unknown firmware mode is skipped and counted.

@@ -394,7 +394,6 @@ const travelClampNote = computed(() => {
     min: mm(rb.value.min),
     max: mm(rb.value.max),
     used: mm(used),
-    diff: formatMm(Math.abs(typed - used) / 1000, 3),
   });
 });
 
@@ -599,11 +598,10 @@ defineExpose({ submit, requestDelete, cancelDelete, confirmDelete, resetGeneric,
             <template v-if="genericCoef !== null && genericClampedUm !== null">
               {{ genericChip === 'other'
                 ? t('csw.fGenericCurveTyped', { coef: genericCoef })
-                : t('csw.fGenericCurve', { coef: genericCoef, mm: mm(genericClampedUm) }) }}
+                : t('csw.fGenericCurve', { coef: genericCoef }) }}
             </template>
             <template v-else>—</template>
           </p>
-          <p class="csw-hint">{{ t('csw.fGenericWhy') }}</p>
         </div>
       </div>
     </div>
@@ -835,9 +833,6 @@ defineExpose({ submit, requestDelete, cancelDelete, confirmDelete, resetGeneric,
             <IconAlertTriangle :size="15" aria-hidden="true" />{{ t('csw.inUseEdit', { n: inUseCount }) }}
           </p>
         </template>
-        <p class="csw-info">
-          <IconInfoCircle :size="15" aria-hidden="true" />{{ t('csw.saveNote') }}
-        </p>
       </template>
     </div>
   </form>

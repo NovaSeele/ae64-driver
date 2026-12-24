@@ -10,6 +10,7 @@ import { useKeymapStore } from '../src/stores/keymap';
 import { usePerformanceStore } from '../src/stores/performance';
 import { useCalibrationStore } from '../src/stores/calibration';
 import { useDiagnosticsStore } from '../src/stores/diagnostics';
+import { t as tr } from '../src/i18n/vi';
 import { fastShortTimers } from './helpers/fastShortTimers';
 
 const ESC = PHYSICAL_KEYS.find((k) => k.name === 'Esc')!;
@@ -304,7 +305,9 @@ describe('backup restore never stops half-way on a value the keyboard would refu
     const mode2 = await diag.generateBackup();
     mode2.keymap[0][Q.id] = 0x0004;
     mode2.performance[W.id] = { ...mode2.performance[W.id], mode: 2 };
-    await expect(diag.applyRestore(await diag.parseAndDiffBackup(JSON.stringify(mode2)))).rejects.toThrow(/1\.3\.0\.0/);
+    await expect(diag.applyRestore(await diag.parseAndDiffBackup(JSON.stringify(mode2)))).rejects.toThrow(
+      tr('diagnostics.vMode2', { key: W.name }),
+    );
 
     expect(setKeycode).not.toHaveBeenCalled();
     expect(setPerformance).not.toHaveBeenCalled();
@@ -358,7 +361,7 @@ describe('restore baseline (X1, X2)', () => {
     const setKeycode = vi.spyOn(mock, 'setKeycode');
     const setPerformance = vi.spyOn(mock, 'setPerformance');
     vi.spyOn(mock, 'getPerformance').mockRejectedValueOnce(new Error('usb hiccup'));
-    await expect(diag.applyRestore({ payload } as never)).rejects.toThrow(/nothing was written|chưa ghi gì/);
+    await expect(diag.applyRestore({ payload } as never)).rejects.toThrow(tr('diagnostics.importUnreadable'));
     expect(setKeycode).not.toHaveBeenCalled();
     expect(setPerformance).not.toHaveBeenCalled();
     expect((await device.withTransport((t) => t.getPerformance(Q))).normalPress).toBeCloseTo(before, 3);
