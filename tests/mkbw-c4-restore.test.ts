@@ -2915,7 +2915,7 @@ describe('RGB sleep (v6.45c) and mutant kills D17 & D13', () => {
 // =========================================================================
 describe('v6.45d/v6.45e (C4D-R1, C4D-R2, C4D-R3, MW7-43): journal before validation, LED pages, journalUnusable, and slot throw catch', () => {
   const doneWithUnusable = (n: number, m: number): string =>
-    `${n === 0 ? tr('mkbw.restore.nothing') : tr('mkbw.restore.done', { n })} ${tr('mkbw.restore.journalUnusable', { m })}`;
+    `${n === 0 ? '' : `${tr('mkbw.restore.done', { n })} `}${tr('mkbw.restore.journalUnusable', { m })}`;
 
   it('R1a: [malformed perf on k0, good perf on k0] -> earliest decides, 0 write frames for k0, both entries stay, result done {n: 0} + journalUnusable {m: 1}', async () => {
     const { device, sync, mkbw, mock } = await connectAndEnable('g60');
@@ -3373,7 +3373,7 @@ describe('v6.45d/v6.45e (C4D-R1, C4D-R2, C4D-R3, MW7-43): journal before validat
     const resVi = await mkbw.restoreJournal();
     expect(resVi.ok).toBe(true);
     expect(resVi.message).toBe(
-      'Không có giá trị nào cần khôi phục. 1 giá trị không đọc được. Nếu phím đang đúng, chọn “Giữ giá trị hiện tại”.',
+      '1 giá trị không đọc được. Nếu phím đang đúng, chọn “Giữ giá trị hiện tại”.',
     );
 
     setLocale('en');
@@ -3383,7 +3383,7 @@ describe('v6.45d/v6.45e (C4D-R1, C4D-R2, C4D-R3, MW7-43): journal before validat
     const resEn = await mkbw.restoreJournal();
     expect(resEn.ok).toBe(true);
     expect(resEn.message).toBe(
-      'There was nothing to restore. 1 value could not be read. If the keyboard is right, choose “Keep the keyboard\'s values”.',
+      '1 value could not be read. If the keyboard is right, choose “Keep the keyboard\'s values”.',
     );
   }, 30000);
 

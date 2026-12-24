@@ -5935,12 +5935,14 @@ export const useMkbwStore = defineStore('mkbw', () => {
     }
 
     const loweredKeys = new Set<string>([...loweredAdv, ...loweredPerf]);
-    const parts: StoredMessage[] = [
-      restoredTargets.size > 0 ? msg('mkbw.restore.done', { n: restoredTargets.size }) : msg('mkbw.restore.nothing'),
-    ];
+    const switchKept = req.kind === 'journal' && cmp.switchDiffers > 0;
+    const parts: StoredMessage[] = [];
+    if (restoredTargets.size > 0) parts.push(msg('mkbw.restore.done', { n: restoredTargets.size }));
+    // Not beside a line that names a value the restore could not put back: "nothing to restore" would contradict it.
+    else if (!switchKept && unusableTargets.size === 0) parts.push(msg('mkbw.restore.nothing'));
     if (loweredKeys.size > 0) parts.push(msg('mkbw.restore.fitted', { k: loweredKeys.size }));
     if (cmp.axisDiffers) parts.push(msg('mkbw.restore.axisDiffers'));
-    if (cmp.switchDiffers > 0) parts.push(msg(req.kind === 'journal' ? 'mkbw.restore.switchKept' : 'mkbw.restore.switchDiffers', { k: cmp.switchDiffers }));
+    if (cmp.switchDiffers > 0) parts.push(msg(switchKept ? 'mkbw.restore.switchKept' : 'mkbw.restore.switchDiffers', { k: cmp.switchDiffers }));
     if (cmp.sensorDiffers) parts.push(msg('mkbw.restore.sensorDiffers'));
     if (unusableTargets.size > 0) parts.push(msg('mkbw.restore.journalUnusable', { m: unusableTargets.size }));
     return restoreResultOf(true, ...parts);

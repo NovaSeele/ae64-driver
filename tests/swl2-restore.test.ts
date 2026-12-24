@@ -704,6 +704,24 @@ describe('end-to-end switch restore via useMkbwStore', () => {
     expect(mkbw.journal.some((e) => e.id === 'c9:1')).toBe(true);
   });
 
+  it('only the switch values differ: a backup restore says "nothing to restore" first, a journal restore counts the value it checked and saved', async () => {
+    const { device, mkbw, mock } = await connectAndEnable('g60');
+    const kbKey = mkbw.activeKbKey!;
+    const k0 = device.keys[0];
+    const orig0 = await mock.getPerformance(k0);
+    // Only the switch values differ, and this app did not write them
+    setPerfInMock(mock, k0, { ...orig0, axisRangeMax: 3500, axisCoefficient: 19000 });
+
+    const fromBackup = await mkbw.restoreFromBaseline(0);
+    expect(fromBackup.ok, fromBackup.message).toBe(true);
+    expect(fromBackup.message).toBe(`${tr('mkbw.restore.nothing')} ${tr('mkbw.restore.switchDiffers', { k: 1 })}`);
+
+    seedStrayPerfJournal(kbKey, [{ id: 'n0:1', profile: 0, pos: k0, before: orig0 }]);
+    const fromJournal = await mkbw.restoreJournal();
+    expect(fromJournal.ok, fromJournal.message).toBe(true);
+    expect(fromJournal.message).toBe(`${tr('mkbw.restore.done', { n: 1 })} ${tr('mkbw.restore.switchKept', { k: 1 })}`);
+  });
+
   it('keeps the door shut when present R/c is not in wrote/got, when records of two boards are swapped, when switchKind !== free, or when record is unreadable', async () => {
     // Case 1: present R/c NOT in wrote or got -> keeps present triple, restores tuning, sensorDiffers in toast
     {

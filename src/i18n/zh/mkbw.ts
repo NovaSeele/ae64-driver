@@ -122,7 +122,7 @@ export const mkbwZh: Record<keyof typeof mkbwVi, string> = {
   'mkbw.stop.journalItem': '{what}（{profile}）可能与已保存的值不同。',
   'mkbw.stop.stepUnplug': '拔下键盘并重新插入。',
   'mkbw.stop.stepReconnect': '重新连接，查看哪些数值仍不同。',
-  'mkbw.stop.stepAtOnce': '「{what}」仍与旧值不同。请使用「恢复」改回。',
+  'mkbw.stop.stepAtOnce': '请使用「恢复」将「{what}」改回旧值。',
   'mkbw.stop.restoreFromBackup': '从备份恢复',
   'mkbw.stop.tryAgain': '重试写入',
   'mkbw.profile.global': '所有配置',

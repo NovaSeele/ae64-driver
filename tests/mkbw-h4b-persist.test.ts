@@ -236,8 +236,8 @@ describe('v6.48i (d): exact texts for the 5 changed keys and forbidden-promise s
   });
 
   it('pins mkbw.stop.stepAtOnce in vi and en (kills MJ-1 / ML-4)', () => {
-    expect(mkbwVi['mkbw.stop.stepAtOnce']).toBe('Mục “{what}” vẫn khác giá trị cũ. Bấm Khôi phục để trả lại.');
-    expect(mkbwEn['mkbw.stop.stepAtOnce']).toBe('“{what}” still differs from the old value. Use Restore to put it back.');
+    expect(mkbwVi['mkbw.stop.stepAtOnce']).toBe('Bấm Khôi phục để trả “{what}” về giá trị cũ.');
+    expect(mkbwEn['mkbw.stop.stepAtOnce']).toBe('Use Restore to put “{what}” back to its old value.');
   });
 
   it('scans all mkbw.* and diagnostics.restoreFailed* strings (vi and en) for any drop-on-unplug promise', () => {
