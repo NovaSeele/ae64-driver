@@ -1,6 +1,9 @@
 // ProPresetsDialog UI tests (PRO47): game chips, search, Escape, choice persistence, expand/collapse with focus,
 // badges, per-kind sources in vi/en/zh, snap, sensitive, note order, rule & movement texts, keyboard nav, reopen reset.
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { compileStyle, parse } from '@vue/compiler-sfc';
 import { createPinia, setActivePinia } from 'pinia';
 import { flushPromises, mount } from '@vue/test-utils';
 import type { VueWrapper } from '@vue/test-utils';
@@ -110,6 +113,7 @@ describe('ProPresetsDialog (PRO47)', () => {
 
     const group = document.body.querySelector<HTMLElement>('[role="group"]')!;
     expect(group.getAttribute('aria-label')).toBe('Chọn game');
+    expect(radiogroup().getAttribute('aria-label')).toBe('Mẫu theo tuyển thủ');
 
     expect(chips().map((b) => [b.dataset.game, b.textContent?.trim()])).toEqual([
       ['CS2', 'CS2 10'],
@@ -289,34 +293,39 @@ describe('ProPresetsDialog (PRO47)', () => {
     expect(sensitiveIds).not.toContain('elige');
   });
 
-  it('renders exact full source text for one preset of each kind in vi, en, and zh', async () => {
+  it('renders exact full source text and nowrap date span for one preset of each kind in vi, en, and zh', async () => {
     const cases = [
       {
         id: 'donk',
+        date: '2026-12-11',
         vi: 'Số lấy từ profile Wooting mà prosettings.net ghi cho tuyển thủ này (2026-12-11).',
         en: 'Values from the Wooting profile that prosettings.net lists for this player (2026-12-11).',
         zh: '数值取自 prosettings.net 为该选手列出的 Wooting 配置（2026-12-11）。',
       },
       {
         id: 'kronik',
+        date: '2026-12-24',
         vi: 'Số lấy từ profile của tuyển thủ trong bài hướng dẫn của Wooting (đọc ngày 2026-12-24).',
         en: "Values from the player's profile in Wooting's own game guide (read on 2026-12-24).",
         zh: '数值取自 Wooting 官方游戏指南中该选手的配置（读取于 2026-12-24）。',
       },
       {
         id: 'niko',
+        date: '2026-04-08',
         vi: 'Số do báo chí và blog của Razer ghi lại (2026-04-08), không có profile gốc.',
         en: "Values reported by the press and Razer's blog (2026-04-08). There is no original profile.",
         zh: '数值来自媒体报道和 Razer 博客（2026-04-08），没有原始配置。',
       },
       {
         id: 'mrekk',
-        vi: 'Số lấy từ osuconfigs.com, nơi gom cấu hình của người chơi osu! (đọc ngày 2026-12-24). Nguồn chỉ có một số cho phím gõ, mẫu áp nó cho mọi phím.',
+        date: '2026-12-24',
+        vi: 'Số lấy từ osuconfigs.com, nơi gom cấu hình của người chơi osu! (đọc ngày 2026-12-24). Nguồn chỉ ghi một con số cho các phím gõ, mẫu áp con số đó cho mọi phím.',
         en: "Values from osuconfigs.com, which collects osu! players' setups (read on 2026-12-24). It lists one value for the tapping keys; the preset uses it for every key.",
         zh: '数值取自收集 osu! 玩家配置的 osuconfigs.com（读取于 2026-12-24）。来源仅列出击打键的一个数值，此预设将其用于所有按键。',
       },
       {
         id: 'tgltn',
+        date: '2026-12-24',
         vi: 'Profile do cộng đồng đăng trên Wootabase dưới tên tuyển thủ này (đọc ngày 2026-12-24), chưa được xác nhận chính thức.',
         en: "A profile the community posted on Wootabase under this player's name (read on 2026-12-24). Nobody official has confirmed it.",
         zh: '社区在 Wootabase 上以该选手名义发布的配置（读取于 2026-12-24），未经官方确认。',
@@ -328,28 +337,54 @@ describe('ProPresetsDialog (PRO47)', () => {
       await flushPromises();
       for (const c of cases) {
         await pickPreset(c.id);
-        expect(document.body.querySelector('[data-testid="pro-source"]')?.textContent).toBe(c[loc]);
+        const src = document.body.querySelector<HTMLElement>('[data-testid="pro-source"]')!;
+        expect(src.textContent).toBe(c[loc]);
+        expect(src.querySelector('.pro__date')?.textContent).toBe(c.date);
       }
     }
   });
 
-  it('renders notes in exact required order and classes', async () => {
+  it('renders notes in exact required order, classes, and full literal text (including badge, capped > 1, and en/zh new keys)', async () => {
     device.layer0Unread = new Set([0]);
     device.version = { main: 1, sub: 2, hardware: 0, software: 0 };
 
-    // yay triggers: no-keymap, capped (Esc/Space/LWin 4.0 on 3.31mm Max), no-mode2, sensitive, snap, scope, source, disclaimer.
+    // yay triggers: no-keymap, capped (Esc/Space/LWin = 3 keys at 4.0 on 3.31mm Max), no-mode2, sensitive, snap, scope, source, disclaimer.
     await pickPreset('yay');
     const yayNotes = [...document.body.querySelectorAll<HTMLElement>('.pro__notes > .pro__note')];
-    expect(yayNotes.map((el) => el.dataset.testid ?? 'scope')).toEqual([
+    expect(yayNotes.map((el) => el.dataset.testid)).toEqual([
       'pro-no-keymap',
       'pro-capped',
       'pro-no-mode2',
       'pro-sensitive',
       'pro-snap',
-      'scope',
+      'pro-scope',
       'pro-source',
       'pro-disclaimer',
     ]);
+    expect(document.body.querySelector('[data-testid="pro-no-keymap"]')?.textContent).toBe(
+      'Cần đọc keymap của profile này trước.',
+    );
+    expect(document.body.querySelector('[data-testid="pro-capped"]')?.textContent).toBe(
+      '3 phím có hành trình ngắn hơn, nên điểm nhận được giảm cho vừa.',
+    );
+    expect(document.body.querySelector('[data-testid="pro-no-mode2"]')?.textContent).toBe(
+      'Firmware này chỉ có Rapid Trigger liên tục, nên mẫu dùng chế độ đó.',
+    );
+    expect(document.body.querySelector('[data-testid="pro-sensitive"]')?.textContent).toBe(
+      'Có phím nhận ở dưới 0.2 mm: rất nhạy, để hờ tay cũng có thể nhận phím.',
+    );
+    expect(document.body.querySelector('[data-testid="pro-snap"]')?.textContent).toBe(
+      'Profile gốc còn bật SOCD cho vài cặp phím. Mẫu này không bật.',
+    );
+    expect(document.body.querySelector('[data-testid="pro-scope"]')?.textContent).toBe(
+      'Ghi lên mọi phím của profile đang dùng, không theo vùng đang chọn. Keymap, phím nâng cao và đèn giữ nguyên. Một lần Ctrl+Z là hoàn tác hết.',
+    );
+    expect(document.body.querySelector('[data-testid="pro-source"]')?.textContent).toBe(
+      'Số lấy từ profile Wooting mà prosettings.net ghi cho tuyển thủ này (2026-12-14).',
+    );
+    expect(document.body.querySelector('[data-testid="pro-disclaimer"]')?.textContent).toBe(
+      'Switch khác nhau nên cảm giác có thể khác. EverDriver không liên kết với tuyển thủ hay hãng bàn phím của họ.',
+    );
     expect(document.body.querySelector('[data-testid="pro-sensitive"]')?.classList.contains('pro__note--info')).toBe(true);
     expect(document.body.querySelector('[data-testid="pro-source"]')?.classList.contains('pro__note--source')).toBe(true);
     expect(document.body.querySelector('[data-testid="pro-disclaimer"]')?.classList.contains('pro__note--source')).toBe(true);
@@ -357,27 +392,69 @@ describe('ProPresetsDialog (PRO47)', () => {
     // donk triggers CS2 note right between no-mode2 and scope.
     await pickPreset('donk');
     const donkNotes = [...document.body.querySelectorAll<HTMLElement>('.pro__notes > .pro__note')];
-    expect(donkNotes.map((el) => el.dataset.testid ?? 'scope')).toEqual([
+    expect(donkNotes.map((el) => el.dataset.testid)).toEqual([
       'pro-no-keymap',
       'pro-capped',
       'pro-no-mode2',
       'pro-cs2',
-      'scope',
+      'pro-scope',
       'pro-source',
       'pro-disclaimer',
     ]);
+    expect(document.body.querySelector('[data-testid="pro-cs2"]')?.textContent).toBe(
+      'Máy chủ CS2 của Valve có thể kick người dùng SOCD hoặc Rappy Snappy. Mẫu này không bật chúng.',
+    );
 
-    // tenz triggers TenZ note right between capped and scope (all cont -> no no-mode2).
+    // tenz triggers TenZ note right between capped (4 keys) and scope (all cont -> no no-mode2).
     await pickPreset('tenz');
     const tenzNotes = [...document.body.querySelectorAll<HTMLElement>('.pro__notes > .pro__note')];
-    expect(tenzNotes.map((el) => el.dataset.testid ?? 'scope')).toEqual([
+    expect(tenzNotes.map((el) => el.dataset.testid)).toEqual([
       'pro-no-keymap',
       'pro-capped',
       'pro-tenz',
-      'scope',
+      'pro-scope',
       'pro-source',
       'pro-disclaimer',
     ]);
+    expect(document.body.querySelector('[data-testid="pro-tenz"]')?.textContent).toBe(
+      'TenZ còn dùng Rappy Snappy cho A/D và W/S. Mẫu này không bật.',
+    );
+
+    // tgltn has badge + sensitive + snap + source + disclaimer: check literal text in vi, en, zh.
+    await pickPreset('tgltn');
+    expect(document.body.querySelector('[data-testid="pro-community"]')?.textContent).toBe('Cộng đồng');
+
+    await setLocale('en');
+    await flushPromises();
+    expect(document.body.querySelector('[data-testid="pro-community"]')?.textContent).toBe('Community');
+    expect(document.body.querySelector('[data-testid="pro-sensitive"]')?.textContent).toBe(
+      'Some keys actuate below 0.2 mm. That is very sensitive: a resting finger can press them.',
+    );
+    expect(document.body.querySelector('[data-testid="pro-snap"]')?.textContent).toBe(
+      'The original profile also turns on SOCD for some key pairs. This preset does not.',
+    );
+    expect(document.body.querySelector('[data-testid="pro-source"]')?.textContent).toBe(
+      "A profile the community posted on Wootabase under this player's name (read on 2026-12-24). Nobody official has confirmed it.",
+    );
+    expect(document.body.querySelector('[data-testid="pro-disclaimer"]')?.textContent).toBe(
+      "Switches differ, so it may feel different. EverDriver is not affiliated with the player or their keyboard's maker.",
+    );
+
+    await setLocale('zh');
+    await flushPromises();
+    expect(document.body.querySelector('[data-testid="pro-community"]')?.textContent).toBe('社区');
+    expect(document.body.querySelector('[data-testid="pro-sensitive"]')?.textContent).toBe(
+      '部分按键的触发点低于 0.2 mm，非常灵敏，手指轻放也可能触发。',
+    );
+    expect(document.body.querySelector('[data-testid="pro-snap"]')?.textContent).toBe(
+      '原配置还为部分按键对开启了 SOCD。此预设不会开启。',
+    );
+    expect(document.body.querySelector('[data-testid="pro-source"]')?.textContent).toBe(
+      '社区在 Wootabase 上以该选手名义发布的配置（读取于 2026-12-24），未经官方确认。',
+    );
+    expect(document.body.querySelector('[data-testid="pro-disclaimer"]')?.textContent).toBe(
+      '轴体不同，手感可能不同。EverDriver 与该选手及其键盘厂商无关联。',
+    );
   });
 
   it('formats rule texts for split RT (tn1r), continuous RT (niko), no RT (donk rest), and all-keys (styko)', async () => {
@@ -639,7 +716,7 @@ describe('PRO47 i18n texts (vi, en, zh)', () => {
         zh: '数值来自媒体报道和 Razer 博客（{date}），没有原始配置。',
       },
       'pro.src.osuconfigs': {
-        vi: 'Số lấy từ osuconfigs.com, nơi gom cấu hình của người chơi osu! (đọc ngày {date}). Nguồn chỉ có một số cho phím gõ, mẫu áp nó cho mọi phím.',
+        vi: 'Số lấy từ osuconfigs.com, nơi gom cấu hình của người chơi osu! (đọc ngày {date}). Nguồn chỉ ghi một con số cho các phím gõ, mẫu áp con số đó cho mọi phím.',
         en: "Values from osuconfigs.com, which collects osu! players' setups (read on {date}). It lists one value for the tapping keys; the preset uses it for every key.",
         zh: '数值取自收集 osu! 玩家配置的 osuconfigs.com（读取于 {date}）。来源仅列出击打键的一个数值，此预设将其用于所有按键。',
       },
@@ -678,5 +755,59 @@ describe('PRO47 i18n texts (vi, en, zh)', () => {
     expect(t('pro.more', { n: 1 })).toBe('再显示 1 组按键');
     expect(t('pro.more', { n: 5 })).toBe('再显示 5 组按键');
     expect(t('pro.search', { n: 47 })).toBe('在 47 位选手中搜索');
+  });
+});
+
+function stripAtMedia(css: string): string {
+  const clean = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  let out = '';
+  let i = 0;
+  while (i < clean.length) {
+    const at = clean.indexOf('@media', i);
+    if (at === -1) {
+      out += clean.slice(i);
+      break;
+    }
+    out += clean.slice(i, at);
+    const open = clean.indexOf('{', at);
+    if (open === -1) break;
+    let depth = 1;
+    let j = open + 1;
+    while (j < clean.length && depth > 0) {
+      if (clean[j] === '{') depth++;
+      else if (clean[j] === '}') depth--;
+      j++;
+    }
+    i = j;
+  }
+  return out;
+}
+
+describe('ProPresetsDialog compiled CSS', () => {
+  it('keeps wide .pro__list scrolling (max-height 460px, overflow-y auto) and .pro__date nowrap', () => {
+    const file = 'src/components/performance/ProPresetsDialog.vue';
+    const src = readFileSync(resolve(file), 'utf8');
+    const { descriptor } = parse(src);
+    const scopedBlock = descriptor.styles.find((s) => s.scoped);
+    expect(scopedBlock).toBeDefined();
+
+    const compiled = compileStyle({
+      source: scopedBlock!.content,
+      filename: file,
+      id: 'data-v-test',
+      scoped: true,
+    });
+    expect(compiled.errors).toEqual([]);
+
+    const wideCss = stripAtMedia(compiled.code);
+
+    const listMatch = wideCss.match(/\.pro__list\[data-v-test\]\s*\{([^}]*)\}/);
+    expect(listMatch, 'wide .pro__list rule missing').not.toBeNull();
+    expect(listMatch![1]).toMatch(/max-height:\s*460px\b/);
+    expect(listMatch![1]).toMatch(/overflow-y:\s*auto\b/);
+
+    const dateMatch = wideCss.match(/\.pro__date\[data-v-test\]\s*\{([^}]*)\}/);
+    expect(dateMatch, '.pro__date rule missing').not.toBeNull();
+    expect(dateMatch![1]).toMatch(/white-space:\s*nowrap\b/);
   });
 });

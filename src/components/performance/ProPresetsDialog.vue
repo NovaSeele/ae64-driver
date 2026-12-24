@@ -63,6 +63,15 @@ const shownGroups = computed(() => (
 ));
 const hiddenGroupCount = computed(() => Math.max(0, chosen.value.groups.length - shownGroups.value.length));
 const isSensitive = computed(() => chosen.value.rest.act < 0.2 || chosen.value.groups.some((g) => g.act < 0.2));
+// Split the translated source sentence at the ISO date so CSS can keep the date on one line without altering copy/SR text.
+const sourceParts = computed(() => {
+  const { kind, date } = chosen.value.source;
+  const full = t(SOURCE_KEYS[kind], { date });
+  const at = full.indexOf(date);
+  return at < 0
+    ? { before: full, date: '', after: '' }
+    : { before: full.slice(0, at), date, after: full.slice(at + date.length) };
+});
 
 function scrollChosenIntoView() {
   const radio = listRef.value?.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]');
@@ -269,8 +278,8 @@ function onApply() {
             <p v-if="chosen.game === 'CS2'" class="pro__note" data-testid="pro-cs2">{{ t('pro.cs2Note') }}</p>
             <p v-if="chosen.id === 'tenz'" class="pro__note" data-testid="pro-tenz">{{ t('pro.tenzNote') }}</p>
             <p v-if="chosen.snap" class="pro__note" data-testid="pro-snap">{{ t('pro.snapNote') }}</p>
-            <p class="pro__note">{{ t('pro.scope') }}</p>
-            <p class="pro__note pro__note--source" data-testid="pro-source">{{ t(SOURCE_KEYS[chosen.source.kind], { date: chosen.source.date }) }}</p>
+            <p class="pro__note" data-testid="pro-scope">{{ t('pro.scope') }}</p>
+            <p class="pro__note pro__note--source" data-testid="pro-source">{{ sourceParts.before }}<span v-if="sourceParts.date" class="pro__date">{{ sourceParts.date }}</span>{{ sourceParts.after }}</p>
             <p class="pro__note pro__note--source" data-testid="pro-disclaimer">{{ t('pro.disclaimer') }}</p>
           </div>
         </div>
@@ -614,6 +623,10 @@ function onApply() {
 .pro__note--source {
   font-size: var(--fs-caption);
   color: var(--fg-3);
+}
+
+.pro__date {
+  white-space: nowrap;
 }
 
 @media (max-width: 560px) {

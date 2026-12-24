@@ -17,7 +17,7 @@ export const proPresetsVi = {
   'pro.src.prosettings': 'Số lấy từ profile Wooting mà prosettings.net ghi cho tuyển thủ này ({date}).',
   'pro.src.wooting': 'Số lấy từ profile của tuyển thủ trong bài hướng dẫn của Wooting (đọc ngày {date}).',
   'pro.src.interview': 'Số do báo chí và blog của Razer ghi lại ({date}), không có profile gốc.',
-  'pro.src.osuconfigs': 'Số lấy từ osuconfigs.com, nơi gom cấu hình của người chơi osu! (đọc ngày {date}). Nguồn chỉ có một số cho phím gõ, mẫu áp nó cho mọi phím.',
+  'pro.src.osuconfigs': 'Số lấy từ osuconfigs.com, nơi gom cấu hình của người chơi osu! (đọc ngày {date}). Nguồn chỉ ghi một con số cho các phím gõ, mẫu áp con số đó cho mọi phím.',
   'pro.src.community': 'Profile do cộng đồng đăng trên Wootabase dưới tên tuyển thủ này (đọc ngày {date}), chưa được xác nhận chính thức.',
   'pro.disclaimer': 'Switch khác nhau nên cảm giác có thể khác. EverDriver không liên kết với tuyển thủ hay hãng bàn phím của họ.',
   'pro.scope': 'Ghi lên mọi phím của profile đang dùng, không theo vùng đang chọn. Keymap, phím nâng cao và đèn giữ nguyên. Một lần Ctrl+Z là hoàn tác hết.',
