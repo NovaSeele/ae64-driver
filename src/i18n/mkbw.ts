@@ -1,7 +1,6 @@
 // MKB-W (generic keyboard writes) strings (Vietnamese), DESIGN MKB v6.29–v6.40 §14. Merged into ./vi.ts.
 export const mkbwVi = {
   // §14.2 out-of-scope reasons
-  'mkbw.scope.macro': 'Chưa hỗ trợ sửa macro trên bàn phím này.',
   'mkbw.scope.polling': 'Chưa hỗ trợ đổi polling rate trên bàn phím này.',
   'mkbw.scope.readOnlySetting': 'Chưa hỗ trợ đổi mục này trên bàn phím này.',
 

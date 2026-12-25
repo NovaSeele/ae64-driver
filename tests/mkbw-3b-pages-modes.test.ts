@@ -1,5 +1,5 @@
 // MKB-W step 3b-B / RG14 (pages part): under every mode (`production`, `desktop`, `test`, `development`),
-// all pages in Worker 3b-B's lane show MKB-W UI (`[data-testid^="mkbw-page-line"]` and `macro-scope-reason`).
+// all pages in Worker 3b-B's lane show MKB-W UI (`[data-testid^="mkbw-page-line"]`); the Macro page only says it is unsupported.
 // NO top-level vi.mock of constants.ts so the real shipped WRITE_DENYLIST (empty) is tested.
 // MW10-5 is retired; kills MW14-2 (pages part).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -134,7 +134,7 @@ async function loadEnvForMode(mode: 'production' | 'desktop' | 'test' | 'develop
 
 describe('RG14 (pages): MKB-W page UI shown under production, desktop, test, and development (MW14-2)', () => {
   it.each(['production', 'desktop', 'test', 'development'] as const)(
-    'MODE=%s: shows MKB-W page lines on all 5 writable pages and macro-scope-reason on MacroPage (kills MW14-2)',
+    'MODE=%s: shows MKB-W page lines on all 5 writable pages and only the unsupported card on MacroPage (kills MW14-2)',
     async (mode) => {
       const env = await loadEnvForMode(mode);
       try {
@@ -169,7 +169,7 @@ describe('RG14 (pages): MKB-W page UI shown under production, desktop, test, and
 
         const wMacro = await env.mountPage(env.MacroPage);
         expect(wMacro.find('[data-testid^="mkbw-page-line"]').exists()).toBe(false);
-        expect(wMacro.find('[data-testid="macro-scope-reason"]').text()).toBe(env.t('mkbw.scope.macro'));
+        expect(wMacro.find('[data-testid="macro-unsupported"]').text()).toBe(env.t('mkb.page.macroUnsupported'));
         expect(wMacro.findAll('a')).toHaveLength(0);
         wMacro.unmount();
       } finally {

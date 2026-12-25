@@ -287,6 +287,15 @@ describe('veil and panel floor at runtime', () => {
     expect(veilSlider.attributes('aria-describedby')).toBeUndefined();
     expect(w.find('.wp__tick').exists()).toBe(false);
 
+    // The preview is covered as much as the page, and follows the slider
+    const mini = () => (w.find('.wp__wall').element as HTMLElement).style.getPropertyValue('--wall-veil');
+    expect(mini()).toBe('0.15');
+    await veilSlider.trigger('keydown', { key: 'End' });
+    expect(wallState.prefs.veil).toBe(1);
+    expect(mini()).toBe('1');
+    await veilSlider.trigger('keydown', { key: 'Home' });
+    expect(mini()).toBe('0');
+
     // Worst-case on Graphite has panel floor 94 % (> 75 %): describedby links to the floor note
     expect(panelSlider.attributes('aria-valuemin')).toBe('94');
     const descId = panelSlider.attributes('aria-describedby');

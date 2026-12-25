@@ -3,7 +3,6 @@ import type { mkbwVi } from '../mkbw';
 
 export const mkbwEn: Record<keyof typeof mkbwVi, string> = {
   // §14.2 out-of-scope reasons
-  'mkbw.scope.macro': 'Editing macros is not supported on this keyboard yet.',
   'mkbw.scope.polling': 'Changing the polling rate is not supported on this keyboard yet.',
   'mkbw.scope.readOnlySetting': 'Changing this is not supported on this keyboard yet.',
 

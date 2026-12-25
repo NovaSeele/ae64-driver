@@ -590,6 +590,7 @@ onBeforeUnmount(() => {
 
 /* D5. Row under the keyboard: keycap legend left (one item per meaning, items wrap whole), "Show raw ADC" right. */
 .aside { display: flex; flex-wrap: nowrap; align-items: flex-start; gap: var(--s-4); min-height: 36px; } /* = the Switch tab's selection bar */
+:root[data-wall] .aside { align-items: center; } /* on its plate the text would hang above an empty strip */
 .kblegend {
   flex: 1 1 auto; min-width: 0; margin: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--s-5);
   font-size: var(--fs-label); line-height: 22px; color: var(--fg-2);

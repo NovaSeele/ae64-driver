@@ -210,17 +210,14 @@ describe('F10 locked-page lines and Macro out-of-scope notice (MW10a-1, MW10a-2)
     }
   });
 
-  it('Macro: shows mkbw.scope.macro as sibling outside macro-unsupported with 0 links (writes off & on, kills MW10a-2)', async () => {
+  it('Macro: says once that macros are unsupported, with 0 links (writes off & on, kills MW10a-2)', async () => {
     const device = useDeviceStore();
     await device.connectGenericMock('g60', { latencyMs: 0 });
 
     // Writes off
     const { wrapper: wOff } = await mountComp(MacroPage, '/macro');
     expect(wOff.find('[data-testid="macro-unsupported"]').text()).toBe(t('mkb.page.macroUnsupported'));
-    const scopeOff = wOff.find('[data-testid="macro-scope-reason"]');
-    expect(scopeOff.exists()).toBe(true);
-    expect(scopeOff.text()).toBe(t('mkbw.scope.macro'));
-    expect(wOff.find('[data-testid="macro-unsupported"] [data-testid="macro-scope-reason"]').exists()).toBe(false);
+    expect(wOff.findAll('[role="note"]')).toHaveLength(0);
     expect(wOff.findAll('a')).toHaveLength(0);
     expect(wOff.find('[data-testid^="mkbw-page-line"]').exists()).toBe(false);
     wOff.unmount();
@@ -231,7 +228,7 @@ describe('F10 locked-page lines and Macro out-of-scope notice (MW10a-1, MW10a-2)
     await waitForAutoWrites(mkbw);
     const { wrapper: wOn } = await mountComp(MacroPage, '/macro');
     expect(wOn.find('[data-testid="macro-unsupported"]').text()).toBe(t('mkb.page.macroUnsupported'));
-    expect(wOn.find('[data-testid="macro-scope-reason"]').text()).toBe(t('mkbw.scope.macro'));
+    expect(wOn.findAll('[role="note"]')).toHaveLength(0);
     expect(wOn.findAll('a')).toHaveLength(0);
     expect(wOn.find('[data-testid^="mkbw-page-line"]').exists()).toBe(false);
   });

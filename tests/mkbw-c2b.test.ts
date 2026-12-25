@@ -730,9 +730,6 @@ describe('MKB-W i18n keys (DESIGN §14.2–§14.16)', () => {
       ['mkbw.restore.running', undefined,
         'Đang khôi phục bàn phím. Sửa tiếp khi khôi phục xong.',
         'Restoring the keyboard. Edit again when the restore ends.'],
-      ['mkbw.scope.macro', undefined,
-        'Chưa hỗ trợ sửa macro trên bàn phím này.',
-        'Editing macros is not supported on this keyboard yet.'],
       ['mkbw.scope.polling', undefined,
         'Chưa hỗ trợ đổi polling rate trên bàn phím này.',
         'Changing the polling rate is not supported on this keyboard yet.'],
@@ -1043,7 +1040,6 @@ describe('MKB-W i18n keys (DESIGN §14.2–§14.16)', () => {
 
     // Every leaf text that can fill a `{reason}` or `{error}` slot (E1–E7, feature checks, read-only targets, refusals, stops, E3 why, read why, restore errors, out-of-scope).
     const reasonFillers: (keyof typeof mkbwVi)[] = [
-      'mkbw.scope.macro',
       'mkbw.scope.polling',
       'mkbw.scope.readOnlySetting',
       'mkbw.e1.unlisted',

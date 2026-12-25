@@ -3,7 +3,6 @@ import type { mkbwVi } from '../mkbw';
 
 export const mkbwZh: Record<keyof typeof mkbwVi, string> = {
   // §14.2 out-of-scope reasons
-  'mkbw.scope.macro': '暂不支持在此键盘上编辑宏。',
   'mkbw.scope.polling': '暂不支持更改此键盘的回报率。',
   'mkbw.scope.readOnlySetting': '暂不支持更改此键盘的此项设置。',
 

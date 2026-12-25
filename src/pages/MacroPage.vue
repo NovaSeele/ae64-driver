@@ -14,7 +14,6 @@ import Dialog from '../components/ui/Dialog.vue';
 import ActionTable from '../components/macro/ActionTable.vue';
 import { MacroRecorder } from '../components/macro/recorder';
 import { useDeviceStore } from '../stores/device';
-import { isMkbwUiShown } from '../lib/mkbwUi';
 import { LAYER_NAMES, useKeymapStore } from '../stores/keymap';
 import { useHistoryStore } from '../stores/history';
 import {
@@ -42,7 +41,6 @@ const saving = ref(false);
 const confirmClear = ref(false);
 const confirmClearList = ref(false);
 const isGeneric = computed(() => device.support === 'generic');
-const showMkbw = computed(() => isMkbwUiShown(device));
 const readOnly = computed(() => !device.boardAllowed);
 
 let offProfile: (() => void) | null = null;
@@ -363,9 +361,6 @@ async function discard() {
       <Card data-testid="macro-unsupported">
         <p class="none">{{ t('mkb.page.macroUnsupported') }}</p>
       </Card>
-      <p v-if="showMkbw" class="mkbw-scope wall-plate" role="note" data-testid="macro-scope-reason">
-        {{ t('mkbw.scope.macro') }}
-      </p>
     </template>
 
     <Card v-else-if="macro.loadError" :title="t('macro.loadFailed')" :subtitle="macro.loadError">
@@ -635,6 +630,4 @@ async function discard() {
 .repeat { display: flex; align-items: center; justify-content: space-between; gap: var(--s-4); margin-top: var(--s-4); padding-top: var(--s-4); border-top: 1px solid var(--line-1); min-height: 36px; }
 .repeat__label { display: inline-flex; align-items: center; gap: var(--s-2); color: var(--fg-2); }
 .repeat :deep(.nf) { width: 140px; }
-.mkbw-scope { margin: 0; color: var(--fg-2); font-size: var(--fs-label); line-height: 18px; overflow-wrap: anywhere; }
-:root[data-wall] .mkbw-scope { margin-top: var(--s-3); }
 </style>

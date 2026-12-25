@@ -56,7 +56,6 @@ const PLATE_ELEMENTS: [string, string][] = [
   ['src/pages/TypingPage.vue', 'tt__top'],
   ['src/pages/KeymapPage.vue', 'km-warn'],
   ['src/pages/KeymapPage.vue', 'MkbwPageLine'],
-  ['src/pages/MacroPage.vue', 'mkbw-scope'],
   ['src/pages/MacroPage.vue', 'head'],
   ['src/pages/LightingPage.vue', 'wb__bar'],
   ['src/pages/LightingPage.vue', 'MkbwPageLine'],
@@ -150,13 +149,18 @@ describe('WALL plates and wallpaper-only styles', () => {
     expect(sfcParts('src/components/live/TestTab.vue').style).not.toMatch(/:root\[data-wall\]\s+\.kbfoot\b/);
     expect(sfcParts('src/pages/SettingsPage.vue').style).not.toMatch(/:root\[data-wall\]\s+\.settings-warn\b/);
     expect(sfcParts('src/components/shell/MkbwPageLine.vue').style).not.toMatch(/:root\[data-wall\]\s+\.mkbw-line\s*\{/);
-    expect(sfcParts('src/pages/MacroPage.vue').style).not.toMatch(/:root\[data-wall\]\s+\.mkbw-scope\s*\{[^}]*color:/);
     expect(sfcParts('src/pages/MacroPage.vue').style).not.toMatch(/:root\[data-wall\]\s+\.warn-note\b/);
     expect(sfcParts('src/pages/ProfilesPage.vue').style).not.toMatch(/:root\[data-wall\]\s+\.pfs__lock\b/);
     expect(sfcParts('src/pages/KeymapPage.vue').style).not.toMatch(/:root\[data-wall\]\s+\.km-(?:alert|factory)\b/);
     expect(sfcParts('src/components/performance/TravelTab.vue').style).not.toMatch(/:root\[data-wall\]\s+\.ro-note\b/);
     expect(sfcParts('src/components/advanced/AdvancedTab.vue').style).not.toMatch(/:root\[data-wall\]\s+\.ro-note\b/);
     expect(sfcParts('src/pages/FirmwarePage.vue').style).not.toMatch(/:root\[data-wall\]\s+\.fw-other\b/);
+  });
+
+  it('Calibration: the lines beside the keyboard are centred on their plate, only over a wallpaper', () => {
+    const { style } = sfcParts('src/components/calibration/CalibrationView.vue');
+    expect(style).toMatch(/\n\.aside \{[^}]*align-items: flex-start;/);
+    expect(style).toContain('\n:root[data-wall] .aside { align-items: center; }');
   });
 
   it('disabled controls fade less over a wallpaper, and as before without one', () => {
