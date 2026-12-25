@@ -838,6 +838,50 @@ describe('MODE-3 §14.12.1 restore and system mode', () => {
     assertNeverSent020402(mock);
   });
 
+  it('T1 (§14.12.1 step 4): mode flips before Plan A opening 02 04 01 and flips back during Plan A read -> 0 writes, stopped with whyModeChanged', async () => {
+    const { mock, device, mkbw } = await connectG60({ keymapBanks: true });
+    const winBefore = snapshotRamAndFlash(mock, 0);
+    const macBefore = snapshotRamAndFlash(mock, 1);
+
+    // Step 1 start read sees M=0 (Windows), then board flips to macOS (1) BEFORE Plan A's opening 02 04 01.
+    const origGetMode = mock.getSystemMode.bind(mock);
+    let modeReads = 0;
+    vi.spyOn(mock, 'getSystemMode').mockImplementation(async () => {
+      modeReads++;
+      const m = await origGetMode();
+      if (modeReads === 1) mock.setHardwareSystemMode(1);
+      return m;
+    });
+    // If Plan A's opening 02 04 01 check were missing, board flips BACK to M=0 on layer 1 so closing 02 04 01 equals M again.
+    const origGetRow = mock.getKeymapRow.bind(mock);
+    let flippedBack = false;
+    vi.spyOn(mock, 'getKeymapRow').mockImplementation(async (layer, row) => {
+      if (!flippedBack && layer === 1) {
+        flippedBack = true;
+        mock.setHardwareSystemMode(0);
+      }
+      return origGetRow(layer, row);
+    });
+
+    clearToasts();
+    const startIdx = mock.frameLog.length;
+    const res = await mkbw.restoreFromBaseline(0);
+    expect(res.ok).toBe(false);
+    expect(res.message).toBe(tr('mkbw.restore.stopped', {
+      what: tr('mkbw.restore.phasePlanA'),
+      reason: tr('mkbw.restore.whyModeChanged', { mode: tr('settings.systemModeMac') }),
+    }));
+    assertNoOtherProfileText(res.message);
+    const sent = mock.frameLog.slice(startIdx).map((e) => e.req);
+    expect(sent.filter(isWriteCommand)).toEqual([]);
+    expect(flippedBack).toBe(false);
+    expectBankUnchanged(mock, 0, winBefore);
+    expectBankUnchanged(mock, 1, macBefore);
+    expect(device.keyboardMode).toBe(1);
+    expect(useToast().items.value).toHaveLength(1);
+    assertNeverSent020402(mock);
+  });
+
   it.each([true, false])('Bug case #3 & timing (c) (keymapBanks=%s): mode changes between Plan A read and first write -> keymap dropped unwritten (otherMode), lighting commits, restore stops with whyModeChanged', async (keymapBanks) => {
     const { mock, device, mkbw, keymap, lighting, sync } = await connectG60({ keymapBanks });
     await keymap.load();
@@ -1272,6 +1316,110 @@ describe('MODE-3 §14.11.1 journal, replug check, M3-1, Keep, and card', () => {
     expect(resMacFile.ok, resMacFile.message).toBe(true);
     expect(mock2.frameLog.slice(fStart).filter((e) => e.req[0] === 0x03 && e.req[1] === 0x04)).toEqual([]);
     expect(m2.journal.map((e) => e.id)).toEqual(['old:1']);
+    assertNeverSent020402(mock2);
+  });
+
+  it('T2 (§14.12.1 step 3, forceTargets): same-mode baseline restore leaves out other-mode open onCommit keymap entry whose value already equals baseline', async () => {
+    const { mock, device, mkbw } = await connectG60({ keymapBanks: true });
+    const kbKey = mkbw.activeKbKey!;
+    const rec = readStoredRecordRaw(kbKey) as unknown as MkbwRecord;
+    const lwin = device.keys.find((k) => k.row === 5 && k.col === 1)!;
+
+    // Replug in Windows (0) with an open onCommit keymap entry of the OTHER mode (macOS, 1) naming lwin,
+    // whose Windows value already equals the Windows baseline.
+    const mock2 = mock.replug();
+    const winBefore = snapshotRamAndFlash(mock2, 0);
+    const macBefore = snapshotRamAndFlash(mock2, 1);
+    seedRecord(kbKey, {
+      v: 2,
+      baselines: rec.baselines,
+      journal: [{
+        id: 'old:1', profile: 0, kind: 'keymap', applied: 'onCommit',
+        targets: [{ target: `keymap:0:${lwin.row},${lwin.col}`, before: 0x00e2 }],
+        state: 'stray', mode: 1,
+      }],
+    });
+
+    setActivePinia(createPinia());
+    const d2 = useDeviceStore();
+    const m2 = useMkbwStore();
+    await d2.adoptFromFirmware(mock2, true);
+    await m2.waitForFactsRead();
+    expect(d2.keyboardMode).toBe(0);
+    expect(m2.getBaseline(0)?.global.systemMode).toBe(0);
+    expect(m2.otherModeJournalIds.has('old:1')).toBe(true);
+
+    const startIdx = mock2.frameLog.length;
+    const res = await m2.restoreFromBaseline(0);
+    expect(res.ok, res.message).toBe(true);
+    expect(res.message).toBe(tr('mkbw.restore.nothing'));
+
+    // Neither a 03 04 write nor a forceTargets verify-only read (03 03) or layout commit (02 02 04) is sent.
+    const sent = mock2.frameLog.slice(startIdx).map((e) => e.req);
+    expect(sent.filter((r) => r[0] === 0x03 && r[1] === 0x04)).toEqual([]);
+    expect(sent.filter((r) => r[0] === 0x03 && r[1] === 0x03)).toEqual([]);
+    expect(sent.filter((r) => r[0] === 0x02 && r[1] === 0x02 && r[2] === SAVE_GROUP.LAYOUT)).toEqual([]);
+    expect(sent.filter(isWriteCommand)).toEqual([]);
+    expect(m2.journal.map((e) => e.id)).toEqual(['old:1']);
+    expectBankUnchanged(mock2, 0, winBefore);
+    expectBankUnchanged(mock2, 1, macBefore);
+    assertNeverSent020402(mock2);
+  });
+
+  it('T3 (M3-1, never during a restore): mode change noticed by a restore with a blocking mode entry runs the replug check once after restore ends', async () => {
+    const { mock, device, mkbw } = await connectG60({ keymapBanks: true });
+    const kbKey = mkbw.activeKbKey!;
+    const lwin = device.keys.find((k) => k.row === 5 && k.col === 1)!;
+
+    // Save a macOS baseline so restoring it while the keyboard switched back to Windows notices the mode change.
+    mock.setHardwareSystemMode(1);
+    await mkbw.rebackupProfile();
+    const rec = readStoredRecordRaw(kbKey) as unknown as MkbwRecord;
+
+    // Replug in macOS (1) with a blocking Windows (0) keymap entry whose before differs from Windows default (0x00e3),
+    // so the post-restore replug check marks it 'differs' without triggering auto-resume.
+    const mock2 = mock.replug();
+    mock2.setHardwareSystemMode(1);
+    seedRecord(kbKey, {
+      v: 2,
+      baselines: rec.baselines,
+      journal: [{
+        id: 'old:1', profile: 0, kind: 'keymap', applied: 'onCommit',
+        targets: [{ target: `keymap:0:${lwin.row},${lwin.col}`, before: 0x0005 }],
+        state: 'stray', mode: 0,
+      }],
+    });
+
+    setActivePinia(createPinia());
+    const d2 = useDeviceStore();
+    const m2 = useMkbwStore();
+    await d2.adoptFromFirmware(mock2, true);
+    await m2.waitForFactsRead();
+    expect(d2.keyboardMode).toBe(1);
+    expect(m2.otherModeJournalIds.has('old:1')).toBe(true);
+
+    // Hardware flips back to Windows (0) before the idle poll; restoring the macOS baseline notices mode 0.
+    mock2.setHardwareSystemMode(0);
+    const startIdx = mock2.frameLog.length;
+    const res = await m2.restoreFromBaseline(0);
+    expect(res.ok).toBe(false);
+    expect(res.message).toBe(tr('mkbw.restore.whyOtherMode', {
+      a: tr('settings.systemModeMac'),
+      b: tr('settings.systemModeWin'),
+    }));
+    await m2.waitForFactsRead();
+
+    expect(d2.keyboardMode).toBe(0);
+    expect(m2.journal.map((e) => ({ id: e.id, state: e.state }))).toEqual([{ id: 'old:1', state: 'differs' }]);
+    expect(m2.lastReplugCheck?.stillDifferentCount).toBe(1);
+
+    // Exactly ONE replug check ran after the restore ended: one 03 03 key read (and 3 total 02 04 01: 1 restore start + 2 replug check).
+    const sent = mock2.frameLog.slice(startIdx).map((e) => e.req);
+    const keyReads = sent.filter((r) => r[0] === 0x03 && r[1] === 0x03);
+    const modeReads = sent.filter((r) => r[0] === 0x02 && r[1] === 0x04 && r[2] === 0x01);
+    expect(keyReads).toHaveLength(1);
+    expect(modeReads).toHaveLength(3);
+    expect(sent.filter(isWriteCommand)).toEqual([]);
     assertNeverSent020402(mock2);
   });
 
