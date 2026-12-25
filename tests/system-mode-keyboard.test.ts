@@ -2421,4 +2421,133 @@ describe('N1 & N2 (REVIEW-MODE2-FIXES-ad3d3c8): dropped-edit counts after mid-ba
     expect(sync.pendingCount()).toBe(0);
     expect(sync.state).toBe('saved');
   });
+
+  it('A7, B6: unrelated job failing permanently during profile switch (A7) or mode switch (B6) keeps its own drop toast', async () => {
+    await setLocale('en');
+
+    // A7: profile-less job (profile: undefined) fails on attempt 3 while a profile-0 edit writes and profile switches 0 -> 1.
+    {
+      const mock = await connectAe64(true);
+      const device = useDeviceStore();
+      const perf = usePerformanceStore();
+      const sync = useSyncStore();
+      const toast = useToast();
+      await perf.load();
+
+      let globalFails = 0;
+      const globalJob: SyncJob = {
+        key: 'global:rgbSleep',
+        label: 'RGB sleep',
+        write: async () => {
+          globalFails++;
+          throw new Error('global-fail');
+        },
+      };
+      // Exhaust attempts 1 and 2 on the profile-less job.
+      sync.enqueue(globalJob);
+      await sync.flush().catch(() => undefined);
+      await sync.flush().catch(() => undefined);
+      expect(globalFails).toBe(2);
+
+      // Attempt 3 runs alongside a profile-0 perf write that switches profile 0 -> 1.
+      const origSet = MockTransport.prototype.setPerformance;
+      vi.spyOn(mock, 'setPerformance').mockImplementationOnce(async (...a) => {
+        mock.handle([0x02, 0x03, 0x02, 1]);
+        return origSet.apply(mock, a);
+      });
+      clearToasts();
+      perf.apply([KEY_Q.id], () => ({ rtPress: 0.4 }), 'RT press');
+      await sync.flush().catch(() => undefined);
+
+      expect(globalFails).toBe(3);
+      expect(device.activeProfile).toBe(1);
+      // Both the profile-switch warn toast (0 dropped!) AND the unrelated job's own error drop toast stay.
+      expect(toast.items.value).toHaveLength(2);
+      expect(toast.items.value.some((x) => x.kind === 'warn' && x.text === t('sync.switchedWhileSaving', { n: 2, k: 1 }))).toBe(true);
+      expect(toast.items.value.some((x) => x.kind === 'error' && x.text.includes('RGB sleep'))).toBe(true);
+      await device.disconnect({ flush: false });
+    }
+
+    // B6: lighting job (keymapMode: undefined) fails on attempt 3 while a keymap edit writes and mode switches 0 -> 1.
+    {
+      setActivePinia(createPinia());
+      clearToasts();
+      const mock = await connectAe64(true);
+      const device = useDeviceStore();
+      const keymap = useKeymapStore();
+      const lighting = useLightingStore();
+      const sync = useSyncStore();
+      const toast = useToast();
+      await keymap.load();
+      await lighting.load();
+
+      let lightFails = 0;
+      vi.spyOn(mock, 'setLightingBase').mockImplementation(async () => {
+        lightFails++;
+        throw new Error('light-fail');
+      });
+      lighting.applyBase(0, { brightness: 55 }, 'brightness');
+      await sync.flush().catch(() => undefined); // attempt 1
+      await sync.flush().catch(() => undefined); // attempt 2
+      expect(lightFails).toBe(2);
+
+      const origSetKey = MockTransport.prototype.setKeycode;
+      vi.spyOn(mock, 'setKeycode').mockImplementationOnce(async (pos, code, layer) => {
+        mock.handle([0x02, 0x04, 0x02, 1]);
+        return origSetKey.call(mock, pos, code, layer);
+      });
+      clearToasts();
+      keymap.applyKeycode([KEY_Q.id], 0x003a);
+      await sync.flush().catch(() => undefined);
+      await waitKeymapReady();
+
+      expect(lightFails).toBe(3);
+      expect(device.keyboardMode).toBe(1);
+      // Both the mode-switch warn toast (0 dropped keymaps!) AND the lighting job's own error drop toast stay.
+      expect(toast.items.value).toHaveLength(2);
+      expect(toast.items.value.some((x) => x.kind === 'warn' && x.text === t('sync.modeSwitchedWhileSaving', { mode: t('settings.systemModeMac'), k: 1 }))).toBe(true);
+      expect(toast.items.value.some((x) => x.kind === 'error')).toBe(true);
+    }
+  });
+
+  it('A3: attempt 3 written and then read back wrong because the profile switched is counted under "check", not "dropped"', async () => {
+    await setLocale('en');
+    const mock = await connectAe64(true);
+    const device = useDeviceStore();
+    const perf = usePerformanceStore();
+    const sync = useSyncStore();
+    const toast = useToast();
+    await perf.load();
+
+    // Attempts 1 & 2 fail before writing; attempt 3 writes, switches profile 0 -> 1, and fails verify (different profile value).
+    const origSet = MockTransport.prototype.setPerformance;
+    let setCalls = 0;
+    vi.spyOn(mock, 'setPerformance').mockImplementation(async (...a) => {
+      setCalls++;
+      if (setCalls <= 2) throw new Error('transient');
+      const r = await origSet.apply(mock, a);
+      mock.handle([0x02, 0x03, 0x02, 1]);
+      return r;
+    });
+    const origGet = MockTransport.prototype.getPerformance;
+    vi.spyOn(mock, 'getPerformance').mockImplementation(async (pos) => {
+      const p = await origGet.call(mock, pos);
+      return setCalls >= 3 ? { ...p, rtPress: 0.99 } : p;
+    });
+
+    perf.apply([KEY_Q.id], () => ({ rtPress: 0.4 }), 'RT press');
+    await sync.flush().catch(() => undefined); // attempt 1
+    await sync.flush().catch(() => undefined); // attempt 2
+    clearToasts();
+    await sync.flush().catch(() => undefined); // attempt 3: written, then verify fails on profile 1
+
+    expect(setCalls).toBe(3);
+    expect(device.activeProfile).toBe(1);
+    expect(sync.state).toBe('saved');
+    expect(sync.pendingCount()).toBe(0);
+    expect(toast.items.value).toHaveLength(1);
+    expect(toast.items.value[0].kind).toBe('warn');
+    // Plain "check 1 key" without "also dropped"!
+    expect(toast.items.value[0].text).toBe(t('sync.switchedWhileSaving', { n: 2, k: 1 }));
+  });
 });

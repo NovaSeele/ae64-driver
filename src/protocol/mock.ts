@@ -261,6 +261,7 @@ export class MockTransport extends BaseTransport {
   /** LED framebuffer reads (05 03) answer on a MessageChannel task instead of a timer (demo in the browser, see exchange). */
   private fastLedReplies: boolean;
   private replyPort: MessagePort | null = null;
+  private replyPortIn: MessagePort | null = null;
   private readonly replyQueue: (() => void)[] = [];
   private readonly keymapBanks: boolean;
   private readonly profiles: MockProfile[];
@@ -408,15 +409,23 @@ export class MockTransport extends BaseTransport {
   unplug(): void {
     if (!this.open) return;
     this.open = false;
-    for (const answer of this.replyQueue.splice(0)) answer();
+    this.flushReplyQueue(true);
     this.emitDisconnect();
   }
 
   async close(): Promise<void> {
     this.open = false;
+    this.flushReplyQueue(true);
+  }
+
+  private flushReplyQueue(closePorts: boolean): void {
     for (const answer of this.replyQueue.splice(0)) answer();
-    this.replyPort?.close();
-    this.replyPort = null;
+    if (closePorts) {
+      this.replyPort?.close();
+      this.replyPortIn?.close();
+      this.replyPort = null;
+      this.replyPortIn = null;
+    }
   }
 
   private travelTicker: ((now: number) => void) | null = null;
@@ -496,6 +505,7 @@ export class MockTransport extends BaseTransport {
       if (!bus.entered(this)) return Promise.reject(new Error('disconnected'));
       const late = bus.flags.enterLate || this.latencyMs;
       if (late > timeoutMs) return new Promise((_, reject) => setTimeout(() => reject(new TransportTimeoutError(Array.from(frame.slice(0, 2)))), timeoutMs));
+      if (late <= 0) return this.replySoon(Uint8Array.from({ length: 64 }, (_, i) => (i < 2 ? frame[i] : 0)));
       return new Promise((resolve) => setTimeout(() => resolve(Uint8Array.from({ length: 64 }, (_, i) => (i < 2 ? frame[i] : 0))), late));
     }
     const reply = this.handle(Array.from(frame));
@@ -504,19 +514,24 @@ export class MockTransport extends BaseTransport {
       return Promise.reject(new TransportTimeoutError(Array.from(frame.slice(0, 2))));
     }
     if (this.fastLedReplies && frame[0] === 0x05 && frame[1] === 0x03) return this.replySoon(reply);
+    if (this.latencyMs <= 0) return this.replySoon(reply);
     return new Promise((resolve) => setTimeout(() => resolve(reply), this.latencyMs));
   }
 
   /**
    * The reply on the next task, without a timer. A read loop awaits one reply after another: as timers those nest, and the
    * browser clamps a nested timer to 4 ms from the 5th level, so 10 LED packets took ~40 ms and the demo could not show
-   * more than ~25 frames a second. A MessageChannel task is not clamped (the real keyboard answers in ~1.15 ms).
+   * more than ~25 frames a second. A MessageChannel task is not clamped (the real keyboard answers in ~1.15 ms) and on
+   * Windows avoids the 15 ms timer tick for latencyMs: 0 while still yielding between frames and working with fake timers.
    */
   private replySoon(reply: Uint8Array): Promise<Bytes> {
+    if (typeof MessageChannel === 'undefined') return Promise.resolve().then(() => reply);
     if (!this.replyPort) {
       const ch = new MessageChannel();
       ch.port1.onmessage = () => this.replyQueue.shift()?.();
       (ch.port1 as unknown as { unref?: () => void }).unref?.(); // Node (tests): does not keep the process alive
+      (ch.port2 as unknown as { unref?: () => void }).unref?.();
+      this.replyPortIn = ch.port1;
       this.replyPort = ch.port2;
     }
     return new Promise((resolve) => {

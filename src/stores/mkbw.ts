@@ -2802,6 +2802,39 @@ export const useMkbwStore = defineStore('mkbw', () => {
   }
 
   /**
+   * After a good facts read under a verified mode, adopt layer 0 from the keymap just read when it differs
+   * from `device.layer0` (e.g. mode switched between connect-time layer-0 read and the first `02 04 01`, R3).
+   * Sends 0 frames; skipped if connection, profile, or mode moved on meanwhile.
+   */
+  function adoptVerifiedLayer0(
+    backup: MkbwBackup,
+    connAtStart: number,
+    profAtStart: number,
+    readMode: number | null,
+  ): void {
+    if (readMode === null) return;
+    if (
+      device.connection !== connAtStart
+      || device.activeProfile !== profAtStart
+      || !device.connected
+      || device.support !== 'generic'
+      || device.keyboardMode !== readMode
+    ) {
+      return;
+    }
+    const layer0Map = backup.keymap['0'];
+    if (!layer0Map || device.keys.length === 0) return;
+    const nextCodes = device.keys.map((k) => layer0Map[`${k.row},${k.col}`]?.value ?? device.layer0[k.id] ?? 0);
+    const nextUnread = device.keys
+      .filter((k) => !(`${k.row},${k.col}` in layer0Map) && device.layer0Unread.has(k.id))
+      .map((k) => k.id);
+    const changed = nextCodes.length !== device.layer0.length
+      || nextUnread.length !== device.layer0Unread.size
+      || nextCodes.some((c, i) => device.layer0[i] !== c);
+    if (changed) device.setLayer0(nextCodes, nextUnread);
+  }
+
+  /**
    * Facts read for auto-resume (case 2) and profile change (case 3) (§14.3.1 S2PB-1, D1, v6.50 §14.5.1).
    * Keeps the read as baseline ONLY when that profile has none (never replaces an existing baseline).
    * Retries once immediately after a mode change during the read; follows the mode after the exclusive read ends.
@@ -2847,6 +2880,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
         }
         applyFacts(nextConnFacts, nextProfileFacts);
         await followReadModeAfterExclusive(readMode, connAtStart, sawModeChange);
+        if (!sawModeChange) adoptVerifiedLayer0(checked.backup, connAtStart, profAtStart, readMode);
         return true;
       } catch (err) {
         if (err instanceof BackupModeChangedError) {
@@ -3450,14 +3484,13 @@ export const useMkbwStore = defineStore('mkbw', () => {
     { flush: 'sync' },
   );
 
-  // DESIGN v6.50 §14.11.1 (M3-1): when the app's mode changes, clear goneJournalIds and otherModeJournalIds;
+  // DESIGN v6.50 §14.11.1 (M3-1): when the app's mode changes, clear otherModeJournalIds (goneJournalIds is light-only);
   // when a blocking entry has a mode (and no restore runs), run the replug check at once through the facts-task chain.
   watch(
     () => device.keyboardMode,
     (nextMode, prevMode) => {
       if (nextMode === prevMode || nextMode === null || prevMode === null) return;
       if (suppressModeWatchClear) return;
-      if (goneJournalIds.value.size > 0) goneJournalIds.value = new Set();
       if (otherModeJournalIds.value.size > 0) otherModeJournalIds.value = new Set();
       if (!wasConnectedGeneric || device.status !== 'connected' || device.support !== 'generic') return;
       if (restoreRunning.value || suppressModeWatchCheck) return;
@@ -4535,12 +4568,14 @@ export const useMkbwStore = defineStore('mkbw', () => {
         return { checkedCount: 0, stillDifferentCount: 0, comparisons: [], message: '', profile: checkProfile, failed: false };
       }
       const prevMode = device.keyboardMode;
+      let followP: Promise<void>;
       suppressModeWatchCheck = true;
       try {
-        await device.followKeyboardMode(observedModeChanged, 0, { from: prevMode }).catch(() => undefined);
+        followP = device.followKeyboardMode(observedModeChanged, 0, { from: prevMode });
       } finally {
         suppressModeWatchCheck = false;
       }
+      await followP.catch(() => undefined);
       if (
         device.connection !== connAtStart
         || device.activeProfile !== profAtStart
@@ -4615,14 +4650,16 @@ export const useMkbwStore = defineStore('mkbw', () => {
     // Sync the app's mode to startMode without wiping the freshly computed sets or scheduling a duplicate check.
     if (startMode !== null) {
       const prevMode = device.keyboardMode;
+      let followP: Promise<void> | null = null;
       suppressModeWatchClear = true;
       try {
         if (device.noteKeyboardMode(startMode)) {
-          await device.followKeyboardMode(startMode, 0, { from: prevMode }).catch(() => undefined);
+          followP = device.followKeyboardMode(startMode, 0, { from: prevMode });
         }
       } finally {
         suppressModeWatchClear = false;
       }
+      if (followP) await followP.catch(() => undefined);
     }
 
     // Writes resume automatically ONLY after facts read completes AND writes were not turned off (§14.3.1, §14.4.2, V14-3).
@@ -5672,7 +5709,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     ctx: JournalSourceContext,
     keyboardMode: number | null,
   ): boolean {
-    if (isOtherModeEntry(entry, keyboardMode)) return false;
+    if (entry.mode !== undefined && entry.mode !== keyboardMode) return false;
     if (entry.targets.length === 0) return false;
     return entry.targets.every(({ target, before }) => (
       journalBeforeUsable(target, before, ctx) && sourceHoldsTarget(target, entry.profile, source)
@@ -6137,11 +6174,12 @@ export const useMkbwStore = defineStore('mkbw', () => {
     }
 
     // DESIGN v6.48n N1 + v6.50 §14.12.1 step 3: never skip a target with an open onCommit journal entry on this profile
-    // (of matching mode) as "equal"; other-mode entries are left out via the shared filter.
+    // (of matching mode) as "equal"; other-mode entries and mode-tagged entries under unknown restoreMode are left out.
     const restoreProfile = source.profile ?? startActiveProfile;
     const forceTargets = new Set<string>();
     const profileOnCommit = journal.value.filter((e) => e.applied === 'onCommit' && e.profile === restoreProfile);
-    for (const entry of partitionJournalByMode(profileOnCommit, restoreMode).matching) {
+    for (const entry of profileOnCommit) {
+      if (entry.mode !== undefined && entry.mode !== restoreMode) continue;
       for (const { target } of entry.targets) forceTargets.add(target);
     }
 
@@ -6362,11 +6400,11 @@ export const useMkbwStore = defineStore('mkbw', () => {
     settleRestoredJournal(kbKey, coveredIds);
 
     // v6.45e: count distinct unusable targets in this restore's own scope (restore's profile or global;
-    // for baseline/file, only targets the source holds; other-mode entries excluded).
+    // for baseline/file, only targets the source holds; other-mode and unknown-mode entries excluded).
     const unusableTargets = new Set<string>();
     for (const entry of journal.value) {
       if (entry.profile !== null && entry.profile !== restoreProfile) continue;
-      if (isOtherModeEntry(entry, restoreMode)) continue;
+      if (entry.mode !== undefined && entry.mode !== restoreMode) continue;
       for (const { target, before } of entry.targets) {
         if (journalBeforeUsable(target, before, settleCtx)) continue;
         if (req.kind !== 'journal' && !sourceHoldsTarget(target, entry.profile, source)) continue;

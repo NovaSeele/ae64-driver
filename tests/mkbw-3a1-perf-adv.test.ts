@@ -1700,10 +1700,10 @@ describe('T18: Refusals send 0 write frames, revert UI, and preserve board befor
     // Trigger restoreFromBaseline with a deferred first read so mkbw.restoreRunning === true
     let releaseRestore!: () => void;
     const restoreGate = new Promise<void>((r) => { releaseRestore = r; });
-    const origGetLayout = mock.getLayoutStyle.bind(mock);
-    const holdSpy = vi.spyOn(mock, 'getLayoutStyle').mockImplementationOnce(async (row) => {
+    const origGetMode = mock.getSystemMode.bind(mock);
+    const holdSpy = vi.spyOn(mock, 'getSystemMode').mockImplementationOnce(async () => {
       await restoreGate;
-      return origGetLayout(row);
+      return origGetMode();
     });
     const restorePromise = mkbw.restoreFromBaseline(0);
     await flushPromises();

@@ -20,7 +20,7 @@ vi.mock('../src/protocol/constants', async (importOriginal) => {
 import GenericWriteCard from '../src/components/settings/GenericWriteCard.vue';
 import { routes } from '../src/router';
 import { MKBW_RULES_VERSION } from '../src/protocol/constants';
-import { SAVE_GROUP, TransportTimeoutError } from '../src/protocol';
+import { MockTransport, SAVE_GROUP, TransportTimeoutError } from '../src/protocol';
 import { createGenericMock, type GenericMockOptions, type GenericMockTransport } from '../src/protocol/mockGeneric';
 import { isWriteCommand } from '../src/protocol/safety';
 import {
@@ -33,12 +33,12 @@ import {
   type MkbwJournalEntry,
   type MkbwRecord,
 } from '../src/stores/mkbw';
-import { isOtherModeEntry, partitionJournalByMode, validateBackupFile } from '../src/lib/mkbwRestore';
+import { isOtherModeEntry, otherModeTargetCounts, partitionJournalByMode, validateBackupFile } from '../src/lib/mkbwRestore';
 import { useDeviceStore } from '../src/stores/device';
 import { useKeymapStore } from '../src/stores/keymap';
 import { useLightingStore } from '../src/stores/lighting';
 import { usePerformanceStore } from '../src/stores/performance';
-import { PermanentSyncError, useSyncStore } from '../src/stores/sync';
+import { PermanentSyncError, ReportedError, useSyncStore } from '../src/stores/sync';
 import { useToast } from '../src/components/ui/toast';
 import { setLocale } from '../src/i18n/locale';
 import { t as tr } from '../src/i18n/vi';
@@ -931,15 +931,45 @@ describe('MODE-3 §14.12.1 restore and system mode', () => {
     assertNeverSent020402(mock);
   });
 
-  it('restore timing (d), (e), (f), (g): D50-3 mismatch in Plan A, Step 6b after Plan A commit, flip during Plan B, flip during Final read -> all stop with whyModeChanged & quiet follow', async () => {
+  it('restore timing (d): D50-3 keymap read-back mismatch in Plan A caused by mode flip -> sessionStop, whyModeChanged, quiet follow', async () => {
+    const { mock, device, mkbw, keymap, sync } = await connectG60({ keymapBanks: true });
+    await keymap.load();
+    const qKey = device.keys.find((k) => k.row === 2 && k.col === 1)!;
+    const origCode = keymap.values[0][qKey.id];
+
+    keymap.applyKeycode([qKey.id], 0x0008);
+    await sync.flush();
+    const macBeforeD = snapshotRamAndFlash(mock, 1);
+    const origSetKey = mock.setKeycode.bind(mock);
+    vi.spyOn(mock, 'setKeycode').mockImplementationOnce(async (pos, code, layer) => {
+      await origSetKey(pos, code, layer); // writes into Win RAM
+      mock.setHardwareSystemMode(1); // flips to Mac before read-back
+      // Ensure Mac key differs from origCode so read-back genuinely mismatches
+      ramBankOf(mock, 1)[layer][pos.row][pos.col] = 0x0009;
+    });
+    clearToasts();
+    const resD = await mkbw.restoreFromBaseline(0);
+    expect(resD.ok).toBe(false);
+    expect(resD.message).toContain(tr('mkbw.restore.whyModeChanged', { mode: tr('settings.systemModeMac') }));
+    expect(resD.message).not.toContain(tr('mkbw.restore.whyError'));
+    expect(resD.message).not.toContain(tr('mkbw.stop.modeToast', { mode: tr('settings.systemModeMac') }));
+    expect(mkbw.boardStop).toBeNull();
+    expect(mkbw.sessionStop).not.toBeNull();
+    expect(flashBankOf(mock, 1)).toEqual(macBeforeD.flash); // Mac flash untouched (no commit!)
+    expect(mkbw.journal.some((e) => e.kind === 'keymap' && e.state === 'stray' && e.mode === 0)).toBe(true);
+    expect(device.keyboardMode).toBe(1);
+    expect(useToast().items.value).toHaveLength(1);
+    expect(origCode).not.toBe(0x0009);
+    assertNeverSent020402(mock);
+  });
+
+  it('restore timing (e): Step 6b mode flip after Plan A commits -> Plan B does not run, whyModeChanged, no stop, quiet follow', async () => {
     const { mock, device, mkbw, keymap, perf, sync } = await connectG60({ keymapBanks: true });
     await keymap.load();
     await perf.load();
     const qKey = device.keys.find((k) => k.row === 2 && k.col === 1)!;
-    const origCode = keymap.values[0][qKey.id];
     const origPress = perf.values[qKey.id].normalPress;
 
-    // (e) Step 6b after Plan A commits -> Plan B does NOT run, restore stops with whyModeChanged, no stop set
     keymap.applyKeycode([qKey.id], 0x0005);
     perf.apply([qKey.id], () => ({ normalPress: origPress === 1.5 ? 2.0 : 1.5 }), 'press');
     await sync.flush();
@@ -962,10 +992,18 @@ describe('MODE-3 §14.12.1 restore and system mode', () => {
     expect(mkbw.sessionStop).toBeNull();
     expect(device.keyboardMode).toBe(1);
     expect(useToast().items.value).toHaveLength(1);
+    assertNeverSent020402(mock);
+  });
 
-    // (f) Flip during Plan B (perf write) -> caught by Step 12 Final read BEFORE compareAfterRestore (never verifyMismatch!)
-    mock.setHardwareSystemMode(0);
-    device.keyboardMode = 0;
+  it('restore timing (f): mode flip during Plan B perf write -> caught by Step 12 Final read before compareAfterRestore, whyModeChanged, quiet follow', async () => {
+    const { mock, device, mkbw, perf, sync } = await connectG60({ keymapBanks: true });
+    await perf.load();
+    const qKey = device.keys.find((k) => k.row === 2 && k.col === 1)!;
+    const origPress = perf.values[qKey.id].normalPress;
+
+    perf.apply([qKey.id], () => ({ normalPress: origPress === 1.5 ? 2.0 : 1.5 }), 'press');
+    await sync.flush();
+
     const macBeforeF = snapshotRamAndFlash(mock, 1);
     const origSetPerf = mock.setPerformance.bind(mock);
     vi.spyOn(mock, 'setPerformance').mockImplementationOnce(async (pos, p) => {
@@ -985,10 +1023,11 @@ describe('MODE-3 §14.12.1 restore and system mode', () => {
     expectBankUnchanged(mock, 1, macBeforeF);
     expect(device.keyboardMode).toBe(1);
     expect(useToast().items.value).toHaveLength(1);
+    assertNeverSent020402(mock);
+  });
 
-    // (g) Flip during Final read (between first 03 01 and closing 02 04 01) -> phaseVerify + whyModeChanged
-    mock.setHardwareSystemMode(0);
-    device.keyboardMode = 0;
+  it('restore timing (g): mode flip during Step 12 Final read -> phaseVerify + whyModeChanged, quiet follow', async () => {
+    const { mock, device, mkbw } = await connectG60({ keymapBanks: true });
     const origGetRow = mock.getKeymapRow.bind(mock);
     let keymapReadCount = 0;
     const rowsPerFull = 4 * device.rows.length;
@@ -1007,35 +1046,6 @@ describe('MODE-3 §14.12.1 restore and system mode', () => {
     }));
     expect(device.keyboardMode).toBe(1);
     expect(useToast().items.value).toHaveLength(1);
-    vi.restoreAllMocks();
-
-    // (d) D50-3 in restore: keymap read-back mismatch caused by mode flip -> sessionStop stays, result is whyModeChanged (not modeToast, not whyError)
-    mock.setHardwareSystemMode(0);
-    device.keyboardMode = 0;
-    await keymap.load(true);
-    keymap.applyKeycode([qKey.id], 0x0008);
-    await sync.flush();
-    const macBeforeD = snapshotRamAndFlash(mock, 1);
-    const origSetKey = mock.setKeycode.bind(mock);
-    vi.spyOn(mock, 'setKeycode').mockImplementationOnce(async (pos, code, layer) => {
-      await origSetKey(pos, code, layer); // writes into Win RAM
-      mock.setHardwareSystemMode(1); // flips to Mac before read-back -> read-back reads Mac (origCode !== Mac? ensure diff!)
-      // Ensure Mac key differs from origCode so read-back genuinely mismatches
-      ramBankOf(mock, 1)[layer][pos.row][pos.col] = 0x0009;
-    });
-    clearToasts();
-    const resD = await mkbw.restoreFromBaseline(0);
-    expect(resD.ok).toBe(false);
-    expect(resD.message).toContain(tr('mkbw.restore.whyModeChanged', { mode: tr('settings.systemModeMac') }));
-    expect(resD.message).not.toContain(tr('mkbw.restore.whyError'));
-    expect(resD.message).not.toContain(tr('mkbw.stop.modeToast', { mode: tr('settings.systemModeMac') }));
-    expect(mkbw.boardStop).toBeNull();
-    expect(mkbw.sessionStop).not.toBeNull();
-    expect(flashBankOf(mock, 1)).toEqual(macBeforeD.flash); // Mac flash untouched (no commit!)
-    expect(mkbw.journal.some((e) => e.kind === 'keymap' && e.state === 'stray' && e.mode === 0)).toBe(true);
-    expect(device.keyboardMode).toBe(1);
-    expect(useToast().items.value).toHaveLength(1);
-    expect(origCode).not.toBe(0x0009);
     assertNeverSent020402(mock);
   });
 
@@ -1851,5 +1861,1274 @@ describe('N1 (generic runner modeGuard.after): dropped keymap counts and stop-to
       expect(useToast().items.value[0].text).toBe(tr('mkbw.storage.stopSaveFailed'));
       assertNeverSent020402(mock);
     }
+  });
+});
+
+// ============================================================================
+// 9. MODE-3 review findings (R2, R1, R4, R3)
+// ============================================================================
+describe('MODE-3 review findings (R2, R1, R4, R3)', () => {
+  it('R2: restore with unknown mode (/1 baseline, silent 02 04 01) neither settles nor force-writes mode-tagged journal entries; Keep stays available', async () => {
+    const { mock, device, mkbw } = await connectG60({ keymapBanks: true });
+    const kbKey = mkbw.activeKbKey!;
+    const rec = readStoredRecordRaw(kbKey) as unknown as MkbwRecord;
+    const q = device.keys.find((k) => k.row === 2 && k.col === 1)!;
+    const v1 = to082Backup(mkbw.getBaseline(0)!);
+    localStorage.setItem(`${MKBW_BACKUP_PREFIX}${rec.baselines[0]}`, JSON.stringify(v1));
+    const winBefore = ramBankOf(mock, 0)[0][q.row][q.col];
+
+    const mock2 = mock.replug();
+    // Windows keymap holds a wrong value for Q, the entry knows the right one; keyboard is in macOS now and silent on 02 04 01.
+    ramBankOf(mock2, 0)[0][q.row][q.col] = 0x0007;
+    flashBankOf(mock2, 0)[0][q.row][q.col] = 0x0007;
+    mock2.setHardwareSystemMode(1);
+    seedRecord(kbKey, {
+      v: 2,
+      baselines: rec.baselines,
+      journal: [{
+        id: 'old:1',
+        profile: 0,
+        kind: 'keymap',
+        applied: 'onCommit',
+        targets: [{ target: `keymap:0:${q.row},${q.col}`, before: winBefore }],
+        state: 'stray',
+        mode: 0,
+      }],
+    });
+    vi.spyOn(mock2, 'getSystemMode').mockRejectedValue(new TransportTimeoutError([0x02, 0x04, 0x01]));
+
+    setActivePinia(createPinia());
+    const d2 = useDeviceStore();
+    const m2 = useMkbwStore();
+    await d2.adoptFromFirmware(mock2, true);
+    await m2.waitForFactsRead();
+    await d2.checkKeyboardProfile();
+    await m2.waitForFactsRead();
+    expect(d2.keyboardMode).toBeNull();
+    expect(m2.otherModeJournalIds.has('old:1')).toBe(true);
+
+    const startIdx = mock2.frameLog.length;
+    const res = await m2.restoreFromBaseline(0);
+    await m2.waitForFactsRead();
+
+    expect(res.ok, res.message).toBe(true);
+    // Entry with mode: 0 must NOT be settled under unknown mode, writes stay off, Windows Q stays wrong, Keep stays available.
+    expect(m2.journal.map((e) => ({ id: e.id, mode: e.mode, state: e.state }))).toEqual([
+      { id: 'old:1', mode: 0, state: 'stray' },
+    ]);
+    expect(m2.writesActive).toBe(false);
+    expect(m2.otherModeJournalIds.has('old:1')).toBe(true);
+    expect(ramBankOf(mock2, 0)[0][q.row][q.col]).toBe(0x0007);
+    // forceTargets must NOT force-write or force-verify/commit Q on account of the mode: 0 entry either.
+    const sent = mock2.frameLog.slice(startIdx).map((e) => e.req);
+    expect(sent.filter((r) => r[0] === 0x03 && r[1] === 0x04 && r[2] === 0 && r[3] === q.row && r[4] === q.col)).toEqual([]);
+    expect(sent.filter((r) => r[0] === 0x03 && r[1] === 0x03 && r[2] === 0 && r[3] === q.row && r[4] === q.col)).toEqual([]);
+    assertNeverSent020402(mock2);
+  });
+
+  it('R1: mode flipping back during replug check follow reload triggers a fresh check and restores the card button', async () => {
+    const { mock, device, mkbw } = await connectG60({ keymapBanks: true });
+    const kbKey = mkbw.activeKbKey!;
+    const rec = readStoredRecordRaw(kbKey) as unknown as MkbwRecord;
+    const lwin = device.keys.find((k) => k.row === 5 && k.col === 1)!;
+
+    const mock2 = mock.replug();
+    seedRecord(kbKey, {
+      v: 2,
+      baselines: rec.baselines,
+      journal: [{
+        id: 'old:1',
+        profile: 0,
+        kind: 'keymap',
+        applied: 'onCommit',
+        targets: [{ target: `keymap:0:${lwin.row},${lwin.col}`, before: 0x0005 }],
+        state: 'stray',
+        mode: 0,
+      }],
+    });
+    setActivePinia(createPinia());
+    const d2 = useDeviceStore();
+    const m2 = useMkbwStore();
+    await d2.adoptFromFirmware(mock2, true);
+    await m2.waitForFactsRead();
+    expect(d2.keyboardMode).toBe(0);
+    expect(m2.journal[0].state).toBe('differs');
+
+    // Keyboard switches to macOS before "Đọc lại"; while the check's followKeyboardMode(1) reloads layer 0,
+    // keyboard flips back to Windows and idle poll follows it.
+    mock2.setHardwareSystemMode(1);
+    let modeOut = 0;
+    let armed = false;
+    mock2.onPacketRaw((dir, b) => {
+      if (dir !== 'out') return;
+      if (b[0] === 0x02 && b[1] === 0x04 && b[2] === 0x01) modeOut++;
+      if (modeOut >= 2 && !armed && b[0] === 0x03 && b[1] === 0x01) {
+        armed = true;
+        mock2.setHardwareSystemMode(0);
+        void d2.checkKeyboardProfile();
+      }
+    });
+
+    await m2.runReplugCheck();
+    await m2.waitForFactsRead();
+    await flushPromises();
+    await new Promise((q) => setTimeout(q, 30));
+    await m2.waitForFactsRead();
+    for (let i = 0; i < 3; i++) {
+      await d2.checkKeyboardProfile();
+      await m2.waitForFactsRead();
+    }
+
+    expect(armed).toBe(true);
+    expect(d2.keyboardMode).toBe(0);
+    expect(m2.journal.map((e) => ({ id: e.id, mode: e.mode, state: e.state }))).toEqual([
+      { id: 'old:1', mode: 0, state: 'differs' },
+    ]);
+    expect(m2.otherModeJournalIds.size).toBe(0);
+    expect(m2.lastReplugCheck?.otherModeCount).toBeUndefined();
+    expect(m2.lastReplugCheck?.stillDifferentCount).toBe(1);
+    const w = await mountCard();
+    expect(w.find('[data-testid="mkbw-restore-journal"]').exists()).toBe(true);
+    expect(w.get('[data-testid="mkbw-replug-status"]').text()).toContain(tr('mkbw.replug.stillDiff', { k: 1 }));
+    assertNeverSent020402(mock2);
+  });
+
+  it('R4: a gone light entry keeps its goneJournalIds flag and Keep button when the system mode switches', async () => {
+    const { mock, mkbw } = await connectG60({ keymapBanks: true });
+    const kbKey = mkbw.activeKbKey!;
+    const rec = readStoredRecordRaw(kbKey) as unknown as MkbwRecord;
+
+    const mock2 = mock.replug();
+    seedRecord(kbKey, {
+      v: 1,
+      baselines: rec.baselines,
+      journal: [{
+        id: 'gone:1',
+        profile: 0,
+        kind: 'ledPage',
+        applied: 'onCommit',
+        targets: [{ target: 'ledPage:0,9', before: [] }],
+        state: 'stray',
+      }],
+    });
+    setActivePinia(createPinia());
+    const d2 = useDeviceStore();
+    const m2 = useMkbwStore();
+    await d2.adoptFromFirmware(mock2, true);
+    await m2.waitForFactsRead();
+    await d2.checkKeyboardProfile();
+    const w = await mountCard();
+    await flushPromises();
+
+    expect(d2.keyboardMode).toBe(0);
+    expect(m2.goneJournalIds.has('gone:1')).toBe(true);
+    expect(w.find('[data-testid="mkbw-keep-values"]').exists()).toBe(true);
+    expect(w.get('[data-testid="mkbw-replug-status"]').text()).toContain(tr('mkbw.replug.gone', { k: 1 }));
+
+    // Switch mode to macOS (1): goneJournalIds and the Keep button MUST stay intact.
+    mock2.setHardwareSystemMode(1);
+    await d2.checkKeyboardProfile();
+    await m2.waitForFactsRead();
+    await flushPromises();
+    expect(d2.keyboardMode).toBe(1);
+    expect(m2.goneJournalIds.has('gone:1')).toBe(true);
+    expect(w.find('[data-testid="mkbw-keep-values"]').exists()).toBe(true);
+
+    // Switch back to Windows (0): still intact, and Keep still clears it.
+    mock2.setHardwareSystemMode(0);
+    await d2.checkKeyboardProfile();
+    await m2.waitForFactsRead();
+    await flushPromises();
+    expect(d2.keyboardMode).toBe(0);
+    expect(m2.goneJournalIds.has('gone:1')).toBe(true);
+    expect(w.find('[data-testid="mkbw-keep-values"]').exists()).toBe(true);
+
+    const keepRes = await m2.keepCurrentValues();
+    expect(keepRes.ok, keepRes.reason).toBe(true);
+    expect(m2.journal).toEqual([]);
+    assertNeverSent020402(mock2);
+  });
+
+  it('R3: mode switch between connect-time layer 0 read and first facts-read 02 04 01 updates device.layer0 without extra frames', async () => {
+    const mock = createGenericMock('g60', { latencyMs: 0, keymapBanks: true });
+    // Connect reads layer 0 in Windows (0); right before facts read's first 02 04 01, hardware flips to macOS (1).
+    const origGetMode = mock.getSystemMode.bind(mock);
+    let flipped = false;
+    vi.spyOn(mock, 'getSystemMode').mockImplementation(async () => {
+      if (!flipped) {
+        flipped = true;
+        mock.setHardwareSystemMode(1);
+      }
+      return origGetMode();
+    });
+
+    const device = useDeviceStore();
+    const mkbw = useMkbwStore();
+    await device.adoptFromFirmware(mock, true);
+    await waitForAutoWrites(mkbw);
+
+    const lwin = device.keys.find((k) => k.row === 5 && k.col === 1)!;
+    const lalt = device.keys.find((k) => k.row === 5 && k.col === 2)!;
+    expect(flipped).toBe(true);
+    expect(device.keyboardMode).toBe(1);
+    expect(mkbw.getBaseline(0)?.global.systemMode).toBe(1);
+    // device.layer0 now carries macOS labels (LAlt at 5,1 = 0x00e2, Cmd at 5,2 = 0x00e3), taken from the facts read!
+    expect(device.layer0[lwin.id]).toBe(0x00e2);
+    expect(device.layer0[lalt.id]).toBe(0x00e3);
+    // Zero extra frames after facts read's closing 02 04 01 + 02 03 01.
+    const cmds = mock.frameLog.map((e) => hexPrefix(e.req, 3));
+    expect(cmds.slice(-2)).toEqual(['02 04 01', '02 03 01']);
+    assertNeverSent020402(mock);
+  });
+});
+
+// ============================================================================
+// 10. T-1 mock contract + Section 3 MODE-3 fault coverage + Section 4 generic (G5, N2b)
+// ============================================================================
+describe('T-1: latencyMs 0 mocks answer asynchronously in order without setTimeout and work with fake timers', () => {
+  it('both MockTransport and GenericMockTransport answer async FIFO without setTimeout under fake timers', async () => {
+    vi.useFakeTimers();
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+
+    // 1. AE64 MockTransport with latencyMs: 0
+    const ae64 = new MockTransport({ latencyMs: 0, fastLedReplies: false });
+    let ae64Sync = false;
+    const order1: number[] = [];
+    const p1 = ae64.getActiveProfile().then(() => { ae64Sync = true; order1.push(1); });
+    const p2 = ae64.getSystemMode().then(() => { order1.push(2); });
+    const p3 = ae64.getProfileCount().then(() => { order1.push(3); });
+    expect(ae64Sync).toBe(false); // must be asynchronous
+    await Promise.all([p1, p2, p3]);
+    expect(order1).toEqual([1, 2, 3]);
+    await ae64.close();
+
+    // 2. GenericMockTransport with latencyMs: 0
+    const gen = createGenericMock('g60', { latencyMs: 0 });
+    let genSync = false;
+    const order2: number[] = [];
+    const g1 = gen.getActiveProfile().then(() => { genSync = true; order2.push(1); });
+    const g2 = gen.getSystemMode().then(() => { order2.push(2); });
+    const g3 = gen.getProfileCount().then(() => { order2.push(3); });
+    expect(genSync).toBe(false); // must be asynchronous
+    await Promise.all([g1, g2, g3]);
+    expect(order2).toEqual([1, 2, 3]);
+    await gen.close();
+
+    expect(setTimeoutSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe('MODE-3 review §3 fault guards (safety first)', () => {
+  it('Y17, M51, Y18: D50-3 keymap mismatch stop (edit, restore, and runner-only backstop) stops transport, disables writes, and logs written + read-back bytes', async () => {
+    // 1. Edit batch D50-3 mismatch with mkbw hooks: writesEnabled off, transport stopped & refuses direct write, writeLog has written+readBack bytes (M51 + Y18).
+    {
+      const { mock, device, mkbw, keymap, sync } = await connectG60({ keymapBanks: true });
+      await keymap.load();
+      const qKey = device.keys.find((k) => k.row === 2 && k.col === 1)!;
+      const origSet = mock.setKeycode.bind(mock);
+      vi.spyOn(mock, 'setKeycode').mockImplementationOnce(async (pos, code, layer) => {
+        await origSet(pos, code, layer);
+        mock.setHardwareSystemMode(1);
+        ramBankOf(mock, 1)[layer][pos.row][pos.col] = 0x001a;
+      });
+
+      keymap.applyKeycode([qKey.id], 0x0005);
+      await sync.flush().catch(() => undefined);
+
+      expect(mkbw.writesEnabled).toBe(false);
+      expect(mkbw.writesActive).toBe(false);
+      expect(mock.genericStopped).not.toBeNull();
+      expect(mock.hasGenericGrant).toBe(false);
+      await expect(mock.setKeycode(qKey, 0x0006, 0)).rejects.toThrow();
+
+      // Y18: write log entry records non-empty written and readBack hex frames.
+      const mismatchLog = mkbw.writeLog.find((entry) => entry.kind === 'keymap' && entry.result === 'mismatch');
+      expect(mismatchLog).toBeDefined();
+      expect(mismatchLog!.written.some((h) => h.startsWith('03 04'))).toBe(true);
+      expect(mismatchLog!.readBack.some((h) => h.startsWith('03 03'))).toBe(true);
+      await device.disconnect({ flush: false });
+    }
+
+    // 2. Restore D50-3 mismatch: writesEnabled off, transport stopped & refuses direct write (M51).
+    {
+      setActivePinia(createPinia());
+      localStorage.clear();
+      const { mock, device, mkbw, keymap, sync } = await connectG60({ keymapBanks: true });
+      await keymap.load();
+      const qKey = device.keys.find((k) => k.row === 2 && k.col === 1)!;
+      keymap.applyKeycode([qKey.id], 0x0008);
+      await sync.flush();
+
+      const origSet = mock.setKeycode.bind(mock);
+      vi.spyOn(mock, 'setKeycode').mockImplementationOnce(async (pos, code, layer) => {
+        await origSet(pos, code, layer);
+        mock.setHardwareSystemMode(1);
+        ramBankOf(mock, 1)[layer][pos.row][pos.col] = 0x0009;
+      });
+      const res = await mkbw.restoreFromBaseline(0);
+      expect(res.ok).toBe(false);
+      expect(mkbw.writesEnabled).toBe(false);
+      expect(mkbw.writesActive).toBe(false);
+      expect(mock.genericStopped).not.toBeNull();
+      expect(mock.hasGenericGrant).toBe(false);
+      await expect(mock.setKeycode(qKey, 0x0006, 0)).rejects.toThrow();
+      await device.disconnect({ flush: false });
+    }
+
+    // 3. Runner-only D50-3 mismatch without onModeStop hook: ensureTransportStopped stops the transport itself (Y17).
+    {
+      setActivePinia(createPinia());
+      localStorage.clear();
+      const { mock, device, sync } = await connectG60({ keymapBanks: true });
+      const qKey = device.keys.find((k) => k.row === 2 && k.col === 1)!;
+      const origCode = await mock.getKeycode(qKey, 0);
+      sync.setGenericHooks({});
+      mock.grantGenericWrites(['keymap']);
+      const origSet = mock.setKeycode.bind(mock);
+      vi.spyOn(mock, 'setKeycode').mockImplementationOnce(async (pos, code, layer) => {
+        await origSet(pos, code, layer);
+        mock.setHardwareSystemMode(1);
+        ramBankOf(mock, 1)[layer][pos.row][pos.col] = 0x001b;
+      });
+
+      const outcome = { reported: false, text: '', source: 'other' as const };
+      const ok = await sync.runGenericBatch([{
+        key: 'keymap:0:0:q',
+        kind: 'keymap',
+        group: SAVE_GROUP.LAYOUT,
+        profile: 0,
+        keymapMode: 0,
+        label: 'Q',
+        targets: [{ target: `keymap:0:${qKey.row},${qKey.col}`, before: origCode }],
+        write: async (t) => { await t.setKeycode(qKey, 0x0005, 0); },
+        verify: async (t) => (await t.getKeycode(qKey, 0)) === 0x0005,
+      }], { mode: 'edit', outcome });
+      expect(ok, `outcome=${JSON.stringify(outcome)} detail=${sync.lastErrorDetail}`).toBe(false);
+      expect(mock.genericStopped, `outcome=${JSON.stringify(outcome)} detail=${sync.lastErrorDetail}`).not.toBeNull();
+      expect(mock.hasGenericGrant).toBe(false);
+      await expect(mock.setKeycode(qKey, 0x0006, 0)).rejects.toThrow();
+    }
+  });
+
+  it('Y14, Y15: connection lost at mode read after keymap mismatch (Y14) and after commits (Y15) -> sync.lost, no stop, entries stay', async () => {
+    // Y14: connection lost during the mismatch 02 04 01 read -> sync.lost, NO board/session stop, entry stays.
+    {
+      const { mock, device, mkbw, keymap, sync } = await connectG60({ keymapBanks: true, quirks: { mismatchOn: '03 04' } });
+      const kbKey = mkbw.activeKbKey!;
+      await keymap.load();
+      const qKey = device.keys.find((k) => k.row === 2 && k.col === 1)!;
+
+      const origGetMode = mock.getSystemMode.bind(mock);
+      let modeCalls = 0;
+      vi.spyOn(mock, 'getSystemMode').mockImplementation(async () => {
+        modeCalls++;
+        if (modeCalls === 2) {
+          mock.replug();
+          throw new Error('disconnected');
+        }
+        return origGetMode();
+      });
+
+      keymap.applyKeycode([qKey.id], 0x0005);
+      await expect(sync.flush()).rejects.toThrow(tr('sync.lost'));
+      expect(mkbw.boardStop).toBeNull();
+      expect(mkbw.sessionStop).toBeNull();
+      const rec = readStoredRecordRaw(kbKey) as unknown as MkbwRecord;
+      expect(rec.stop).toBeNull();
+      expect(rec.journal).toHaveLength(1);
+    }
+
+    // Y15: connection lost during Step 6b's 02 04 01 read after commits -> sync.lost, no stop, entry stays (not removed by Step 7).
+    {
+      setActivePinia(createPinia());
+      localStorage.clear();
+      const { mock, device, mkbw, keymap, sync } = await connectG60({ keymapBanks: true });
+      const kbKey = mkbw.activeKbKey!;
+      await keymap.load();
+      const qKey = device.keys.find((k) => k.row === 2 && k.col === 1)!;
+
+      const origGetMode = mock.getSystemMode.bind(mock);
+      let modeCalls = 0;
+      vi.spyOn(mock, 'getSystemMode').mockImplementation(async () => {
+        modeCalls++;
+        if (modeCalls === 2) {
+          mock.replug();
+          throw new Error('disconnected');
+        }
+        return origGetMode();
+      });
+
+      keymap.applyKeycode([qKey.id], 0x0005);
+      await expect(sync.flush()).rejects.toThrow(tr('sync.lost'));
+      expect(mkbw.boardStop).toBeNull();
+      expect(mkbw.sessionStop).toBeNull();
+      const rec = readStoredRecordRaw(kbKey) as unknown as MkbwRecord;
+      expect(rec.stop).toBeNull();
+      expect(rec.journal).toHaveLength(1);
+    }
+  });
+
+  it('Y2: a light write reading back wrong when mode also switched causes a normal mismatch boardStop and sends no 02 04 01 for it', async () => {
+    const { mock, device, mkbw, keymap, lighting, sync } = await connectG60({ keymapBanks: true });
+    await keymap.load();
+    await lighting.load();
+    const qKey = device.keys.find((k) => k.row === 2 && k.col === 1)!;
+
+    // Put a keymap job in the same batch so modeGuard.real is populated (0); make the lighting write mismatch AND flip mode.
+    const origSetBase = mock.setLightingBase.bind(mock);
+    let lightWriteIdx = -1;
+    vi.spyOn(mock, 'setLightingBase').mockImplementationOnce(async (b) => {
+      lightWriteIdx = mock.frameLog.length;
+      await origSetBase(b);
+      mock.setHardwareSystemMode(1);
+    });
+    const origGetBase = mock.getLightingBase.bind(mock);
+    vi.spyOn(mock, 'getLightingBase').mockImplementationOnce(async (area) => {
+      const base = await origGetBase(area);
+      return { ...base, brightness: (base.brightness + 17) % 100 };
+    });
+
+    lighting.applyBase(0, { brightness: 55 }, 'brightness');
+    keymap.applyKeycode([qKey.id], 0x0005);
+    await sync.flush().catch(() => undefined);
+
+    expect(lightWriteIdx).toBeGreaterThanOrEqual(0);
+    expect(mkbw.boardStop).not.toBeNull();
+    expect(mkbw.sessionStop).toBeNull();
+    const afterLight = mock.frameLog.slice(lightWriteIdx).map((e) => e.req);
+    expect(afterLight.filter((r) => r[0] === 0x02 && r[1] === 0x04 && r[2] === 0x01)).toEqual([]);
+    assertNeverSent020402(mock);
+  });
+
+  it('M27, M28: closing 02 04 01 lost during replug check lets Keep clear mode-bearing entries but NOT plain entries', async () => {
+    const { mock, device, mkbw, perf } = await connectG60({ keymapBanks: true });
+    const kbKey = mkbw.activeKbKey!;
+    const rec = readStoredRecordRaw(kbKey) as unknown as MkbwRecord;
+    await perf.load();
+    const lwin = device.keys.find((k) => k.row === 5 && k.col === 1)!;
+    const qKey = device.keys.find((k) => k.row === 2 && k.col === 1)!;
+    const qPerf = structuredClone(perf.values[qKey.id]);
+
+    const mock2 = mock.replug();
+    seedRecord(kbKey, {
+      v: 2,
+      baselines: rec.baselines,
+      journal: [
+        {
+          id: 'mode:1', profile: 0, kind: 'keymap', applied: 'onCommit',
+          targets: [{ target: `keymap:0:${lwin.row},${lwin.col}`, before: 0x0005 }],
+          state: 'stray', mode: 0,
+        },
+        {
+          id: 'plain:1', profile: 0, kind: 'perf', applied: 'onCommit',
+          targets: [{ target: `perf:${qKey.row},${qKey.col}`, before: qPerf }],
+          state: 'stray',
+        },
+      ],
+    });
+    // Opening 02 04 01 succeeds (0), closing 02 04 01 fails with timeout!
+    const origGetMode = mock2.getSystemMode.bind(mock2);
+    let modeCalls = 0;
+    vi.spyOn(mock2, 'getSystemMode').mockImplementation(async () => {
+      modeCalls++;
+      if (modeCalls === 2) throw new TransportTimeoutError([0x02, 0x04, 0x01]);
+      return origGetMode();
+    });
+
+    setActivePinia(createPinia());
+    const d2 = useDeviceStore();
+    const m2 = useMkbwStore();
+    await d2.adoptFromFirmware(mock2, true);
+    await m2.waitForFactsRead();
+
+    expect(modeCalls).toBe(2);
+    expect(m2.lastReplugCheck?.failed).toBe(true);
+    expect(m2.otherModeJournalIds.has('mode:1')).toBe(true); // M27
+    expect(m2.otherModeJournalIds.has('plain:1')).toBe(false); // M28
+
+    // Keep clears ONLY mode:1, leaving plain:1 untouched.
+    const keepRes = await m2.keepCurrentValues();
+    expect(keepRes.ok, keepRes.reason).toBe(true);
+    expect(m2.journal.map((e) => e.id)).toEqual(['plain:1']);
+    assertNeverSent020402(mock2);
+  });
+
+  it('M17: Keep on a stray entry of the app\'s own mode when check could not read 02 04 01 is allowed via otherModeJournalIds', async () => {
+    const { mock, device, mkbw } = await connectG60({ keymapBanks: true });
+    const kbKey = mkbw.activeKbKey!;
+    const rec = readStoredRecordRaw(kbKey) as unknown as MkbwRecord;
+    const lwin = device.keys.find((k) => k.row === 5 && k.col === 1)!;
+
+    // App knows keyboardMode === 0 (Windows); seed a stray entry ALSO of mode 0, then fail replug check's 02 04 01.
+    seedRecord(kbKey, {
+      v: 2,
+      baselines: rec.baselines,
+      journal: [{
+        id: 'own:1', profile: 0, kind: 'keymap', applied: 'onCommit',
+        targets: [{ target: `keymap:0:${lwin.row},${lwin.col}`, before: 0x0005 }],
+        state: 'stray', mode: 0,
+      }],
+    });
+    mkbw.refresh();
+    expect(device.keyboardMode).toBe(0);
+
+    vi.spyOn(mock, 'getSystemMode').mockRejectedValueOnce(new TransportTimeoutError([0x02, 0x04, 0x01]));
+    const chk = await mkbw.runReplugCheck();
+    expect(chk.failed).toBe(true);
+    expect(mkbw.otherModeJournalIds.has('own:1')).toBe(true);
+    expect(device.keyboardMode).toBe(0); // same mode as entry -> isOtherModeEntry(e, 0) is false
+
+    const res = await mkbw.keepCurrentValues();
+    expect(res.ok, res.reason).toBe(true);
+    expect(mkbw.journal).toEqual([]);
+    assertNeverSent020402(mock);
+  });
+
+  it('M8, Y10, Y11: ensureBaseline retries once on mid-read flip (M8) and edit batch follows mode on both mid-read flip (Y10) and pre-read mode difference (Y11)', async () => {
+    // Part 1 (M8 + Y10): mode switches during ensureBaseline's first read -> second read stores clean macOS baseline, edit succeeds, app follows macOS (labels + keymap).
+    {
+      const { mock, device, mkbw, keymap, perf, sync } = await connectG60({ keymapBanks: true });
+      const kbKey = mkbw.activeKbKey!;
+      await keymap.load();
+      await perf.load();
+      const lwin = device.keys.find((k) => k.row === 5 && k.col === 1)!;
+      const qKey = device.keys.find((k) => k.row === 2 && k.col === 1)!;
+      expect(device.keyboardMode).toBe(0);
+      expect(keymap.values[0][lwin.id]).toBe(0x00e3);
+
+      // Remove baseline so the perf edit invokes ensureBaseline with guardMode === null.
+      const rec = readStoredRecordRaw(kbKey) as unknown as MkbwRecord;
+      localStorage.removeItem(`${MKBW_BACKUP_PREFIX}${rec.baselines[0]}`);
+      mkbw.refresh();
+      expect(mkbw.hasBaseline(0)).toBe(false);
+
+      const origGetRow = mock.getKeymapRow.bind(mock);
+      let flipped = false;
+      vi.spyOn(mock, 'getKeymapRow').mockImplementation(async (l, r) => {
+        if (!flipped && l === 1 && r === 3) {
+          flipped = true;
+          mock.setHardwareSystemMode(1);
+        }
+        return origGetRow(l, r);
+      });
+
+      const origPress = perf.values[qKey.id].normalPress;
+      perf.apply([qKey.id], () => ({ normalPress: origPress === 1.5 ? 2.0 : 1.5 }), 'press');
+      await sync.flush();
+
+      expect(flipped).toBe(true);
+      expect(mkbw.getBaseline(0)?.global.systemMode).toBe(1);
+      expect(device.keyboardMode).toBe(1);
+      expect(device.layer0[lwin.id]).toBe(0x00e2);
+      expect(keymap.loadedMode).toBe(1);
+      expect(keymap.values[0][lwin.id]).toBe(0x00e2);
+      await device.disconnect({ flush: false });
+    }
+
+    // Part 2 (Y11): keyboard already switched to macOS BEFORE ensureBaseline runs (no mid-read flip) -> batch follows macOS (labels + keymap).
+    {
+      setActivePinia(createPinia());
+      localStorage.clear();
+      const { mock, device, mkbw, keymap, perf, sync } = await connectG60({ keymapBanks: true });
+      const kbKey = mkbw.activeKbKey!;
+      await keymap.load();
+      await perf.load();
+      const lwin = device.keys.find((k) => k.row === 5 && k.col === 1)!;
+      const qKey = device.keys.find((k) => k.row === 2 && k.col === 1)!;
+
+      const rec = readStoredRecordRaw(kbKey) as unknown as MkbwRecord;
+      localStorage.removeItem(`${MKBW_BACKUP_PREFIX}${rec.baselines[0]}`);
+      mkbw.refresh();
+      mock.setHardwareSystemMode(1); // already macOS before ensureBaseline starts
+
+      const origPress = perf.values[qKey.id].normalPress;
+      perf.apply([qKey.id], () => ({ normalPress: origPress === 1.5 ? 2.0 : 1.5 }), 'press');
+      await sync.flush();
+
+      expect(mkbw.getBaseline(0)?.global.systemMode).toBe(1);
+      expect(device.keyboardMode).toBe(1);
+      expect(device.layer0[lwin.id]).toBe(0x00e2);
+      expect(keymap.loadedMode).toBe(1);
+      expect(keymap.values[0][lwin.id]).toBe(0x00e2);
+    }
+  });
+
+  it('M23: mode watcher clears last blocking entry while writes are on and profile lacks facts -> runs case-3 facts read and writes work', async () => {
+    const { mock, device, mkbw, perf, sync } = await connectG60({ keymapBanks: true });
+    const kbKey = mkbw.activeKbKey!;
+    const rec = readStoredRecordRaw(kbKey) as unknown as MkbwRecord;
+    const lwin = device.keys.find((k) => k.row === 5 && k.col === 1)!;
+    const qKey = device.keys.find((k) => k.row === 2 && k.col === 1)!;
+
+    // Move keyboard to macOS (1) and let app follow; writes stay enabled.
+    mock.setHardwareSystemMode(1);
+    await device.checkKeyboardProfile();
+    expect(device.keyboardMode).toBe(1);
+    expect(mkbw.writesEnabled).toBe(true);
+
+    // Seed a Windows (mode: 0) entry on profile 1 whose before matches profile 1's Windows bank (0x00e3).
+    seedRecord(kbKey, {
+      v: 2,
+      baselines: rec.baselines,
+      journal: [{
+        id: 'p1:1', profile: 1, kind: 'keymap', applied: 'onCommit',
+        targets: [{ target: `keymap:0:${lwin.row},${lwin.col}`, before: 0x00e3 }],
+        state: 'stray', mode: 0,
+      }],
+    });
+    mkbw.refresh();
+
+    // Switch hardware to profile 1 while in macOS: replug check sees p1:1 as other-mode, so profile 1 has NO facts yet.
+    mock.setHardwareProfile(1);
+    await device.checkKeyboardProfile();
+    await mkbw.waitForFactsRead();
+    expect(device.activeProfile).toBe(1);
+    expect(mkbw.writesEnabled).toBe(true);
+    expect(mkbw.profileFactsReady).toBe(false);
+    expect(mkbw.writesActive).toBe(false);
+    expect(mkbw.hasBlockingJournal).toBe(true);
+
+    // Switch hardware back to Windows (0): watcher runs replug check -> settles p1:1 -> runs case-3 facts read for profile 1!
+    mock.setHardwareSystemMode(0);
+    await device.checkKeyboardProfile();
+    await mkbw.waitForFactsRead();
+
+    expect(mkbw.journal).toEqual([]);
+    expect(mkbw.profileFactsReady).toBe(true);
+    expect(mkbw.hasBaseline(1)).toBe(true);
+    expect(mkbw.writesActive).toBe(true);
+
+    // A write on profile 1 now succeeds.
+    await perf.load(true);
+    const beforePress = perf.values[qKey.id].normalPress;
+    const nextPress = beforePress === 1.5 ? 2.0 : 1.5;
+    perf.apply([qKey.id], () => ({ normalPress: nextPress }), 'press');
+    await sync.flush();
+    expect((await mock.getPerformance(qKey)).normalPress).toBeCloseTo(nextPress, 3);
+    assertNeverSent020402(mock);
+  });
+
+  it('M19: after mode switch the new check fails with a read error -> card does not keep stale other-mode mark for current-mode entry', async () => {
+    const { mock, device, mkbw } = await connectG60({ keymapBanks: true });
+    const kbKey = mkbw.activeKbKey!;
+    const rec = readStoredRecordRaw(kbKey) as unknown as MkbwRecord;
+    const lwin = device.keys.find((k) => k.row === 5 && k.col === 1)!;
+
+    const mock2 = mock.replug();
+    mock2.setHardwareSystemMode(1);
+    seedRecord(kbKey, {
+      v: 2,
+      baselines: rec.baselines,
+      journal: [{
+        id: 'old:1', profile: 0, kind: 'keymap', applied: 'onCommit',
+        targets: [{ target: `keymap:0:${lwin.row},${lwin.col}`, before: 0x0005 }],
+        state: 'differs', mode: 0,
+      }],
+    });
+    setActivePinia(createPinia());
+    const d2 = useDeviceStore();
+    const m2 = useMkbwStore();
+    await d2.adoptFromFirmware(mock2, true);
+    await m2.waitForFactsRead();
+    expect(d2.keyboardMode).toBe(1);
+    expect(m2.otherModeJournalIds.has('old:1')).toBe(true);
+
+    const w = await mountCard();
+    expect(w.find('[data-testid="mkbw-restore-journal"]').exists()).toBe(false);
+
+    // Switch back to Windows (0), but make the new replug check fail with a keycode read error (NOT 02 04 01).
+    mock2.setHardwareSystemMode(0);
+    vi.spyOn(mock2, 'getKeycode').mockRejectedValueOnce(new TransportTimeoutError([0x03, 0x03]));
+    await d2.checkKeyboardProfile();
+    await m2.waitForFactsRead();
+    await flushPromises();
+
+    expect(d2.keyboardMode).toBe(0);
+    expect(m2.lastReplugCheck?.failed).toBe(true);
+    expect(m2.otherModeJournalIds.size).toBe(0);
+    // Because old:1 is of the current mode (0) and state 'differs', the card shows its restore button and "vẫn khác" tag.
+    expect(w.find('[data-testid="mkbw-restore-journal"]').exists()).toBe(true);
+    expect(w.findAll('[data-testid="mkbw-still-diff-tag"]')).toHaveLength(1);
+    expect(w.text()).toContain(tr('mkbw.replug.stillDiffTag'));
+    assertNeverSent020402(mock2);
+  });
+
+  it('M49, M50: restoreStartRefusal and restoreFitCount look only at current-mode journal entries', async () => {
+    // Part 1 (M50): Windows (mode 0) has deep perf on Q, macOS (mode 1) has deep perf on W -> restoreFitCount counts only the active mode's entry (1, not 2).
+    {
+      const { device, mkbw, perf } = await connectG60({ keymapBanks: true });
+      const kbKey = mkbw.activeKbKey!;
+      const rec = readStoredRecordRaw(kbKey) as unknown as MkbwRecord;
+      await perf.load();
+      const qKey = device.keys.find((k) => k.row === 2 && k.col === 1)!;
+      const wKey = device.keys.find((k) => k.row === 2 && k.col === 2)!;
+      const deepQ = { ...perf.values[qKey.id], normalPress: 3.8, rtFirstTouch: 3.8 };
+      const deepW = { ...perf.values[wKey.id], normalPress: 3.8, rtFirstTouch: 3.8 };
+
+      seedRecord(kbKey, {
+        v: 2,
+        baselines: rec.baselines,
+        journal: [
+          {
+            id: 'win:1', profile: 0, kind: 'keymap', applied: 'onCommit',
+            targets: [{ target: `perf:${qKey.row},${qKey.col}`, before: deepQ }],
+            state: 'differs', mode: 0,
+          },
+          {
+            id: 'mac:1', profile: 0, kind: 'keymap', applied: 'onCommit',
+            targets: [{ target: `perf:${wKey.row},${wKey.col}`, before: deepW }],
+            state: 'differs', mode: 1,
+          },
+        ],
+      });
+      mkbw.refresh();
+      device.keyboardMode = 1;
+      expect(mkbw.restoreFitCount({ kind: 'journal' })).toBe(1);
+      device.keyboardMode = 0;
+      expect(mkbw.restoreFitCount({ kind: 'journal' })).toBe(1);
+      await device.disconnect({ flush: false });
+    }
+
+    // Part 2 (M49): record layout-row-0 address failure ('03 05 00'), which refuses keymap restores (not lightBase).
+    {
+      setActivePinia(createPinia());
+      localStorage.clear();
+      const { mock, device, mkbw } = await connectG60({ keymapBanks: true });
+      const kbKey = mkbw.activeKbKey!;
+      const rec = readStoredRecordRaw(kbKey) as unknown as MkbwRecord;
+      const qKey = device.keys.find((k) => k.row === 2 && k.col === 1)!;
+
+      mock.setReplyOverride((req) => (req[0] === 0x03 && req[1] === 0x05 && req[2] === 0 ? [0x03, 0x05, 0xfe, 0x00] : undefined));
+      await mock.getLayoutStyle(0).catch(() => undefined);
+      mock.setReplyOverride(undefined);
+      expect(mock.addressFailures.has('03 05 00')).toBe(true);
+
+      const lightBase0 = await mock.getLightingBase(0);
+      seedRecord(kbKey, {
+        v: 2,
+        baselines: rec.baselines,
+        journal: [
+          {
+            id: 'win:2', profile: 0, kind: 'keymap', applied: 'onCommit',
+            targets: [{ target: `keymap:0:${qKey.row},${qKey.col}`, before: 0x0014 }],
+            state: 'differs', mode: 0,
+          },
+          {
+            id: 'plain:3', profile: 0, kind: 'lightBase', applied: 'onCommit',
+            targets: [{ target: 'lightBase:0', before: lightBase0 }],
+            state: 'differs',
+          },
+        ],
+      });
+      mkbw.refresh();
+
+      // In macOS (1): win:2 is other-mode -> only lightBase remains -> allowed (null).
+      device.keyboardMode = 1;
+      expect(mkbw.restoreStartRefusal({ kind: 'journal' })).toBeNull();
+      // In Windows (0): win:2 IS in this mode -> refused for '03 05 00'.
+      device.keyboardMode = 0;
+      expect(mkbw.restoreStartRefusal({ kind: 'journal' })).toContain('03 05 00');
+    }
+  });
+});
+
+describe('MODE-3 review §3 fault guards (remaining table rows)', () => {
+  it('M42, M43: restore message with other-mode entries does not report them as unusable or say "nothing to restore"', async () => {
+    const { mock, device, mkbw } = await connectG60({ keymapBanks: true });
+    const kbKey = mkbw.activeKbKey!;
+    const rec = readStoredRecordRaw(kbKey) as unknown as MkbwRecord;
+    const curName = await mock.getProfileName(0);
+    const lwin = device.keys.find((k) => k.row === 5 && k.col === 1)!;
+
+    // Switch to macOS (1), then seed:
+    // 1) an atOnce matching entry whose before already equals the board -> restoredTargets.size === 0
+    // 2) an other-mode (mode: 0) entry whose before is unusable ('corrupt-keycode').
+    mock.setHardwareSystemMode(1);
+    await device.checkKeyboardProfile();
+    seedRecord(kbKey, {
+      v: 2,
+      baselines: rec.baselines,
+      journal: [
+        {
+          id: 'name:1', profile: 0, kind: 'profileName', applied: 'atOnce',
+          targets: [{ target: 'profileName:0', before: curName }],
+          state: 'differs',
+        },
+        {
+          id: 'win:1', profile: 0, kind: 'keymap', applied: 'onCommit',
+          targets: [{ target: `keymap:0:${lwin.row},${lwin.col}`, before: 'corrupt-keycode' }],
+          state: 'stray', mode: 0,
+        },
+      ],
+    });
+    mkbw.refresh();
+
+    const res = await mkbw.restoreJournal();
+    expect(res.ok, res.message).toBe(true);
+    expect(res.message).toContain(tr('mkbw.replug.otherMode', { k: 1, mode: tr('settings.systemModeWin') }));
+    expect(res.message).not.toContain(tr('mkbw.restore.journalUnusable', { m: 1 })); // M42
+    expect(res.message).not.toContain(tr('mkbw.restore.nothing')); // M43
+    assertNeverSent020402(mock);
+  });
+
+  it('M36, M31, M12, M13, M15: every mode-reading path follows the new mode at once (labels and keymap page)', async () => {
+    // 1. M36: restoreJournal with only other-mode entries while app thinks mode 0 and board is in macOS (1).
+    {
+      const { mock, device, mkbw, keymap } = await connectG60({ keymapBanks: true });
+      const kbKey = mkbw.activeKbKey!;
+      const rec = readStoredRecordRaw(kbKey) as unknown as MkbwRecord;
+      const lwin = device.keys.find((k) => k.row === 5 && k.col === 1)!;
+      await keymap.load();
+      expect(keymap.values[0][lwin.id]).toBe(0x00e3);
+
+      seedRecord(kbKey, {
+        v: 2,
+        baselines: rec.baselines,
+        journal: [{
+          id: 'win:1', profile: 0, kind: 'keymap', applied: 'onCommit',
+          targets: [{ target: `keymap:0:${lwin.row},${lwin.col}`, before: 0x0005 }],
+          state: 'differs', mode: 0,
+        }],
+      });
+      mkbw.refresh();
+      mock.setHardwareSystemMode(1);
+
+      const res = await mkbw.restoreJournal();
+      expect(res.ok).toBe(false);
+      expect(device.keyboardMode).toBe(1);
+      expect(device.layer0[lwin.id]).toBe(0x00e2);
+      expect(keymap.loadedMode).toBe(1);
+      expect(keymap.values[0][lwin.id]).toBe(0x00e2);
+      await device.disconnect({ flush: false });
+    }
+
+    // 2. M31: runReplugCheck sees board switched to macOS -> app follows at once (labels + keymap).
+    {
+      setActivePinia(createPinia());
+      localStorage.clear();
+      const { mock, device, mkbw, keymap } = await connectG60({ keymapBanks: true });
+      const kbKey = mkbw.activeKbKey!;
+      const rec = readStoredRecordRaw(kbKey) as unknown as MkbwRecord;
+      const lwin = device.keys.find((k) => k.row === 5 && k.col === 1)!;
+      await keymap.load();
+      seedRecord(kbKey, {
+        v: 2,
+        baselines: rec.baselines,
+        journal: [{
+          id: 'win:1', profile: 0, kind: 'keymap', applied: 'onCommit',
+          targets: [{ target: `keymap:0:${lwin.row},${lwin.col}`, before: 0x0005 }],
+          state: 'stray', mode: 0,
+        }],
+      });
+      mkbw.refresh();
+      mock.setHardwareSystemMode(1);
+
+      await mkbw.runReplugCheck();
+      expect(device.keyboardMode).toBe(1);
+      expect(device.layer0[lwin.id]).toBe(0x00e2);
+      expect(keymap.loadedMode).toBe(1);
+      expect(keymap.values[0][lwin.id]).toBe(0x00e2);
+      await device.disconnect({ flush: false });
+    }
+
+    // 3. M12 & M13: probeFeatures follows mode both on mid-probe flip (M12) and on clean read in new mode (M13).
+    {
+      setActivePinia(createPinia());
+      localStorage.clear();
+      const { mock, device, mkbw, keymap } = await connectG60({ keymapBanks: true });
+      const lwin = device.keys.find((k) => k.row === 5 && k.col === 1)!;
+      await keymap.load();
+
+      // M12: flip mid-probe (0 -> 1)
+      const origGetRow = mock.getKeymapRow.bind(mock);
+      const spy = vi.spyOn(mock, 'getKeymapRow').mockImplementation(async (l, r) => {
+        if (l === 1 && r === 3) mock.setHardwareSystemMode(1);
+        return origGetRow(l, r);
+      });
+      await expect(mkbw.probeFeatures()).rejects.toThrow(tr('mkbw.backup.modeChanged'));
+      spy.mockRestore();
+      expect(device.keyboardMode).toBe(1);
+      expect(device.layer0[lwin.id]).toBe(0x00e2);
+      expect(keymap.loadedMode).toBe(1);
+      expect(keymap.values[0][lwin.id]).toBe(0x00e2);
+
+      // M13: flip before probe (1 -> 0), probe succeeds -> follows 0
+      mock.setHardwareSystemMode(0);
+      await mkbw.probeFeatures();
+      expect(device.keyboardMode).toBe(0);
+      expect(device.layer0[lwin.id]).toBe(0x00e3);
+      expect(keymap.loadedMode).toBe(0);
+      expect(keymap.values[0][lwin.id]).toBe(0x00e3);
+      await device.disconnect({ flush: false });
+    }
+
+    // 4. M15: keepCurrentValues reads a missing baseline in macOS while app thinks mode 0 -> follows macOS.
+    {
+      setActivePinia(createPinia());
+      localStorage.clear();
+      const { mock, device, mkbw, keymap } = await connectG60({ keymapBanks: true });
+      const kbKey = mkbw.activeKbKey!;
+      const lwin = device.keys.find((k) => k.row === 5 && k.col === 1)!;
+      await keymap.load();
+      expect(keymap.values[0][lwin.id]).toBe(0x00e3);
+
+      // Seed a differing entry and NO baseline so Keep reads a baseline.
+      seedRecord(kbKey, {
+        v: 2,
+        baselines: {},
+        journal: [{
+          id: 'win:1', profile: 0, kind: 'keymap', applied: 'onCommit',
+          targets: [{ target: `keymap:0:${lwin.row},${lwin.col}`, before: 0x0005 }],
+          state: 'differs', mode: 0,
+        }],
+      });
+      mkbw.refresh();
+      mock.setHardwareSystemMode(1); // keyboard already in macOS while app still thinks 0
+
+      const res = await mkbw.keepCurrentValues();
+      expect(res.ok, res.reason).toBe(true);
+      expect(device.keyboardMode).toBe(1);
+      expect(device.layer0[lwin.id]).toBe(0x00e2);
+      expect(keymap.loadedMode).toBe(1);
+      expect(keymap.values[0][lwin.id]).toBe(0x00e2);
+    }
+  });
+
+  it('Y8: profile AND mode switched during a generic edit batch -> profile follow only, one toast', async () => {
+    const { mock, device, mkbw, keymap, lighting, sync } = await connectG60({ keymapBanks: true });
+    await keymap.load();
+    await lighting.load();
+    const qKey = device.keys.find((k) => k.row === 2 && k.col === 1)!;
+
+    // Keyboard is in macOS (1) at Step 1 -> keymap dropped with modeGuard.moved = 1; lighting runs, then profile switches to 1 before commit (F4 stop)!
+    mock.setHardwareSystemMode(1);
+    const origGetBase = mock.getLightingBase.bind(mock);
+    vi.spyOn(mock, 'getLightingBase').mockImplementationOnce(async (area) => {
+      const r = await origGetBase(area);
+      mock.setHardwareProfile(1);
+      return r;
+    });
+
+    clearToasts();
+    keymap.applyKeycode([qKey.id], 0x0005);
+    lighting.applyBase(0, { brightness: 55 }, 'brightness');
+    await sync.flush().catch(() => undefined);
+
+    expect(mkbw.sessionStop?.kind).toBe('f4');
+    expect(device.activeProfile).toBe(1);
+    // Only the profile follow ran (no separate mode follow toast); keyboardMode stays 0 until next read.
+    expect(device.keyboardMode).toBe(0);
+    expect(useToast().items.value).toHaveLength(1);
+    expect(useToast().items.value[0].kind).toBe('error');
+    assertNeverSent020402(mock);
+  });
+
+  it('M7: first mode read of a connection flips during facts read -> retry succeeds and layer 0 is read again with follow toast', async () => {
+    const mock = createGenericMock('g60', { latencyMs: 0, keymapBanks: true });
+    let flipped = false;
+    const origGetRow = mock.getKeymapRow.bind(mock);
+    vi.spyOn(mock, 'getKeymapRow').mockImplementation(async (l, r) => {
+      if (!flipped && l === 1 && r === 3 && useDeviceStore().status === 'connected') {
+        flipped = true;
+        mock.setHardwareSystemMode(1);
+      }
+      return origGetRow(l, r);
+    });
+
+    const device = useDeviceStore();
+    const mkbw = useMkbwStore();
+    clearToasts();
+    await device.adoptFromFirmware(mock, true);
+    await waitForAutoWrites(mkbw);
+
+    const lwin = device.keys.find((k) => k.row === 5 && k.col === 1)!;
+    const lalt = device.keys.find((k) => k.row === 5 && k.col === 2)!;
+    expect(flipped).toBe(true);
+    expect(device.keyboardMode).toBe(1);
+    expect(device.layer0[lwin.id]).toBe(0x00e2);
+    expect(device.layer0[lalt.id]).toBe(0x00e3);
+    // followKeyboardMode re-read layer 0 (03 01 00) AFTER the retry backup's closing 02 03 01 and showed 1 mode toast!
+    const cmds = mock.frameLog.map((e) => hexPrefix(e.req, 3));
+    const lastProfCheck = cmds.lastIndexOf('02 03 01');
+    expect(cmds.slice(lastProfCheck + 1).filter((c) => c === '03 01 00')).toHaveLength(device.rows.length);
+    expect(useToast().items.value.some((x) => x.text === tr('device.keyboardMode', { mode: tr('settings.systemModeMac') }))).toBe(true);
+    assertNeverSent020402(mock);
+  });
+
+  it('M45: restore that ends with a mode follow reloads the keymap page AFTER the follow, once, with the new mode codes', async () => {
+    const { mock, device, mkbw, keymap } = await connectG60({ keymapBanks: true });
+    const lwin = device.keys.find((k) => k.row === 5 && k.col === 1)!;
+    mock.setHardwareSystemMode(1);
+    const macExp = await mkbw.rebackupProfile();
+    // Put app back in Windows view with keymap page loaded and subscribed to profile changes (as KeymapPage.vue does).
+    mock.setHardwareSystemMode(0);
+    await device.followKeyboardMode(0, 0, { quiet: true });
+    await keymap.load(true);
+    expect(keymap.loadedMode).toBe(0);
+    expect(keymap.values[0][lwin.id]).toBe(0x00e3);
+
+    // Hardware flips to macOS before restoreFromFile(macBackup).
+    mock.setHardwareSystemMode(1);
+    const listenerModes: Array<number | null> = [];
+    const off = device.onProfileChanged(() => {
+      listenerModes.push(device.keyboardMode);
+    });
+    const getRowSpy = vi.spyOn(mock, 'getKeymapRow');
+    try {
+      const res = await mkbw.restoreFromFile(macExp.backup);
+      expect(res.ok, res.message).toBe(true);
+      await flushPromises();
+    } finally {
+      off();
+    }
+
+    // onProfileChanged ran ONCE and ONLY AFTER followKeyboardMode had already set keyboardMode = 1.
+    expect(listenerModes).toEqual([1]);
+    // Keymap rows read: 2 full restore reads (Plan A + Final = 8*rows) + followKeyboardMode layer 0 (1*rows) + 1 reloadForgotten (4*rows) = 13*rows.
+    expect(getRowSpy).toHaveBeenCalledTimes(13 * device.rows.length);
+    expect(device.keyboardMode).toBe(1);
+    expect(keymap.loadedMode).toBe(1);
+    expect(keymap.values[0][lwin.id]).toBe(0x00e2);
+    assertNeverSent020402(mock);
+  });
+
+  it('Y5: verify-only keymap jobs in a restore batch are not counted in wroteKeymapCount (no Step 6b 02 04 01 after commit)', async () => {
+    const { mock, device, mkbw } = await connectG60({ keymapBanks: true });
+    const kbKey = mkbw.activeKbKey!;
+    const rec = readStoredRecordRaw(kbKey) as unknown as MkbwRecord;
+    const qKey = device.keys.find((k) => k.row === 2 && k.col === 1)!;
+    const origCode = ramBankOf(mock, 0)[0][qKey.row][qKey.col];
+
+    // Seed an open onCommit Windows keymap entry whose target ALREADY equals the Windows baseline ->
+    // forceTargets emits a verify-only keymap job (0 real writes!) + commit(LAYOUT).
+    seedRecord(kbKey, {
+      v: 2,
+      baselines: rec.baselines,
+      journal: [{
+        id: 'vo:1', profile: 0, kind: 'keymap', applied: 'onCommit',
+        targets: [{ target: `keymap:0:${qKey.row},${qKey.col}`, before: origCode }],
+        state: 'stray', mode: 0,
+      }],
+    });
+    mkbw.refresh();
+
+    // Flip mode 0 -> 1 right after commit(LAYOUT): if wroteKeymapCount wrongly counted the verify-only job,
+    // Step 6b would send 02 04 01 after commit and fail in phasePlanA instead of proceeding to Plan B + Final read (phaseVerify)!
+    const origCommit = mock.commit.bind(mock);
+    vi.spyOn(mock, 'commit').mockImplementationOnce(async (g) => {
+      await origCommit(g);
+      if (g === SAVE_GROUP.LAYOUT) mock.setHardwareSystemMode(1);
+    });
+
+    const start = mock.frameLog.length;
+    const res = await mkbw.restoreFromBaseline(0);
+    expect(res.ok).toBe(false);
+    // Stopped at phaseVerify (Final read), NOT phasePlanA (Step 6b)!
+    expect(res.message).toBe(tr('mkbw.restore.stopped', {
+      what: tr('mkbw.restore.phaseVerify'),
+      reason: tr('mkbw.restore.whyModeChanged', { mode: tr('settings.systemModeMac') }),
+    }));
+    const sent = mock.frameLog.slice(start).map((e) => hexPrefix(e.req, 3));
+    const commitIdx = sent.indexOf('02 02 04');
+    expect(commitIdx).toBeGreaterThan(0);
+    // Immediately after 02 02 04: 02 03 01 (profile check), then directly 04 01 (Plan B perf reread) — NO 02 04 01 from Step 6b!
+    expect(sent[commitIdx + 1]).toBe('02 03 01');
+    expect(sent[commitIdx + 2].startsWith('04 01')).toBe(true);
+    assertNeverSent020402(mock);
+  });
+
+  it('C1, C2: card with one differing entry and one other-mode entry (also in differs state) tags and counts only the current-mode entry', async () => {
+    const { mock, device, mkbw, perf } = await connectG60({ keymapBanks: true });
+    const kbKey = mkbw.activeKbKey!;
+    const rec = readStoredRecordRaw(kbKey) as unknown as MkbwRecord;
+    await perf.load();
+    const lwin = device.keys.find((k) => k.row === 5 && k.col === 1)!;
+    const qKey = device.keys.find((k) => k.row === 2 && k.col === 1)!;
+    const diffPerf = { ...perf.values[qKey.id], normalPress: perf.values[qKey.id].normalPress === 1.5 ? 2.0 : 1.5 };
+
+    const mock2 = mock.replug();
+    mock2.setHardwareSystemMode(1);
+    seedRecord(kbKey, {
+      v: 2,
+      baselines: rec.baselines,
+      journal: [
+        {
+          id: 'other:1', profile: 0, kind: 'keymap', applied: 'onCommit',
+          targets: [{ target: `keymap:0:${lwin.row},${lwin.col}`, before: 0x0005 }],
+          state: 'differs', mode: 0,
+        },
+        {
+          id: 'cur:1', profile: 0, kind: 'perf', applied: 'onCommit',
+          targets: [{ target: `perf:${qKey.row},${qKey.col}`, before: diffPerf }],
+          state: 'differs',
+        },
+      ],
+    });
+    setActivePinia(createPinia());
+    const d2 = useDeviceStore();
+    const m2 = useMkbwStore();
+    await d2.adoptFromFirmware(mock2, true);
+    await m2.waitForFactsRead();
+
+    const w = await mountCard();
+    // Exactly one "vẫn khác" tag (on cur:1 only, NOT other:1 -> C1) and restore button shows k=1 (NOT 2 -> C2).
+    const diffTags = w.findAll('[data-testid="mkbw-still-diff-tag"]');
+    expect(diffTags).toHaveLength(1);
+    expect(w.get('[data-testid="mkbw-restore-journal"]').text()).toBe(tr('mkbw.replug.restoreK', { k: 1 }));
+    assertNeverSent020402(mock2);
+  });
+
+  it('script-R1: otherModeTargetCounts deduplicates two entries naming the same (profile, target)', () => {
+    const entries: MkbwJournalEntry[] = [
+      {
+        id: 'c:1', profile: 0, kind: 'keymap', applied: 'onCommit',
+        targets: [{ target: 'keymap:0:5,1', before: 0x00e3 }], state: 'stray', mode: 0,
+      },
+      {
+        id: 'c:2', profile: 0, kind: 'keymap', applied: 'onCommit',
+        targets: [{ target: 'keymap:0:5,1', before: 0x0005 }], state: 'stray', mode: 0,
+      },
+    ];
+    expect(otherModeTargetCounts(entries)).toEqual([{ mode: 0, count: 1 }]);
+  });
+
+  it('M21, M25: mode switch with only plain entries sends no replug check (M21); check\'s own follow does not start a second check or wipe otherModeJournalIds (M25)', async () => {
+    // Part 1 (M21): only a plain (non-mode) blocking entry -> switching mode sends ZERO perf/replug-check frames.
+    {
+      const { mock, device, mkbw, perf } = await connectG60({ keymapBanks: true });
+      const kbKey = mkbw.activeKbKey!;
+      const rec = readStoredRecordRaw(kbKey) as unknown as MkbwRecord;
+      await perf.load();
+      const qKey = device.keys.find((k) => k.row === 2 && k.col === 1)!;
+      const diffPerf = { ...perf.values[qKey.id], normalPress: perf.values[qKey.id].normalPress === 1.5 ? 2.0 : 1.5 };
+
+      const mock2 = mock.replug();
+      seedRecord(kbKey, {
+        v: 1,
+        baselines: rec.baselines,
+        journal: [{
+          id: 'plain:1', profile: 0, kind: 'perf', applied: 'onCommit',
+          targets: [{ target: `perf:${qKey.row},${qKey.col}`, before: diffPerf }],
+          state: 'stray',
+        }],
+      });
+      setActivePinia(createPinia());
+      const d2 = useDeviceStore();
+      const m2 = useMkbwStore();
+      await d2.adoptFromFirmware(mock2, true);
+      await m2.waitForFactsRead();
+      await d2.checkKeyboardProfile(); // confirms keyboardMode = 0
+      expect(d2.keyboardMode).toBe(0);
+
+      mock2.setHardwareSystemMode(1);
+      const start = mock2.frameLog.length;
+      await d2.checkKeyboardProfile();
+      await m2.waitForFactsRead();
+      const sent = mock2.frameLog.slice(start).map((e) => e.req);
+      // Only 02 03 01, 02 04 01, and follow's 03 01 layer-0 reads — ZERO 04 01 replug-check reads!
+      expect(sent.filter((r) => r[0] === 0x04 && r[1] === 0x01)).toEqual([]);
+      await d2.disconnect({ flush: false });
+    }
+
+    // Part 2 (M25): runReplugCheck follows mode 0 -> 1 without wiping otherModeJournalIds or starting a 2nd check.
+    {
+      setActivePinia(createPinia());
+      localStorage.clear();
+      const { mock, device, mkbw } = await connectG60({ keymapBanks: true });
+      const kbKey = mkbw.activeKbKey!;
+      const rec = readStoredRecordRaw(kbKey) as unknown as MkbwRecord;
+      const lwin = device.keys.find((k) => k.row === 5 && k.col === 1)!;
+
+      const mock2 = mock.replug();
+      seedRecord(kbKey, {
+        v: 2,
+        baselines: rec.baselines,
+        journal: [{
+          id: 'win:1', profile: 0, kind: 'keymap', applied: 'onCommit',
+          targets: [{ target: `keymap:0:${lwin.row},${lwin.col}`, before: 0x0005 }],
+          state: 'stray', mode: 0,
+        }],
+      });
+      setActivePinia(createPinia());
+      const d2 = useDeviceStore();
+      const m2 = useMkbwStore();
+      await d2.adoptFromFirmware(mock2, true);
+      await m2.waitForFactsRead();
+      expect(d2.keyboardMode).toBe(0);
+
+      mock2.setHardwareSystemMode(1);
+      const start = mock2.frameLog.length;
+      await m2.runReplugCheck();
+      await m2.waitForFactsRead();
+      expect(d2.keyboardMode).toBe(1);
+      expect(m2.otherModeJournalIds.has('win:1')).toBe(true); // NOT wiped by mode watcher!
+      const modeReads = mock2.frameLog.slice(start).filter((e) => e.req[0] === 0x02 && e.req[1] === 0x04 && e.req[2] === 0x01);
+      expect(modeReads).toHaveLength(2); // opening + closing of ONE check only (no 2nd check)
+      assertNeverSent020402(mock2);
+    }
+  });
+});
+
+describe('N1/N2 review §4 fault guards on generic runner (G5, N2b)', () => {
+  it('G5: generic batch with an unrelated lighting job that fails permanently while mode switches keeps its own drop toast', async () => {
+    setLocale('en');
+    const { mock, device, mkbw, keymap, lighting, sync } = await connectG60({ keymapBanks: true });
+    await keymap.load();
+    await lighting.load();
+    const qKey = device.keys.find((k) => k.row === 2 && k.col === 1)!;
+
+    // Lighting job fails permanently (rule (a) before first frame); keymap writes & commits, then mode flips after commit!
+    vi.spyOn(mock, 'setLightingBase').mockRejectedValueOnce(new PermanentSyncError('light refused'));
+    const origCommit = mock.commit.bind(mock);
+    vi.spyOn(mock, 'commit').mockImplementationOnce(async (g) => {
+      await origCommit(g);
+      if (g === SAVE_GROUP.LAYOUT) mock.setHardwareSystemMode(1);
+    });
+
+    clearToasts();
+    lighting.applyBase(0, { brightness: 55 }, 'brightness');
+    keymap.applyKeycode([qKey.id], 0x0005);
+    await sync.flush().catch(() => undefined);
+
+    expect(mkbw.boardStop).toBeNull();
+    expect(mkbw.sessionStop).toBeNull();
+    expect(device.keyboardMode).toBe(1);
+    // Two toasts: the mode-switch warn toast (0 dropped keymaps!) AND the lighting job's own error drop toast!
+    const toasts = useToast().items.value;
+    expect(toasts).toHaveLength(2);
+    expect(toasts.some((x) => x.kind === 'warn' && x.text === tr('sync.modeSwitchedWhileSaving', { mode: tr('settings.systemModeMac'), k: 1 }))).toBe(true);
+    expect(toasts.some((x) => x.kind === 'error' && x.text.includes('light refused'))).toBe(true);
+    assertNeverSent020402(mock);
+  });
+
+  it('N2b: generic runner connection lost during followKeyboardMode(modeGuard.after) rejects flush with sync.lost', async () => {
+    const { mock, device, keymap, sync } = await connectG60({ keymapBanks: true });
+    await keymap.load();
+    const qKey = device.keys.find((k) => k.row === 2 && k.col === 1)!;
+
+    const origCommit = mock.commit.bind(mock);
+    vi.spyOn(mock, 'commit').mockImplementationOnce(async (g) => {
+      await origCommit(g);
+      if (g === SAVE_GROUP.LAYOUT) mock.setHardwareSystemMode(1);
+    });
+    // Lose connection during followKeyboardMode's layer-0 read!
+    vi.spyOn(mock, 'getKeymapRow').mockImplementationOnce(async () => {
+      mock.replug();
+      throw new Error('gone');
+    });
+
+    keymap.applyKeycode([qKey.id], 0x0005);
+    let caught: unknown = null;
+    try {
+      await sync.flush();
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(ReportedError);
+    expect((caught as Error).message).toBe(tr('sync.lost'));
+    expect(device.connected).toBe(false);
+    expect(sync.state).toBe('saved');
+    expect(sync.pendingCount()).toBe(0);
   });
 });

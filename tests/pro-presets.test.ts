@@ -190,10 +190,14 @@ async function setupMax(tweak?: (perf: ReturnType<typeof usePerformanceStore>, d
   return { device, perf, history: useHistoryStore(), sync: useSyncStore() };
 }
 
-async function setupGeneric(mockName: 'g75' | 'g12' | 'g60', autoWrites = true) {
+async function setupGeneric(
+  mockName: 'g75' | 'g12' | 'g60',
+  autoWrites = true,
+  mockOpts: { quirks?: { noEchoOn?: string } } = {},
+) {
   fakeProfilePollInterval();
   const device = useDeviceStore();
-  await device.connectGenericMock(mockName, { latencyMs: 0 });
+  await device.connectGenericMock(mockName, { latencyMs: 0, ...mockOpts });
   if (autoWrites) {
     installLocks();
     await waitForAutoWrites(useMkbwStore());
@@ -1258,9 +1262,13 @@ describe('P-1: a layer-0 row without an answer never counts as "other keys"', ()
     for (const k of wasd) expect((await device.transport!.getPerformance(k)).normalPress).toBeCloseTo(0.1, 3);
   }
 
+  // Under R3 a facts read with a verified mode heals unread/empty layer 0; use a board silent on 02 04 01 so
+  // connect/switch misses stay unread until refreshLayer0 / Keymap page / followRestoredProfile runs.
+  const setupSilentG75 = () => setupGeneric('g75', true, { quirks: { noEchoOn: '02 04 01' } });
+
   it('g75 with row 3 lost at connect: the button is off and says why; a later full read turns it on with the right values', async () => {
     firstReadLost();
-    const { device, sync } = await setupGeneric('g75');
+    const { device, sync } = await setupSilentG75();
     expect([...device.layer0Unread]).toEqual(device.keys.filter((k) => k.row === 3).map((k) => k.id));
     expect(device.canWrite('perf')).toBe(true);
     expectOff();
@@ -1274,7 +1282,7 @@ describe('P-1: a layer-0 row without an answer never counts as "other keys"', ()
 
   it('the Keymap page read turns it on; one that misses the row again leaves it off', async () => {
     const spy = firstReadLost();
-    const { device, sync } = await setupGeneric('g75');
+    const { device, sync } = await setupSilentG75();
     const keymap = useKeymapStore();
     const answered = spy.getMockImplementation()!;
     spy.mockImplementation(function (this: GenericMockTransport, layer, r) {
@@ -1293,7 +1301,7 @@ describe('P-1: a layer-0 row without an answer never counts as "other keys"', ()
   it('a profile switch whose layer-0 read failed: the Keymap page read fills the empty layer and turns it on (G-EVD-5)', async () => {
     let lost = false;
     tamperRow(3, (_n, codes) => (lost ? noAnswer() : codes()));
-    const { device, perf, sync } = await setupGeneric('g75');
+    const { device, perf, sync } = await setupSilentG75();
     expect(openBtn().disabled).toBe(false);
 
     lost = true;
@@ -1314,7 +1322,7 @@ describe('P-1: a layer-0 row without an answer never counts as "other keys"', ()
 
   it('a profile follow after a restore keeps the unread keys it is told about and drops the rest', async () => {
     firstReadLost();
-    const { device, perf } = await setupGeneric('g75');
+    const { device, perf } = await setupSilentG75();
     const codes = [...device.layer0];
     const left = [...device.layer0Unread].slice(0, 1);
     await device.followRestoredProfile(device.activeProfile, { layer0Codes: codes, layer0Unread: left });

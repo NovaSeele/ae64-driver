@@ -1025,6 +1025,9 @@ export class GenericMockTransport extends BaseTransport {
   private readonly quirks: GenericMockQuirks;
   private readonly storage: MockBackingStorage;
   private readonly latencyMs: number;
+  private replyPort: MessagePort | null = null;
+  private replyPortIn: MessagePort | null = null;
+  private readonly replyQueue: (() => void)[] = [];
   private readonly keysByPos = new Map<string, MockKeyDef>();
   private readonly liveTravel = new Map<string, { travelUm: number; pressed: boolean }>();
   private replyOverride?: (req: readonly number[]) => number[] | null | undefined;
@@ -1072,6 +1075,34 @@ export class GenericMockTransport extends BaseTransport {
 
   async close(): Promise<void> {
     this.open = false;
+    this.flushReplyQueue(true);
+  }
+
+  private flushReplyQueue(closePorts: boolean): void {
+    for (const answer of this.replyQueue.splice(0)) answer();
+    if (closePorts) {
+      this.replyPort?.close();
+      this.replyPortIn?.close();
+      this.replyPort = null;
+      this.replyPortIn = null;
+    }
+  }
+
+  /** Next-task reply without a timer (avoids Windows 15 ms setTimeout tick while still yielding between frames). */
+  private replySoon(reply: Uint8Array): Promise<Bytes> {
+    if (typeof MessageChannel === 'undefined') return Promise.resolve().then(() => reply);
+    if (!this.replyPort) {
+      const ch = new MessageChannel();
+      ch.port1.onmessage = () => this.replyQueue.shift()?.();
+      (ch.port1 as unknown as { unref?: () => void }).unref?.();
+      (ch.port2 as unknown as { unref?: () => void }).unref?.();
+      this.replyPortIn = ch.port1;
+      this.replyPort = ch.port2;
+    }
+    return new Promise((resolve) => {
+      this.replyQueue.push(() => resolve(reply));
+      this.replyPort!.postMessage(0);
+    });
   }
 
   /**
@@ -1088,6 +1119,7 @@ export class GenericMockTransport extends BaseTransport {
     this.dirtyTripleBeforeCommit.clear();
     if (this.open) {
       this.open = false;
+      this.flushReplyQueue(true);
       this.emitDisconnect();
     }
     return new GenericMockTransport(this.mockName, { ...this.opts, ...nextOpts }, this.storage);
@@ -1099,6 +1131,7 @@ export class GenericMockTransport extends BaseTransport {
    */
   reconnect(nextOpts?: Partial<GenericMockOptions>): GenericMockTransport {
     this.open = false;
+    this.flushReplyQueue(true);
     return new GenericMockTransport(this.mockName, { ...this.opts, ...nextOpts }, this.storage);
   }
 
@@ -1178,6 +1211,7 @@ export class GenericMockTransport extends BaseTransport {
     if (this.quirks.disconnectAt !== undefined && this.frameCount === this.quirks.disconnectAt) {
       this.frameLog.push({ req, reply: null });
       this.open = false;
+      this.flushReplyQueue(true);
       this.emitDisconnect();
       return Promise.reject(new Error('disconnected'));
     }
@@ -1192,6 +1226,7 @@ export class GenericMockTransport extends BaseTransport {
         setTimeout(() => reject(new TransportTimeoutError(Array.from(frame.slice(0, 2)))), timeoutMs);
       });
     }
+    if (this.latencyMs <= 0) return this.replySoon(reply);
     return new Promise((resolve) => setTimeout(() => resolve(reply), this.latencyMs));
   }
 

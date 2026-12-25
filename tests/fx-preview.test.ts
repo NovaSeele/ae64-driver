@@ -396,6 +396,8 @@ describe('FXP: "Xem thử" on the big keyboard', () => {
     lighting.applyBase(0, { mode: 1, paletteIndex: 0, brightness: 3 }, 'x'); // effect 2 chosen, the rainbow, 3 %
     await sync.flush();
     const paint = vi.spyOn(LiveLedPainter.prototype, 'paint');
+    let now = 1000;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
     fakeTimers();
     const maxOf = () => {
       const [frame, , parts] = paint.mock.calls.at(-1)!;
@@ -408,6 +410,7 @@ describe('FXP: "Xem thử" on the big keyboard', () => {
       return m;
     };
     over(1); // Tĩnh: a still rainbow, so the level is the brightness
+    now += REST;
     await advance(REST);
     expect(maxOf()).toBe(Math.round(255 * 0.15));
     esc();
@@ -419,6 +422,7 @@ describe('FXP: "Xem thử" on the big keyboard', () => {
     await sync.flush();
     fakeTimers();
     over(1);
+    now += REST;
     await advance(REST);
     expect(maxOf()).toBe(Math.round(255 * 0.8));
   });

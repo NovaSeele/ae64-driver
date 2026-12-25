@@ -208,6 +208,13 @@ describe('RG1 item 4 — device.canWrite(kind) (DESIGN §14.13, kills MW1-2)', (
     vi.useFakeTimers();
     const device = useDeviceStore();
     const mkbw = useMkbwStore();
+    // Hold the auto facts read at getLightingAreas (only called by facts read, never by connect) so we can check the off state first.
+    const factsGate = deferred();
+    const origAreas = GenericMockTransport.prototype.getLightingAreas;
+    const holdAreas = vi.spyOn(GenericMockTransport.prototype, 'getLightingAreas').mockImplementationOnce(async function (this: GenericMockTransport) {
+      await factsGate.promise;
+      return origAreas.call(this);
+    });
     await tick(device.connectGenericMock('g60', { latencyMs: 0, quirks: { noEchoOn: '02 0d 01' } }));
     expect(device.support).toBe('generic');
     expect(device.boardAllowed).toBe(false);
@@ -215,6 +222,8 @@ describe('RG1 item 4 — device.canWrite(kind) (DESIGN §14.13, kills MW1-2)', (
       expect(device.canWrite(kind), `off:${kind}`).toBe(false);
     }
 
+    factsGate.resolve();
+    holdAreas.mockRestore();
     await waitForAutoWrites(mkbw, { stepMs: 1 });
     for (const kind of ALL_KINDS) {
       expect(device.canWrite(kind), `on:${kind}`).toBe(mkbw.canWriteKind(kind));

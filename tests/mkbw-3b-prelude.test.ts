@@ -299,9 +299,12 @@ describe('MkbwPageLine', () => {
     await flushPromises();
     expect(mkbw.sessionStop).not.toBeNull();
 
-    // Reconnect: sessionStop clears, while the open journal entry remains blocking.
+    // Reconnect on a board whose perf:1,0 still differs: sessionStop clears, while the open journal entry stays blocking after replug check.
+    const nextMock = mock.reconnect();
+    nextMock.setHardwareProfile(0);
     await device.disconnect({ flush: false });
-    await device.connectGenericMock('g60', { latencyMs: 0 });
+    await device.adoptFromFirmware(nextMock, true);
+    await mkbw.waitForFactsRead();
     expect(mkbw.sessionStop).toBeNull();
     expect(mkbw.hasBlockingJournal).toBe(true);
 
