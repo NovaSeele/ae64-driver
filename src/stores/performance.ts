@@ -5,7 +5,7 @@ import { defineStore } from 'pinia';
 import { computed, ref, shallowRef, watch } from 'vue';
 import { SAVE_GROUP, UnsafeCommandError, isRtMode, supportsIntervalRt } from '../protocol';
 import type { Ae64Transport, Performance, PhysicalKey } from '../protocol';
-import { DIST_FIELDS, MAX_TRAVEL_MM, checkPerformanceWrite } from '../protocol/safety';
+import { DIST_FIELDS, MAX_TRAVEL_MM, checkPerformanceWrite, rememberPerformance } from '../protocol/safety';
 import { FW_AXIS, coefBounds, findSwitch, rangeBounds, renewTriple, switchCatalogFor } from '../protocol/switches';
 import type { SwitchEntry, SwitchTriple } from '../protocol/switches';
 import { serialReadable } from '../protocol/firmware';
@@ -367,10 +367,7 @@ export const usePerformanceStore = defineStore('performance', () => {
   const uncalibrated = ref<number[]>([]);
   function noteFresh(id: number, read: Performance): void {
     fresh.set(id, read);
-    const seen = seenByKey.get(id) ?? [];
-    seen.push({ ...read });
-    if (seen.length > 8) seen.splice(1, seen.length - 8);
-    seenByKey.set(id, seen);
+    seenByKey.set(id, rememberPerformance(seenByKey.get(id) ?? [], read));
     const has = uncalibrated.value.includes(id);
     if (read.calibrate !== 0) {
       if (has) uncalibrated.value = uncalibrated.value.filter((k) => k !== id);

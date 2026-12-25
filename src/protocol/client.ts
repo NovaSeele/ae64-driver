@@ -15,7 +15,7 @@ import {
 } from './constants';
 import type { WriteDenyEntry } from './constants';
 import * as c from './codec';
-import { checkFirmwareFrame, checkFrame, checkGamepadFrame, checkPerformanceWrite, isWriteCommand, UnsafeCommandError } from './safety';
+import { checkFirmwareFrame, checkFrame, checkGamepadFrame, checkPerformanceWrite, isWriteCommand, rememberPerformance, UnsafeCommandError } from './safety';
 import type { CheckFrameOptions, FwStep, GamepadStaging } from './safety';
 import {
   checkGenericWrite, checkSwitchTarget, clearProfileFacts, createGenericFacts, denylistMatch, isAppliedAtOnce, kindOf,
@@ -1107,7 +1107,7 @@ export abstract class BaseTransport implements Ae64Transport {
 
   // ------------------------------------------------------------------ 04 performance
 
-  /** Performance records read from each key during this connection (newest last), for the write guard. */
+  /** Performance records read from each key during this connection, in any profile (newest last), for the write guard. */
   private readonly perfSeen = new Map<string, Performance[]>();
 
   async getPerformance(pos: KeyPos): Promise<Performance> {
@@ -1126,12 +1126,7 @@ export abstract class BaseTransport implements Ae64Transport {
       seen.add(c.mmToUm(p.normalRelease));
     } else {
       const k = `${pos.row}:${pos.col}`;
-      const seen = this.perfSeen.get(k) ?? [];
-      seen.push({ ...p });
-      // Keep the first read of this connection plus the 7 newest: the key's original record (e.g. its switch before a
-      // switch change) stays restorable by undo however many reads follow.
-      if (seen.length > 8) seen.splice(1, seen.length - 8);
-      this.perfSeen.set(k, seen);
+      this.perfSeen.set(k, rememberPerformance(this.perfSeen.get(k) ?? [], p));
     }
     return p;
   }

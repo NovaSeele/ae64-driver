@@ -339,6 +339,22 @@ const PRESERVED: readonly (keyof Performance)[] = ['axis'];
 const TRIPLE: readonly (keyof Performance)[] = ['axisV2Id', 'axisRangeMax', 'axisCoefficient'];
 const sameTriple = (a: Performance, b: Performance): boolean => TRIPLE.every((f) => a[f] === b[f]);
 
+const SEEN_NEWEST = 7;
+/** What checkPerformanceWrite looks up in older records: the sensor type, the switch, and whether mode 2 was in use. */
+const sameSeenKind = (a: Performance, b: Performance): boolean =>
+  PRESERVED.every((f) => a[f] === b[f]) && sameTriple(a, b) && (a.mode === 2) === (b.mode === 2);
+
+/**
+ * Adds a record read from a key to the records already seen (oldest first) and returns the new list for checkPerformanceWrite.
+ * Kept: the first record, the newest ones, and the newest record of every kind. One key is read in all four profiles, so
+ * reads of the other profiles must not push out what this one reported.
+ */
+export function rememberPerformance(seen: readonly Performance[], read: Performance): Performance[] {
+  const all = [...seen, { ...read }];
+  const recent = all.length - SEEN_NEWEST;
+  return all.filter((r, i) => i === 0 || i >= recent || !all.slice(i + 1).some((n) => sameSeenKind(n, r)));
+}
+
 /** Upper bound for any travel distance (mm): the key's range, or 4.0 mm if the range is unknown. */
 export const MAX_TRAVEL_MM = 4.0;
 
