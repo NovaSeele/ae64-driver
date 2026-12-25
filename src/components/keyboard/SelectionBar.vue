@@ -29,7 +29,9 @@ import type { GroupMode } from '../../stores/selection';
 import type { KeyGroup } from '../../data/keyGroups';
 import Button from '../ui/Button.vue';
 import InfoTip from '../ui/InfoTip.vue';
+import Popover from '../ui/Popover.vue';
 import Tooltip from '../ui/Tooltip.vue';
+import OwnGroups from './OwnGroups.vue';
 import SelectionLegend from './SelectionLegend.vue';
 import { FIT_CLASSES, pickFit } from './selectionFit';
 import type { Fit } from './selectionFit';
@@ -75,6 +77,15 @@ function pick(g: { fn: 'wasd' | 'letters' | 'digits' | 'modifiers'; n: number },
   if (!g.n) return; // aria-disabled: the button keeps its focus and tooltip, a press does nothing
   const mode: GroupMode = e.ctrlKey || e.metaKey || e.shiftKey ? 'add' : 'replace';
   sel[g.fn](mode);
+}
+
+const ownBtn = ref<{ $el?: HTMLElement } | null>(null);
+const ownOpen = ref(false);
+watch(() => device.connection, () => { ownOpen.value = false; });
+function onOwnPick(): void {
+  // Move focus back to the anchor inside [data-keep-focus] before closing so KeyPicker on Keymap does not steal it.
+  ownBtn.value?.$el?.focus();
+  ownOpen.value = false;
 }
 
 /** The legend read once by a screen reader, and its title. */
@@ -176,6 +187,17 @@ defineExpose({ fit, measure });
           >{{ t(g.label) }}</Button>
         </Tooltip>
         <span v-for="g in groupButtons" :id="g.descId" :key="g.descId" class="sr-only">{{ g.tip }}</span>
+        <Tooltip :text="t('sel.ownTip')" :disabled="ownOpen">
+          <Button
+            ref="ownBtn"
+            size="sm"
+            variant="ghost"
+            data-group="own"
+            aria-haspopup="dialog"
+            :aria-expanded="ownOpen"
+            @click="ownOpen = !ownOpen"
+          >{{ t('sel.own') }}</Button>
+        </Tooltip>
       </div>
       <span class="sb__div" aria-hidden="true" />
       <div class="sb__grp" role="group" :aria-label="t('sel.wholeGroup')">
@@ -194,6 +216,9 @@ defineExpose({ fit, measure });
       </div>
       <p v-for="(items, i) in ghostLegends" :key="i" class="sb__shows"><SelectionLegend :items="items" /></p>
     </div>
+    <Popover v-model:open="ownOpen" :anchor="ownBtn?.$el ?? null" :title="t('sel.ownTitle')" :width="300">
+      <OwnGroups @pick="onOwnPick" />
+    </Popover>
   </div>
 </template>
 

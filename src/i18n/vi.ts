@@ -219,6 +219,16 @@ export const base = {
   'picker.current': 'Hiện tại',
 
   // help
+  'sel.own': 'Nhóm',
+  'sel.ownTip': 'Nhóm phím bạn đã lưu.',
+  'sel.ownTitle': 'Nhóm phím của bạn',
+  'sel.ownEmpty': 'Chọn vài phím rồi lưu thành nhóm để chọn lại nhanh.',
+  'sel.ownName': 'Tên nhóm',
+  'sel.ownSave': 'Lưu {n} phím đang chọn',
+  'sel.ownReplace': 'Thay nhóm {name}',
+  'sel.ownDelete': 'Xoá nhóm {name}',
+  'sel.ownFull': 'Đã đủ {n} nhóm. Xoá bớt để lưu nhóm mới.',
+  'sel.ownKeys': '{n} phím',
   'sel.toBoard': 'Về bàn phím',
   'help.title': 'EverDriver',
   'help.body': 'EverDriver chỉnh bàn phím nam châm (Hall) của Everglide và bàn phím cùng nền tảng. Thay đổi lưu thẳng vào bàn phím; bấm Ctrl+Z để hoàn tác.',

@@ -215,6 +215,16 @@ const baseEn: Record<keyof typeof base, string> = {
   'picker.current': 'Current',
 
   // help
+  'sel.own': 'Groups',
+  'sel.ownTip': 'Key groups you saved.',
+  'sel.ownTitle': 'Your key groups',
+  'sel.ownEmpty': 'Select some keys and save them as a group to pick them again quickly.',
+  'sel.ownName': 'Group name',
+  'sel.ownSave': 'Save {n|# selected key|# selected keys}',
+  'sel.ownReplace': 'Replace group {name}',
+  'sel.ownDelete': 'Delete group {name}',
+  'sel.ownFull': 'You have {n} groups. Delete one to save another.',
+  'sel.ownKeys': '{n|# key|# keys}',
   'sel.toBoard': 'Back to keyboard',
   'help.title': 'EverDriver',
   'help.body': 'EverDriver sets up magnetic (Hall) keyboards from Everglide and others on the same platform. Changes are saved straight to the keyboard; press Ctrl+Z to undo.',

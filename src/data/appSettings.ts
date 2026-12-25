@@ -24,6 +24,7 @@ import {
 } from './customSwitch';
 import { AXIS_BACKUP_KEY } from './axisBackup';
 import { MACRO_NAMES_KEY, macroNamesValid } from './macroNames';
+import { OWN_GROUPS_KEY, ownGroupsValid } from './ownGroups';
 import { t } from '../i18n/vi';
 
 /** The "Stored on this computer" list, in this order. A new key joins a group (or J adds one). */
@@ -49,6 +50,7 @@ export const APP_SETTINGS: readonly AppSetting[] = [
   { key: 'ae64.locale', group: 'locale', valid: isLocale },
   { key: 'ae64.perf.userPresets', group: 'presets', valid: presetsValid },
   { key: MACRO_NAMES_KEY, group: 'presets', valid: macroNamesValid },
+  { key: OWN_GROUPS_KEY, group: 'presets', valid: ownGroupsValid },
   { key: 'ae64.perfTab', group: 'tabs', valid: (r) => asPerfTab(r) !== null },
   // how the Lighting page draws its effect buttons (FXP §3): display only
   { key: FX_VIEW_KEY, group: 'tabs', valid: isFxView },

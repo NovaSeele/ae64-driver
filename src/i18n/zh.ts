@@ -217,6 +217,16 @@ const baseZh: Record<keyof typeof base, string> = {
   'picker.current': '当前',
 
   // help
+  'sel.own': '分组',
+  'sel.ownTip': '你保存的按键分组。',
+  'sel.ownTitle': '你的按键分组',
+  'sel.ownEmpty': '选择一些按键并保存为分组，以便快速再次选择。',
+  'sel.ownName': '分组名称',
+  'sel.ownSave': '保存所选的 {n} 个按键',
+  'sel.ownReplace': '替换分组 {name}',
+  'sel.ownDelete': '删除分组 {name}',
+  'sel.ownFull': '已有 {n} 个分组。请先删除一个再保存。',
+  'sel.ownKeys': '{n} 个按键',
   'sel.toBoard': '回到键盘',
   'help.title': 'EverDriver',
   'help.body': 'EverDriver 用于设置江湾（Everglide）及同平台的磁轴（霍尔）键盘。更改会直接保存到键盘；按 Ctrl+Z 可撤销。',
