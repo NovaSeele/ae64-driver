@@ -195,6 +195,43 @@ describe('wallpaper migration marker in app settings (export / import / reset)',
   });
 });
 
+describe('old veil in an imported settings file', () => {
+  const importOf = (version: unknown, veil: number) => {
+    const text = JSON.stringify({ app: 'ae64-control', version, savedAt: '', data: { [WALLPAPER_KEY]: prefsJson(veil), 'ae64.theme': 'ember' } });
+    const r = parseImport(text, text.length);
+    if (!r.ok) throw new Error(r.error);
+    expect(r.data['ae64.theme']).toBe('ember');
+    return r.data;
+  };
+
+  it.each(['0.8.2', '0.8.2+20261225093000', '0.8.1', '0.7.9', '0.0.0', '', undefined, null, 9, 'dev', '1', '0.9', '0.8.2.1'])(
+    'a file of version %j brings 0.97 as 0.15 and keeps fit, blur and panel', (version) => {
+      expect(JSON.parse(importOf(version, 0.97)[WALLPAPER_KEY])).toEqual({ fit: 'contain', veil: 0.15, blur: 6, panel: 0.85 });
+    });
+
+  it.each(['0.8.3', '0.8.10', '0.9.0+20270101000000', '0.10.0', '1.0.0'])('a file of version %s keeps a chosen 0.97', (version) => {
+    expect(importOf(version, 0.97)[WALLPAPER_KEY]).toBe(prefsJson(0.97));
+  });
+
+  it('an old file keeps 0.3 and exactly 0.5', () => {
+    for (const veil of [0.3, 0.5]) expect(importOf('0.8.2', veil)[WALLPAPER_KEY]).toBe(prefsJson(veil));
+  });
+
+  it('an old file without wallpaper settings gets none', () => {
+    const text = JSON.stringify({ app: 'ae64-control', version: '0.8.2', savedAt: '', data: { 'ae64.theme': 'ember' } });
+    expect(parseImport(text, text.length)).toMatchObject({ ok: true, data: { 'ae64.theme': 'ember' } });
+    expect(Object.keys((parseImport(text, text.length) as { data: object }).data)).toEqual(['ae64.theme']);
+  });
+
+  it('the lowered value is the one that is written', async () => {
+    localStorage.setItem(WALLPAPER_REV_KEY, WALLPAPER_REV);
+    vi.spyOn(pageReload, 'reload').mockImplementation(() => undefined);
+    await useDeviceStore().connectDemo('max');
+    await useAppSettings().applyAndReload('import', importOf('0.8.2+20261225093000', 0.97));
+    expect(JSON.parse(localStorage.getItem(WALLPAPER_KEY)!).veil).toBe(0.15);
+  });
+});
+
 describe('wallpaper veil migration during dataMove (applyMoveData)', () => {
   it('lowers incoming 0.97 to 0.15 (keeping fit/blur/panel) even when local marker "2" already exists', async () => {
     localStorage.setItem(WALLPAPER_REV_KEY, WALLPAPER_REV);

@@ -4,7 +4,7 @@
 import { computed } from 'vue';
 import { isThemeChoice } from '../theme';
 import { ACCENT_VARS_KEY, isAccentHex } from '../accentCache';
-import { WALLPAPER_KEY, WALLPAPER_REV_KEY, wallpaperPrefsValid } from './wallpaperPrefs';
+import { liftOldWallVeil, WALLPAPER_KEY, WALLPAPER_REV_KEY, wallpaperPrefsValid } from './wallpaperPrefs';
 import { isLocale } from '../i18n/locale';
 import { presetsValid } from '../stores/userPresets';
 import { asPerfTab } from '../router';
@@ -158,6 +158,19 @@ function keyList(keys: string[]): string {
 
 const isPlainObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
+/** The last version whose slider stored the veil its image needed (up to 97 %) instead of the one the user chose. */
+const FORCED_VEIL_UNTIL = [0, 8, 2] as const;
+/** True for a file of that version or older; the build stamp is ignored, a missing or unreadable version counts as old. */
+function hasForcedVeil(version: unknown): boolean {
+  const m = typeof version === 'string' ? /^(\d+)\.(\d+)\.(\d+)(?![\d.])/.exec(version) : null;
+  if (!m) return true;
+  for (let i = 0; i < 3; i++) {
+    const d = Number(m[i + 1]) - FORCED_VEIL_UNTIL[i];
+    if (d !== 0) return d < 0;
+  }
+  return true;
+}
+
 /** Checks a chosen file, in this order (§3.5). One unknown key or one wrong value refuses the whole file. */
 export function parseImport(text: string, size: number): ParsedImport {
   if (size > MAX_IMPORT_BYTES) return { ok: false, error: 'errSize' };
@@ -172,6 +185,9 @@ export function parseImport(text: string, size: number): ParsedImport {
   const bad = keys.filter((k) => { const v = data[k]; return typeof v !== 'string' || !BY_KEY.get(k)!.valid(v); });
   if (bad.length) return { ok: false, error: 'errValue', keys: keyList(bad) };
   if (!keys.length) return { ok: false, error: 'errEmpty' };
+  // Lowered here, so what the dialog shows and what is written are the same value.
+  const wall = data[WALLPAPER_KEY];
+  if (typeof wall === 'string' && hasForcedVeil(file.version)) data[WALLPAPER_KEY] = liftOldWallVeil(wall)?.json ?? wall;
   return {
     ok: true,
     data: data as Record<string, string>,
