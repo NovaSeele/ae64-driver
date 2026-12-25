@@ -673,7 +673,7 @@ export const useBoardOpsStore = defineStore('boardOps', () => {
 
       const undoRunCopy = (): void => {
         if (runCopyId !== null) {
-          undoStoreCopy(runCopyId, displacedCopies);
+          undoStoreCopy(runCopyId, displacedCopies, { keepId: storeOpts.keepId });
           runCopyId = null;
           runCopyStored = false;
           keptCopyVersion.value++;

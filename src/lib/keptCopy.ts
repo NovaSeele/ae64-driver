@@ -464,11 +464,13 @@ export function closeCopy(
 /**
  * Reverts a `storeCopy` / `replaceCopy` after a run that sent no data write and left mode as before (S1b + D1 + K1):
  * reads storage fresh, removes only `id`, and puts back `displaced` copies that still fit within `MAX_KEPT_COPIES`
- * without displacing any open copy or any copy stored by another tab meanwhile. Never overwrites an oversized raw value. Never throws.
+ * without displacing any open copy or any copy stored by another tab meanwhile. The displaced copies stood together before
+ * the run, so all of them come back; only a closed copy of another tab (not `opts.keepId`) keeps closed ones out. Never overwrites an oversized raw value. Never throws.
  */
 export function undoStoreCopy(
   id: string,
   displaced: readonly KeptCopyRecord[],
+  opts?: { keepId?: string },
   storage?: KeptCopyStorage,
 ): void {
   try {
@@ -484,8 +486,7 @@ export function undoStoreCopy(
     for (const d of displaced) {
       if (current.some((e) => e.id === d.id) || restored.some((e) => e.id === d.id)) continue;
       if (current.length + restored.length >= MAX_KEPT_COPIES) continue;
-      const allNow = [...restored, ...current];
-      if (!d.open && allNow.some((e) => e.board === d.board && !e.open)) continue;
+      if (!d.open && current.some((e) => e.board === d.board && !e.open && e.id !== opts?.keepId)) continue;
       restored.push(d);
     }
 

@@ -274,7 +274,7 @@ describe('B1 + S1: keptCopy multi-copy store / close / replace / undo / parse', 
     expect(storeCopy(c2, undefined, memStorage)).toEqual({ ok: false });
     expect(replaceCopy(c1.id, c2, undefined, memStorage)).toEqual({ ok: false });
     expect(closeCopy(c1.id, undefined, memStorage)).toBe(false);
-    undoStoreCopy(c1.id, [c2], memStorage);
+    undoStoreCopy(c1.id, [c2], undefined, memStorage);
     expect(setSpy).not.toHaveBeenCalled();
     expect(removeSpy).not.toHaveBeenCalled();
     expect(stored).toBe(oversized);
@@ -611,6 +611,26 @@ describe('Review STEP3 §5 faults & lead edit: K6, K9, K11, K12, K13, closeCopy(
     const b1Copies = readKeptCopies(b1.ctx);
     expect(b1Copies.filter((c) => !c.open)).toHaveLength(1);
     expect(b1Copies.map((c) => [c.id, c.open])).toEqual([[tabClosed.id, false]]);
+  });
+
+  it('K12: a run that sent nothing leaves the storage as it was, also with two closed copies of the keyboard', async () => {
+    const b1 = await sampleBoard('max');
+    const at = (m: number) => new Date(Date.UTC(2026, 11, 25, 10, m));
+    const source = buildKeptCopy(b1.board, 'restore', 0, at(0), { open: false });
+    const newer = buildKeptCopy(b1.board, 'restore', 0, at(1), { open: false });
+    expect(storeCopy(source, { open: false }).ok).toBe(true);
+    expect(storeCopy(newer, { open: false, keepId: source.id }).ok).toBe(true);
+    const before = localStorage.getItem(KEPT_COPY_KEY);
+
+    // An ordinary run displaces both; a recovery of `source` displaces only `newer`.
+    for (const keepId of [undefined, source.id]) {
+      const run = buildKeptCopy(b1.board, 'restore', 0, at(2), { open: true });
+      const s = storeCopy(run, { open: true, keepId });
+      if (!s.ok) throw new Error('store');
+      expect(s.displaced.map((d) => d.id)).toEqual(keepId ? [newer.id] : [source.id, newer.id]);
+      undoStoreCopy(run.id, s.displaced, { keepId });
+      expect(localStorage.getItem(KEPT_COPY_KEY)).toBe(before);
+    }
   });
 
   it('K13 (new rules, cap 5): undoStoreCopy never exceeds MAX_KEPT_COPIES = 5 and preserves all open copies', async () => {
