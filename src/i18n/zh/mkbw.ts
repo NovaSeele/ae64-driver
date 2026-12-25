@@ -54,6 +54,7 @@ export const mkbwZh: Record<keyof typeof mkbwVi, string> = {
   'mkbw.noserial.unchecked': '上次，同型号的一把键盘有 {k|# 个数值|# 个数值}未检查。如果就是这把，请从备份文件恢复。',
   'mkbw.backup.what': '键盘备份',
   'mkbw.backup.profileChanged': '读取备份期间，键盘切换了配置。请重试。',
+  'mkbw.backup.modeChanged': '备份期间键盘切换了 Windows/macOS 模式。请重试。',
   'mkbw.backup.replacedDamaged': '配置 {n} 的旧备份已损坏，已用新备份替换。',
 
   // §14.13 generic refusal reasons (S2PB-3, DESIGN v6.49 P3)
@@ -67,6 +68,7 @@ export const mkbwZh: Record<keyof typeof mkbwVi, string> = {
   'mkbw.stop.timeoutAgainToast': '键盘在写入「{what}」时未响应。写入已停止。',
   'mkbw.stop.timeoutSessionToast': '{name} 在写入「{what}」时未响应。写入已停止；请重新连接。',
   'mkbw.stop.f4Toast': '保存期间键盘切换到了配置 {n}，写入已停止。请拔下并重新插入键盘，然后重新连接以继续。',
+  'mkbw.stop.modeToast': '保存期间键盘切换到了 {mode} 模式，写入已停止。请拔下并重新插入键盘，然后重新连接以继续。',
   'mkbw.stop.refusalSessionToast': '「{what}」的部分内容对键盘不安全，写入已停止。请拔下并重新插入键盘，以检查并恢复。',
   'mkbw.contract.refused': '应用出错，此更改未保存。',
   'mkbw.stop.howToRecover': '如何恢复',
@@ -83,6 +85,7 @@ export const mkbwZh: Record<keyof typeof mkbwVi, string> = {
   'mkbw.replug.notProven': '{n|# 个数值|# 个数值}将在下次连接时检查。',
   'mkbw.replug.stillDiffTag': '仍不同',
   'mkbw.replug.gone': '{k|# 个灯光项|# 个灯光项}在此键盘上已不存在。如果灯光正常，请选择「保留键盘当前值」。',
+  'mkbw.replug.otherMode': '{k} 个值属于 {mode} 模式。请在键盘上切换模式后重新检查。',
   'mkbw.replug.restoreK': '恢复 {k|# 个数值|# 个数值}',
   'mkbw.replug.keep': '保留键盘当前值',
   'mkbw.replug.keepConfirm': '保留键盘当前的数值？',
@@ -145,6 +148,8 @@ export const mkbwZh: Record<keyof typeof mkbwVi, string> = {
   'mkbw.restore.stopped': '恢复已在{what}处停止：{reason}',
   'mkbw.restore.whyLost': '与键盘的连接已断开。',
   'mkbw.restore.whyOtherProfile': '键盘当前所处的配置与正在恢复的配置不同。',
+  'mkbw.restore.whyOtherMode': '备份属于 {a} 模式，而键盘处于 {b} 模式。请在键盘上切换模式后再恢复。',
+  'mkbw.restore.whyModeChanged': '键盘已切换到 {mode} 模式。',
   'mkbw.restore.whyTimeout': '恢复期间键盘未响应。',
   'mkbw.restore.whyError': '应用在恢复时遇到错误。',
   'mkbw.restore.bannerConfirm': '将配置 {n} 恢复为 {time} 的备份？之后的更改将会丢失。',

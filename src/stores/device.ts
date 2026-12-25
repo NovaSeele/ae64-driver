@@ -1329,7 +1329,7 @@ export const useDeviceStore = defineStore('device', () => {
   async function followKeyboardMode(
     real: number,
     dropped = 0,
-    opts?: { from?: number | null; reload?: boolean; message?: string },
+    opts?: { from?: number | null; reload?: boolean; message?: string; quiet?: boolean },
   ): Promise<void> {
     if (!transport.value || status.value !== 'connected') return;
     if (opts?.from !== undefined && opts.from !== keyboardMode.value) return;
@@ -1342,13 +1342,15 @@ export const useDeviceStore = defineStore('device', () => {
     keymap.forgetBank();
     useHistoryStore().dropOwned('systemMode');
     adoptSettingsMode(real);
-    const modeName = msg(real === 1 ? 'settings.systemModeMac' : 'settings.systemModeWin');
-    const text = opts?.message !== undefined
-      ? opts.message
-      : k > 0
-        ? formatMessage(msg('device.keyboardModeDropped', { mode: modeName, k }))
-        : formatMessage(msg('device.keyboardMode', { mode: modeName }));
-    useToast().show(text, 'warn', opts?.message !== undefined || k > 0 ? 8000 : 4000);
+    if (!opts?.quiet) {
+      const modeName = msg(real === 1 ? 'settings.systemModeMac' : 'settings.systemModeWin');
+      const text = opts?.message !== undefined
+        ? opts.message
+        : k > 0
+          ? formatMessage(msg('device.keyboardModeDropped', { mode: modeName, k }))
+          : formatMessage(msg('device.keyboardMode', { mode: modeName }));
+      useToast().show(text, 'warn', opts?.message !== undefined || k > 0 ? 8000 : 4000);
+    }
     try {
       await withTransport(async (t) => {
         const map = new Map<number, number[]>();

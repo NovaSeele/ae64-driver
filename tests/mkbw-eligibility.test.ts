@@ -1186,7 +1186,7 @@ describe('DESIGN v6.14 S2PB-1, D1, S2PB-3 & S2PB-5 (MW9-24..28, MW9-30..32)', ()
     frames: { t: 1, kind: 'perf', target: 'perf:1,0', written: [], readBack: [], result: 'mismatch' },
   };
   const p5Cases: { label: string; raw: string; newer: boolean }[] = [
-    { label: 'v:2 with board stop', raw: JSON.stringify({ v: 2, stop: p5SampleStop, journal: [], extra: { newField: 1 } }), newer: true },
+    { label: 'v:3 with board stop', raw: JSON.stringify({ v: 3, stop: p5SampleStop, journal: [], extra: { newField: 1 } }), newer: true },
     { label: 'truncated JSON with secret name', raw: `${JSON.stringify({ v: 1, stop: p5SampleStop, journal: [], secret: 'TopSecretNameXYZ' }).slice(0, 50)}`, newer: false },
     { label: 'v:1 missing noserialOpen', raw: JSON.stringify({ v: 1, rulesVersion: MKBW_RULES_VERSION, optIn: null, stop: null, journal: [], baselines: {}, timeouts: {}, noserialUnchecked: {} }), newer: false },
     { label: 'v:1 unknown field', raw: JSON.stringify({ v: 1, rulesVersion: MKBW_RULES_VERSION, optIn: null, stop: null, journal: [], baselines: {}, timeouts: {}, noserialUnchecked: {}, noserialOpen: {}, rogue: 1 }), newer: false },

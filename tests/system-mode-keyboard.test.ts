@@ -923,14 +923,17 @@ describe('Generic keyboards: 02 04 01 answering vs silent / no-echo (DESIGN §14
 
   it('(M) §2.3 generic silent on 02 04 01: first miss flips modeReads to "no", never asked again, profile poll & writes continue normally', async () => {
     const { mock, device, mkbw, keymap, sync } = await connectGenericReady({ quirks: { missing: '02 04 01' } });
-    expect(device.modeReads).toBe('unknown');
+    // MODE-3 §14.5.1: the connect-time automatic backup tried 02 04 01 ONCE -> timeout -> modeReads flipped to 'no'.
+    expect(device.modeReads).toBe('no');
+    expect(device.connected).toBe(true);
+    expect(mock.frameLog.filter((e) => e.req[0] === 0x02 && e.req[1] === 0x04 && e.req[2] === 0x01)).toHaveLength(1);
 
-    // First idle check tries 02 04 01 ONCE -> timeout -> modeReads becomes 'no'; profile check NOT stopped, connection stays live.
+    // Idle check sends 02 03 01 only, ZERO 02 04 01; profile check NOT stopped, connection stays live.
     const t0 = mock.frameLog.length;
     await advanceUntilSettled(device.checkKeyboardProfile(), { stepMs: 100 });
     expect(device.modeReads).toBe('no');
     expect(device.connected).toBe(true);
-    expect(mock.frameLog.slice(t0).filter((e) => e.req[0] === 0x02 && e.req[1] === 0x04 && e.req[2] === 0x01)).toHaveLength(1);
+    expect(mock.frameLog.slice(t0).filter((e) => e.req[0] === 0x02 && e.req[1] === 0x04 && e.req[2] === 0x01)).toEqual([]);
 
     // 5 more idle checks send 02 03 01 only, ZERO 02 04 01, never disconnect, and profile poll still follows hardware profile switches!
     const t1 = mock.frameLog.length;
@@ -1820,15 +1823,21 @@ describe('G1–G15: review fault-injection gap coverage', () => {
   });
 
   it('G6* (D6): non-timeout/non-noEcho error on first generic 02 04 01 leaves modeReads "unknown" and next read still asks', async () => {
-    const { mock, device } = await connectGenericForMode({ keymapBanks: true });
+    const mock = createGenericMock('g60', { latencyMs: 0, keymapBanks: true });
+    // Fail the connect-time facts read's 02 04 01 with a non-timeout/non-noEcho error so modeReads stays 'unknown'
+    // and the exclusive backup finishes before testing device.checkKeyboardProfile() directly.
+    vi.spyOn(mock, 'getSystemMode').mockRejectedValueOnce(new Error('transient usb error'));
+    const device = useDeviceStore();
+    await device.adoptFromFirmware(mock, true);
+    await useMkbwStore().waitForFactsRead();
     expect(device.modeReads).toBe('unknown');
 
     vi.spyOn(mock, 'getSystemMode').mockRejectedValueOnce(new Error('transient usb error'));
-    await advanceUntilSettled(device.checkKeyboardProfile(), { stepMs: 5 });
+    await device.checkKeyboardProfile();
     expect(device.modeReads).toBe('unknown');
 
     const beforeNext = mock.frameLog.length;
-    await advanceUntilSettled(device.checkKeyboardProfile(), { stepMs: 5 });
+    await device.checkKeyboardProfile();
     expect(mock.frameLog.slice(beforeNext).filter((e) => e.req[0] === 0x02 && e.req[1] === 0x04 && e.req[2] === 0x01)).toHaveLength(1);
     expect(device.modeReads).toBe('yes');
   });

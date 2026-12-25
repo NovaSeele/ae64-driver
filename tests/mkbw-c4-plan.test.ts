@@ -333,7 +333,8 @@ describe('validateBackupFile (DESIGN v6.44 §14.12 "Schema first")', () => {
 
     expect(validateBackupFile(null)).toEqual({ ok: false, field: 'root' });
     expect(validateBackupFile([])).toEqual({ ok: false, field: 'root' });
-    expect(mutate((b) => { b.schema = 'mkb-backup/2'; })).toEqual({ ok: false, field: 'schema' });
+    expect(mutate((b) => { b.schema = 'mkb-backup/3'; })).toEqual({ ok: false, field: 'schema' });
+    expect(mutate((b) => { b.schema = 'mkb-backup/2'; })).toEqual({ ok: false, field: 'global.systemMode' });
     expect(mutate((b) => { b.extra = 1; })).toEqual({ ok: false, field: 'extra' });
     expect(mutate((b) => { b.buildVersion = ''; })).toEqual({ ok: false, field: 'buildVersion' });
     expect(mutate((b) => { b.at = 123; })).toEqual({ ok: false, field: 'at' });

@@ -113,10 +113,16 @@ function assertNoPollInsideExclusiveRead(
     expect(innerPollIndices, `${label}: poll frame landed inside exclusive read`).toHaveLength(0);
     return;
   }
-  expect(innerPollIndices, `${label}: unexpected poll frame(s) inside exclusive backup/facts read`).toHaveLength(1);
-  // That single `02 03 01` must be Step 2, immediately after layout row 5 (`03 05 05`).
+  // MODE-3 §14.5.1: inside an answering board's exclusive backup/facts read, strictly between `03 05 00` and
+  // `02 03 03`, only Step 2's `02 03 01` (right after `03 05 05`) and the opening `02 04 01` (right before the
+  // first `03 01`) may appear; zero idle poll frames may land anywhere inside.
+  expect(innerPollIndices, `${label}: unexpected poll frame(s) inside exclusive backup/facts read`).toHaveLength(2);
   const step2Idx = innerPollIndices[0];
+  expect(slice[step2Idx].req.slice(0, 3), `${label}: first inner read must be 02 03 01`).toEqual([0x02, 0x03, 0x01]);
   expect(slice[step2Idx - 1].req.slice(0, 3), `${label}: 02 03 01 not at Step 2 after 03 05 05`).toEqual([0x03, 0x05, 0x05]);
+  const modeIdx = innerPollIndices[1];
+  expect(slice[modeIdx].req.slice(0, 3), `${label}: second inner read must be MODE-3 opening 02 04 01`).toEqual([0x02, 0x04, 0x01]);
+  expect(slice[modeIdx + 1].req.slice(0, 2), `${label}: 02 04 01 not right before first 03 01`).toEqual([0x03, 0x01]);
 }
 
 /**
@@ -233,8 +239,14 @@ function assertNoPollInsideRestore(
   }
 
   // Exact structural check across all phases of restoreFromBaseline(0) from profile 1:
+  // - 10 `02 03 01` frames (Phase-1 verify + 2 Step-8 + 3 Plan-A + 3 Plan-B + 1 Step-12 start)
+  // - 5 `02 04 01` frames (MODE-3 §14.12.1: 2 in Plan A's read + 2 in Plan A's batch [Step 1, Step 6b] + 1 before Step 12's 03 01;
+  //   Step 1's start 02 04 01 sits before firstNonPoll and Step 12's closing 02 04 01 sits after lastNonPoll).
   expect(slice[firstNonPoll].req.slice(0, 4), `${label}: expected Phase 1 select 02 03 02 00`).toEqual([0x02, 0x03, 0x02, 0x00]);
-  expect(innerPolls, `${label}: extra poll frame(s) landed inside restore`).toHaveLength(10);
+  const innerProfileReads = innerPolls.filter((e) => e.req[1] === 0x03 && e.req[2] === 0x01);
+  const innerModeReads = innerPolls.filter((e) => e.req[1] === 0x04 && e.req[2] === 0x01);
+  expect(innerProfileReads, `${label}: extra 02 03 01 poll frame(s) landed inside restore`).toHaveLength(10);
+  expect(innerModeReads, `${label}: expected exactly 5 MODE-3 02 04 01 frames inside restore`).toHaveLength(5);
 
   // Also check Step 11 (`02 0D 00` -> `02 0D 01`) has zero poll frames inside it.
   const rgbWrite = slice.findIndex((e, i) => i > firstNonPoll && e.req[0] === 0x02 && e.req[1] === 0x0d && e.req[2] === 0x00);

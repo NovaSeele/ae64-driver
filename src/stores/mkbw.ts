@@ -32,9 +32,9 @@ import {
 import type { MessageDesc, StoredMessage } from '../lib/readErrorText';
 import {
   buildPhase1, buildPhaseFrames, buildPhaseVerifyReads, buildPlanA, buildPlanB, buildRestoreSource, buildRgbSleep,
-  compareAfterRestore, findNeverWrittenDesc, identityFromBackup, identityMismatch, journalBeforeUsable,
-  normalizeBackupSource, normalizeJournalSource, perfTuningEqual, precheckFile, pruneSourceLedPages, restoreLimitKey,
-  settleAfterRestoreLedPages, validateBackupFile,
+  compareAfterRestore, findNeverWrittenDesc, identityFromBackup, identityMismatch, isOtherModeEntry, journalBeforeUsable,
+  normalizeBackupSource, normalizeJournalSource, otherModeTargetCounts, partitionJournalByMode, perfTuningEqual,
+  precheckFile, pruneSourceLedPages, restoreLimitKey, settleAfterRestoreLedPages, validateBackupFile,
 } from '../lib/mkbwRestore';
 import { fitRestoreSource } from '../lib/genericFit';
 import {
@@ -50,7 +50,7 @@ import { recoveryToastAction } from '../lib/mkbwRoute';
 import { useDeviceStore } from './device';
 import { useHistoryStore } from './history';
 import {
-  GenericSideEffectError, JournalSaveError, PermanentSyncError, ReportedError, disarmDevVerifyFail, useSyncStore,
+  BackupModeChangedError, GenericSideEffectError, JournalSaveError, PermanentSyncError, ReportedError, disarmDevVerifyFail, useSyncStore,
 } from './sync';
 import type {
   BatchOutcome, DropSource, GenericBatchFailureInfo, GenericJobTarget, GenericJournalStart, GenericWriteLogRecord,
@@ -72,13 +72,17 @@ export interface SwitchSpreadItem {
   now: Performance;
 }
 export const MKBW_BACKUP_SCHEMA = 'mkb-backup/1' as const;
+export const MKBW_BACKUP_SCHEMA_V2 = 'mkb-backup/2' as const;
+export type MkbwBackupSchema = typeof MKBW_BACKUP_SCHEMA | typeof MKBW_BACKUP_SCHEMA_V2;
 const BACKUP_SCHEMA_VERSION_RE = /^mkb-backup\/(\d+)$/;
 
-/** L2: distinguishes `mkb-backup/<n>` (n !== 1) saved by another schema version from damaged/foreign JSON. */
+/** L2 / D50-1: distinguishes `mkb-backup/<n>` (n !== 1 && n !== 2) saved by another schema version from damaged/foreign JSON. */
 function isOtherVersionBackupSchema(rawObj: unknown): boolean {
   if (!isPlainObject(rawObj) || typeof rawObj.schema !== 'string') return false;
   const match = BACKUP_SCHEMA_VERSION_RE.exec(rawObj.schema);
-  return match !== null && Number(match[1]) !== 1;
+  if (match === null) return false;
+  const n = Number(match[1]);
+  return n !== 1 && n !== 2;
 }
 export const MKBW_BACKUP_FILE_MAX_BYTES = 1_048_576; // 1 MiB (verified >= 4x largest generic mock backup)
 export const MKBW_REPORT_SCHEMA = 'mkb-writelog/1' as const;
@@ -123,6 +127,7 @@ const STOP_JOB_KEYS = ['kind', 'targets'] as const;
 const LOG_KEYS = ['t', 'kind', 'target', 'written', 'readBack', 'result'] as const;
 const LOG_OPTIONAL_KEYS = ['settleReads'] as const;
 const JOURNAL_KEYS = ['id', 'profile', 'kind', 'applied', 'targets', 'state'] as const;
+const JOURNAL_OPTIONAL_KEYS = ['mode'] as const;
 const JOURNAL_ID_RE = /^[^:\s]+:[1-9]\d*$/;
 const TARGET_KEYS = ['target', 'before'] as const;
 const TIMEOUT_KEYS = ['build', 'count'] as const;
@@ -178,11 +183,13 @@ export interface MkbwJournalEntry {
   applied: 'onCommit' | 'atOnce';
   targets: readonly GenericJobTarget[];
   state: JournalState;
+  /** System mode (`02 04 01`, 0–255), only on kind `'keymap'` when the batch's guard read it (DESIGN v6.50 §14.11.1). */
+  mode?: number;
 }
 
-/** Per-keyboard stored record under `ae64:mkbw:<key>` (DESIGN v6.20 §14.4.2; every field always written). */
+/** Per-keyboard stored record under `ae64:mkbw:<key>` (DESIGN v6.20 §14.4.2, v6.50 M3-3; `v: 2` iff an entry has `mode`). */
 export interface MkbwRecord {
-  v: 1;
+  v: 1 | 2;
   rulesVersion: number;
   optIn: MkbwOptIn | null;
   stop: MkbwStopRecord | null;
@@ -228,7 +235,7 @@ export interface MkbwBackupLightingArea {
 }
 
 export interface MkbwBackup {
-  schema: typeof MKBW_BACKUP_SCHEMA;
+  schema: MkbwBackupSchema;
   buildVersion: string;
   at: string;
   identity: MkbwBackupIdentity;
@@ -236,6 +243,8 @@ export interface MkbwBackup {
     rgbSleep: number | null;
     profileCount: number;
     activeProfile: number;
+    /** System mode (`02 04 01`, 0–255); present iff `schema === 'mkb-backup/2'` (DESIGN v6.50 D50-1). */
+    systemMode?: number;
   };
   lighting: {
     areas: MkbwBackupLightingArea[];
@@ -301,6 +310,8 @@ export interface ReplugCheckResult {
   goneCount?: number;
   /** v6.48n N4 (b): how many matched onCommit targets were written on this connection and kept as not proven; absent means 0. */
   notProvenCount?: number;
+  /** v6.50 §14.11.1: how many distinct targets belonged to another system mode and were skipped; absent means 0. */
+  otherModeCount?: number;
 }
 
 export interface EnableWritesResult {
@@ -467,6 +478,35 @@ function isNonNegInt(v: unknown): v is number {
   return typeof v === 'number' && Number.isInteger(v) && v >= 0;
 }
 
+function isByte(v: unknown): v is number {
+  return typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 0xff;
+}
+
+/** DESIGN v6.50 §14.11.1 (M3-3): record version is 2 iff any journal entry carries `mode`, else 1. */
+function recordVersionFor(entries: readonly MkbwJournalEntry[]): 1 | 2 {
+  return entries.some((e) => e.mode !== undefined) ? 2 : 1;
+}
+
+function modeNameDesc(mode: number): MessageDesc | string {
+  if (mode === 0) return msg('settings.systemModeWin');
+  if (mode === 1) return msg('settings.systemModeMac');
+  return String(mode);
+}
+
+function otherModeMessages(entries: readonly MkbwJournalEntry[]): StoredMessage[] {
+  return otherModeTargetCounts(entries).map(({ mode, count }) => (
+    msg('mkbw.replug.otherMode', { k: count, mode: modeNameDesc(mode) })
+  ));
+}
+
+/** Internal error raised by `readRestoreProfile` when `02 04 01` differs from the restore's mode M (DESIGN v6.50 §14.12.1). */
+class RestoreModeChangedError extends Error {
+  constructor(readonly newMode: number) {
+    super(`restore mode changed to ${newMode}`);
+    this.name = 'RestoreModeChangedError';
+  }
+}
+
 function isStringArray(v: unknown): v is string[] {
   return Array.isArray(v) && v.every((x) => typeof x === 'string');
 }
@@ -518,7 +558,7 @@ function validateStopRecord(v: unknown): string | null {
 
 function validateJournalEntry(v: unknown): string | null {
   if (!isPlainObject(v)) return 'bad-journal-entry';
-  const keyErr = checkExactKeys(v, JOURNAL_KEYS);
+  const keyErr = checkExactKeys(v, JOURNAL_KEYS, JOURNAL_OPTIONAL_KEYS);
   if (keyErr) return `journal:${keyErr}`;
   if (typeof v.id !== 'string' || !JOURNAL_ID_RE.test(v.id)) return 'bad-journal-id';
   if (v.profile !== null && !isNonNegInt(v.profile)) return 'bad-journal-profile';
@@ -527,6 +567,9 @@ function validateJournalEntry(v: unknown): string | null {
   const tErr = validateTargets(v.targets);
   if (tErr) return `journal:${tErr}`;
   if (typeof v.state !== 'string' || !JOURNAL_STATES.has(v.state)) return 'bad-journal-state';
+  if (Object.prototype.hasOwnProperty.call(v, 'mode')) {
+    if (v.kind !== 'keymap' || !isByte(v.mode)) return 'bad-journal-mode';
+  }
   return null;
 }
 
@@ -534,7 +577,7 @@ type ParseRecordResult =
   | { ok: true; record: MkbwRecord }
   | { ok: false; error: MkbwUnreadableRecord };
 
-/** Strict parser for `ae64:mkbw:<key>` (DESIGN v6.14 §14.4.2, §14.4.3 S2PB-5). Never casts; rejects unknown/missing fields. */
+/** Strict parser for `ae64:mkbw:<key>` (DESIGN v6.14 §14.4.2, §14.4.3 S2PB-5, v6.50 M3-3). Never casts; rejects unknown/missing fields. */
 function parseStoredRecord(raw: string): ParseRecordResult {
   const bytes = new TextEncoder().encode(raw).length;
   const fail = (kind: 'newerVersion' | 'corrupt', why: string): ParseRecordResult => ({
@@ -550,8 +593,9 @@ function parseStoredRecord(raw: string): ParseRecordResult {
   }
   if (!isPlainObject(parsed)) return fail('corrupt', 'not-object');
   if (typeof parsed.v !== 'number' || !Number.isInteger(parsed.v)) return fail('corrupt', 'bad-version');
-  if (parsed.v > 1) return fail('newerVersion', `newer-version:${parsed.v}`);
-  if (parsed.v !== 1) return fail('corrupt', `bad-version:${parsed.v}`);
+  if (parsed.v > 2) return fail('newerVersion', `newer-version:${parsed.v}`);
+  if (parsed.v !== 1 && parsed.v !== 2) return fail('corrupt', `bad-version:${parsed.v}`);
+  const recordVersion: 1 | 2 = parsed.v;
 
   const topKeyErr = checkExactKeys(parsed, RECORD_KEYS);
   if (topKeyErr) return fail('corrupt', topKeyErr);
@@ -581,6 +625,9 @@ function parseStoredRecord(raw: string): ParseRecordResult {
     if (jErr) return fail('corrupt', jErr);
     journal.push(cloneJson(item) as unknown as MkbwJournalEntry);
   }
+  const hasModeEntry = journal.some((e) => e.mode !== undefined);
+  if (recordVersion === 1 && hasModeEntry) return fail('corrupt', 'v1-mode-entry');
+  if (recordVersion === 2 && !hasModeEntry) return fail('corrupt', 'v2-no-mode-entry');
 
   if (!isPlainObject(parsed.baselines)) return fail('corrupt', 'bad-baselines');
   const baselines: Record<number, string> = {};
@@ -620,7 +667,7 @@ function parseStoredRecord(raw: string): ParseRecordResult {
   return {
     ok: true,
     record: {
-      v: 1,
+      v: recordVersion,
       rulesVersion: parsed.rulesVersion,
       optIn,
       stop,
@@ -817,8 +864,9 @@ function inspectStoredRecord(kbKey: string): InspectRecordResult {
 }
 
 function writeStoredRecord(kbKey: string, rec: MkbwRecord): boolean {
+  const toWrite: MkbwRecord = { ...rec, v: recordVersionFor(rec.journal) };
   try {
-    localStorage.setItem(`${MKBW_RECORD_PREFIX}${kbKey}`, JSON.stringify(rec));
+    localStorage.setItem(`${MKBW_RECORD_PREFIX}${kbKey}`, JSON.stringify(toWrite));
     return true;
   } catch {
     return false;
@@ -1105,6 +1153,14 @@ export const useMkbwStore = defineStore('mkbw', () => {
    * this board, and no target that differs. Keep drops them like `'differs'` entries. Connection-scoped, never stored.
    */
   const goneJournalIds = shallowRef<ReadonlySet<string>>(new Set());
+  /**
+   * v6.50 (§14.11.1, D50-5): journal entries of this connection whose last replug check skipped them as other-mode,
+   * or that carry a `mode` when `02 04 01` was not answered. Keep drops them like `goneJournalIds`. Cleared on
+   * reconnect and whenever `device.keyboardMode` changes.
+   */
+  const otherModeJournalIds = shallowRef<ReadonlySet<string>>(new Set());
+  let suppressModeWatchClear = false;
+  let suppressModeWatchCheck = false;
   /**
    * v6.48f (F1): journal entry ids started by the running batch on this page. Added by `journalStart`,
    * removed by `journalUpdate` / `journalRemove`, and emptied by `onBatchEnd` and connection change.
@@ -1484,7 +1540,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     return {
       unreadable: null,
       record: {
-        v: 1,
+        v: recordVersionFor(journal),
         rulesVersion: stored?.rulesVersion ?? 0,
         // §14.4.3 (MW9-4): opt-in is never assumed when storage cannot be read
         optIn: stored?.optIn ?? null,
@@ -1647,6 +1703,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     perfLedger.clear();
     perfLedgerRev.value++;
     goneJournalIds.value = new Set();
+    otherModeJournalIds.value = new Set();
     clearLiveJournalIds();
     if (import.meta.env.MODE === 'development') disarmDevVerifyFail();
   }
@@ -2349,13 +2406,14 @@ export const useMkbwStore = defineStore('mkbw', () => {
   }
 
   /**
-   * Exclusive facts & backup read of the active profile + global fields (§14.3.1, §14.5).
+   * Exclusive facts & backup read of the active profile + global fields (§14.3.1, §14.5, v6.50 §14.5.1).
    * Sends 0 write frames; stops at the first hard error. Never reads `01 02` and never includes serial bytes.
    */
   async function readProfileBackupFromTransport(t: Ae64Transport): Promise<{
     backup: MkbwBackup;
     nextConnFacts: ConnFacts;
     nextProfileFacts: ProfileFacts;
+    readMode: number | null;
   }> {
     if (!device.info || !device.version) throw new Error(tr('error.notConnected'));
     // C4d gap N26a/N27a/N28a: a disconnect during the read nulls device.info; build the identity from the entry
@@ -2446,6 +2504,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
       const perfOut: Record<string, MkbwHexRecord<Performance>> = {};
       const advOut: Record<string, MkbwHexRecord<AdvancedRecord>> = {};
       let profileName: string | null = null;
+      let startMode: number | null = null;
 
       if (canReadProfileTagged) {
         // 4. Lighting areas (`02 08 00`), base & palette (`05 01`), and matrix LED pages (`05 03`)
@@ -2509,7 +2568,16 @@ export const useMkbwStore = defineStore('mkbw', () => {
           }
         }
 
-        // 5. Keymap layers 0–3 (`03 01`), every row with keys (§14.5)
+        // 5. System mode (`02 04 01`, §14.5.1) right before the first `03 01`, then keymap layers 0–3 (`03 01`)
+        if (device.rows.length > 0 && device.modeReads !== 'no') {
+          try {
+            startMode = await t.getSystemMode();
+            if (device.transport === t && device.modeReads === 'unknown') device.modeReads = 'yes';
+          } catch (err) {
+            if (!device.noteModeReadMiss(err)) throw err;
+            startMode = null;
+          }
+        }
         const keysByRow = new Map<number, typeof device.keys>();
         const keyCellSet = new Set<string>();
         for (const k of device.keys) {
@@ -2564,9 +2632,16 @@ export const useMkbwStore = defineStore('mkbw', () => {
           }
         }
 
-        // Verify the keyboard stayed on the same profile during the read
+        // Verify the keyboard stayed on the same mode (§14.5.1) and profile during the read (profile error wins if both moved).
+        let endMode: number | null = startMode;
+        if (startMode !== null) {
+          endMode = await t.getSystemMode();
+        }
         const endProf = await t.getActiveProfile();
         if (endProf !== activeProf) throw sentenceError('mkbw.backup.profileChanged');
+        if (startMode !== null && endMode !== startMode) {
+          throw new BackupModeChangedError(endMode!);
+        }
       }
 
       // DESIGN v6.48h S4 (§14.3): mirror Lock 2's transport-owned profileNames facts (init, step 7, and any later read).
@@ -2577,12 +2652,15 @@ export const useMkbwStore = defineStore('mkbw', () => {
       return {
         nextConnFacts,
         nextProfileFacts,
+        readMode: startMode,
         backup: {
-          schema: MKBW_BACKUP_SCHEMA,
+          schema: startMode !== null ? MKBW_BACKUP_SCHEMA_V2 : MKBW_BACKUP_SCHEMA,
           buildVersion: appBuildVersion(),
           at: new Date().toISOString(),
           identity: buildBackupIdentity(t, nextConnFacts.layoutRowsHex, idSnap),
-          global: { rgbSleep, profileCount: pCount, activeProfile: activeProf },
+          global: startMode !== null
+            ? { rgbSleep, profileCount: pCount, activeProfile: activeProf, systemMode: startMode }
+            : { rgbSleep, profileCount: pCount, activeProfile: activeProf },
           lighting: { areas: lightingAreasOut },
           keymap: keymapOut,
           perf: perfOut,
@@ -2707,8 +2785,26 @@ export const useMkbwStore = defineStore('mkbw', () => {
   }
 
   /**
-   * Facts read for auto-resume (case 2) and profile change (case 3) (§14.3.1 S2PB-1, D1).
+   * Follows the mode observed during an exclusive backup read AFTER the exclusive read ends (§14.5.1).
+   * When `changed` is true (a mid-backup flip occurred), always calls `followKeyboardMode` even if `keyboardMode`
+   * was still `null` so a connect-time `layer0` from the old mode is refreshed; otherwise uses `noteKeyboardMode`
+   * first so the initial confirmation on a connection sends 0 extra frames and 0 toasts.
+   */
+  async function followReadModeAfterExclusive(readMode: number | null, connAtStart: number, changed = false): Promise<void> {
+    if (readMode === null) return;
+    if (device.connection !== connAtStart || !device.connected || device.support !== 'generic') return;
+    const seen = device.keyboardMode;
+    if (changed) {
+      await device.followKeyboardMode(readMode, 0, { from: seen }).catch(() => undefined);
+    } else if (device.noteKeyboardMode(readMode)) {
+      await device.followKeyboardMode(readMode, 0, { from: seen }).catch(() => undefined);
+    }
+  }
+
+  /**
+   * Facts read for auto-resume (case 2) and profile change (case 3) (§14.3.1 S2PB-1, D1, v6.50 §14.5.1).
    * Keeps the read as baseline ONLY when that profile has none (never replaces an existing baseline).
+   * Retries once immediately after a mode change during the read; follows the mode after the exclusive read ends.
    * Failure sets `factsReadError`, leaves writes off, sets NO stop.
    */
   async function runFactsRead(opts: { saveBaselineIfMissing: boolean }): Promise<boolean> {
@@ -2719,51 +2815,75 @@ export const useMkbwStore = defineStore('mkbw', () => {
     // L1: check before reading so stray RAM read while blocked is never persisted if state clears mid-read.
     const canStoreAtStart = opts.saveBaselineIfMissing && canAutoStoreBaseline(kbKeyAtStart);
     const mySeq = ++factsReadSeq;
-    try {
-      const { backup, nextConnFacts, nextProfileFacts } = await device.withTransport(
-        (t) => readProfileBackupFromTransport(t),
-        { exclusive: true, what: tr('mkbw.backup.what') },
-      );
-      if (
-        device.connection !== connAtStart
-        || device.activeProfile !== profAtStart
-        || activeKbKey.value !== kbKeyAtStart
-        || nextProfileFacts.profile !== profAtStart
-        || mySeq !== factsReadSeq
-        || !device.connected
-        || device.support !== 'generic'
-      ) {
-        return false;
-      }
-      // F-G-5(b): reject an incomplete or wrong-profile backup before storing or applying facts.
-      const checked = validateBackupFile(backup);
-      if (!checked.ok || checked.backup.global.activeProfile !== profAtStart) {
-        setFactsReadError(profAtStart, msg('mkbw.facts.backupIncomplete'));
-        bump();
-        return false;
-      }
-      // L1: re-sync storage and re-check clear state right before storing (a stop/entry from another tab can appear mid-read).
-      if (canStoreAtStart && canAutoStoreBaseline(kbKeyAtStart) && !hasBaseline(profAtStart)) {
-        storeBaselineForProfile(profAtStart, checked.backup, { notifyIfDamaged: true });
-      }
-      applyFacts(nextConnFacts, nextProfileFacts);
-      return true;
-    } catch (err) {
-      if (device.connection === connAtStart && activeKbKey.value === kbKeyAtStart && mySeq === factsReadSeq) {
-        // F-G-2 / F-G-4 / F-G-8: surface MkbwSentenceError verbatim and tag the error with profAtStart.
-        setFactsReadError(
-          profAtStart,
-          err instanceof MkbwSentenceError
-            ? (err.descriptor ?? { raw: err.message })
-            : msg('mkbw.facts.readFailed', { error: readErrorDesc(err) }),
+    let sawModeChange = false;
+    let modeToFollow: number | null = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const { backup, nextConnFacts, nextProfileFacts, readMode } = await device.withTransport(
+          (t) => readProfileBackupFromTransport(t),
+          { exclusive: true, what: tr('mkbw.backup.what') },
         );
-        bump();
+        if (
+          device.connection !== connAtStart
+          || device.activeProfile !== profAtStart
+          || activeKbKey.value !== kbKeyAtStart
+          || nextProfileFacts.profile !== profAtStart
+          || mySeq !== factsReadSeq
+          || !device.connected
+          || device.support !== 'generic'
+        ) {
+          return false;
+        }
+        // F-G-5(b): reject an incomplete or wrong-profile backup before storing or applying facts.
+        const checked = validateBackupFile(backup);
+        if (!checked.ok || checked.backup.global.activeProfile !== profAtStart) {
+          setFactsReadError(profAtStart, msg('mkbw.facts.backupIncomplete'));
+          bump();
+          return false;
+        }
+        // L1: re-sync storage and re-check clear state right before storing (a stop/entry from another tab can appear mid-read).
+        if (canStoreAtStart && canAutoStoreBaseline(kbKeyAtStart) && !hasBaseline(profAtStart)) {
+          storeBaselineForProfile(profAtStart, checked.backup, { notifyIfDamaged: true });
+        }
+        applyFacts(nextConnFacts, nextProfileFacts);
+        await followReadModeAfterExclusive(readMode, connAtStart, sawModeChange);
+        return true;
+      } catch (err) {
+        if (err instanceof BackupModeChangedError) {
+          sawModeChange = true;
+          modeToFollow = err.newMode;
+          if (
+            attempt === 0
+            && device.connection === connAtStart
+            && device.activeProfile === profAtStart
+            && activeKbKey.value === kbKeyAtStart
+            && mySeq === factsReadSeq
+            && device.connected
+            && device.support === 'generic'
+          ) {
+            continue;
+          }
+        }
+        if (device.connection === connAtStart && activeKbKey.value === kbKeyAtStart && mySeq === factsReadSeq) {
+          // F-G-2 / F-G-4 / F-G-8: surface MkbwSentenceError verbatim and tag the error with profAtStart.
+          setFactsReadError(
+            profAtStart,
+            err instanceof MkbwSentenceError
+              ? (err.descriptor ?? { raw: err.message })
+              : msg('mkbw.facts.readFailed', { error: readErrorDesc(err) }),
+          );
+          bump();
+          if (modeToFollow !== null) {
+            await followReadModeAfterExclusive(modeToFollow, connAtStart, true);
+          }
+        }
+        return false;
       }
-      return false;
     }
+    return false;
   }
 
-  /** Unchained body of rebackupProfile (v6.44 (R-a), v6.45 C4C-R1). */
+  /** Unchained body of rebackupProfile (v6.44 (R-a), v6.45 C4C-R1, v6.50 §14.5.1). */
   async function rebackupProfileBody(
     pressConn: number,
     pressKbKey: string,
@@ -2775,10 +2895,19 @@ export const useMkbwStore = defineStore('mkbw', () => {
       bump();
       throw sentenceError('mkbw.e7.newerVersion');
     }
-    const { backup, nextConnFacts, nextProfileFacts } = await device.withTransport(
-      (t) => readProfileBackupFromTransport(t),
-      { exclusive: true, what: tr('mkbw.backup.what') },
-    );
+    let res: Awaited<ReturnType<typeof readProfileBackupFromTransport>>;
+    try {
+      res = await device.withTransport(
+        (t) => readProfileBackupFromTransport(t),
+        { exclusive: true, what: tr('mkbw.backup.what') },
+      );
+    } catch (err) {
+      if (err instanceof BackupModeChangedError) {
+        await followReadModeAfterExclusive(err.newMode, pressConn, true);
+      }
+      throw err;
+    }
+    const { backup, nextConnFacts, nextProfileFacts, readMode } = res;
     if (
       !device.connected
       || device.support !== 'generic'
@@ -2816,6 +2945,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
       syncGrant();
     }
     bump();
+    await followReadModeAfterExclusive(readMode, pressConn);
     const fileName = backupFileName(backup.identity.boardIdHex, profile, opts.now);
     const json = `${JSON.stringify(backup, null, 2)}\n`;
     return { backup, fileName, json };
@@ -2849,13 +2979,22 @@ export const useMkbwStore = defineStore('mkbw', () => {
     });
   }
 
-  /** Unchained body of probeFeatures (v6.44 (R-a), v6.45 C4C-R1). */
+  /** Unchained body of probeFeatures (v6.44 (R-a), v6.45 C4C-R1, v6.50 §14.5.1). */
   async function probeFeaturesBody(pressConn: number, pressKbKey: string): Promise<void> {
     const profAtStart = device.activeProfile;
-    const { nextConnFacts, nextProfileFacts } = await device.withTransport(
-      (t) => readProfileBackupFromTransport(t),
-      { exclusive: true, what: tr('mkbw.backup.what') },
-    );
+    let res: Awaited<ReturnType<typeof readProfileBackupFromTransport>>;
+    try {
+      res = await device.withTransport(
+        (t) => readProfileBackupFromTransport(t),
+        { exclusive: true, what: tr('mkbw.backup.what') },
+      );
+    } catch (err) {
+      if (err instanceof BackupModeChangedError) {
+        await followReadModeAfterExclusive(err.newMode, pressConn, true);
+      }
+      throw err;
+    }
+    const { nextConnFacts, nextProfileFacts, readMode } = res;
     if (
       !device.connected
       || device.support !== 'generic'
@@ -2868,6 +3007,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     if (device.activeProfile !== profAtStart || nextProfileFacts.profile !== profAtStart) return;
     applyFacts(nextConnFacts, nextProfileFacts);
     syncGrant();
+    await followReadModeAfterExclusive(readMode, pressConn);
   }
 
   /** Probing per-feature facts without saving a backup (useful for card checks or tests, v6.44 (R-a), v6.44b V44-6, v6.45 C4C-R1). */
@@ -3310,6 +3450,37 @@ export const useMkbwStore = defineStore('mkbw', () => {
     { flush: 'sync' },
   );
 
+  // DESIGN v6.50 §14.11.1 (M3-1): when the app's mode changes, clear goneJournalIds and otherModeJournalIds;
+  // when a blocking entry has a mode (and no restore runs), run the replug check at once through the facts-task chain.
+  watch(
+    () => device.keyboardMode,
+    (nextMode, prevMode) => {
+      if (nextMode === prevMode || nextMode === null || prevMode === null) return;
+      if (suppressModeWatchClear) return;
+      if (goneJournalIds.value.size > 0) goneJournalIds.value = new Set();
+      if (otherModeJournalIds.value.size > 0) otherModeJournalIds.value = new Set();
+      if (!wasConnectedGeneric || device.status !== 'connected' || device.support !== 'generic') return;
+      if (restoreRunning.value || suppressModeWatchCheck) return;
+      const kbKey = activeKbKey.value;
+      if (!kbKey) return;
+      syncUnionFromStorage(kbKey, activeNoSerial.value);
+      if (!blockingJournalEntries.value.some((e) => e.mode !== undefined)) return;
+      const conn = device.connection;
+      const prof = device.activeProfile;
+      scheduleFactsTask(async () => {
+        if (device.connection !== conn || device.activeProfile !== prof || device.keyboardMode !== nextMode || !device.connected) return;
+        if (blockingJournalEntries.value.some((e) => e.mode !== undefined)) {
+          await runReplugCheckBody();
+        }
+        if (device.connection !== conn || device.activeProfile !== prof || !device.connected) return;
+        if (writesEnabled.value && (!profileFactsReady.value || !hasBaseline(prof)) && sessionStop.value === null && allGlobalChecksPass.value && !hasBlockingJournal.value) {
+          await runCase3FactsRead(conn, prof);
+        }
+      });
+    },
+    { flush: 'sync' },
+  );
+
   // ------------------------------------------------------------------ Retry writes after board stop (DESIGN v6.49 P5, §14.11)
 
   type InternalEnableResult = { ok: true } | { ok: false; reasonMsg: StoredMessage; denied?: WriteDenyEntry };
@@ -3560,6 +3731,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
       applied: entry.applied,
       targets: cloneJson(entry.targets),
       state: 'writing',
+      ...(entry.kind === 'keymap' && isByte(entry.mode) ? { mode: entry.mode } : {}),
     };
 
     if (activeNoSerial.value) {
@@ -3973,6 +4145,23 @@ export const useMkbwStore = defineStore('mkbw', () => {
     return reason;
   }
 
+  /** DESIGN v6.50 §14.6.1 (D50-3, M3-4): keymap read-back mismatch caused by a mode switch → session stop (not board stop). */
+  function onModeStop(t: Ae64Transport, newMode: number, batchMode: 'edit' | 'restore'): string {
+    const reasonMsg = msg('mkbw.stop.modeToast', { mode: modeNameDesc(newMode) });
+    const reason = formatMessage(reasonMsg);
+    if (t instanceof BaseTransport && t.support === 'generic') t.stopGenericWrites(reason);
+    writesEnabled.value = false;
+    sessionStopRaw.value = { at: new Date().toISOString(), kind: 'f4', reasonMsg };
+    const anyFailed = consumeLaterSaveFailed(true);
+    bump();
+    if (batchMode === 'edit') {
+      showStopToast(anyFailed ? `${reason} ${tr('mkbw.storage.stopSaveFailed')}` : reason);
+    } else if (anyFailed) {
+      showStopToast(tr('mkbw.storage.stopSaveFailed'));
+    }
+    return reason;
+  }
+
   /** S2A-1 (b): refusal after part of a job was sent, commit refusal, lock-1 mid-batch refusal, write error, or V34-R2/V36-1 unexpected runner error. */
   function onRefusalStop(t: Ae64Transport, info: GenericBatchFailureInfo): string {
     // v6.35–v6.36 (V34-R2, V36-1): kind `'unexpected'` comes strictly from `info.cause === 'unexpected'`, never from `stopText`.
@@ -4136,13 +4325,15 @@ export const useMkbwStore = defineStore('mkbw', () => {
   }
 
   /**
-   * Unchained body of runReplugCheck (§14.11, v6.44 (R-a)): reads every target of every open journal entry for
-   * `profile === null` and the active profile inside one exclusive read, compares each with `before`, removes entries
+   * Unchained body of runReplugCheck (§14.11, v6.44 (R-a), v6.50 §14.11.1): reads every target of every open journal entry
+   * for `profile === null` and the active profile inside one exclusive read, compares each with `before`, removes entries
    * where every target matches, marks differing entries `'differs'`, and NEVER resets `timeouts[kind]` (WR15 / C1).
+   * Entries of another Windows/macOS mode are taken out before N4 grouping, never read/compared/changed, and reported via
+   * `mkbw.replug.otherMode`. If mode moves between opening and closing `02 04 01`, follows mode and retries once (D50-4).
    * If connection or activeProfile changes (or the read throws), mutates nothing and never escapes as an unhandled rejection.
    * If all blocking entries clear and a valid opt-in + E1–E7 hold, runs auto-resume (facts read → single grant).
    */
-  async function runReplugCheckBody(): Promise<ReplugCheckResult> {
+  async function runReplugCheckBody(attempt = 0): Promise<ReplugCheckResult> {
     const connAtStart = device.connection;
     const connIdAtStart = activeConnId;
     const profAtStart = device.activeProfile;
@@ -4163,22 +4354,9 @@ export const useMkbwStore = defineStore('mkbw', () => {
     }
 
     const hasProfileEntry = checkable.some((e) => e.profile !== null);
+    const hasModeEntry = checkable.some((e) => e.mode !== undefined);
     const checkProfile: number | null = hasProfileEntry ? profAtStart : null;
-    // DESIGN v6.48n N4 (a)–(b): compare each distinct (profile, target) against the oldest open entry's `before`,
-    // and for onCommit kinds only, never drop an entry covering a target written on the current connection.
     const connPrefix = connIdAtStart ? `${connIdAtStart}:` : '';
-    const oldestByTarget = new Map<string, { target: string; before: unknown }>();
-    const writtenThisConnOnCommitTargets = new Set<string>();
-    for (const entry of checkable) {
-      const fromThisConnOnCommit = entry.applied === 'onCommit' && Boolean(connPrefix && entry.id.startsWith(connPrefix));
-      for (const tg of entry.targets) {
-        const targetKey = journalTargetKey(entry.profile, tg.target);
-        if (!oldestByTarget.has(targetKey)) {
-          oldestByTarget.set(targetKey, { target: tg.target, before: tg.before });
-        }
-        if (fromThisConnOnCommit) writtenThisConnOnCommitTargets.add(targetKey);
-      }
-    }
     const comparisons: ReplugTargetComparison[] = [];
     const checkedTargetKeys = new Set<string>();
     const stillDifferentTargetKeys = new Set<string>();
@@ -4187,7 +4365,12 @@ export const useMkbwStore = defineStore('mkbw', () => {
     const matchedIds = new Set<string>();
     const differingIds = new Set<string>();
     const goneIds = new Set<string>();
+    const otherModeIds = new Set<string>();
+    let otherModeEntries: MkbwJournalEntry[] = [];
     let observedRealProfile: number | null = null;
+    let startMode: number | null = null;
+    let observedModeChanged: number | null = null;
+    let modeReadFailed = false;
 
     const checkToken = ++replugCheckSeq;
     activeReplugChecks.add(checkToken);
@@ -4205,6 +4388,37 @@ export const useMkbwStore = defineStore('mkbw', () => {
             return;
           }
         }
+        // DESIGN v6.50 §14.11.1 (D50-5): when any entry carries a mode, read 02 04 01 whatever modeReads says (never change modeReads on miss).
+        if (hasModeEntry) {
+          try {
+            startMode = await t.getSystemMode();
+            if (device.modeReads !== 'yes') device.modeReads = 'yes';
+          } catch (err) {
+            modeReadFailed = true;
+            throw err;
+          }
+        }
+        // DESIGN v6.50 §14.11.1: take other-mode entries out BEFORE N4 groups targets, so one mode's old value is never reference for the other.
+        const partitioned = partitionJournalByMode(checkable, startMode);
+        const matchingEntries = partitioned.matching;
+        otherModeEntries = partitioned.otherMode;
+        for (const entry of otherModeEntries) otherModeIds.add(entry.id);
+
+        // DESIGN v6.48n N4 (a)–(b): compare each distinct (profile, target) against the oldest matching open entry's `before`,
+        // and for onCommit kinds only, never drop an entry covering a target written on the current connection.
+        const oldestByTarget = new Map<string, { target: string; before: unknown }>();
+        const writtenThisConnOnCommitTargets = new Set<string>();
+        for (const entry of matchingEntries) {
+          const fromThisConnOnCommit = entry.applied === 'onCommit' && Boolean(connPrefix && entry.id.startsWith(connPrefix));
+          for (const tg of entry.targets) {
+            const targetKey = journalTargetKey(entry.profile, tg.target);
+            if (!oldestByTarget.has(targetKey)) {
+              oldestByTarget.set(targetKey, { target: tg.target, before: tg.before });
+            }
+            if (fromThisConnOnCommit) writtenThisConnOnCommitTargets.add(targetKey);
+          }
+        }
+
         const runState = { areasRead: false };
         const targetResults = new Map<string, { matched: boolean; actual: unknown; gone?: boolean; notProven: boolean; before: unknown }>();
         for (const [targetKey, ref] of oldestByTarget) {
@@ -4221,7 +4435,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
             }
           }
         }
-        for (const entry of checkable) {
+        for (const entry of matchingEntries) {
           let entryAllMatched = entry.targets.length > 0;
           let entryAnyNotProven = false;
           let entryDiffers = false;
@@ -4249,6 +4463,16 @@ export const useMkbwStore = defineStore('mkbw', () => {
             differingIds.add(entry.id);
           }
         }
+        // Closing 02 04 01 right before closing 02 03 01 (§14.11.1); profile change still wins if both moved.
+        if (hasModeEntry) {
+          try {
+            const endMode = await t.getSystemMode();
+            if (endMode !== startMode) observedModeChanged = endMode;
+          } catch (err) {
+            modeReadFailed = true;
+            throw err;
+          }
+        }
         if (hasProfileEntry) {
           const endProf = await t.getActiveProfile();
           if (typeof endProf !== 'number' || !Number.isInteger(endProf)) {
@@ -4261,13 +4485,19 @@ export const useMkbwStore = defineStore('mkbw', () => {
         }
       }, { exclusive: true, what: tr('mkbw.replug.what') });
     } catch (err) {
-      // C3-R5 (§14.11): a failed read on the connection, key, and profile it started on records a failed result; entries and stops stay untouched.
+      // C3-R5 (§14.11) / D50-5 (§14.11.1): a failed read on the connection, key, and profile it started on records
+      // a failed result; entries and stops stay untouched. If 02 04 01 failed, put mode-bearing entries into
+      // otherModeJournalIds so Keep can clear them and a board that stops answering is never stuck.
       if (
         device.connection === connAtStart
         && device.activeProfile === profAtStart
         && device.connected
         && activeKbKey.value === kbKeyAtStart
       ) {
+        if (modeReadFailed) {
+          otherModeJournalIds.value = new Set(checkable.filter((e) => e.mode !== undefined).map((e) => e.id));
+          bump();
+        }
         const errorMsg = readErrorDesc(err);
         const messageParts: StoredMessage[] = [msg('mkbw.replug.readFailed', { error: errorMsg })];
         const base = { checkedCount: 0, stillDifferentCount: 0, comparisons: [] as ReplugTargetComparison[], profile: checkProfile, failed: true };
@@ -4291,6 +4521,42 @@ export const useMkbwStore = defineStore('mkbw', () => {
         void device.profileChangedOnKeyboard(observedRealProfile, 0, profAtStart).catch(() => undefined);
       }
       return { checkedCount: 0, stillDifferentCount: 0, comparisons: [], message: '', profile: checkProfile, failed: false };
+    }
+
+    // DESIGN v6.50 §14.11.1 (D50-4): mode moved between opening and closing 02 04 01 -> mutate nothing, follow mode,
+    // retry once by itself; a second move leaves a failed result with mkbw.restore.whyModeChanged.
+    if (observedModeChanged !== null) {
+      if (
+        device.connection !== connAtStart
+        || device.activeProfile !== profAtStart
+        || !device.connected
+        || activeKbKey.value !== kbKeyAtStart
+      ) {
+        return { checkedCount: 0, stillDifferentCount: 0, comparisons: [], message: '', profile: checkProfile, failed: false };
+      }
+      const prevMode = device.keyboardMode;
+      suppressModeWatchCheck = true;
+      try {
+        await device.followKeyboardMode(observedModeChanged, 0, { from: prevMode }).catch(() => undefined);
+      } finally {
+        suppressModeWatchCheck = false;
+      }
+      if (
+        device.connection !== connAtStart
+        || device.activeProfile !== profAtStart
+        || !device.connected
+        || activeKbKey.value !== kbKeyAtStart
+      ) {
+        return { checkedCount: 0, stillDifferentCount: 0, comparisons: [], message: '', profile: checkProfile, failed: false };
+      }
+      if (attempt === 0) {
+        return runReplugCheckBody(1);
+      }
+      const errorMsg = msg('mkbw.restore.whyModeChanged', { mode: modeNameDesc(observedModeChanged) });
+      const messageParts: StoredMessage[] = [msg('mkbw.replug.readFailed', { error: errorMsg })];
+      const base = { checkedCount: 0, stillDifferentCount: 0, comparisons: [] as ReplugTargetComparison[], profile: checkProfile, failed: true };
+      lastReplugCheckRaw.value = { kind: 'msg', base, messageParts, errorMsg };
+      return { ...base, message: formatMessage(messageParts[0]), error: formatMessage(errorMsg) };
     }
 
     // Session & profile guard (§14.11 C3): if connection or activeProfile changed during the exclusive read, mutate nothing.
@@ -4317,17 +4583,21 @@ export const useMkbwStore = defineStore('mkbw', () => {
       if (!saved) handleLaterSaveFailure(device.transport, false);
     }
     goneJournalIds.value = goneIds;
+    otherModeJournalIds.value = otherModeIds;
     bump();
 
-    // DESIGN v6.48m M2 + v6.48n N4: count distinct (entry.profile, target) pairs; notProven excluded from checked/stillDiff.
+    // DESIGN v6.48m M2 + v6.48n N4 + v6.50 §14.11.1: count distinct (entry.profile, target) pairs; notProven excluded from checked/stillDiff.
     const checkedCount = checkedTargetKeys.size;
     const stillDifferentCount = stillDifferentTargetKeys.size;
     const goneCount = goneTargetKeys.size;
     const notProvenCount = notProvenTargetKeys.size;
+    const otherModeMsgs = otherModeMessages(otherModeEntries);
+    const otherModeCount = otherModeTargetCounts(otherModeEntries).reduce((sum, x) => sum + x.count, 0);
     const messageParts: StoredMessage[] = [];
     if (stillDifferentCount > 0) messageParts.push(msg('mkbw.replug.stillDiff', { k: stillDifferentCount }));
     if (goneCount > 0) messageParts.push(msg('mkbw.replug.gone', { k: goneCount }));
     if (notProvenCount > 0) messageParts.push(msg('mkbw.replug.notProven', { n: notProvenCount }));
+    for (const m of otherModeMsgs) messageParts.push(m);
     if (messageParts.length === 0) messageParts.push(msg('mkbw.replug.allMatched', { n: checkedCount }));
     const base = {
       checkedCount,
@@ -4337,9 +4607,23 @@ export const useMkbwStore = defineStore('mkbw', () => {
       failed: false,
       ...(goneCount > 0 ? { goneCount } : {}),
       ...(notProvenCount > 0 ? { notProvenCount } : {}),
+      ...(otherModeCount > 0 ? { otherModeCount } : {}),
     };
     const res: ReplugCheckResult = { ...base, message: messageParts.map(formatMessage).join(' ') };
     lastReplugCheckRaw.value = { kind: 'msg', base, messageParts };
+
+    // Sync the app's mode to startMode without wiping the freshly computed sets or scheduling a duplicate check.
+    if (startMode !== null) {
+      const prevMode = device.keyboardMode;
+      suppressModeWatchClear = true;
+      try {
+        if (device.noteKeyboardMode(startMode)) {
+          await device.followKeyboardMode(startMode, 0, { from: prevMode }).catch(() => undefined);
+        }
+      } finally {
+        suppressModeWatchClear = false;
+      }
+    }
 
     // Writes resume automatically ONLY after facts read completes AND writes were not turned off (§14.3.1, §14.4.2, V14-3).
     // C3-R1: call tryAutoResume() (case 2) ONLY when writesEnabled is false; when writes are already on (case 3:
@@ -4440,8 +4724,13 @@ export const useMkbwStore = defineStore('mkbw', () => {
     }
     const pressConn = device.connection;
     const pressProf = device.activeProfile;
-    // v6.47e (P3A-7): Keep acts on 'differs' entries and on entries whose target cannot exist on this board.
-    const keepable = (e: MkbwJournalEntry): boolean => e.state === 'differs' || goneJournalIds.value.has(e.id);
+    // v6.47e (P3A-7) + v6.50 (§14.11.1): Keep acts on 'differs', gone LED pages, and other-mode (or unreadable-mode) entries.
+    const keepable = (e: MkbwJournalEntry): boolean => (
+      e.state === 'differs'
+      || goneJournalIds.value.has(e.id)
+      || otherModeJournalIds.value.has(e.id)
+      || isOtherModeEntry(e, device.keyboardMode)
+    );
     const confirmedIds = new Set(blockingJournalEntries.value.filter(keepable).map((e) => e.id));
 
     return enqueueFactsTask(async () => {
@@ -4483,16 +4772,22 @@ export const useMkbwStore = defineStore('mkbw', () => {
           && allGlobalChecksPass.value
           && !pageMap.get(kbKey)?.dirty;
 
+        let baselineReadMode: number | null = null;
         if (!hasBaseline(profAtStart) && clearsAllBlockingBefore) {
-          let backupRes: { backup: MkbwBackup; nextConnFacts: ConnFacts; nextProfileFacts: ProfileFacts };
+          let backupRes: Awaited<ReturnType<typeof readProfileBackupFromTransport>>;
           try {
             backupRes = await device.withTransport(
               (trp) => readProfileBackupFromTransport(trp),
               { exclusive: true, what: tr('mkbw.backup.what') },
             );
           } catch (err) {
+            if (err instanceof BackupModeChangedError) {
+              await followReadModeAfterExclusive(err.newMode, connAtStart, true);
+              return keepFail(err.descriptor ?? msg('mkbw.backup.modeChanged'));
+            }
             return keepFail(msg('mkbw.facts.readFailed', { error: readErrorDesc(err) }));
           }
+          baselineReadMode = backupRes.readMode;
           if (
             device.connection !== connAtStart
             || device.activeProfile !== profAtStart
@@ -4534,7 +4829,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
           }
         }
 
-        // With no await since the guard, remove the 'differs' entries from pageMap and (unless noserial) storage; never touch timeouts[kind].
+        // With no await since the guard, remove the accepted entries from pageMap and (unless noserial) storage; never touch timeouts[kind].
         const mem = getOrCreatePageEntry(kbKey);
         mem.journal = mem.journal.filter((e) => !differingIds.has(e.id));
         if (!noSerial) {
@@ -4546,9 +4841,23 @@ export const useMkbwStore = defineStore('mkbw', () => {
         if ([...goneJournalIds.value].some((id) => differingIds.has(id))) {
           goneJournalIds.value = new Set([...goneJournalIds.value].filter((id) => !differingIds.has(id)));
         }
+        if ([...otherModeJournalIds.value].some((id) => differingIds.has(id))) {
+          otherModeJournalIds.value = new Set([...otherModeJournalIds.value].filter((id) => !differingIds.has(id)));
+        }
         bump();
 
-        if (!hasBlockingJournal.value) {
+        if (baselineReadMode !== null) {
+          await followReadModeAfterExclusive(baselineReadMode, connAtStart);
+        }
+
+        if (
+          !hasBlockingJournal.value
+          && device.connection === connAtStart
+          && device.activeProfile === profAtStart
+          && device.connected
+          && device.support === 'generic'
+          && activeKbKey.value === kbKey
+        ) {
           if (
             !writesEnabled.value
             && !backupReading.value
@@ -4762,6 +5071,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
       fullProfile: boolean;
       readProfileCheck: boolean;
       expectedProfile?: number;
+      expectedMode?: number | null;
       expectedTransport: BaseTransport;
       isSessionLive: () => boolean;
     },
@@ -4878,11 +5188,17 @@ export const useMkbwStore = defineStore('mkbw', () => {
           }
         }
 
-        // 3. Keymap (`03 01`)
+        // 3. Keymap (`03 01`) with DESIGN v6.50 §14.12.1 steps 4 & 7 mode check right before the first `03 01`.
         const layersToRead = opts.fullProfile
           ? Array.from({ length: LAYER_COUNT }, (_, i) => i)
           : [...new Set([...source.keymap.keys()].map((k) => Number(k.split(',')[0])))].sort((a, b) => a - b);
+        const checkMode = opts.expectedMode !== undefined && opts.expectedMode !== null && layersToRead.length > 0;
         if (layersToRead.length > 0) {
+          if (checkMode) {
+            const startMode = await t.getSystemMode();
+            assertLive(t);
+            if (startMode !== opts.expectedMode) throw new RestoreModeChangedError(startMode);
+          }
           const keysByRow = new Map<number, typeof device.keys>();
           for (const k of device.keys) {
             let arr = keysByRow.get(k.row);
@@ -4930,10 +5246,18 @@ export const useMkbwStore = defineStore('mkbw', () => {
           }
         }
 
-        // 5. Confirm active profile stayed unchanged across the read
+        // 5. Confirm mode (right before closing 02 03 01) and active profile stayed unchanged; profile wins if both moved.
+        let endMode: number | null = null;
+        if (checkMode) {
+          endMode = await t.getSystemMode();
+          assertLive(t);
+        }
         if (startProf !== null) {
           const endProf = await t.getActiveProfile();
           if (endProf !== startProf) throw sentenceError('mkbw.backup.profileChanged');
+        }
+        if (checkMode && endMode !== null && endMode !== opts.expectedMode) {
+          throw new RestoreModeChangedError(endMode);
         }
       }
 
@@ -4973,12 +5297,16 @@ export const useMkbwStore = defineStore('mkbw', () => {
     }, { exclusive: true });
   }
 
-  /** Step 13 source-to-sentence descriptor mapping (§14.12 v6.38–v6.39, DESIGN v6.49b F-V649b-2). Never tests text shape. */
-  function mapRestoreReasonDesc(text: string, source: DropSource, textMsg?: StoredMessage): StoredMessage {
+  /** Step 13 source-to-sentence descriptor mapping (§14.12 v6.38–v6.39, DESIGN v6.49b F-V649b-2, v6.50 §14.12.1). Never tests text shape. */
+  function mapRestoreReasonDesc(text: string, source: DropSource, textMsg?: StoredMessage, modeMoved?: number): StoredMessage {
     if (!text) return msg('mkbw.restore.whyError');
     switch (source) {
       case 'lost': return msg('mkbw.restore.whyLost');
       case 'otherProfile': return msg('mkbw.restore.whyOtherProfile');
+      case 'otherMode':
+        return modeMoved !== undefined
+          ? msg('mkbw.restore.whyModeChanged', { mode: modeNameDesc(modeMoved) })
+          : (textMsg ?? { raw: text });
       case 'timeout': return msg('mkbw.restore.whyTimeout');
       case 'own': return textMsg ?? { raw: text };
       case 'other':
@@ -4992,6 +5320,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     job: RestoreJob,
     targetProfile: number,
     readBefore: RestoreProfileData | null,
+    keymapMode: number | null = null,
   ): SyncJob {
     const labelMsg = labelDescOf(job);
     switch (job.kind) {
@@ -5078,6 +5407,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
           key: `restore:keymap:${job.layer}:${job.pos.row},${job.pos.col}`,
           group: SAVE_GROUP.LAYOUT,
           profile: targetProfile,
+          ...(keymapMode !== null ? { keymapMode } : {}),
           kind: 'keymap',
           atOnce: false,
           labelMsg,
@@ -5214,6 +5544,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
     restoreSource: RestoreSource | undefined,
     targetProfile: number,
     readBefore: RestoreProfileData | null,
+    keymapMode: number | null = null,
+    modeFollow?: { mode: number | null },
   ): Promise<RestoreResult> {
     const kinds = new Set<WriteKind>(jobs.map((j) => j.kind));
     const phaseFrames = buildPhaseFrames(jobs);
@@ -5242,7 +5574,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
       value: { label: string; labelMsg: StoredMessage; reason: string; reasonMsg?: StoredMessage; source: DropSource } | null;
     } = { value: null };
     const outcome: BatchOutcome = { reported: false, text: '', source: 'other' };
-    const syncJobs = jobs.map((j) => toRestoreSyncJob(j, targetProfile, readBefore));
+    const syncJobs = jobs.map((j) => toRestoreSyncJob(j, targetProfile, readBefore, keymapMode));
     try {
       const ok = await sync.runGenericBatch(syncJobs, {
         mode: 'restore',
@@ -5268,13 +5600,16 @@ export const useMkbwStore = defineStore('mkbw', () => {
           }
         },
       });
+      if (outcome.modeMoved !== undefined && modeFollow) {
+        modeFollow.mode = outcome.modeMoved;
+      }
       if (ok) return restoreResultOf(true);
-      // v6.24 / v6.25 / v6.38 / v6.39: stop on any non-true end; firstDrop names the job, else phaseMsg + outcome.
+      // v6.24 / v6.25 / v6.38 / v6.39 / v6.50: stop on any non-true end; firstDrop names the job, else phaseMsg + outcome.
       const dropped = firstDrop.value;
       const whatMsg: StoredMessage = dropped ? dropped.labelMsg : phaseMsg;
       const reasonMsg: StoredMessage = dropped
-        ? mapRestoreReasonDesc(dropped.reason, dropped.source, dropped.reasonMsg)
-        : mapRestoreReasonDesc(outcome.text, outcome.source, outcome.textMsg);
+        ? mapRestoreReasonDesc(dropped.reason, dropped.source, dropped.reasonMsg, outcome.modeMoved)
+        : mapRestoreReasonDesc(outcome.text, outcome.source, outcome.textMsg, outcome.modeMoved);
       return restoreResultOf(false, msg('mkbw.restore.stopped', { what: whatMsg, reason: reasonMsg }));
     } catch (err) {
       if (err instanceof WritesDeniedError) {
@@ -5327,15 +5662,17 @@ export const useMkbwStore = defineStore('mkbw', () => {
   }
 
   /**
-   * Step 14 (DESIGN v6.45c/v6.45d §14.12, C4D-R1, kills MW7-39): true only when EVERY target of `entry`
-   * has a usable `before` (`journalBeforeUsable`) AND is present in `source`, so the restore wrote it
-   * (or confirmed it equal) and compared it.
+   * Step 14 (DESIGN v6.45c/v6.45d §14.12, C4D-R1, kills MW7-39, v6.50 §14.12.1): true only when the entry is NOT of
+   * another mode AND EVERY target of `entry` has a usable `before` (`journalBeforeUsable`) AND is present in `source`,
+   * so the restore wrote it (or confirmed it equal) and compared it.
    */
   function entryCoveredBySource(
     entry: MkbwJournalEntry,
     source: RestoreProfileData,
     ctx: JournalSourceContext,
+    keyboardMode: number | null,
   ): boolean {
+    if (isOtherModeEntry(entry, keyboardMode)) return false;
     if (entry.targets.length === 0) return false;
     return entry.targets.every(({ target, before }) => (
       journalBeforeUsable(target, before, ctx) && sourceHoldsTarget(target, entry.profile, source)
@@ -5384,6 +5721,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     req: RestoreRequest,
     kbKey: string,
     journalCtx: JournalSourceContext,
+    keyboardMode: number | null = null,
   ):
     | { ok: false; message: string; messageMsg: MessageDesc }
     | { ok: true; mode: 'restoreLocal' | 'restoreFile'; fullProfile: boolean; sourceBackup: MkbwBackup | null; source: RestoreProfileData } {
@@ -5415,11 +5753,10 @@ export const useMkbwStore = defineStore('mkbw', () => {
       return { ok: true, mode: 'restoreFile', fullProfile: true, sourceBackup: checked.backup, source: normalizeBackupSource(checked.backup) };
     }
     const curProf = device.activeProfile;
-    // Never mix entries of two profiles: active profile + global (`profile === null`) only.
-    const source = normalizeJournalSource(
-      journal.value.filter((e) => e.profile === null || e.profile === curProf),
-      journalCtx,
-    );
+    // Never mix entries of two profiles: active profile + global (`profile === null`) only; other-mode entries left out.
+    const scoped = journal.value.filter((e) => e.profile === null || e.profile === curProf);
+    const { matching } = partitionJournalByMode(scoped, keyboardMode);
+    const source = normalizeJournalSource(matching, journalCtx);
     return { ok: true, mode: 'restoreLocal', fullProfile: false, sourceBackup: null, source };
   }
 
@@ -5439,7 +5776,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     const un = unreadableRecord.value;
     if (un !== null) return un.kind === 'newerVersion' ? tr('mkbw.e7.newerVersion') : tr('mkbw.e7.unreadable');
     if (denyEntry.value !== null) return deniedText(denyEntry.value);
-    const resolved = resolveRestoreSource(req, kbKey, restoreJournalCtx(t));
+    const resolved = resolveRestoreSource(req, kbKey, restoreJournalCtx(t), device.keyboardMode);
     if (!resolved.ok) return resolved.message;
     return checkRestoreStart(resolved.source, device.activeProfile, t.addressFailures);
   }
@@ -5481,7 +5818,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     }
     if (perfNow.size === 0) return 0;
 
-    const resolved = resolveRestoreSource(req, kbKey, restoreJournalCtx(t));
+    const resolved = resolveRestoreSource(req, kbKey, restoreJournalCtx(t), device.keyboardMode);
     if (!resolved.ok) return 0;
     const swTriples = req.kind === 'journal' && device.switchKind === 'free'
       ? restoreTriples(switchRecord.value, prof, resolved.source.perf, perfNow)
@@ -5492,7 +5829,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     }).lowered.size;
   }
 
-  /** Steps 5–14 executed inside `sync.runGenericExclusive`'s slot (§14.12). */
+  /** Steps 5–14 executed inside `sync.runGenericExclusive`'s slot (§14.12, v6.50 §14.12.1). */
   async function runRestoreInSlot(
     req: RestoreRequest,
     t: BaseTransport,
@@ -5501,6 +5838,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
     isSessionLive: () => boolean,
     history: ReturnType<typeof useHistoryStore>,
     step: { key: MessageKey },
+    modeFollow: { mode: number | null },
+    deferReload: { value: boolean },
   ): Promise<RestoreResult> {
     step.key = 'mkbw.restore.phasePlanA';
     const startActiveProfile = device.activeProfile;
@@ -5517,16 +5856,50 @@ export const useMkbwStore = defineStore('mkbw', () => {
     }
 
     const journalCtx = restoreJournalCtx(t);
+    const lostResult = (what: MessageDesc): RestoreResult => restoreResultOf(
+      false,
+      msg('mkbw.restore.stopped', { what, reason: msg('mkbw.restore.whyLost') }),
+    );
+    const emptyReadData = (profile: number | null): RestoreProfileData => ({
+      profile,
+      select: null,
+      profileNames: new Map(),
+      lightBase: new Map(),
+      palette: new Map(),
+      ledPages: new Map(),
+      keymap: new Map(),
+      perf: new Map(),
+      advanced: new Map(),
+      rgbSleep: null,
+    });
 
     // Step 6 (part 1): resolve & validate source.
-    const resolved = resolveRestoreSource(req, kbKey, journalCtx);
-    if (!resolved.ok) return restoreResultOf(false, resolved.messageMsg);
-    const { mode, fullProfile, sourceBackup } = resolved;
-    let source = resolved.source;
+    // For a journal with mode-tagged entries, delay source construction until Step 1 reads the keyboard's mode M (§14.12.1).
+    let mode: 'restoreLocal' | 'restoreFile';
+    let fullProfile: boolean;
+    let sourceBackup: MkbwBackup | null = null;
+    let source: RestoreProfileData;
+    const rawJournalEntries = req.kind === 'journal'
+      ? journal.value.filter((e) => e.profile === null || e.profile === startActiveProfile)
+      : [];
+    const hasModeJournal = req.kind === 'journal' && rawJournalEntries.some((e) => e.mode !== undefined);
 
-    // Step 5: start check (addressFailures, then shared profileGateReason() for any profile-tagged kind).
-    const startRefusalMsg = checkRestoreStartDesc(source, device.activeProfile, t.addressFailures);
-    if (startRefusalMsg !== null) return restoreResultOf(false, startRefusalMsg);
+    if (req.kind === 'journal' && hasModeJournal) {
+      mode = 'restoreLocal';
+      fullProfile = false;
+      source = emptyReadData(null);
+    } else {
+      const resolved = resolveRestoreSource(req, kbKey, journalCtx);
+      if (!resolved.ok) return restoreResultOf(false, resolved.messageMsg);
+      mode = resolved.mode;
+      fullProfile = resolved.fullProfile;
+      sourceBackup = resolved.sourceBackup;
+      source = resolved.source;
+
+      // Step 5: start check (addressFailures, then shared profileGateReason() for any profile-tagged kind).
+      const startRefusalMsg = checkRestoreStartDesc(source, device.activeProfile, t.addressFailures);
+      if (startRefusalMsg !== null) return restoreResultOf(false, startRefusalMsg);
+    }
 
     // Step 6 (part 2): identity check (baseline & file only; journal was read from this keyboard).
     if (sourceBackup !== null) {
@@ -5540,6 +5913,92 @@ export const useMkbwStore = defineStore('mkbw', () => {
       if (mismatch !== null) {
         return restoreResultOf(false, msg(mismatch.key, mismatch.params));
       }
+    }
+
+    // DESIGN v6.50 §14.12.1 Step 1 (Start read): after identity check and before Phase 1, read 02 04 01 inside the slot
+    // only for a source that holds keymap values or journal entries with a mode.
+    const hasKeymapData = source.keymap.size > 0;
+    const backupMode: number | null = sourceBackup !== null && isByte(sourceBackup.global.systemMode)
+      ? sourceBackup.global.systemMode
+      : null;
+    const needsModeCheck = hasKeymapData || hasModeJournal;
+    const sourceHasMode = (hasKeymapData && backupMode !== null) || hasModeJournal;
+    let restoreMode: number | null = null;
+
+    if (needsModeCheck) {
+      if (sourceHasMode) {
+        // M3-2: source has a mode (backup or journal entry) -> ask 02 04 01 whatever modeReads says,
+        // retry once after a miss; never change modeReads on miss; on 2nd miss stop with 0 writes & whyTimeout.
+        let readOk = false;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          if (!isSessionLive()) return lostResult(msg('mkbw.restore.phasePlanA'));
+          try {
+            const m = await device.withTransport(async (trp) => {
+              if (!isSessionLive() || trp !== t) throw new Error(tr('error.notConnected'));
+              return trp.getSystemMode();
+            }, { exclusive: true });
+            if (!isSessionLive()) return lostResult(msg('mkbw.restore.phasePlanA'));
+            restoreMode = m;
+            if (device.modeReads !== 'yes') device.modeReads = 'yes';
+            readOk = true;
+            break;
+          } catch (err) {
+            if (!isSessionLive() || err instanceof GenericIdentityChangedError) {
+              return lostResult(msg('mkbw.restore.phasePlanA'));
+            }
+            const isMiss = err instanceof TransportTimeoutError || err instanceof NoEchoError;
+            if (!isMiss) {
+              return restoreResultOf(false, msg('mkbw.restore.stopped', { what: msg('mkbw.restore.phasePlanA'), reason: readErrorDesc(err) }));
+            }
+          }
+        }
+        if (!readOk) {
+          return restoreResultOf(false, msg('mkbw.restore.stopped', { what: msg('mkbw.restore.phasePlanA'), reason: msg('mkbw.restore.whyTimeout') }));
+        }
+      } else if (device.modeReads !== 'no') {
+        if (!isSessionLive()) return lostResult(msg('mkbw.restore.phasePlanA'));
+        try {
+          const m = await device.withTransport(async (trp) => {
+            if (!isSessionLive() || trp !== t) throw new Error(tr('error.notConnected'));
+            return trp.getSystemMode();
+          }, { exclusive: true });
+          if (!isSessionLive()) return lostResult(msg('mkbw.restore.phasePlanA'));
+          restoreMode = m;
+          if (device.modeReads !== 'yes') device.modeReads = 'yes';
+        } catch (err) {
+          if (!isSessionLive() || err instanceof GenericIdentityChangedError) {
+            return lostResult(msg('mkbw.restore.phasePlanA'));
+          }
+          if (device.noteModeReadMiss(err)) {
+            restoreMode = null;
+          } else {
+            return restoreResultOf(false, msg('mkbw.restore.stopped', { what: msg('mkbw.restore.phasePlanA'), reason: readErrorDesc(err) }));
+          }
+        }
+      }
+    }
+
+    // DESIGN v6.50 §14.12.1 Step 2: baseline or file with keymap values and a mode other than M -> refused, 0 writes, no profile select.
+    if (sourceBackup !== null && hasKeymapData && backupMode !== null && restoreMode !== null && backupMode !== restoreMode) {
+      if (restoreMode !== device.keyboardMode) modeFollow.mode = restoreMode;
+      return restoreResultOf(false, msg('mkbw.restore.whyOtherMode', {
+        a: modeNameDesc(backupMode),
+        b: modeNameDesc(restoreMode),
+      }));
+    }
+
+    // DESIGN v6.50 §14.12.1 Step 3: journal source filters out other-mode entries before building the source.
+    let otherModeEntries: MkbwJournalEntry[] = [];
+    if (req.kind === 'journal' && hasModeJournal) {
+      const partitioned = partitionJournalByMode(rawJournalEntries, restoreMode);
+      otherModeEntries = partitioned.otherMode;
+      if (otherModeEntries.length > 0 && partitioned.matching.length === 0) {
+        if (restoreMode !== null && restoreMode !== device.keyboardMode) modeFollow.mode = restoreMode;
+        return restoreResultOf(false, ...otherModeMessages(otherModeEntries));
+      }
+      source = normalizeJournalSource(partitioned.matching, journalCtx);
+      const startRefusalMsg = checkRestoreStartDesc(source, device.activeProfile, t.addressFailures);
+      if (startRefusalMsg !== null) return restoreResultOf(false, startRefusalMsg);
     }
 
     let restoreSource = mode === 'restoreLocal' ? buildRestoreSource(source) : undefined;
@@ -5588,6 +6047,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
         restoreSource,
         device.activeProfile,
         null,
+        null,
+        modeFollow,
       );
       if (!res1.ok) return res1;
       recordRestoredTargets([phase1Job]);
@@ -5601,25 +6062,9 @@ export const useMkbwStore = defineStore('mkbw', () => {
     const targetProfile = source.profile ?? device.activeProfile;
     const readProfileCheck = hasProfileData || ranPhase1;
     const needsProfileOrRgbRead = readProfileCheck || source.rgbSleep !== null;
-    const emptyReadData = (): RestoreProfileData => ({
-      profile: source.profile,
-      select: null,
-      profileNames: new Map(),
-      lightBase: new Map(),
-      palette: new Map(),
-      ledPages: new Map(),
-      keymap: new Map(),
-      perf: new Map(),
-      advanced: new Map(),
-      rgbSleep: null,
-    });
 
-    // Step 8: Plan A's read + findNeverWritten + WR4 file precheckFile (v6.44b V44-1).
+    // Step 8: Plan A's read + findNeverWritten + WR4 file precheckFile (v6.44b V44-1, v6.50 §14.12.1 step 4).
     step.key = 'mkbw.restore.phasePlanA';
-    const lostResult = (what: MessageDesc): RestoreResult => restoreResultOf(
-      false,
-      msg('mkbw.restore.stopped', { what, reason: msg('mkbw.restore.whyLost') }),
-    );
     if (!isSessionLive()) return lostResult(msg('mkbw.restore.phasePlanA'));
     let planARead: RestoreProfileData;
     let planAFacts: GenericFacts;
@@ -5629,6 +6074,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
           fullProfile,
           readProfileCheck,
           expectedProfile: readProfileCheck ? targetProfile : undefined,
+          expectedMode: restoreMode,
           expectedTransport: t,
           isSessionLive,
         });
@@ -5636,11 +6082,18 @@ export const useMkbwStore = defineStore('mkbw', () => {
         planAFacts = r.facts;
       } catch (err) {
         if (!isSessionLive()) return lostResult(msg('mkbw.restore.phasePlanA'));
+        if (err instanceof RestoreModeChangedError) {
+          modeFollow.mode = err.newMode;
+          return restoreResultOf(false, msg('mkbw.restore.stopped', {
+            what: msg('mkbw.restore.phasePlanA'),
+            reason: msg('mkbw.restore.whyModeChanged', { mode: modeNameDesc(err.newMode) }),
+          }));
+        }
         return restoreResultOf(false, msg('mkbw.restore.stopped', { what: msg('mkbw.restore.phasePlanA'), reason: readErrorDesc(err) }));
       }
       if (!isSessionLive()) return lostResult(msg('mkbw.restore.phasePlanA'));
     } else {
-      planARead = emptyReadData();
+      planARead = emptyReadData(source.profile);
       planAFacts = createGenericFacts();
     }
 
@@ -5683,11 +6136,12 @@ export const useMkbwStore = defineStore('mkbw', () => {
       loweredPerf = perfLowered;
     }
 
-    // DESIGN v6.48n N1: never skip a target with an open onCommit journal entry on this profile as "equal".
+    // DESIGN v6.48n N1 + v6.50 §14.12.1 step 3: never skip a target with an open onCommit journal entry on this profile
+    // (of matching mode) as "equal"; other-mode entries are left out via the shared filter.
     const restoreProfile = source.profile ?? startActiveProfile;
     const forceTargets = new Set<string>();
-    for (const entry of journal.value) {
-      if (entry.applied !== 'onCommit' || entry.profile !== restoreProfile) continue;
+    const profileOnCommit = journal.value.filter((e) => e.applied === 'onCommit' && e.profile === restoreProfile);
+    for (const entry of partitionJournalByMode(profileOnCommit, restoreMode).matching) {
       for (const { target } of entry.targets) forceTargets.add(target);
     }
 
@@ -5721,6 +6175,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     }
 
     // Step 9: Plan A batch (name -> lighting -> keymap -> advanced clears -> advanced records; commits groups 3/4/5).
+    // DESIGN v6.50 §14.12.1 steps 5 & 6: keymap jobs carry restoreMode as keymapMode; runner checks mode after commits.
     if (planAJobs.length > 0) {
       if (!isSessionLive()) return lostResult(msg('mkbw.restore.phasePlanA'));
       const resA = await runRestorePhase(
@@ -5731,6 +6186,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
         restoreSource,
         targetProfile,
         planARead,
+        restoreMode,
+        modeFollow,
       );
       if (!resA.ok) return resA;
       if (!isSessionLive()) return lostResult(msg('mkbw.restore.phasePlanA'));
@@ -5781,6 +6238,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
           planBRestoreSource,
           targetProfile,
           rereadData,
+          null,
+          modeFollow,
         );
         if (!resB.ok) return resB;
         if (!isSessionLive()) return lostResult(msg('mkbw.restore.phasePlanB'));
@@ -5800,13 +6259,15 @@ export const useMkbwStore = defineStore('mkbw', () => {
         restoreSource,
         targetProfile,
         planARead,
+        null,
+        modeFollow,
       );
       if (!resRgb.ok) return resRgb;
       if (!isSessionLive()) return lostResult(msg('mkbw.restore.phaseRgbSleep'));
       recordRestoredTargets([rgbJob]);
     }
 
-    // Step 12: Post-restore full read and compareAfterRestore.
+    // Step 12: Post-restore full read and compareAfterRestore (DESIGN v6.50 §14.12.1 step 7: check mode before compare).
     step.key = 'mkbw.restore.phaseVerify';
     if (!isSessionLive()) return lostResult(msg('mkbw.restore.phaseVerify'));
     let afterData: RestoreProfileData;
@@ -5815,6 +6276,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
         const r = await readRestoreProfile(source, {
           fullProfile,
           readProfileCheck,
+          expectedMode: restoreMode,
           expectedTransport: t,
           isSessionLive,
         });
@@ -5831,11 +6293,18 @@ export const useMkbwStore = defineStore('mkbw', () => {
         );
       } catch (err) {
         if (!isSessionLive()) return lostResult(msg('mkbw.restore.phaseVerify'));
+        if (err instanceof RestoreModeChangedError) {
+          modeFollow.mode = err.newMode;
+          return restoreResultOf(false, msg('mkbw.restore.stopped', {
+            what: msg('mkbw.restore.phaseVerify'),
+            reason: msg('mkbw.restore.whyModeChanged', { mode: modeNameDesc(err.newMode) }),
+          }));
+        }
         return restoreResultOf(false, msg('mkbw.restore.stopped', { what: msg('mkbw.restore.phaseVerify'), reason: readErrorDesc(err) }));
       }
       if (!isSessionLive()) return lostResult(msg('mkbw.restore.phaseVerify'));
     } else {
-      afterData = emptyReadData();
+      afterData = emptyReadData(source.profile);
     }
 
     const cmp = compareAfterRestore(source, planARead, afterData, planBSwitchTriples);
@@ -5860,6 +6329,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
         restoreSource,
         device.activeProfile,
         null,
+        null,
+        modeFollow,
       );
       if (!resSel.ok) return resSel;
       recordRestoredTargets([trailingSelectJob]);
@@ -5871,8 +6342,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
       if (!isSessionLive()) return lostResult(msg('mkbw.restore.phaseProfile'));
     }
 
-    // Step 14 (v6.45c/v6.45d/v6.45e C4D-R1, MW7-39, MW7-43): On success only — settle only entries whose every target
-    // is usable (using live counts now known from Plan A's read) and covered by `source`.
+    // Step 14 (v6.45c/v6.45d/v6.45e C4D-R1, MW7-39, MW7-43, v6.50 §14.12.1): On success only — settle only entries whose
+    // mode is not another mode and whose every target is usable (using live counts now known from Plan A's read) and covered by `source`.
     const settleCtx: JournalSourceContext = {
       profileCount: reportedProfileCount.value ?? device.profileCount,
       ledPageCount: (area) => {
@@ -5886,15 +6357,16 @@ export const useMkbwStore = defineStore('mkbw', () => {
       },
     };
     const coveredIds = new Set(
-      journal.value.filter((e) => entryCoveredBySource(e, source, settleCtx)).map((e) => e.id),
+      journal.value.filter((e) => entryCoveredBySource(e, source, settleCtx, restoreMode)).map((e) => e.id),
     );
     settleRestoredJournal(kbKey, coveredIds);
 
     // v6.45e: count distinct unusable targets in this restore's own scope (restore's profile or global;
-    // for baseline/file, only targets the source holds).
+    // for baseline/file, only targets the source holds; other-mode entries excluded).
     const unusableTargets = new Set<string>();
     for (const entry of journal.value) {
       if (entry.profile !== null && entry.profile !== restoreProfile) continue;
+      if (isOtherModeEntry(entry, restoreMode)) continue;
       for (const { target, before } of entry.targets) {
         if (journalBeforeUsable(target, before, settleCtx)) continue;
         if (req.kind !== 'journal' && !sourceHoldsTarget(target, entry.profile, source)) continue;
@@ -5909,6 +6381,11 @@ export const useMkbwStore = defineStore('mkbw', () => {
     // drops what it held and its records are then filled from this reload, not cleared after it.
     if (!restoreEpochMoved && restoreWriteFrames > 0) moveRestoreEpoch();
 
+    // DESIGN v6.50 §14.12.1: a restore that ends well but started in a mode the app did not know follows it after slot release.
+    if (restoreMode !== null && restoreMode !== device.keyboardMode) {
+      modeFollow.mode = restoreMode;
+    }
+
     if (isSessionLive()) {
       if (afterData.profileNames.size > 0 && device.profileNames.length > 0) {
         const nextNames = [...device.profileNames];
@@ -5922,15 +6399,20 @@ export const useMkbwStore = defineStore('mkbw', () => {
         if (namesChanged) device.profileNames = nextNames;
       }
       if (!ranTrailingSelect) {
-        const layer0Codes = afterData.keymap.size > 0
-          ? device.keys.map((k) => afterData.keymap.get(`0,${k.row},${k.col}`) ?? device.layer0[k.id] ?? 0)
-          : [...device.layer0];
-        // A key read after the restore is known now; one read neither then nor before stays unread.
-        const layer0Unread = device.keys
-          .filter((k) => !afterData.keymap.has(`0,${k.row},${k.col}`)
-            && (device.layer0Unread.has(k.id) || (layer0Codes.length === device.keys.length && device.layer0[k.id] === undefined)))
-          .map((k) => k.id);
-        await device.followRestoredProfile(device.activeProfile, { layer0Codes, layer0Unread });
+        if (modeFollow.mode !== null) {
+          // Defer page reload until after slot release so followKeyboardMode updates keyboardMode first (no extra toast).
+          deferReload.value = true;
+        } else {
+          const layer0Codes = afterData.keymap.size > 0
+            ? device.keys.map((k) => afterData.keymap.get(`0,${k.row},${k.col}`) ?? device.layer0[k.id] ?? 0)
+            : [...device.layer0];
+          // A key read after the restore is known now; one read neither then nor before stays unread.
+          const layer0Unread = device.keys
+            .filter((k) => !afterData.keymap.has(`0,${k.row},${k.col}`)
+              && (device.layer0Unread.has(k.id) || (layer0Codes.length === device.keys.length && device.layer0[k.id] === undefined)))
+            .map((k) => k.id);
+          await device.followRestoredProfile(device.activeProfile, { layer0Codes, layer0Unread });
+        }
       }
     }
 
@@ -5939,17 +6421,18 @@ export const useMkbwStore = defineStore('mkbw', () => {
     const parts: StoredMessage[] = [];
     if (restoredTargets.size > 0) parts.push(msg('mkbw.restore.done', { n: restoredTargets.size }));
     // Not beside a line that names a value the restore could not put back: "nothing to restore" would contradict it.
-    else if (!switchKept && unusableTargets.size === 0) parts.push(msg('mkbw.restore.nothing'));
+    else if (!switchKept && unusableTargets.size === 0 && otherModeEntries.length === 0) parts.push(msg('mkbw.restore.nothing'));
     if (loweredKeys.size > 0) parts.push(msg('mkbw.restore.fitted', { k: loweredKeys.size }));
     if (cmp.axisDiffers) parts.push(msg('mkbw.restore.axisDiffers'));
     if (cmp.switchDiffers > 0) parts.push(msg(switchKept ? 'mkbw.restore.switchKept' : 'mkbw.restore.switchDiffers', { k: cmp.switchDiffers }));
     if (cmp.sensorDiffers) parts.push(msg('mkbw.restore.sensorDiffers'));
     if (unusableTargets.size > 0) parts.push(msg('mkbw.restore.journalUnusable', { m: unusableTargets.size }));
+    for (const m of otherModeMessages(otherModeEntries)) parts.push(m);
     return restoreResultOf(true, ...parts);
   }
 
   /**
-   * Orchestrates a generic keyboard restore (DESIGN §14.12 steps 0–15, pins (a)–(e), v6.44b V44-1..V44-7).
+   * Orchestrates a generic keyboard restore (DESIGN §14.12 steps 0–15, pins (a)–(e), v6.44b V44-1..V44-7, v6.50 §14.12.1).
    * Resolves `{ ok, message }` (with toast); rejects ONLY for pin (e) when the session ended before/at the slot.
    */
   async function runRestore(req: RestoreRequest): Promise<RestoreResult> {
@@ -5985,6 +6468,8 @@ export const useMkbwStore = defineStore('mkbw', () => {
 
     const PIN_E = '__mkbw_restore_session_ended__';
     let reloadAfterSlot = false;
+    const modeFollow: { mode: number | null } = { mode: null };
+    const deferReload: { value: boolean } = { value: false };
     try {
       // Step 2: wait for any in-flight facts-chain task, then verify session (R-b, pin (e)).
       await waitForFactsRead();
@@ -6011,7 +6496,9 @@ export const useMkbwStore = defineStore('mkbw', () => {
               if (dir === 'out' && kindOf(Array.from(bytes.subarray(0, 4))) !== null) restoreWriteFrames += 1;
             });
             try {
-              return await runRestoreInSlot(req, startTransport, startKbKey, shownSnapshot, isSessionLive, history, step);
+              return await runRestoreInSlot(
+                req, startTransport, startKbKey, shownSnapshot, isSessionLive, history, step, modeFollow, deferReload,
+              );
             } catch (err) {
               // v6.45d (C4D-R3): never reject from inside the slot; map to mkbw.restore.stopped + lastErrorDetail.
               const raw = err instanceof Error ? err.message : String(err);
@@ -6040,10 +6527,19 @@ export const useMkbwStore = defineStore('mkbw', () => {
         throw err;
       }
 
-      // v6.47e (P3A-6): the restore wrote and ended before its final reload, so the open pages forgot their records.
-      // Reload them from the board while the session lives (a stopped session still reads).
-      if (reloadAfterSlot && isSessionLive()) {
-        await device.followRestoredProfile(device.activeProfile).catch(() => undefined);
+      // DESIGN v6.50 §14.12.1: follow the mode AFTER the slot is released, quietly (the restore result names the change),
+      // and while restoreRunning is still set so the mode watcher does not schedule a duplicate replug check (M3-1).
+      if (modeFollow.mode !== null && isSessionLive()) {
+        await device.followKeyboardMode(modeFollow.mode, 0, { quiet: true }).catch(() => undefined);
+      }
+
+      // v6.47e (P3A-6): the restore wrote and ended before its final reload (or deferred reload for modeFollow),
+      // so reload open pages from the board while the session lives (a stopped session still reads).
+      if ((reloadAfterSlot || deferReload.value) && isSessionLive()) {
+        const reuseLayer0 = modeFollow.mode !== null && device.layer0.length === device.keys.length
+          ? { layer0Codes: [...device.layer0], layer0Unread: [...device.layer0Unread] }
+          : undefined;
+        await device.followRestoredProfile(device.activeProfile, reuseLayer0).catch(() => undefined);
       }
 
       // Never show a stale session's toast on a newer connection (V44-4).
@@ -6167,7 +6663,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     checkJobRow,
     addressFailureText,
     refusalReason,
-    async ensureBaseline(t, profile) {
+    async ensureBaseline(t, profile, guardMode = null) {
       const connAtStart = device.connection;
       const kbKeyAtStart = activeKbKey.value;
       if (!kbKeyAtStart || !device.connected || device.support !== 'generic') {
@@ -6184,23 +6680,50 @@ export const useMkbwStore = defineStore('mkbw', () => {
       if (!canAutoStoreBaseline(kbKeyAtStart)) {
         throw new MkbwSentenceError(refusalReason());
       }
-      const { backup, nextConnFacts, nextProfileFacts } = await readProfileBackupFromTransport(t);
-      if (
-        !device.connected
-        || device.support !== 'generic'
-        || device.connection !== connAtStart
-        || activeKbKey.value !== kbKeyAtStart
-      ) {
-        throw new Error(tr('error.notConnected'));
+      // DESIGN v6.50 §14.5.1: automatic backup retries once immediately after a mid-backup mode change;
+      // if the backup's mode differs from the runner guard's mode, refuse the batch unwritten without reading again.
+      let sawModeChange = false;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        let res: Awaited<ReturnType<typeof readProfileBackupFromTransport>>;
+        try {
+          res = await readProfileBackupFromTransport(t);
+        } catch (err) {
+          if (
+            err instanceof BackupModeChangedError
+            && attempt === 0
+            && device.connected
+            && device.support === 'generic'
+            && device.connection === connAtStart
+            && activeKbKey.value === kbKeyAtStart
+            && device.activeProfile === profile
+          ) {
+            sawModeChange = true;
+            continue;
+          }
+          throw err;
+        }
+        if (
+          !device.connected
+          || device.support !== 'generic'
+          || device.connection !== connAtStart
+          || activeKbKey.value !== kbKeyAtStart
+        ) {
+          throw new Error(tr('error.notConnected'));
+        }
+        if (device.activeProfile !== profile) {
+          throw sentenceError('mkbw.backup.profileChanged');
+        }
+        if (!canAutoStoreBaseline(kbKeyAtStart)) {
+          throw new MkbwSentenceError(refusalReason());
+        }
+        storeBaselineForProfile(profile, res.backup, { notifyIfDamaged: true });
+        applyFacts(res.nextConnFacts, res.nextProfileFacts);
+        if (guardMode !== null && res.readMode !== null && res.readMode !== guardMode) {
+          throw new BackupModeChangedError(res.readMode);
+        }
+        return { mode: res.readMode, changed: sawModeChange };
       }
-      if (device.activeProfile !== profile) {
-        throw sentenceError('mkbw.backup.profileChanged');
-      }
-      if (!canAutoStoreBaseline(kbKeyAtStart)) {
-        throw new MkbwSentenceError(refusalReason());
-      }
-      storeBaselineForProfile(profile, backup, { notifyIfDamaged: true });
-      applyFacts(nextConnFacts, nextProfileFacts);
+      return;
     },
     journalStart,
     journalUpdate,
@@ -6209,6 +6732,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     onBoardStop,
     onTimeoutStop,
     onF4Stop,
+    onModeStop,
     onRefusalStop,
     onStorageStop,
     onStep1NoEcho: () => recordReadNoEcho('02 03 01'),
@@ -6328,6 +6852,7 @@ export const useMkbwStore = defineStore('mkbw', () => {
     restoreEpoch,
     restorePhase,
     goneJournalIds,
+    otherModeJournalIds,
     boardStop,
     sessionStop,
     unreadableRecord,

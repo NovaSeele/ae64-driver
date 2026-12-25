@@ -52,6 +52,7 @@ export const mkbwVi = {
   'mkbw.noserial.unchecked': 'Lần trước, một bàn phím cùng loại còn {k} giá trị chưa kiểm tra. Nếu đó là bàn phím này, hãy khôi phục từ file sao lưu.',
   'mkbw.backup.what': 'sao lưu bàn phím',
   'mkbw.backup.profileChanged': 'Bàn phím đổi profile trong lúc đọc bản sao lưu. Hãy thử lại.',
+  'mkbw.backup.modeChanged': 'Bàn phím đã đổi chế độ Windows/macOS trong lúc sao lưu. Hãy thử lại.',
   'mkbw.backup.replacedDamaged': 'Bản sao lưu cũ của profile {n} bị hỏng nên đã được thay bằng bản mới.',
 
   // §14.13 generic refusal reasons (S2PB-3, DESIGN v6.49 P3)
@@ -65,6 +66,7 @@ export const mkbwVi = {
   'mkbw.stop.timeoutAgainToast': 'Bàn phím không trả lời khi ghi “{what}”. Đã dừng ghi.',
   'mkbw.stop.timeoutSessionToast': '{name} không trả lời khi ghi “{what}”. Đã dừng ghi; hãy kết nối lại.',
   'mkbw.stop.f4Toast': 'Bàn phím đổi sang profile {n} trong lúc lưu nên đã dừng ghi. Rút cáp, cắm lại rồi kết nối lại để tiếp tục.',
+  'mkbw.stop.modeToast': 'Bàn phím đổi sang chế độ {mode} trong lúc lưu nên đã dừng ghi. Rút cáp, cắm lại rồi kết nối lại để tiếp tục.',
   'mkbw.stop.refusalSessionToast': 'Một phần của “{what}” không an toàn cho bàn phím nên đã dừng ghi. Rút cáp rồi cắm lại để kiểm tra và khôi phục.',
   'mkbw.contract.refused': 'Ứng dụng gặp lỗi nên chưa lưu thay đổi này.',
   'mkbw.stop.howToRecover': 'Cách khôi phục',
@@ -81,6 +83,7 @@ export const mkbwVi = {
   'mkbw.replug.notProven': '{n} giá trị sẽ được kiểm tra ở lần kết nối sau.',
   'mkbw.replug.stillDiffTag': 'vẫn khác',
   'mkbw.replug.gone': '{k} mục đèn không còn trên bàn phím này. Nếu đèn đang đúng, chọn “Giữ giá trị hiện tại”.',
+  'mkbw.replug.otherMode': '{k} giá trị thuộc chế độ {mode}. Đổi chế độ trên bàn phím rồi kiểm tra lại.',
   'mkbw.replug.restoreK': 'Khôi phục {k} giá trị',
   'mkbw.replug.keep': 'Giữ giá trị hiện tại',
   'mkbw.replug.keepConfirm': 'Giữ các giá trị đang có trên bàn phím?',
@@ -143,6 +146,8 @@ export const mkbwVi = {
   'mkbw.restore.stopped': 'Khôi phục dừng ở {what}: {reason}',
   'mkbw.restore.whyLost': 'Mất kết nối với bàn phím.',
   'mkbw.restore.whyOtherProfile': 'Bàn phím đang ở profile khác với profile đang khôi phục.',
+  'mkbw.restore.whyOtherMode': 'Bản sao lưu thuộc chế độ {a}, bàn phím đang ở chế độ {b}. Đổi chế độ trên bàn phím rồi khôi phục lại.',
+  'mkbw.restore.whyModeChanged': 'Bàn phím đã chuyển sang chế độ {mode}.',
   'mkbw.restore.whyTimeout': 'Bàn phím không trả lời khi khôi phục.',
   'mkbw.restore.whyError': 'Ứng dụng gặp lỗi khi khôi phục.',
   'mkbw.restore.bannerConfirm': 'Khôi phục profile {n} về bản sao lưu lúc {time}? Các thay đổi sau đó sẽ mất.',

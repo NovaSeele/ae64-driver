@@ -1067,9 +1067,9 @@ describe('L1–L3 blocked auto-store guard, newer backup schema, and replace ord
     expect(mkbw.writesActive).toBe(false);
   });
 
-  it('(h) L2 schema "mkb-backup/2" is never replaced or deleted on replug, Read again, profile switch, or Back up again, and shows e7.newerVersion in en and vi', async () => {
+  it('(h) L2 schema "mkb-backup/3" is never replaced or deleted on replug, Read again, profile switch, or Back up again, and shows e7.newerVersion in en and vi', async () => {
     const seeded = await seedDamagedProfile2('g60');
-    const newerRaw = '{"schema":"mkb-backup/2","future":{"keep":true}}';
+    const newerRaw = '{"schema":"mkb-backup/3","future":{"keep":true}}';
     localStorage.setItem(seeded.p1Key, newerRaw);
     const p1Id = readRecord(seeded.kbKey)!.baselines[1];
 

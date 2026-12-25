@@ -518,6 +518,7 @@ describe('T4 — RG2 Keymap (max vs gmax + g75 row 0)', () => {
       '03 03 00 01 00', // D3 read-back
       '02 03 01 00 00', // step 4 (D4)
       '02 03 01 00 00', // step 6 (D4)
+      '02 04 01 00 00', // step 6b system mode (MODE-3 M4)
     ]);
     const readBackIdx = genWindow.findIndex((r) => hexPrefix(r, 5) === '03 03 00 01 00');
     const commitIdx = genWindow.findIndex(isCommitFrame);

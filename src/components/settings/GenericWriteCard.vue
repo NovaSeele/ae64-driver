@@ -28,6 +28,10 @@ import {
   isMkbwUiShown,
   isMkbwUnlistedCardShown,
 } from '../../lib/mkbwUi';
+import {
+  isOtherModeEntry,
+  partitionJournalByMode,
+} from '../../lib/mkbwRestore';
 import { deniedText } from '../../lib/deniedText';
 import { WRITE_KIND_KEY } from '../../lib/writeKindLabel';
 import { MkbwSentenceError, formatMessage, msg, readErrorDesc } from '../../lib/readErrorText';
@@ -189,10 +193,14 @@ const shownJournalLines = computed<ShownJournalLine[]>(() => {
   const s = mkbw.value;
   if (!s) return [];
   const gone = s.goneJournalIds;
+  const otherMode = s.otherModeJournalIds;
   const lines: ShownJournalLine[] = [];
   const coveredByTarget = new Map<string, ShownJournalLine>();
   for (const entry of s.shownJournal) {
-    const isDiffTag = entry.state === 'differs' && !gone.has(entry.id);
+    const isDiffTag = entry.state === 'differs'
+      && !gone.has(entry.id)
+      && !otherMode.has(entry.id)
+      && !isOtherModeEntry(entry, device.keyboardMode);
     const keys = entry.targets.map((tg) => journalTargetKey(entry.profile, tg.target));
     if (keys.length > 0 && keys.every((k) => coveredByTarget.has(k))) {
       if (isDiffTag) {
@@ -209,11 +217,12 @@ const shownJournalLines = computed<ShownJournalLine[]>(() => {
   return lines;
 });
 
-const differsEntries = computed(() =>
-  mkbw.value
-    ? mkbw.value.shownBlockingEntries.filter((e) => e.state === 'differs')
-    : [],
-);
+const differsEntries = computed(() => {
+  const s = mkbw.value;
+  if (!s) return [];
+  const { matching } = partitionJournalByMode(s.shownBlockingEntries, device.keyboardMode);
+  return matching.filter((e) => e.state === 'differs' && !s.otherModeJournalIds.has(e.id));
+});
 
 const differsTargetCount = computed(() => {
   const seen = new Set<string>();
@@ -228,7 +237,14 @@ const hasGoneEntries = computed(() =>
   && mkbw.value.shownBlockingEntries.some((e) => mkbw.value!.goneJournalIds.has(e.id)),
 );
 
-const canOfferKeep = computed(() => differsTargetCount.value > 0 || hasGoneEntries.value);
+const hasOtherModeEntries = computed(() => {
+  const s = mkbw.value;
+  if (!s) return false;
+  const { otherMode } = partitionJournalByMode(s.shownBlockingEntries, device.keyboardMode);
+  return otherMode.length > 0 || s.shownBlockingEntries.some((e) => s.otherModeJournalIds.has(e.id));
+});
+
+const canOfferKeep = computed(() => differsTargetCount.value > 0 || hasGoneEntries.value || hasOtherModeEntries.value);
 
 // S2F-5 + KS1 (MW9-13): keep visible (disabled) when denyEntry !== null on an older-build board stop.
 const showRetryAfterUpdate = computed(() => {
@@ -251,6 +267,7 @@ const journalRestoreRefusal = computed<string | null>(() => {
   const s = mkbw.value;
   if (!s) return null;
   void device.addressFailureTick;
+  void device.keyboardMode;
   void s.featureChecks;
   void s.journal;
   return s.restoreStartRefusal({ kind: 'journal' });
@@ -279,6 +296,7 @@ const baselineFitCount = computed<number>(() => {
 const journalFitCount = computed<number>(() => {
   const s = mkbw.value;
   if (!s) return 0;
+  void device.keyboardMode;
   return s.restoreFitCount({ kind: 'journal' });
 });
 
@@ -647,7 +665,7 @@ function onSaveReport() {
           {{ activeReplugResult.message }}
         </p>
       </div>
-      <div v-if="activeReplugResult?.failed" class="mkbw-row">
+      <div v-if="activeReplugResult?.failed || (activeReplugResult?.otherModeCount ?? 0) > 0" class="mkbw-row">
         <Button
           size="sm"
           variant="secondary"

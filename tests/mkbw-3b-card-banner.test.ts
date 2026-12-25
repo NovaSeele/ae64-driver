@@ -695,14 +695,14 @@ describe('GenericWriteCard: checks, auto-on status, F13, noserial (MWR5-5/8), un
     expect(readStoredRecord(kbKey)?.noserialUnchecked).toEqual({ c2: 4 });
   });
 
-  it('unreadable record (S2PB-5): v:2 newerVersion has no discard button & report enabled; corrupt offers discard confirm dialog -> replug prompt', async () => {
+  it('unreadable record (S2PB-5): v:3 newerVersion has no discard button & report enabled; corrupt offers discard confirm dialog -> replug prompt', async () => {
     const device = useDeviceStore();
     await device.connectGenericMock('g60', { latencyMs: 0 });
     const mkbw = useMkbwStore();
     const kbKey = mkbw.activeKbKey!;
 
-    // newerVersion (v: 2)
-    localStorage.setItem(`${MKBW_RECORD_PREFIX}${kbKey}`, JSON.stringify({ ...blankRecord(), v: 2 }));
+    // newerVersion (v: 3; v: 1 | 2 are supported since MODE-3 M3-3)
+    localStorage.setItem(`${MKBW_RECORD_PREFIX}${kbKey}`, JSON.stringify({ ...blankRecord(), v: 3 }));
     mkbw.refresh();
     const { w } = await mountWithRouter(GenericWriteCard, '/settings');
     expect(w.get('[data-testid="mkbw-status"]').text()).toBe(t('mkbw.e7.newerVersion'));

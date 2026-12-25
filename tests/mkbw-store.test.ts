@@ -31,7 +31,7 @@ import { useDiagnosticsStore } from '../src/stores/diagnostics';
 import { useHistoryStore } from '../src/stores/history';
 import { useKeymapStore } from '../src/stores/keymap';
 import {
-  MKBW_BACKUP_PREFIX, MKBW_BACKUP_SCHEMA, MKBW_RECORD_PREFIX, MKBW_REPORT_SCHEMA, advancedRecordEqual,
+  MKBW_BACKUP_PREFIX, MKBW_BACKUP_SCHEMA_V2, MKBW_RECORD_PREFIX, MKBW_REPORT_SCHEMA, advancedRecordEqual,
   appBuildVersion, ledPageEqual, perfRecordEqual, useMkbwStore,
 } from '../src/stores/mkbw';
 import { usePerformanceStore } from '../src/stores/performance';
@@ -637,7 +637,8 @@ describe('RG6 store parts: stops, WR7 + WR15/C1 timeouts, journal, X1/X2, WR6 at
 
     await waitForAutoWrites(mkbw);
     const { backup, json: backupJson } = await mkbw.rebackupProfile();
-    expect(backup.schema).toBe(MKBW_BACKUP_SCHEMA);
+    expect(backup.schema).toBe(MKBW_BACKUP_SCHEMA_V2);
+    expect(backup.global.systemMode).toBe(0);
     expect(backup.identity.layoutRowsHex).toHaveLength(6);
     expect(backup.name).toBe('Profile 1');
     // No serial or serialHex anywhere in backup JSON (kills MW7-4)

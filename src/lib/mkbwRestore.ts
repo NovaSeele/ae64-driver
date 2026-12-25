@@ -243,7 +243,8 @@ export function ledPageEqual(a: readonly LedRecord[], b: readonly LedRecord[]): 
 
 // ------------------------------------------------------------------ Validation primitives & READ-REPLY re-encoders
 
-const BACKUP_SCHEMA = 'mkb-backup/1' as const;
+const BACKUP_SCHEMA_V1 = 'mkb-backup/1' as const;
+const BACKUP_SCHEMA_V2 = 'mkb-backup/2' as const;
 const MAX_LED_PAGES = 9;
 const LAYOUT_ROW_BYTES = 63;
 const MAX_UNKNOWN_ADV_RAW = REPORT_LENGTH - 5;
@@ -257,7 +258,8 @@ const UINT_KEY_RE = /^(?:0|[1-9]\d*)$/;
 const TOP_KEYS = ['schema', 'buildVersion', 'at', 'identity', 'global', 'lighting', 'keymap', 'perf', 'advanced', 'name'] as const;
 const IDENTITY_KEYS = ['vendorId', 'productId', 'productName', 'boardIdHex', 'protocol', 'firmware', 'stepUm', 'layoutRowsHex'] as const;
 const PROTO_KEYS = ['main', 'sub', 'hardware', 'software'] as const;
-const GLOBAL_KEYS = ['rgbSleep', 'profileCount', 'activeProfile'] as const;
+const GLOBAL_KEYS_V1 = ['rgbSleep', 'profileCount', 'activeProfile'] as const;
+const GLOBAL_KEYS_V2 = ['rgbSleep', 'profileCount', 'activeProfile', 'systemMode'] as const;
 const HEX_REC_KEYS = ['value', 'hex'] as const;
 const LIGHT_BASE_KEYS = ['area', 'open', 'openMode', 'mode', 'brightness', 'speed', 'direction', 'paletteIndex'] as const;
 const PALETTE_KEYS = ['r', 'g', 'b', 'hue'] as const;
@@ -497,13 +499,14 @@ function validateAdvanced(raw: unknown, pos: KeyPos, path: string): AdvancedReco
 }
 
 /**
- * Validates parsed JSON against `mkb-backup/1` (DESIGN §14.12 "Schema first"):
- * checks every field's type and range, every hex length, and that each record's re-encoded
- * READ-REPLY bytes equal its stored `hex` string.
+ * Validates parsed JSON against `mkb-backup/1` or `mkb-backup/2` (DESIGN §14.12 "Schema first", v6.50 D50-1):
+ * `/1` forbids `global.systemMode`, `/2` requires `global.systemMode` (0–255); checks every field's type and range,
+ * every hex length, and that each record's re-encoded READ-REPLY bytes equal its stored `hex` string.
  */
 export function validateBackupFile(json: unknown): ValidateBackupResult {
   if (!isPlainObject(json)) return fail('root');
-  if (json.schema !== BACKUP_SCHEMA) return fail('schema');
+  if (json.schema !== BACKUP_SCHEMA_V1 && json.schema !== BACKUP_SCHEMA_V2) return fail('schema');
+  const schema = json.schema;
   const topErr = checkExactKeys(json, TOP_KEYS, '');
   if (topErr) return fail(topErr);
   if (typeof json.buildVersion !== 'string' || !json.buildVersion) return fail('buildVersion');
@@ -545,9 +548,11 @@ export function validateBackupFile(json: unknown): ValidateBackupResult {
   // global
   if (!isPlainObject(json.global)) return fail('global');
   const g = json.global;
-  const gErr = checkExactKeys(g, GLOBAL_KEYS, 'global')
+  const gKeys = schema === BACKUP_SCHEMA_V2 ? GLOBAL_KEYS_V2 : GLOBAL_KEYS_V1;
+  const gErr = checkExactKeys(g, gKeys, 'global')
     ?? (g.rgbSleep !== null && !isU16(g.rgbSleep) ? 'global.rgbSleep' : null)
-    ?? checkPreds(g, ['profileCount', 'activeProfile'], isByte, 'global');
+    ?? checkPreds(g, ['profileCount', 'activeProfile'], isByte, 'global')
+    ?? (schema === BACKUP_SCHEMA_V2 && !isByte(g.systemMode) ? 'global.systemMode' : null);
   if (gErr) return fail(gErr);
   const pCount = g.profileCount as number;
   const aProf = g.activeProfile as number;
@@ -639,11 +644,13 @@ export function validateBackupFile(json: unknown): ValidateBackupResult {
   return {
     ok: true,
     backup: {
-      schema: BACKUP_SCHEMA,
+      schema,
       buildVersion: json.buildVersion,
       at: json.at,
       identity,
-      global: { rgbSleep: g.rgbSleep as number | null, profileCount: pCount, activeProfile: aProf },
+      global: schema === BACKUP_SCHEMA_V2
+        ? { rgbSleep: g.rgbSleep as number | null, profileCount: pCount, activeProfile: aProf, systemMode: g.systemMode as number }
+        : { rgbSleep: g.rgbSleep as number | null, profileCount: pCount, activeProfile: aProf },
       lighting: { areas: areasOut },
       keymap: keymapOut,
       perf: perfOut,
@@ -864,6 +871,49 @@ export function pruneSourceLedPages(
     kept.set(key, v);
   }
   return { ...source, ledPages: kept };
+}
+
+/**
+ * DESIGN v6.50 §14.11.1 / §14.12.1: true iff `entry` carries a `mode`, the keyboard's mode is known
+ * (not `null` / `undefined`), and they differ. Entries without `mode` (older 0.8.2 records or silent boards)
+ * always belong to the current mode. One rule in one place for replug check, restore, Keep and card counts.
+ */
+export function isOtherModeEntry(
+  entry: Pick<MkbwJournalEntry, 'mode'>,
+  keyboardMode: number | null | undefined,
+): boolean {
+  return entry.mode !== undefined && keyboardMode !== null && keyboardMode !== undefined && entry.mode !== keyboardMode;
+}
+
+/** Partitions journal entries into those applicable to `keyboardMode` (`matching`) and other-mode entries (`otherMode`). */
+export function partitionJournalByMode<T extends Pick<MkbwJournalEntry, 'mode'>>(
+  entries: readonly T[],
+  keyboardMode: number | null | undefined,
+): { matching: T[]; otherMode: T[] } {
+  const matching: T[] = [];
+  const otherMode: T[] = [];
+  for (const e of entries) {
+    if (isOtherModeEntry(e, keyboardMode)) otherMode.push(e);
+    else matching.push(e);
+  }
+  return { matching, otherMode };
+}
+
+/** Counts distinct `(profile, target)` pairs per `mode` across other-mode journal entries, sorted by mode. */
+export function otherModeTargetCounts(
+  entries: readonly MkbwJournalEntry[],
+): Array<{ mode: number; count: number }> {
+  const byMode = new Map<number, Set<string>>();
+  for (const e of entries) {
+    if (e.mode === undefined) continue;
+    let set = byMode.get(e.mode);
+    if (!set) byMode.set(e.mode, (set = new Set()));
+    for (const tg of e.targets) set.add(`${e.profile ?? 'global'}:${tg.target}`);
+  }
+  return [...byMode.entries()]
+    .sort(([a], [b]) => a - b)
+    .map(([mode, set]) => ({ mode, count: set.size }))
+    .filter((x) => x.count > 0);
 }
 
 /**

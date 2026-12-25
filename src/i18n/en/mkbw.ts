@@ -54,6 +54,7 @@ export const mkbwEn: Record<keyof typeof mkbwVi, string> = {
   'mkbw.noserial.unchecked': 'Last time, a keyboard of this model had {k|# value|# values} left unchecked. If it was this one, restore from the backup file.',
   'mkbw.backup.what': 'keyboard backup',
   'mkbw.backup.profileChanged': 'The keyboard changed profile while the backup was being read. Try again.',
+  'mkbw.backup.modeChanged': 'The keyboard switched its Windows/macOS mode during the backup. Try again.',
   'mkbw.backup.replacedDamaged': 'The old backup of profile {n} was damaged and has been replaced with a new one.',
 
   // §14.13 generic refusal reasons (S2PB-3, DESIGN v6.49 P3)
@@ -67,6 +68,7 @@ export const mkbwEn: Record<keyof typeof mkbwVi, string> = {
   'mkbw.stop.timeoutAgainToast': 'The keyboard did not answer while writing “{what}”. Writes stopped.',
   'mkbw.stop.timeoutSessionToast': '{name} did not answer while writing “{what}”. Writes stopped; connect again.',
   'mkbw.stop.f4Toast': 'The keyboard switched to profile {n} while saving, so writes stopped. Unplug and replug it, then connect again to continue.',
+  'mkbw.stop.modeToast': 'The keyboard switched to {mode} mode while saving, so writes stopped. Unplug and replug it, then connect again to continue.',
   'mkbw.stop.refusalSessionToast': 'Part of “{what}” is not safe for the keyboard, so writes stopped. Unplug and replug it to check and restore.',
   'mkbw.contract.refused': 'The app ran into an error, so this change was not saved.',
   'mkbw.stop.howToRecover': 'How to recover',
@@ -83,6 +85,7 @@ export const mkbwEn: Record<keyof typeof mkbwVi, string> = {
   'mkbw.replug.notProven': '{n|# value|# values} will be checked at the next connection.',
   'mkbw.replug.stillDiffTag': 'still different',
   'mkbw.replug.gone': "{k|# light item no longer exists|# light items no longer exist} on this keyboard. If the lights look right, choose “Keep the keyboard's values”.",
+  'mkbw.replug.otherMode': '{k|# value belongs|# values belong} to {mode} mode. Switch the mode on the keyboard, then check again.',
   'mkbw.replug.restoreK': 'Restore {k|# value|# values}',
   'mkbw.replug.keep': 'Keep the keyboard\'s values',
   'mkbw.replug.keepConfirm': 'Keep the values the keyboard has now?',
@@ -145,6 +148,8 @@ export const mkbwEn: Record<keyof typeof mkbwVi, string> = {
   'mkbw.restore.stopped': 'Restore stopped at {what}: {reason}',
   'mkbw.restore.whyLost': 'The connection to the keyboard was lost.',
   'mkbw.restore.whyOtherProfile': 'The keyboard is on another profile than the one being restored.',
+  'mkbw.restore.whyOtherMode': 'The backup is for {a} mode, but the keyboard is in {b} mode. Switch the mode on the keyboard, then restore again.',
+  'mkbw.restore.whyModeChanged': 'The keyboard switched to {mode} mode.',
   'mkbw.restore.whyTimeout': 'The keyboard did not answer during the restore.',
   'mkbw.restore.whyError': 'The app hit an error while restoring.',
   'mkbw.restore.bannerConfirm': 'Restore profile {n} to the backup from {time}? Changes made since then will be lost.',

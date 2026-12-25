@@ -127,6 +127,15 @@ export class JournalSaveError extends Error {
   }
 }
 
+/** Thrown by `readProfileBackupFromTransport` / `ensureBaseline` when the keyboard changed Windows/macOS mode (DESIGN v6.50 §14.5.1). */
+export class BackupModeChangedError extends MkbwSentenceError {
+  constructor(readonly newMode: number) {
+    const d = msg('mkbw.backup.modeChanged');
+    super(formatMessage(d), d);
+    this.name = 'BackupModeChangedError';
+  }
+}
+
 /** Error whose failure has already been reported to the user (stop/drop/disconnect toast or error screen; DESIGN v6.31 §14.6 V30-3). */
 export class ReportedError extends Error {
   readonly reported = true;
@@ -148,6 +157,8 @@ export interface GenericJournalStart {
   kind: WriteKind;
   applied: 'onCommit' | 'atOnce';
   targets: readonly GenericJobTarget[];
+  /** System mode (`02 04 01`, 0–255) for `keymap` entries when the batch's guard read one (DESIGN v6.50 §14.11.1). */
+  mode?: number;
 }
 
 export interface GenericWriteLogRecord {
@@ -197,8 +208,8 @@ export interface GenericBatchHooks {
   addressFailureText?: (payload: readonly number[]) => string | null;
   /** S2PB-3 (§14.13): maps a generic refusal to the real reason (1–8), never the AE64 `error.boardNotAllowed` text. */
   refusalReason?: (kind?: WriteKind) => string;
-  /** Step 2 (D1): ensure a baseline exists for `profile` before the first profile-tagged write. */
-  ensureBaseline?: (t: Ae64Transport, profile: number) => Promise<void>;
+  /** Step 2 (D1, v6.50 §14.5.1): ensure a baseline exists for `profile` before the first profile-tagged write. */
+  ensureBaseline?: (t: Ae64Transport, profile: number, guardMode?: number | null) => Promise<{ mode: number | null; changed?: boolean } | number | null | void>;
   /** Step 3: record and persist a `'writing'` journal entry BEFORE the job's write is queued; returns unique `"<conn>:<n>"` id; throws `JournalSaveError` if saving fails (S2PB-4, V14-1). */
   journalStart?: (entry: GenericJournalStart) => string;
   /** Transition a journal entry's state (`'stray'`, `'uncertain'`, `'differs'`). */
@@ -213,6 +224,8 @@ export interface GenericBatchHooks {
   onTimeoutStop?: (t: Ae64Transport, info: GenericBatchFailureInfo) => string;
   /** F4 profile change at step 4 (`beforeCommit`) or step 6 (`afterCommit`): session stop + F4 toast. */
   onF4Stop?: (t: Ae64Transport, newProfile: number, phase: 'beforeCommit' | 'afterCommit') => string;
+  /** D50-3 / M3-4 (§14.6.1): keymap read-back mismatch caused by a mode switch → session stop (+ modeToast on edit). */
+  onModeStop?: (t: Ae64Transport, newMode: number, batchMode: 'edit' | 'restore') => string;
   /** S2A-1 (b): refusal after part of a job was sent, commit refusal, lock-1 refusal mid-batch, or write error: session stop (no WR7 count). */
   onRefusalStop?: (t: Ae64Transport, info: GenericBatchFailureInfo) => string;
   /** S2PB-4 (§14.4.3): `journalStart` failed to save before job's first frame → session stop + S2PB-4 toast. */
@@ -227,8 +240,8 @@ export interface GenericBatchHooks {
   enqueueRefusal?: (kind?: WriteKind) => string | null;
 }
 
-/** Where a generic drop or batch-end reason came from (§14.12 v6.39): only `'own'` is an MKB-W sentence. */
-export type DropSource = 'own' | 'lost' | 'otherProfile' | 'timeout' | 'other';
+/** Where a generic drop or batch-end reason came from (§14.12 v6.39, v6.50): only `'own'` is an MKB-W sentence. */
+export type DropSource = 'own' | 'lost' | 'otherProfile' | 'otherMode' | 'timeout' | 'other';
 
 export interface GenericBatchOptions {
   /** `'edit'` (default) for normal queued writes; `'restore'` for §14.12 restore phases. */
@@ -272,6 +285,8 @@ export interface BatchOutcome {
   source: DropSource;
   /** DESIGN v6.49b F-V649b-2: translatable descriptor corresponding to `text` when available. */
   textMsg?: StoredMessage;
+  /** DESIGN v6.50 §14.6.1 / §14.12.1: new system mode observed when the keyboard switched mode during the batch. */
+  modeMoved?: number;
 }
 
 /** What a batch started by `flush()` ended with (§14.6 v6.32–v6.33, V32-2): read by every `flush()` that waited for it. */
@@ -864,13 +879,18 @@ export const useSyncStore = defineStore('sync', () => {
     inFlightSettled = new Set();
     const settled = inFlightSettled;
     lastRejectReason.value = null;
-    /** §14.6 v6.32 (V32-3) / §14.12 v6.39: fill the caller's own outcome on a `false` end, then return false. */
+    const modeNameDesc = (m: number): StoredMessage => (
+      m === 1 ? msg('settings.systemModeMac') : m === 0 ? msg('settings.systemModeWin') : { raw: String(m) }
+    );
+    /** §14.6 v6.32 (V32-3) / §14.12 v6.39 / v6.50: fill the caller's own outcome on a `false` end, then return false. */
     const fail = (wasReported: boolean, text: string, source: DropSource = 'other', textMsg?: StoredMessage): false => {
       if (opts.outcome) {
         opts.outcome.reported = wasReported;
         opts.outcome.text = text;
         opts.outcome.source = text ? source : 'other';
         if (textMsg !== undefined) opts.outcome.textMsg = textMsg;
+        const movedMode = modeGuard.stopMode ?? modeGuard.after ?? modeGuard.moved ?? modeGuard.baselineMoved;
+        if (movedMode !== null) opts.outcome.modeMoved = movedMode;
       }
       return false;
     };
@@ -962,7 +982,13 @@ export const useSyncStore = defineStore('sync', () => {
     const modeGuard = {
       real: null as number | null,
       moved: null as number | null,
+      after: null as number | null,
+      stopMode: null as number | null,
+      baselineMoved: null as number | null,
+      baselineMode: null as number | null,
+      baselineChanged: false,
       count: 0,
+      wrote: 0,
       errMsg: null as StoredMessage | null,
       errSource: 'other' as DropSource,
     };
@@ -988,6 +1014,7 @@ export const useSyncStore = defineStore('sync', () => {
     const commitGroupSet = new Set<SaveGroup>();
     const succeededKinds = new Set<WriteKind>();
     let wroteProfileCount = 0;
+    let wroteKeymapCount = 0;
     let lastProfileKind: WriteKind = 'perf';
 
     const markAllOnCommit = (st: 'stray' | 'uncertain'): void => {
@@ -1335,6 +1362,7 @@ export const useSyncStore = defineStore('sync', () => {
         if (hasKeymapMode && guard.moved === null && !step1NoEcho && device.modeReads !== 'no') {
           try {
             modeGuard.real = await t.getSystemMode();
+            if (device.modeReads === 'unknown') device.modeReads = 'yes';
           } catch (err) {
             if (err instanceof GenericIdentityChangedError) {
               identityDrifted = true;
@@ -1394,12 +1422,12 @@ export const useSyncStore = defineStore('sync', () => {
           }
           if (e.job.keymapMode !== undefined && modeGuard.real !== null && e.job.keymapMode !== modeGuard.real) {
             modeGuard.moved = modeGuard.real;
-            const modeName = msg(modeGuard.real === 1 ? 'settings.systemModeMac' : 'settings.systemModeWin');
+            const modeName = modeNameDesc(modeGuard.real);
             const reasonMsg = msg('device.keyboardMode', { mode: modeName });
             const reason = formatMessage(reasonMsg);
             const lMsg = labelDescOf(e.job);
-            problems.push({ label: lMsg, reason: reasonMsg, source: 'otherProfile' });
-            dropOwn(e, `${formatMessage(lMsg)}: ${reason}`, [], reasonMsg, 'otherProfile');
+            problems.push({ label: lMsg, reason: reasonMsg, source: 'otherMode' });
+            dropOwn(e, `${formatMessage(lMsg)}: ${reason}`, [], reasonMsg, 'otherMode');
             modeGuard.count++;
             continue;
           }
@@ -1413,11 +1441,17 @@ export const useSyncStore = defineStore('sync', () => {
           runnable.splice(0, runnable.length, ...writeEntries, ...verifyEntries);
         }
 
-        // Step 2 (§14.6, §14.5 item 2, D1): baseline backup before first profile-tagged write.
+        // Step 2 (§14.6, §14.5 item 2, D1, v6.50 §14.5.1): baseline backup before first profile-tagged write.
         // L1: must stay edit-only; restoreJournal and Restore never call ensureBaseline so recovery cannot deadlock.
         if (mode === 'edit' && runnable.some((v) => v.entry.job.profile !== undefined) && genericHooks.ensureBaseline) {
           try {
-            await genericHooks.ensureBaseline(t, device.activeProfile);
+            const baseRes = await genericHooks.ensureBaseline(t, device.activeProfile, modeGuard.real);
+            if (typeof baseRes === 'number') {
+              modeGuard.baselineMode = baseRes;
+            } else if (baseRes && typeof baseRes === 'object') {
+              modeGuard.baselineMode = baseRes.mode;
+              modeGuard.baselineChanged = Boolean(baseRes.changed);
+            }
           } catch (err) {
             if (err instanceof GenericIdentityChangedError) {
               identityDrifted = true;
@@ -1427,6 +1461,9 @@ export const useSyncStore = defineStore('sync', () => {
               transportClosed = true;
               batchEnded = true;
               return;
+            }
+            if (err instanceof BackupModeChangedError) {
+              modeGuard.baselineMoved = err.newMode;
             }
             const reasonMsg = errorReasonDesc(err);
             const reason = formatMessage(reasonMsg);
@@ -1556,6 +1593,7 @@ export const useSyncStore = defineStore('sync', () => {
                   kind: jobKind,
                   applied: isAtOnce ? 'atOnce' : 'onCommit',
                   targets,
+                  ...(jobKind === 'keymap' && modeGuard.real !== null ? { mode: modeGuard.real } : {}),
                 }) ?? null;
               } catch (err) {
                 if (err instanceof JournalSaveError) {
@@ -1939,6 +1977,74 @@ export const useSyncStore = defineStore('sync', () => {
             }
 
             if (jobOutcome.kind === 'fail') {
+              // DESIGN v6.50 §14.6.1 (D50-3, M3-4): before a board stop on a keymap read-back mismatch, read 02 04 01 once.
+              // If the mode moved: session stop (not a board stop), entries stay stray with their mode, and app follows mode.
+              if (
+                jobOutcome.logOverride === 'mismatch'
+                && jobKind === 'keymap'
+                && modeGuard.real !== null
+                && device.modeReads !== 'no'
+                && gen === mine
+                && t.connected
+              ) {
+                const savedCap = activeCapture;
+                activeCapture = null;
+                let movedMode: number | null = null;
+                try {
+                  const afterMode = await t.getSystemMode();
+                  if (afterMode !== modeGuard.real) movedMode = afterMode;
+                } catch (err) {
+                  if (err instanceof GenericIdentityChangedError) {
+                    identityDrifted = true;
+                    batchEnded = true;
+                    throw err;
+                  }
+                  if (gen !== mine || !t.connected) {
+                    transportClosed = true;
+                    batchEnded = true;
+                    return;
+                  }
+                }
+                if (movedMode !== null) {
+                  if (journalId !== null) guarded(() => genericHooks.journalUpdate?.(journalId!, isAtOnce ? 'differs' : 'stray'));
+                  markAllOnCommit('stray');
+                  guarded(() => genericHooks.recordWriteLog?.({
+                    t: Date.now(),
+                    kind: jobKind,
+                    target: targetLabel,
+                    written: savedCap?.writtenHex ?? [],
+                    readBack: savedCap?.readBackHex ?? [],
+                    result: 'mismatch',
+                  }));
+                  const modeName = modeNameDesc(movedMode);
+                  const modeToastMsg = msg('mkbw.stop.modeToast', { mode: modeName });
+                  const whyModeMsg = msg('mkbw.restore.whyModeChanged', { mode: modeName });
+                  const hookReason = guarded(() => genericHooks.onModeStop?.(t, movedMode!, mode));
+                  const finalReasonMsg: StoredMessage = mode === 'restore'
+                    ? whyModeMsg
+                    : (hookReason !== undefined
+                      ? (hookReason === formatMessage(modeToastMsg) ? modeToastMsg : { raw: hookReason })
+                      : modeToastMsg);
+                  const finalReason = mode === 'restore'
+                    ? formatMessage(whyModeMsg)
+                    : (hookReason ?? formatMessage(modeToastMsg));
+                  if (hookReason === undefined && mode === 'edit') {
+                    useToast().show(finalReason, 'error', 10000);
+                  }
+                  ensureTransportStopped(t, mode === 'restore' ? formatMessage(modeToastMsg) : finalReason);
+                  boardOrSessionStop = true;
+                  modeGuard.stopMode = movedMode;
+                  stopReason = finalReason;
+                  stopReasonMsg = finalReasonMsg;
+                  stopSource = 'otherMode';
+                  const lMsg = labelDescOf(e.job);
+                  problems.push({ label: lMsg, reason: finalReasonMsg, source: 'otherMode' });
+                  dropOwn(e, `${formatMessage(lMsg)}: ${finalReason}`, [], finalReasonMsg, 'otherMode');
+                  batchEnded = true;
+                  return;
+                }
+                activeCapture = savedCap;
+              }
               const action = failJob(jobOutcome.err, jobOutcome.duringVerify, jobOutcome.logOverride, jobOutcome.settleReads, jobOutcome.reasonMsg);
               if (action === 'stop') return;
               if (action === 'break') break;
@@ -1952,6 +2058,7 @@ export const useSyncStore = defineStore('sync', () => {
             const cap = jobOutcome.cap;
 
             succeededKinds.add(jobKind);
+            if (jobKind === 'keymap' && !isVerifyOnly) wroteKeymapCount++;
             if (e.job.profile !== undefined) {
               wroteProfileCount++;
               lastProfileKind = jobKind;
@@ -2135,7 +2242,29 @@ export const useSyncStore = defineStore('sync', () => {
           // Step 6 (§14.6, §14.10 F4, D4): read 02 03 01 again after commits.
           if (wroteProfileCount > 0 && !(await checkProfileAfter(t, 'afterCommit'))) return;
 
-          // Step 7 (§14.6, §14.11 WR15/C1): clear the batch's journal entries and reset timeout counts for succeeded kinds.
+          // Step 6b (DESIGN v6.50 §14.6.1 M4 / D50-2): after 02 03 01 came back unchanged, read 02 04 01 if keymap jobs were written.
+          if (wroteKeymapCount > 0 && modeGuard.real !== null && device.modeReads === 'yes') {
+            try {
+              const afterMode = await t.getSystemMode();
+              if (afterMode !== modeGuard.real) {
+                modeGuard.after = afterMode;
+                modeGuard.wrote = wroteKeymapCount;
+              }
+            } catch (err) {
+              if (err instanceof GenericIdentityChangedError) {
+                identityDrifted = true;
+                throw err;
+              }
+              if (gen !== mine || !t.connected) {
+                transportClosed = true;
+                batchEnded = true;
+                return;
+              }
+              // Not answered: values are read back and committed; idle check asks again.
+            }
+          }
+
+          // Step 7 (§14.6, §14.11 WR15/C1, v6.50 D50-2): clear the batch's journal entries and reset timeout counts for succeeded kinds.
           for (const w of writtenOnCommit) {
             if (w.journalId !== null) genericHooks.journalRemove?.(w.journalId);
             settled.add(w.entry);
@@ -2218,12 +2347,37 @@ export const useSyncStore = defineStore('sync', () => {
       reported = true;
       if (gen !== mine) return fail(true, tr('sync.lost'), 'lost', msg('sync.lost'));
     }
-    if (modeGuard.moved !== null && guard.moved === null) {
-      await device.followKeyboardMode(modeGuard.moved, modeGuard.count);
-      reported = true;
-      if (gen !== mine) return fail(true, tr('sync.lost'), 'lost', msg('sync.lost'));
-    } else if (modeGuard.real !== null && modeGuard.moved === null && device.keyboardMode === null) {
-      device.noteKeyboardMode(modeGuard.real);
+    if (mode === 'edit' && guard.moved === null && guard.f4Profile === null) {
+      if (modeGuard.stopMode !== null) {
+        await device.followKeyboardMode(modeGuard.stopMode, 0, { quiet: true });
+        reported = true;
+        if (gen !== mine) return fail(true, tr('sync.lost'), 'lost', msg('sync.lost'));
+      } else if (modeGuard.after !== null) {
+        const modeName = modeNameDesc(modeGuard.after);
+        const warnText = formatMessage(msg('sync.modeSwitchedWhileSaving', { mode: modeName, k: modeGuard.wrote }));
+        await device.followKeyboardMode(modeGuard.after, 0, { message: warnText });
+        reported = true;
+        if (gen !== mine) return fail(true, tr('sync.lost'), 'lost', msg('sync.lost'));
+      } else if (modeGuard.moved !== null) {
+        await device.followKeyboardMode(modeGuard.moved, modeGuard.count);
+        reported = true;
+        if (gen !== mine) return fail(true, tr('sync.lost'), 'lost', msg('sync.lost'));
+      } else if (modeGuard.baselineMoved !== null) {
+        await device.followKeyboardMode(modeGuard.baselineMoved, 0, { from: device.keyboardMode });
+        reported = true;
+        if (gen !== mine) return fail(true, tr('sync.lost'), 'lost', msg('sync.lost'));
+      } else if (modeGuard.baselineMode !== null) {
+        const seen = device.keyboardMode;
+        if (modeGuard.baselineChanged) {
+          await device.followKeyboardMode(modeGuard.baselineMode, 0, { from: seen });
+          if (gen !== mine) return fail(true, tr('sync.lost'), 'lost', msg('sync.lost'));
+        } else if (device.noteKeyboardMode(modeGuard.baselineMode)) {
+          await device.followKeyboardMode(modeGuard.baselineMode, 0, { from: seen });
+          if (gen !== mine) return fail(true, tr('sync.lost'), 'lost', msg('sync.lost'));
+        }
+      } else if (modeGuard.real !== null && device.keyboardMode === null) {
+        device.noteKeyboardMode(modeGuard.real);
+      }
     }
 
     if (batchEnded) {
@@ -2287,6 +2441,11 @@ export const useSyncStore = defineStore('sync', () => {
       state.value = queued.size ? 'pending' : 'saved';
       // C4A-R1 (v6.39): the end text is summarize(problems), a shared AE64 phrase, never an MKB-W sentence: 'other'.
       return fail(reported, lastError.value ?? summarize(snapshot), 'other');
+    }
+
+    if (mode === 'restore' && modeGuard.after !== null) {
+      const whyMsg = msg('mkbw.restore.whyModeChanged', { mode: modeNameDesc(modeGuard.after) });
+      return fail(false, formatMessage(whyMsg), 'otherMode', whyMsg);
     }
 
     lastErrorRaw.value = null;
