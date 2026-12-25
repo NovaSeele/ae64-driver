@@ -2,6 +2,7 @@
 // via a hidden iframe at /firmware/move.html (runs before the app mounts so no keyboard connects first).
 import { DESKTOP } from '../update/desktop';
 import { getWallpaperStore, isWallRecord, type WallRecord } from '../data/wallpaperStore';
+import { liftOldWallVeil, WALLPAPER_KEY, WALLPAPER_REV, WALLPAPER_REV_KEY } from '../data/wallpaperPrefs';
 import { setMoveDone } from './moveDone';
 
 export const MOVED_KEY = 'ae64.moved';
@@ -137,10 +138,14 @@ export async function applyMoveData(
 
   const writtenKeys: string[] = [];
   try {
+    // wallpaperState evaluates before runDataMove, so the local marker may already be "2": lift an old moved veil here
+    // unless the moved entries themselves carry the marker "2".
+    const incomingWallRev2 = entries.some(([k, v]) => k === WALLPAPER_REV_KEY && v === WALLPAPER_REV);
     for (const [k, v] of entries) {
       if (k === MOVED_KEY) continue;
       if (localStorage.getItem(k) !== null) continue;
-      localStorage.setItem(k, v);
+      const val = k === WALLPAPER_KEY && !incomingWallRev2 ? (liftOldWallVeil(v)?.json ?? v) : v;
+      localStorage.setItem(k, val);
       writtenKeys.push(k);
     }
     localStorage.setItem(MOVED_KEY, 'done');

@@ -1,14 +1,14 @@
 <script setup lang="ts">
-// The wallpaper card (DESIGN J §3.4): choose / change / remove an image, fit, veil (with its floor), blur, panel opacity.
+// The wallpaper card: choose / change / remove an image, fit, veil, blur, panel opacity (with its floor).
 // App preference only: nothing here sends a command to the keyboard or touches sync.
 import { computed, nextTick, onMounted, ref } from 'vue';
-import { IconAlertCircle, IconBulb, IconInfoCircle, IconPhoto, IconPlayerPause, IconTrash, IconUpload } from '@tabler/icons-vue';
+import { IconAlertCircle, IconInfoCircle, IconPhoto, IconPlayerPause, IconTrash, IconUpload } from '@tabler/icons-vue';
 import Card from '../ui/Card.vue';
 import Button from '../ui/Button.vue';
 import Segmented from '../ui/Segmented.vue';
 import Slider from '../ui/Slider.vue';
 import { useToast } from '../ui/toast';
-import { panelApplied, veilApplied, wallState } from '../../data/wallpaperState';
+import { panelApplied, wallState } from '../../data/wallpaperState';
 import { BLUR_MAX, PANEL_MIN, type WallFit } from '../../data/wallpaperPrefs';
 import { bootWallpaper, chooseFile, removeWallpaper, setWallPrefs, type WallError } from '../../data/wallpaperRuntime';
 import { t, type MessageKey } from '../../i18n/vi';
@@ -24,8 +24,7 @@ onMounted(() => { void bootWallpaper(); });
 
 const meta = computed(() => wallState.meta);
 const pct = (x: number) => Math.round(x * 100);
-const veilPct = computed(() => pct(veilApplied.value));
-const veilFloor = computed(() => pct(wallState.floor.veil));
+const veilPct = computed(() => pct(wallState.prefs.veil));
 const panelPct = computed(() => pct(panelApplied.value));
 const panelFloor = computed(() => Math.max(pct(PANEL_MIN), pct(wallState.floor.panel)));
 
@@ -94,7 +93,7 @@ const onPanel = (v: number, store: boolean) => setWallPrefs({ panel: v / 100 }, 
 
 /** The preview: the content area in miniature, at about a quarter of its size. */
 const MINI = 0.25;
-const miniStyle = computed(() => ({ '--wall-veil': String(veilApplied.value), '--wall-blur': `${wallState.prefs.blur * MINI}px` }));
+const miniStyle = computed(() => ({ '--wall-veil': String(wallState.prefs.veil), '--wall-blur': `${wallState.prefs.blur * MINI}px` }));
 const miniImg = computed(() => {
   const m = meta.value;
   const sized = wallState.prefs.fit === 'center' || wallState.prefs.fit === 'tile';
@@ -146,27 +145,18 @@ const miniImg = computed(() => {
         </div>
         <div class="wp__field">
           <span class="wp__label">{{ t('wall.veil') }}</span>
-          <div class="wp__rail">
-            <Slider
-              :model-value="veilPct"
-              :min="0"
-              :max="100"
-              :step="1"
-              :floor="veilFloor"
-              :label="t('wall.veil')"
-              describedby="wp-floor"
-              :format="(v) => `${v}%`"
-              @update:model-value="(v) => onVeil(v, false)"
-              @commit="(v) => onVeil(v, true)"
-            />
-            <span v-if="veilFloor > 0" class="wp__tick" :style="{ left: `${veilFloor}%` }" aria-hidden="true" />
-          </div>
+          <Slider
+            :model-value="veilPct"
+            :min="0"
+            :max="100"
+            :step="1"
+            :label="t('wall.veil')"
+            :format="(v) => `${v}%`"
+            @update:model-value="(v) => onVeil(v, false)"
+            @commit="(v) => onVeil(v, true)"
+          />
           <span class="wp__val">{{ veilPct }}%</span>
           <p class="wp__help">{{ t('wall.veilHelp') }}</p>
-          <p id="wp-floor" class="wp__floor">
-            <IconInfoCircle :size="14" stroke-width="1.8" aria-hidden="true" />
-            <span>{{ t('wall.floor', { veil: veilFloor }) }}</span>
-          </p>
         </div>
         <div class="wp__field">
           <span class="wp__label">{{ t('wall.blur') }}</span>
@@ -191,21 +181,18 @@ const miniImg = computed(() => {
             :step="1"
             :floor="panelFloor"
             :label="t('wall.panel')"
+            :describedby="panelFloor > 75 ? 'wp-panel-floor' : undefined"
             :format="(v) => `${v}%`"
             @update:model-value="(v) => onPanel(v, false)"
             @commit="(v) => onPanel(v, true)"
           />
           <span class="wp__val">{{ panelPct }}%</span>
           <p class="wp__help">{{ t('wall.panelHelp') }}</p>
-          <p v-if="panelFloor > 75" class="wp__floor">
+          <p v-if="panelFloor > 75" id="wp-panel-floor" class="wp__floor">
             <IconInfoCircle :size="14" stroke-width="1.8" aria-hidden="true" />
             <span>{{ t('wall.floorPanel', { panel: panelFloor }) }}</span>
           </p>
         </div>
-        <p v-if="wallState.hint" class="wp__hint">
-          <IconBulb :size="16" stroke-width="1.8" aria-hidden="true" />
-          <span>{{ t(wallState.hint.kind === 'bright' ? 'wall.brightHint' : 'wall.darkHint', { theme: wallState.hint.theme, veil: wallState.hint.veil }) }}</span>
-        </p>
         <p v-if="wallState.reducedMotion && meta.animated" class="wp__hint">
           <IconPlayerPause :size="16" stroke-width="1.8" aria-hidden="true" />
           <span>{{ t('wall.gifStill') }}</span>
@@ -229,16 +216,16 @@ const miniImg = computed(() => {
 .wp__types { margin: 0; font-size: var(--fs-caption); color: var(--fg-3); }
 .wp { display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: var(--s-5); align-items: start; }
 @container (max-width: 759.98px) { .wp { grid-template-columns: minmax(0, 1fr); } .wp__thumb { max-width: 420px; } }
-/* the preview: the content area in miniature (sidebar strip opaque, top bar glass, three panels at the panel opacity) */
+/* the preview: the content area in miniature (sidebar strip and top bar solid, three panels at the panel opacity) */
 .wp__thumb { position: relative; aspect-ratio: 16 / 9; overflow: hidden; border: 1px solid var(--line-2); border-radius: var(--r-control); background: var(--bg-0); isolation: isolate; }
 .wp__wall { position: absolute; inset: 0; overflow: hidden; z-index: 0; }
 .wp__wallImg { position: absolute; inset: calc(var(--wall-blur, 0px) * -2); background-position: center; background-repeat: no-repeat; filter: blur(var(--wall-blur, 0px)); }
 .wp__wallImg--cover { background-size: cover; }
 .wp__wallImg--contain { background-size: contain; }
 .wp__wallImg--tile { background-repeat: repeat; background-position: 0 0; }
-.wp__wallVeil { position: absolute; inset: 0; background: var(--bg-0); opacity: var(--wall-veil, 0.3); }
+.wp__wallVeil { position: absolute; inset: 0; background: var(--bg-0); opacity: var(--wall-veil, 0.15); }
 .wp__miniSide { position: absolute; left: 0; top: 0; bottom: 0; width: 15%; background: var(--bg-1); border-right: 1px solid var(--line-1); z-index: 2; }
-.wp__miniTop { position: absolute; left: 15%; right: 0; top: 0; height: 11%; background: var(--glass); border-bottom: 1px solid var(--line-1); z-index: 2; }
+.wp__miniTop { position: absolute; left: 15%; right: 0; top: 0; height: 11%; background: var(--bg-0); border-bottom: 1px solid var(--line-1); z-index: 2; }
 .wp__miniCard { position: absolute; z-index: 2; border: 1px solid var(--line-1); border-radius: 4px; background: var(--panel); }
 .wp__miniCard i { position: absolute; left: 8%; height: 5px; border-radius: 3px; background: var(--fg-2); }
 .wp__ctl { display: flex; flex-direction: column; gap: var(--s-4); min-width: 0; }
@@ -251,9 +238,7 @@ const miniImg = computed(() => {
 .wp__val { justify-self: end; font-size: var(--fs-label); font-weight: 600; color: var(--fg-1); font-variant-numeric: tabular-nums; }
 .wp__help { grid-column: 2 / -1; margin: 0; font-size: var(--fs-caption); line-height: 16px; color: var(--fg-3); }
 .wp__field > :deep(.seg) { grid-column: 2 / -1; justify-self: start; }
-/* the floor: a tick on the rail where the slider stops, and a line under it */
-.wp__rail { position: relative; }
-.wp__tick { position: absolute; top: 50%; width: 2px; height: 14px; margin: -7px 0 0 -1px; border-radius: 1px; background: var(--fg-2); pointer-events: none; }
+/* the panel floor note under the slider */
 .wp__floor { grid-column: 2 / -1; display: flex; gap: 6px; align-items: flex-start; margin: 0; font-size: var(--fs-caption); line-height: 16px; color: var(--fg-2); }
 .wp__floor svg { flex: none; margin-top: 1px; color: var(--info); }
 .wp__hint { display: flex; gap: 6px; align-items: flex-start; margin: 0; font-size: var(--fs-label); line-height: 18px; color: var(--fg-2); }

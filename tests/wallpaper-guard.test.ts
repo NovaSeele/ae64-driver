@@ -1,11 +1,10 @@
-// DESIGN J §3.6, §11 test 7: the wallpaper guard (port of wallFloors in design/J-appearance/src/jcalc.js) and the colour box
-// scan at native resolution. Every number is the reference's (contrast.txt, extremes.txt, ladder.cjs). Pure maths except the
-// getPropertyValue case.
+// Wallpaper guard: panel opacity floor (no veil counted) and the colour box scan at native resolution.
+// Pure maths except the getPropertyValue case.
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { contrast, enc, hexToRgb, lum, MIN_CONTRAST, mix, type Rgb } from '../src/color';
-import { ALL_TEXT, GLASS, PAGE_TEXT, readGuardTokens, wallFloors, worstIn, type GuardTokens } from '../src/data/wallpaperGuard';
+import { contrast, hexToRgb, lum, MIN_CONTRAST, mix, type Rgb } from '../src/color';
+import { ALL_TEXT, readGuardTokens, wallFloors, worstIn, type GuardTokens } from '../src/data/wallpaperGuard';
 import { scanBox, TILE } from '../src/data/wallpaperScan';
 import { accentFor, themeBase } from '../src/accent';
 import { THEMES, type ThemeId } from '../src/theme';
@@ -20,10 +19,10 @@ for (const m of readFileSync(resolve('src/styles/themes.css'), 'utf8').matchAll(
 }
 function tokens(id: ThemeId, acc?: string): GuardTokens {
   const v = (k: string): Rgb => hexToRgb(k === '--acc' && acc ? acc : CSS[id][k]);
-  return { bg0: v('--bg-0'), bg2: v('--bg-2'), page: PAGE_TEXT.map(v), all: ALL_TEXT.map(v) };
+  return { bg2: v('--bg-2'), all: ALL_TEXT.map(v) };
 }
 
-/** jimg.json: the colour boxes of the mockup images, measured at native resolution by ext.mjs. */
+/** Colour boxes of sample images (dark, light, high-contrast, saturated accent). */
 const IMG: Record<string, ColourBox> = {
   dusk: { lo: [4, 8, 23], hi: [89, 77, 129] },
   paper: { lo: [203, 214, 196], hi: [252, 242, 241] },
@@ -32,109 +31,80 @@ const IMG: Record<string, ColourBox> = {
 };
 const WORST: ColourBox = { lo: [0, 0, 0], hi: [255, 255, 255] };
 
-/** contrast.txt: the veil floor (%) per theme for worst / dusk / paper / bright / paper+leaf; the panel is 75 % everywhere. */
-const FLOORS: Record<ThemeId, [number, number, number, number, number]> = {
-  graphite: [87, 48, 86, 87, 87],
-  light: [97, 97, 71, 97, 90],
-  indigo: [84, 38, 83, 84, 84],
-  'indigo-light': [97, 97, 70, 96, 90],
-  gold: [87, 48, 86, 87, 87],
-  ember: [87, 51, 86, 87, 86],
-  aurora: [82, 40, 81, 82, 82],
-  mint: [86, 20, 85, 86, 85],
-  nord: [85, 6, 84, 85, 85],
-  dracula: [87, 31, 86, 87, 86],
-  rose: [85, 42, 85, 85, 85],
+/** Worst-case (black..white) panel floor (%) for all 11 themes with real themes.css tokens. */
+const WORST_PANEL: Record<ThemeId, number> = {
+  graphite: 94,
+  light: 93,
+  indigo: 92,
+  'indigo-light': 94,
+  gold: 94,
+  ember: 94,
+  aurora: 91,
+  mint: 93,
+  nord: 90,
+  dracula: 91,
+  rose: 93,
 };
 const pct = (x: number) => Math.round(x * 100);
 
-/** Does every text colour reach its target on one pixel at veil o and panel a? (the brute force the box check replaces) */
-function pixelOk(t: GuardTokens, px: Rgb, o: number, a: number): boolean {
-  return checker(t)(px, o, a);
-}
 const ratio = (y: number, z: number) => (Math.max(y, z) + 0.05) / (Math.min(y, z) + 0.05);
-/** Same check with the text luminances and targets computed once per token set (the random sweep runs 530 000 pixels). */
+/** Same panel check with text luminances and targets computed once per token set. */
 function checker(t: GuardTokens) {
-  const prep = (list: Rgb[], plain: Rgb) => list.map((c) => ({ y: lum(c), tgt: Math.min(MIN_CONTRAST, contrast(c, plain)) - 1e-9 }));
-  const page = prep(t.page, t.bg0), glassT = prep(t.all, t.bg0), panelT = prep(t.all, t.bg2);
-  return (px: Rgb, o: number, a: number): boolean => {
-    const pg = mix(px, t.bg0, o);
-    const yp = lum(pg), yg = lum(mix(pg, t.bg0, GLASS)), ya = lum(mix(pg, t.bg2, a));
-    return page.every((c) => ratio(c.y, yp) >= c.tgt) && glassT.every((c) => ratio(c.y, yg) >= c.tgt) && panelT.every((c) => ratio(c.y, ya) >= c.tgt);
+  const panelT = t.all.map((c) => ({ y: lum(c), tgt: Math.min(MIN_CONTRAST, contrast(c, t.bg2)) - 1e-9 }));
+  return (px: Rgb, a: number): boolean => {
+    const ya = lum(mix(px, t.bg2, a));
+    return panelT.every((c) => ratio(c.y, ya) >= c.tgt);
   };
 }
 
-describe('J test 7: the floors of contrast.txt', () => {
-  it('veil and panel floors of the 3 images, "paper + leaf" and the worst case on all 11 themes', () => {
+describe('wallFloors: panel opacity floor', () => {
+  it('returns the expected worst-case (black..white) panel floor for all 11 themes', () => {
+    const got: Record<string, number> = {};
     for (const id of THEMES) {
-      const t = tokens(id);
-      const got = [WORST, IMG.dusk, IMG.paper, IMG.bright, IMG['paper+leaf']].map((b) => wallFloors(b, t));
-      expect(got.map((f) => pct(f.overlay)), id).toEqual(FLOORS[id]);
-      for (const f of got) {
-        expect(f.panel, id).toBe(0.75);
-        expect(f.overlayOk).toBe(true);
-      }
+      const f = wallFloors(WORST, tokens(id));
+      expect(Object.keys(f)).toEqual(['panel']);
+      got[id] = pct(f.panel);
     }
+    expect(got).toEqual(WORST_PANEL);
   });
 
-  it('a custom accent counts: #3a2bd1 with "dusk" is 54 % on Graphite (it applies #8394ff) and 92 % on Light', () => {
-    const g = accentFor('#3a2bd1', themeBase('graphite')).vars['--acc'];
-    const l = accentFor('#3a2bd1', themeBase('light')).vars['--acc'];
-    expect(pct(wallFloors(IMG.dusk, tokens('graphite', g)).overlay)).toBe(54);
-    expect(pct(wallFloors(IMG.dusk, tokens('light', l)).overlay)).toBe(92);
+  it('a dark image keeps dark themes at 75 % and lifts light themes; a bright image keeps light themes low and lifts dark themes', () => {
+    const darkOnGraphite = pct(wallFloors(IMG.dusk, tokens('graphite')).panel);
+    const darkOnLight = pct(wallFloors(IMG.dusk, tokens('light')).panel);
+    const brightOnGraphite = pct(wallFloors(IMG.paper, tokens('graphite')).panel);
+    const brightOnLight = pct(wallFloors(IMG.paper, tokens('light')).panel);
+
+    expect(darkOnGraphite).toBe(75);
+    expect(darkOnLight).toBeGreaterThan(85);
+    expect(darkOnLight).toBeLessThanOrEqual(WORST_PANEL.light);
+    expect(brightOnLight).toBe(75);
+    expect(brightOnGraphite).toBeGreaterThan(85);
+    expect(brightOnGraphite).toBeLessThanOrEqual(WORST_PANEL.graphite);
   });
 
-  it('the "bright" hint case: a light grey box [g..255] (Graphite / Light)', () => {
-    const at = (g: number) => {
-      const b: ColourBox = { lo: [g, g, g], hi: [255, 255, 255] };
-      return [pct(wallFloors(b, tokens('graphite')).overlay), pct(wallFloors(b, tokens('light')).overlay)];
-    };
-    expect(at(200)).toEqual([87, 79]);
-    expect(at(215)).toEqual([87, 66]);
-    expect(at(230)).toEqual([87, 13]);
-    expect(at(240)).toEqual([87, 0]);
+  it('a custom accent is included in ALL_TEXT and raises the panel floor when closer to 4.5:1', () => {
+    const nAcc = accentFor('#3a2bd1', themeBase('nord')).vars['--acc'];
+    const baseN = pct(wallFloors(WORST, tokens('nord')).panel);
+    const customN = pct(wallFloors(WORST, tokens('nord', nAcc)).panel);
+    const baseL = pct(wallFloors(WORST, tokens('light')).panel);
+    const customL = pct(wallFloors(WORST, tokens('light', '#757575')).panel);
+    expect(customN).toBeGreaterThan(baseN);
+    expect(customL).toBeGreaterThan(baseL);
+    expect(checker(tokens('nord', nAcc))([255, 255, 255], customN / 100)).toBe(true);
+    expect(checker(tokens('light', '#757575'))([0, 0, 0], customL / 100)).toBe(true);
   });
 
-  it('a strong pixel: "paper" + a #00fd01 block on Light is 90 %, and --acc #6353da on the leaf there is 4.63:1', () => {
-    const t = tokens('light');
-    const f = wallFloors(IMG['paper+leaf'], t);
-    expect(pct(f.overlay)).toBe(90);
-    expect(contrast(hexToRgb('#6353da'), mix([0, 253, 1], t.bg0, f.overlay)).toFixed(2)).toBe('4.63');
-  });
-
-  it('mutant "two luminance extremes + 15 greys" gives 64 % there, and --acc on the leaf at 64 % is 4.19:1 (< 4.5)', () => {
-    const t = tokens('light');
-    // the old check (wallFloorsLadder of jcalc.js), with paper's old luminance extremes
-    const ext = { bright: [246, 242, 233] as Rgb, dark: [208, 216, 237] as Rgb };
-    const lo = lum(ext.dark), hi = lum(ext.bright);
-    const pts: Rgb[] = [ext.bright, ext.dark, ...Array.from({ length: 15 }, (_, i) => { const v = enc(Math.min(1, lo + ((hi - lo) * (i + 1)) / 16)); return [v, v, v] as Rgb; })];
-    const okOn = (list: Rgb[], bg: Rgb, plain: Rgb) => list.every((c) => contrast(c, bg) >= Math.min(MIN_CONTRAST, contrast(c, plain)) - 1e-9);
-    const pageOk = (o: number) => pts.every((p) => { const v = mix(p, t.bg0, o); return okOn(t.page, v, t.bg0) && okOn(t.all, mix(v, t.bg0, GLASS), t.bg0); });
-    let o = 0;
-    while (o < 1 && !pageOk(o)) o = Math.round((o + 0.01) * 100) / 100;
-    expect(pct(o)).toBe(64);
-    const onLeaf = contrast(hexToRgb('#6353da'), mix([0, 253, 1], t.bg0, o));
-    expect(onLeaf.toFixed(2)).toBe('4.19');
-    expect(onLeaf).toBeLessThan(4.5);
-  });
-
-  it('the mid-tone text case (ladder.cjs): the box gives 100 %; "only the two extreme pixels" gives 0 % and a grey at 1.00:1', () => {
+  it('the mid-tone text case: the box gives 100 %; checking only black and white misses mid-grey (1.00:1)', () => {
     const mid: Rgb = [97, 97, 97];
-    const t: GuardTokens = { bg0: [16, 18, 22], bg2: [30, 32, 36], page: [mid], all: [] };
-    expect(contrast(mid, t.bg0).toFixed(2)).toBe('3.03');
-    expect(pct(wallFloors(WORST, t).overlay)).toBe(100);
-    // mutant: check only the white and the black pixel
-    const okOn = (bg: Rgb) => contrast(mid, bg) >= Math.min(4.5, contrast(mid, t.bg0)) - 1e-9;
-    let o = 0;
-    const extremes: Rgb[] = [[255, 255, 255], [0, 0, 0]];
-    while (o < 1 && !extremes.every((p) => okOn(mix(p, t.bg0, o)))) o = Math.round((o + 0.01) * 100) / 100;
-    expect(o).toBe(0);
+    const t: GuardTokens = { bg2: [30, 32, 36], all: [mid] };
+    expect(contrast(mid, t.bg2)).toBeLessThan(MIN_CONTRAST);
+    expect(pct(wallFloors(WORST, t).panel)).toBe(100);
     let worst = 99;
-    for (let g = 0; g <= 255; g++) worst = Math.min(worst, contrast(mid, mix([g, g, g], t.bg0, o)));
-    expect(worst.toFixed(2)).toBe('1.00');
+    for (let g = 0; g <= 255; g++) worst = Math.min(worst, contrast(mid, mix([g, g, g], t.bg2, 0.75)));
+    expect(worst).toBeLessThan(contrast(mid, t.bg2));
   });
 
-  it('random colours in each box (3000 + 8 corners) on every theme: 0 fail at the floor and at every veil above it', () => {
+  it('random colours in each box (3000 + 8 corners) on every theme: 0 fail at the panel floor and at every panel opacity above it', () => {
     let seed = 11;
     const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
     let tried = 0, failFloor = 0, failAbove = 0;
@@ -148,8 +118,8 @@ describe('J test 7: the floors of contrast.txt', () => {
         const pts: Rgb[] = [...corners, ...Array.from({ length: 3000 }, () => [0, 1, 2].map((k) => box.lo[k] + rnd() * (box.hi[k] - box.lo[k])) as unknown as Rgb)];
         for (const p of pts) {
           tried++;
-          if (!ok(p, f.overlay, f.panel)) failFloor++;
-          for (let o = Math.round((f.overlay + 0.05) * 100) / 100; o <= 1; o = Math.round((o + 0.05) * 100) / 100) if (!ok(p, o, f.panel)) failAbove++;
+          if (!ok(p, f.panel)) failFloor++;
+          for (let a = Math.round((f.panel + 0.05) * 100) / 100; a <= 1; a = Math.round((a + 0.05) * 100) / 100) if (!ok(p, a)) failAbove++;
         }
       }
     }
@@ -158,11 +128,12 @@ describe('J test 7: the floors of contrast.txt', () => {
     expect(failAbove).toBe(0);
   });
 
-  it('the theme target: a colour below 4.5 on its plain surface keeps its own level; o = 1 and a = 1 always pass', () => {
+  it('the theme target: a colour below 4.5 on plain bg-2 keeps its own level; a = 1 always passes', () => {
     for (const id of THEMES) {
       const t = tokens(id);
+      const ok = checker(t);
       for (const box of [WORST, ...Object.values(IMG)]) {
-        for (const p of [box.lo, box.hi]) expect(pixelOk(t, p, 1, 1), id).toBe(true);
+        for (const p of [box.lo, box.hi]) expect(ok(p, 1), id).toBe(true);
       }
     }
     // worstIn: inside the interval is 1, outside the contrast at the nearer end
@@ -175,11 +146,11 @@ describe('J test 7: the floors of contrast.txt', () => {
     document.body.appendChild(el);
     const t = tokens('graphite', '#8394ff');
     const hex = (c: Rgb) => '#' + c.map((x) => x.toString(16).padStart(2, '0')).join('');
-    el.style.setProperty('--bg-0', hex(t.bg0));
     el.style.setProperty('--bg-2', hex(t.bg2));
     ALL_TEXT.forEach((k, i) => el.style.setProperty(k, hex(t.all[i])));
-    expect(readGuardTokens(el)).toEqual(t);
-    expect(readGuardTokens(el).page[3]).toEqual([0x83, 0x94, 0xff]);
+    const got = readGuardTokens(el);
+    expect(got).toEqual(t);
+    expect(got.all[ALL_TEXT.indexOf('--acc')]).toEqual([0x83, 0x94, 0xff]);
     el.remove();
   });
 });
@@ -243,9 +214,9 @@ describe('J test 7: the colour box at native resolution', () => {
 });
 
 describe('review J-TEST-1: the target of a token the theme itself has below 4.5 (wallFloors itself)', () => {
-  // No theme in themes.css has such a token today (every text token is >= 4.5 on --bg-0 and --bg-2), so the set is
-  // Graphite's / Light's with --fg-4 moved under 4.5. On an image darker (lighter) than the page, that token keeps at least
-  // its plain contrast with no veil: its target is what it has on the plain surface, not 4.5.
+  // No theme in themes.css has such a token today (every text token is >= 4.5 on --bg-2), so the set is
+  // Graphite's / Light's with --fg-4 moved under 4.5. On an image darker (lighter) than --bg-2, that token keeps at least
+  // its plain contrast at panel 75 %: its target is what it has on plain --bg-2, not 4.5.
   const withFg4 = (id: ThemeId, hex: string): GuardTokens => {
     const t = tokens(id);
     return { ...t, all: t.all.map((c, i) => (ALL_TEXT[i] === '--fg-4' ? hexToRgb(hex) : c)) };
@@ -253,25 +224,24 @@ describe('review J-TEST-1: the target of a token the theme itself has below 4.5 
   const BLACK: ColourBox = { lo: [0, 0, 0], hi: [0, 0, 0] };
   const WHITE: ColourBox = { lo: [255, 255, 255], hi: [255, 255, 255] };
 
-  it('Graphite, --fg-4 #5f6368 (2.91 on --bg-0), a black image: veil 0, panel 75 %, overlayOk', () => {
+  it('Graphite, --fg-4 #5f6368 (below 4.5 on --bg-2), a black image: panel stays at 75 %', () => {
     const t = withFg4('graphite', '#5f6368');
-    expect(contrast(hexToRgb('#5f6368'), t.bg0)).toBeCloseTo(2.91, 2);
-    expect(contrast(hexToRgb('#5f6368'), t.bg0)).toBeLessThan(MIN_CONTRAST);
+    expect(contrast(hexToRgb('#5f6368'), t.bg2)).toBeLessThan(MIN_CONTRAST);
     expect(contrast(hexToRgb('#5f6368'), [0, 0, 0])).toBeLessThan(MIN_CONTRAST); // so a 4.5 target could never be met here
-    expect(wallFloors(BLACK, t)).toEqual({ overlay: 0, panel: 0.75, overlayOk: true });
+    expect(wallFloors(BLACK, t)).toEqual({ panel: 0.75 });
     expect(wallFloors(BLACK, t)).toEqual(wallFloors(BLACK, tokens('graphite')));
   });
 
-  it('Light, --fg-4 #959ca5 (2.43 on --bg-0), a white image: veil 0, panel 75 %, overlayOk', () => {
+  it('Light, --fg-4 #959ca5 (below 4.5 on --bg-2), a white image: panel stays at 75 %', () => {
     const t = withFg4('light', '#959ca5');
-    expect(contrast(hexToRgb('#959ca5'), t.bg0)).toBeCloseTo(2.43, 2);
+    expect(contrast(hexToRgb('#959ca5'), t.bg2)).toBeLessThan(MIN_CONTRAST);
     expect(contrast(hexToRgb('#959ca5'), [255, 255, 255])).toBeLessThan(MIN_CONTRAST);
-    expect(wallFloors(WHITE, t)).toEqual({ overlay: 0, panel: 0.75, overlayOk: true });
+    expect(wallFloors(WHITE, t)).toEqual({ panel: 0.75 });
   });
 
-  it('the same token on an image brighter than the Graphite page cannot keep its plain contrast: veil 100 %, where the page is the plain surface (ok), panel 75 %', () => {
+  it('the same token on an image brighter than Graphite --bg-2 cannot keep its plain contrast below 100 %: panel 100 %', () => {
     const f = wallFloors(IMG.dusk, withFg4('graphite', '#5f6368'));
-    expect(f).toEqual({ overlay: 1, panel: 0.75, overlayOk: true });
+    expect(f).toEqual({ panel: 1 });
   });
 });
 

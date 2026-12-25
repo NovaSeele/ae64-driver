@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import {
-  APP_SETTINGS, DERIVED_KEYS, NOT_EXPORTED, SESSION_KEYS, buildExport, exportFileName, groupsOf, isFlag01, pageReload, parseImport,
+  APP_SETTINGS, DERIVED_KEYS, MIGRATION_KEYS, NOT_EXPORTED, SESSION_KEYS, buildExport, exportFileName, groupsOf, isFlag01, pageReload, parseImport,
   resetKeys, storedSettings, useAppSettings,
 } from '../src/data/appSettings';
 import { APPCFG_DONE_KEY, takeAppcfgDone } from '../src/data/appcfgDone';
@@ -61,8 +61,8 @@ afterEach(() => {
 describe('item 1: the key table is complete', () => {
   const literals = (src: string) => [...src.matchAll(/'(ae64\.[^']+)'/g)].map((m) => m[1]);
 
-  it('every ae64.* string in src is in APP_SETTINGS, NOT_EXPORTED, DERIVED_KEYS or SESSION_KEYS (localStorage and sessionStorage)', () => {
-    const registered = new Set<string>([...TABLE, ...NOT_EXPORTED, ...DERIVED_KEYS, ...SESSION_KEYS]);
+  it('every ae64.* string in src is in APP_SETTINGS, NOT_EXPORTED, DERIVED_KEYS, MIGRATION_KEYS or SESSION_KEYS (localStorage and sessionStorage)', () => {
+    const registered = new Set<string>([...TABLE, ...NOT_EXPORTED, ...DERIVED_KEYS, ...MIGRATION_KEYS, ...SESSION_KEYS]);
     const found = new Set<string>();
     for (const [file, src] of Object.entries(SRC)) {
       for (const k of literals(src)) {
@@ -79,18 +79,20 @@ describe('item 1: the key table is complete', () => {
     // TT: + ae64.typing.prefs, and ae64.typing.results and ae64.typing.best, export: false;
     // CSW: + ae64.switch.caps, ae64.switch.custom, ae64.switch.generic, ae64.switch.assign, ae64.switch.recal (NOT_EXPORTED),
     // and ae64.fw.axisBackup (NOT_EXPORTED, OFU v1.10 addendum §1); FST: + ae64.perf.fineStep;
-    // EVD C: + ae64.moved (NOT_EXPORTED) and ae64.move.done (SESSION_KEYS)
-    expect(found.size).toBe(31);
+    // EVD C: + ae64.moved (NOT_EXPORTED) and ae64.move.done (SESSION_KEYS);
+    // WALL: + ae64.wallpaperRev (MIGRATION_KEYS)
+    expect(found.size).toBe(32);
     expect(TABLE).toHaveLength(23);
     expect(APP_SETTINGS.filter((s) => s.export === false).map((s) => s.key)).toEqual(['ae64.labs.firmware', 'ae64.typing.results', 'ae64.typing.best']);
     expect([...NOT_EXPORTED]).toEqual(['ae64.lastDevice', 'ae64.calibrating', 'ae64.switch.recal', 'ae64.fw.axisBackup', 'ae64.moved']);
     expect([...DERIVED_KEYS]).toEqual(['ae64.accentVars']);
+    expect([...MIGRATION_KEYS]).toEqual(['ae64.wallpaperRev']);
     expect(TABLE).not.toContain('ae64.switchTab');
   });
 
   it('every registered key is used somewhere outside the table (no stale entry)', () => {
     const outside = Object.entries(SRC).filter(([f]) => !f.endsWith('data/appSettings.ts')).map(([, s]) => s).join('\n');
-    for (const k of [...TABLE, ...NOT_EXPORTED, ...DERIVED_KEYS, ...SESSION_KEYS]) expect(outside.includes(`'${k}'`), k).toBe(true);
+    for (const k of [...TABLE, ...NOT_EXPORTED, ...DERIVED_KEYS, ...MIGRATION_KEYS, ...SESSION_KEYS]) expect(outside.includes(`'${k}'`), k).toBe(true);
   });
 
   it('the groups keep the design order and all twelve have a key (J: accent and wallpaper next to theme; TT: typing; CSW: switches last)', () => {

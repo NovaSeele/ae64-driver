@@ -1,19 +1,15 @@
-// The wallpaper guard (DESIGN J §3.6): the smallest --bg-0 veil and panel opacity that keep every text colour at its target
-// on every colour the image layer can show. A port of wallFloors in design/J-appearance/src/jcalc.js.
+// The wallpaper guard: the smallest panel opacity (--bg-2) that keeps every text colour at its target on every colour the
+// image layer can show, with no veil counted.
 import { contrast, hexToRgb, lum, MIN_CONTRAST, mix, type Rgb } from '../color';
 import type { ColourBox } from './wallpaperStore';
 
-/** The theme's surfaces and text colours. page: text straight on the image (the page heading set); all: every text token. */
-export interface GuardTokens { bg0: Rgb; bg2: Rgb; page: Rgb[]; all: Rgb[] }
-export interface Floors { overlay: number; panel: number; overlayOk: boolean }
+/** The theme's panel surface and every text colour drawn on panels. */
+export interface GuardTokens { bg2: Rgb; all: Rgb[] }
+export interface Floors { panel: number }
 
-/** Text drawn straight on .main: the page heading and lines like the travel bar (§3.5). */
-export const PAGE_TEXT = ['--fg-1', '--fg-2', '--fg-3', '--acc'] as const;
 const HUES = ['yellow', 'orange', 'red', 'pink', 'purple', 'indigo', 'blue', 'cyan', 'green'].map((h) => `--hue-${h}`);
-/** Every token that is ever a text colour: on panels (cards, page panels, .sb) and on the top bar glass. */
+/** Every token that is ever a text colour on panels (cards, page panels, plates). */
 export const ALL_TEXT = ['--fg-1', '--fg-2', '--fg-3', '--fg-4', '--acc', '--ok', '--warn', '--danger', '--info', '--m-press', '--m-release', ...HUES] as const;
-/** The top bar: --glass = bg-0 at 82 %. */
-export const GLASS = 0.82;
 
 /**
  * Contrast is V-shaped in background luminance: over the luminances y0..y1 the worst value is 1 when the text's own
@@ -27,24 +23,20 @@ export function worstIn(c: Rgb, y0: number, y1: number): number {
 }
 
 /**
- * Every surface is a per-channel gamma mix of the pixel with fixed colours (a positive share of the pixel), and luminance
- * rises with each channel, so over the box a surface takes exactly the luminances between surf(lo) and surf(hi). Target
- * per colour: 4.5:1, or what it already has on the plain surface when the theme itself is below that (never worse than
- * today), so o = 1 and a = 1 always pass.
+ * A panel surface is a per-channel gamma mix of the pixel with --bg-2 (a positive share of the pixel), and luminance rises
+ * with each channel, so over the box it takes exactly the luminances between mix(lo, bg-2, a) and mix(hi, bg-2, a). Target
+ * per colour: 4.5:1, or what it already has on plain --bg-2 when the theme itself is below that, so a = 1 always passes.
+ * No veil is counted, so the floor does not move while dragging the veil and any veil only makes contrast safer.
  */
 export function wallFloors(box: ColourBox, t: GuardTokens): Floors {
-  const okOn = (list: Rgb[], surf: (p: Rgb) => Rgb, plain: Rgb): boolean => {
-    const y0 = lum(surf(box.lo));
-    const y1 = lum(surf(box.hi));
-    return list.every((c) => worstIn(c, y0, y1) >= Math.min(MIN_CONTRAST, contrast(c, plain)) - 1e-9);
+  const ok = (a: number): boolean => {
+    const y0 = lum(mix(box.lo, t.bg2, a));
+    const y1 = lum(mix(box.hi, t.bg2, a));
+    return t.all.every((c) => worstIn(c, y0, y1) >= Math.min(MIN_CONTRAST, contrast(c, t.bg2)) - 1e-9);
   };
-  const pageOk = (o: number): boolean =>
-    okOn(t.page, (p) => mix(p, t.bg0, o), t.bg0) && okOn(t.all, (p) => mix(mix(p, t.bg0, o), t.bg0, GLASS), t.bg0);
-  let o = 0;
-  while (o < 1 && !pageOk(o)) o = Math.round((o + 0.01) * 100) / 100;
   let a = 0.75;
-  while (a < 1 && !okOn(t.all, (p) => mix(mix(p, t.bg0, o), t.bg2, a), t.bg2)) a = Math.round((a + 0.01) * 100) / 100;
-  return { overlay: o, panel: a, overlayOk: pageOk(o) };
+  while (a < 1 && !ok(a)) a = Math.round((a + 0.01) * 100) / 100;
+  return { panel: a };
 }
 
 const HEX = /^#[0-9a-f]{6}$/i;
@@ -73,7 +65,7 @@ export function readGuardTokens(el: Element = document.documentElement, override
     return [m[0], m[1], m[2]];
   };
   try {
-    return { bg0: read('--bg-0'), bg2: read('--bg-2'), page: PAGE_TEXT.map(read), all: ALL_TEXT.map(read) };
+    return { bg2: read('--bg-2'), all: ALL_TEXT.map(read) };
   } finally {
     (probe as HTMLElement | null)?.remove();
   }

@@ -4,7 +4,7 @@
 import { computed } from 'vue';
 import { isThemeChoice } from '../theme';
 import { ACCENT_VARS_KEY, isAccentHex } from '../accentCache';
-import { WALLPAPER_KEY, wallpaperPrefsValid } from './wallpaperPrefs';
+import { WALLPAPER_KEY, WALLPAPER_REV_KEY, wallpaperPrefsValid } from './wallpaperPrefs';
 import { isLocale } from '../i18n/locale';
 import { presetsValid } from '../stores/userPresets';
 import { asPerfTab } from '../router';
@@ -86,6 +86,11 @@ export const NOT_EXPORTED = ['ae64.lastDevice', 'ae64.calibrating', SWITCH_RECAL
  * imported file (an unknown key), removed by an import (with the keys it writes) and by a reset.
  */
 export const DERIVED_KEYS = [ACCENT_VARS_KEY] as const;
+/**
+ * One-time localStorage migration markers: never exported (not in APP_SETTINGS), refused in an imported file (an unknown
+ * key), kept on import (so importing other settings does not re-run the migration), and removed by a reset.
+ */
+export const MIGRATION_KEYS = [WALLPAPER_REV_KEY] as const;
 /** sessionStorage keys. */
 export const SESSION_KEYS = [APPCFG_DONE_KEY, MOVE_DONE_KEY] as const;
 

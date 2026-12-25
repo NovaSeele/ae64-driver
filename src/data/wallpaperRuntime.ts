@@ -1,10 +1,9 @@
-// The wallpaper at run time (DESIGN J §3.4–§3.7): checking a chosen file, measuring its colour box in a Worker, storing it,
-// showing it (first frame under reduced motion), and the floors of the guard on the theme open now. Loaded on demand.
+// The wallpaper at run time: checking a chosen file, measuring its colour box in a Worker, storing it, showing it
+// (first frame under reduced motion), and the panel floor of the guard on the theme open now. Loaded on demand.
 // Nothing here talks to the keyboard.
 import { watch } from 'vue';
-import { resolvedTheme, type ThemeId } from '../theme';
-import { accentState, accentVarsFor } from '../accentCache';
-import { t, type MessageKey } from '../i18n/vi';
+import { resolvedTheme } from '../theme';
+import { accentState } from '../accentCache';
 import { getWallpaperStore, type ColourBox, type WallRecord } from './wallpaperStore';
 import { readGuardTokens, wallFloors } from './wallpaperGuard';
 import { panelApplied, wallState, type WallMeta } from './wallpaperState';
@@ -14,8 +13,6 @@ export const MAX_BYTES = 20 * 1024 * 1024;
 export const MAX_PIXELS = 40_000_000;
 export type WallError = 'errType' | 'errSize' | 'errPixels' | 'errDecode' | 'errStore';
 const TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/avif', 'image/gif'] as const;
-/** At least this many points lower on the other side (Graphite ↔ Light) to suggest it (§3.6). */
-export const HINT_GAP = 0.2;
 
 /** The browser APIs the runtime uses, replaceable in tests (jsdom has no Worker, createImageBitmap or image decoding). */
 export const wallEnv = {
@@ -134,8 +131,7 @@ async function show(r: WallRecord | null): Promise<void> {
     dropUrls();
     wallState.url = null;
     wallState.meta = null;
-    wallState.hint = null;
-    wallState.floor = { veil: 0, panel: PANEL_MIN };
+    wallState.floor = { panel: PANEL_MIN };
     setRootWall(false);
     return;
   }
@@ -166,37 +162,13 @@ async function show(r: WallRecord | null): Promise<void> {
   setRootWall(true);
 }
 
-// ---- the floors (§3.6): recomputed on a new image, a theme change (Auto too) and an accent change; not on a slider ----
-
-/** The default theme of the other side: Graphite for a light theme, Light for a dark one. */
-const otherSide = (light: boolean): ThemeId => (light ? 'graphite' : 'light');
-const themeKey = (id: string) => id.replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase());
-
-function otherTokens(id: ThemeId) {
-  const el = document.createElement('div');
-  el.setAttribute('data-theme', id);
-  el.setAttribute('aria-hidden', 'true');
-  el.style.display = 'none';
-  document.body.appendChild(el);
-  try {
-    const acc = accentVarsFor(id)?.['--acc'];
-    return readGuardTokens(el, acc ? { '--acc': acc } : {});
-  } finally {
-    el.remove();
-  }
-}
+// ---- the panel floor: recomputed on a new image, a theme change (Auto too) and an accent change; not on a slider ----
 
 export function updateFloors(): void {
   if (!rec || typeof document === 'undefined') return;
   const tk = readGuardTokens();
   const f = wallFloors(rec.box, tk);
-  wallState.floor = { veil: f.overlay, panel: f.panel };
-  const light = getComputedStyle(document.documentElement).colorScheme.includes('light');
-  const other = otherSide(light);
-  const o = wallFloors(rec.box, otherTokens(other));
-  wallState.hint = o.overlay <= f.overlay - HINT_GAP + 1e-9
-    ? { kind: other === 'light' ? 'bright' : 'dark', theme: t(`theme.${themeKey(other)}` as MessageKey), veil: Math.round(o.overlay * 100) }
-    : null;
+  wallState.floor = { panel: f.panel };
   if (wallState.url) setRootWall(true);
 }
 
@@ -283,7 +255,6 @@ export function resetWallpaperRuntime(): void {
   dropUrls();
   wallState.url = null;
   wallState.meta = null;
-  wallState.hint = null;
-  wallState.floor = { veil: 0, panel: PANEL_MIN };
+  wallState.floor = { panel: PANEL_MIN };
   if (typeof document !== 'undefined') setRootWall(false);
 }

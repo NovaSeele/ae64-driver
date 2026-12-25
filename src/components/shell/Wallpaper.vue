@@ -2,9 +2,9 @@
 // The wallpaper layer (DESIGN J §3.5): first child of main.main, behind every other child of it (.main is isolated and this
 // sits at z-index -1). Light on purpose: it only draws wallState; the runtime that fills it loads after the first paint.
 import { computed } from 'vue';
-import { veilApplied, wallState } from '../../data/wallpaperState';
+import { wallState } from '../../data/wallpaperState';
 
-const style = computed(() => ({ '--wall-veil': String(veilApplied.value), '--wall-blur': `${wallState.prefs.blur}px` }));
+const style = computed(() => ({ '--wall-veil': String(wallState.prefs.veil), '--wall-blur': `${wallState.prefs.blur}px` }));
 </script>
 
 <template>
@@ -29,5 +29,5 @@ const style = computed(() => ({ '--wall-veil': String(veilApplied.value), '--wal
 .wall__img--contain { background-size: contain; }
 .wall__img--center { background-size: auto; }
 .wall__img--tile { background-size: auto; background-repeat: repeat; background-position: 0 0; }
-.wall__veil { position: absolute; inset: 0; background: var(--bg-0); opacity: var(--wall-veil, 0.3); }
+.wall__veil { position: absolute; inset: 0; background: var(--bg-0); opacity: var(--wall-veil, 0.15); }
 </style>

@@ -7,14 +7,18 @@ import { mount } from '@vue/test-utils';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import Slider from '../src/components/ui/Slider.vue';
+import Wallpaper from '../src/components/shell/Wallpaper.vue';
+import WallpaperCard from '../src/components/settings/WallpaperCard.vue';
+import { setAccent } from '../src/accent';
 import { setTheme } from '../src/theme';
 import { MemoryWallpaperStore, setWallpaperStore, type ColourBox, type WallRecord } from '../src/data/wallpaperStore';
 import { bootWallpaper, chooseFile, removeWallpaper, resetWallpaperRuntime, setWallPrefs, sniffType, wallEnv, MAX_BYTES } from '../src/data/wallpaperRuntime';
-import { panelApplied, veilApplied, wallState } from '../src/data/wallpaperState';
+import { panelApplied, wallState } from '../src/data/wallpaperState';
 import { parseWallPrefs, readWallPrefs, wallpaperPrefsValid, WALL_DEFAULTS, WALLPAPER_KEY } from '../src/data/wallpaperPrefs';
 
 const THEMES_CSS = readFileSync(resolve('src/styles/themes.css'), 'utf8');
 const DUSK: ColourBox = { lo: [4, 8, 23], hi: [89, 77, 129] };
+const WORST: ColourBox = { lo: [0, 0, 0], hi: [255, 255, 255] };
 
 const HEAD: Record<string, number[]> = {
   'image/png': [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
@@ -68,6 +72,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   resetWallpaperRuntime();
+  setAccent(null);
   vi.restoreAllMocks();
   localStorage.clear();
   setTheme('graphite');
@@ -216,23 +221,87 @@ describe('J test 9: reduced motion', () => {
   });
 });
 
-describe('J test 10: the floor and the user value', () => {
-  it('user 0.3, floor 0.48 (dusk on Graphite): applies 0.48, the key keeps 0.3; on Nord (floor 0.06): applies 0.3', async () => {
+describe('veil and panel floor at runtime', () => {
+  it('applies the default veil (0.15) as it is on a worst-case image and keeps veil 0', async () => {
+    box = WORST;
     await boot();
-    setWallPrefs({ veil: 0.3 }, true);
+    expect(WALL_DEFAULTS.veil).toBe(0.15);
     expect(await chooseFile(file('image/png', 'image/png'))).toBeNull();
-    expect(wallState.floor.veil).toBe(0.48);
-    expect(veilApplied.value).toBe(0.48);
-    expect(JSON.parse(localStorage.getItem(WALLPAPER_KEY)!).veil).toBe(0.3);
+    expect(wallState.prefs.veil).toBe(0.15);
+
+    const wall = mount(Wallpaper);
+    expect(wall.get('.wall').attributes('style')).toContain('--wall-veil: 0.15');
+
+    setWallPrefs({ veil: 0 }, true);
+    await nextTick();
+    expect(wallState.prefs.veil).toBe(0);
+    expect(JSON.parse(localStorage.getItem(WALLPAPER_KEY)!).veil).toBe(0);
+    expect(wall.get('.wall').attributes('style')).toContain('--wall-veil: 0');
+    wall.unmount();
+  });
+
+  it('panel floor follows theme and custom accent while the stored user panel value stays unchanged', async () => {
+    box = WORST;
+    await boot();
+    setWallPrefs({ panel: 0.8 }, true);
+    expect(await chooseFile(file('image/png', 'image/png'))).toBeNull();
+    expect(wallState.floor.panel).toBe(0.94);
+    expect(panelApplied.value).toBe(0.94);
+    expect(document.documentElement.style.getPropertyValue('--panel-pct')).toBe('94%');
+    expect(JSON.parse(localStorage.getItem(WALLPAPER_KEY)!).panel).toBe(0.8);
+
     setTheme('nord');
     await nextTick();
-    expect(wallState.floor.veil).toBe(0.06);
-    expect(veilApplied.value).toBe(0.3);
-    // and Light (97 %) with the Graphite hint (48 %, at least 20 points lower)
+    expect(wallState.floor.panel).toBe(0.9);
+    expect(panelApplied.value).toBe(0.9);
+    expect(document.documentElement.style.getPropertyValue('--panel-pct')).toBe('90%');
+
     setTheme('light');
     await nextTick();
-    expect(veilApplied.value).toBe(0.97);
-    expect(wallState.hint).toMatchObject({ kind: 'dark', veil: 48 });
+    expect(wallState.floor.panel).toBe(0.93);
+    expect(panelApplied.value).toBe(0.93);
+
+    // Custom accent on Nord raises the panel floor above 90 % and updates --panel-pct
+    setTheme('nord');
+    await nextTick();
+    expect(wallState.floor.panel).toBe(0.9);
+    setAccent('#3a2bd1');
+    await nextTick();
+    expect(wallState.floor.panel).toBeGreaterThan(0.9);
+    expect(document.documentElement.style.getPropertyValue('--panel-pct')).toBe(`${Math.round(panelApplied.value * 100)}%`);
+    setAccent(null);
+    await nextTick();
+    expect(wallState.floor.panel).toBe(0.9);
+  });
+
+  it('WallpaperCard veil slider runs 0..100 without floor/tick/describedby; panel slider links its floor note via aria-describedby', async () => {
+    box = WORST;
+    await boot();
+    expect(await chooseFile(file('image/png', 'image/png'))).toBeNull();
+    const w = mount(WallpaperCard);
+    const sliders = w.findAll('[role="slider"]');
+    expect(sliders).toHaveLength(3);
+    const [veilSlider, , panelSlider] = sliders;
+    expect(veilSlider.attributes('aria-valuemin')).toBe('0');
+    expect(veilSlider.attributes('aria-valuemax')).toBe('100');
+    expect(veilSlider.attributes('aria-describedby')).toBeUndefined();
+    expect(w.find('.wp__tick').exists()).toBe(false);
+
+    // Worst-case on Graphite has panel floor 94 % (> 75 %): describedby links to the floor note
+    expect(panelSlider.attributes('aria-valuemin')).toBe('94');
+    const descId = panelSlider.attributes('aria-describedby');
+    expect(descId).toBeTruthy();
+    expect(w.find(`#${descId}`).exists()).toBe(true);
+    expect(w.find(`#${descId}`).text()).toContain('94%');
+
+    // Dusk on Graphite has panel floor 75 %: floor note hidden and describedby omitted
+    box = DUSK;
+    expect(await chooseFile(file('image/png', 'image/png'))).toBeNull();
+    await nextTick();
+    expect(panelSlider.attributes('aria-valuemin')).toBe('75');
+    expect(panelSlider.attributes('aria-describedby')).toBeUndefined();
+    expect(w.find('.wp__floor').exists()).toBe(false);
+    w.unmount();
   });
 
   it('a panel of 0.5 in the key (edited by hand) applies 0.75; the import rule refuses it', () => {
@@ -242,23 +311,11 @@ describe('J test 10: the floor and the user value', () => {
     expect(panelApplied.value).toBe(0.75);
     // and whatever puts a lower value in the state, the applied panel never goes under 0.75
     wallState.prefs = { ...wallState.prefs, panel: 0.5 };
-    wallState.floor = { veil: 0, panel: 0 };
+    wallState.floor = { panel: 0 };
     expect(panelApplied.value).toBe(0.75);
     expect(wallpaperPrefsValid(localStorage.getItem(WALLPAPER_KEY)!)).toBe(false);
     expect(parseWallPrefs('{"fit":"stretch","veil":2,"blur":7.5,"panel":0.9}')).toEqual({ fit: 'cover', veil: 1, blur: 8, panel: 0.9 });
     expect(parseWallPrefs('nope')).toEqual(WALL_DEFAULTS);
-  });
-
-  it('no hint when the other side is less than 20 points lower ("paper" on Graphite 86 %, Light 71 %)', async () => {
-    box = { lo: [203, 214, 196], hi: [252, 242, 241] };
-    await boot();
-    expect(await chooseFile(file('image/png', 'image/png'))).toBeNull();
-    expect(wallState.floor.veil).toBe(0.86);
-    expect(wallState.hint).toBeNull();
-    // a light grey box [215..255]: Graphite 87 %, Light 66 % -> the "bright" hint
-    box = { lo: [215, 215, 215], hi: [255, 255, 255] };
-    expect(await chooseFile(file('image/png', 'image/png'))).toBeNull();
-    expect(wallState.hint).toMatchObject({ kind: 'bright', veil: 66 });
   });
 });
 

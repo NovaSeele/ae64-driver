@@ -419,7 +419,7 @@ describe('J test 14: strings', () => {
     const viKeys = Object.keys(viDict).filter((k) => J_KEY.test(k)).sort();
     const enKeys = Object.keys(en).filter((k) => J_KEY.test(k)).sort();
     expect(viKeys).toEqual(enKeys);
-    expect(viKeys).toHaveLength(50);
+    expect(viKeys).toHaveLength(47);
     for (const k of viKeys) {
       const v = (viDict as Record<string, string>)[k];
       const e = (en as Record<string, string>)[k];
