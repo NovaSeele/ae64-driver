@@ -2,6 +2,7 @@
 // update store read this one function and map its kind to their own user-facing texts.
 import { getActivePinia } from 'pinia';
 import { isMkbwUiShown } from '../lib/mkbwUi';
+import { useBoardOpsStore } from '../stores/boardOps';
 import { useCalibrationStore } from '../stores/calibration';
 import { useDeviceStore } from '../stores/device';
 import { useFirmwareStore } from '../stores/firmware';
@@ -16,6 +17,12 @@ function mkbwRestoreRunning(device: ReturnType<typeof useDeviceStore>): boolean 
   const pinia = getActivePinia();
   if (!isMkbwUiShown(device) && !(pinia && 'mkbw' in pinia.state.value)) return false;
   return useMkbwStore().restoreRunning;
+}
+
+function boardOpsRunning(): boolean {
+  const pinia = getActivePinia();
+  if (!(pinia && 'boardOps' in pinia.state.value)) return false;
+  return useBoardOpsStore().phase !== 'idle';
 }
 
 /**
@@ -42,6 +49,7 @@ export function keyboardBusyKind(): BusyKind | null {
     || settings.pollingState === 'reconnecting'
     || gamepad.usbBusy
     || mkbwRestoreRunning(device)
+    || boardOpsRunning()
     || firmware.axRestoring
   ) {
     return 'write';

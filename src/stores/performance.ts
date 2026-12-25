@@ -615,6 +615,23 @@ export const usePerformanceStore = defineStore('performance', () => {
     { flush: 'sync' },
   );
 
+  /** Replace all cached profile snapshots (Profiles › Compare) from a fresh full-board read/run (QOL-2 step 2B). */
+  function replaceProfileSnapshots(
+    profiles: readonly { index: number; travel: Record<number, Performance> }[],
+    at = Date.now(),
+  ): void {
+    const next = new Map<number, { values: Record<number, Performance>; at: number }>();
+    for (const p of profiles) {
+      const copy: Record<number, Performance> = {};
+      for (const [idStr, perf] of Object.entries(p.travel)) {
+        copy[Number(idStr)] = { ...perf };
+      }
+      next.set(p.index, { values: copy, at });
+    }
+    profileSnapshots.value = next;
+    leftAt = null;
+  }
+
   function keyById(id: number): PhysicalKey {
     return device.keys[id];
   }
@@ -1592,7 +1609,7 @@ export const usePerformanceStore = defineStore('performance', () => {
   }
 
   return {
-    values, loading, loadedCount, loadError, loadedProfile, loadedSerial, readSeq, uncalibrated, recalKeys, needsCal, profileSnapshots,
+    values, loading, loadedCount, loadError, loadedProfile, loadedSerial, readSeq, uncalibrated, recalKeys, needsCal, profileSnapshots, replaceProfileSnapshots,
     load, apply, catalog, importedList, switchOf, switchIdentity, keySwitch, learnable, planSwitch, applySwitch, switchNotices, keptNotices, clearKeptNotices, noteRead, applyBoardPerfRead, boardValueOf, seenFor, restoreAxis,
     customSwitches, genericDecl, genericEntry, assignments, verify, staleKeys, lostKeys, deepKeys,
     saveCustomSwitch, addCustomSwitches, deleteCustomSwitch, setGenericRange, forgetKeys,

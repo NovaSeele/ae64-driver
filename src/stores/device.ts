@@ -1400,6 +1400,32 @@ export const useDeviceStore = defineStore('device', () => {
     }
   }
 
+  /**
+   * Refresh profile names (and optionally Main-layer keycodes) after a full-board read/run, and notify
+   * page listeners without awaiting them (QOL-2 step 2B). Guarded against disconnect/session changes.
+   */
+  function refreshAfterBoardRun(
+    names: readonly string[],
+    opts?: { layer0Codes?: readonly number[]; notify?: boolean },
+  ): void {
+    if (!transport.value || status.value !== 'connected') return;
+    if (names.length > 0) {
+      profileNames.value = names.map((n, i) => n || `Profile ${i + 1}`);
+    }
+    if (opts?.layer0Codes) {
+      setLayer0([...opts.layer0Codes]);
+    }
+    if (opts?.notify !== false) {
+      for (const cb of [...profileListeners]) {
+        try {
+          void Promise.resolve(cb()).catch(() => undefined);
+        } catch {
+          // a page listener must never break the post-run refresh
+        }
+      }
+    }
+  }
+
   /** Connected, and nothing else talks to the keyboard: no write batch, no exclusive job, no calibration or firmware session, tab visible. */
   function idleForProfilePoll(): boolean {
     if (status.value !== 'connected' || !transport.value || exclusiveActive.value) return false;
@@ -1569,7 +1595,7 @@ export const useDeviceStore = defineStore('device', () => {
     profileNames, rtPrecision, layer0, layer0Unread, setLayer0, noteLayer0Key, latencyMs, connection, packetSeq, statsTick, addressFailureTick, exclusiveActive, connected, hidAvailable, model, modelName, displayName, packetEntries, activeProfileName,
     legend, canWrite, withTransport, calibrationLocked, watchPackets, onProfileChanged, readLayer0, refreshLayer0, connect, connectDemo, connectGenericMock,
     tryAutoReconnect, disconnect, changeKeyboard, leaveForMaker, switchDemoModel, switchProfile, renameProfile, holdExclusive, adoptFromFirmware,
-    profileChangedOnKeyboard, followRestoredProfile, checkKeyboardProfile,
+    profileChangedOnKeyboard, followRestoredProfile, refreshAfterBoardRun, checkKeyboardProfile,
     forgetKeyboardMode, noteKeyboardMode, noteModeReadMiss, followKeyboardMode,
   };
 });
