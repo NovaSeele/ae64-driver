@@ -729,4 +729,50 @@ describe('Results table rows: moved, stopped (back true/false, shared, extras), 
     }
     await setLocale('vi');
   });
+
+  it('F11: after review refreshes seen, the next confirm sends the new seen (1 read, not 2)', async () => {
+    const env = await mountEnv();
+    const { panel } = await openRestore(env);
+    // Inject a factory key AFTER the dialog opened so 1st confirm returns `review` with a new `seen`.
+    env.mock.injectKeycode(0, 0, PHYSICAL_KEYS[0], 0xf200, 0);
+    (panel.querySelector('[data-test="board-confirm"]') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(panel.querySelector('[data-test="board-review"]')).not.toBeNull(), { timeout: 10000, interval: 5 });
+
+    // Confirm again after ticking factoryOk: `seen` now matches the mutated board -> 1 read (not 2).
+    (panel.querySelector('[data-test="board-factory-ok"]') as HTMLInputElement).click();
+    await nextTick();
+    env.mock.resetCounters();
+    (panel.querySelector('[data-test="board-confirm"]') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(env.flow.dialogOpen).toBe(false), { timeout: 10000, interval: 5 });
+    await flushPromises();
+    expect(env.mock.outLog.filter((f) => frameNameOf(f) === 'getDeviceInfo')).toHaveLength(1);
+  });
+
+  it('F12: after needDownload refreshes seen, the next confirm sends the new seen (1 read, not 2)', async () => {
+    const dlSpy = vi.spyOn(keyboardExport, 'downloadKeyboardExport').mockImplementation(() => {});
+    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('QuotaExceededError', 'QuotaExceededError');
+    });
+    try {
+      const env = await mountEnv();
+      const { panel } = await openRestore(env);
+      // Mutate an unrelated profile AFTER dialog opened so 1st confirm returns `needDownload` with a new `seen`.
+      env.mock.injectKeycode(2, 0, PHYSICAL_KEYS[0], 0x000b, 0);
+      (panel.querySelector('[data-test="board-confirm"]') as HTMLButtonElement).click();
+      await vi.waitFor(() => expect(panel.querySelector('[data-test="board-need-download"]')).not.toBeNull(), { timeout: 10000, interval: 5 });
+
+      (panel.querySelector('[data-test="board-need-download-btn"]') as HTMLButtonElement).click();
+      await nextTick();
+      expect(dlSpy).toHaveBeenCalledTimes(1);
+
+      // 2nd confirm sends the refreshed `seen` -> board matches `seen` -> 1 read (not 2).
+      env.mock.resetCounters();
+      (panel.querySelector('[data-test="board-confirm"]') as HTMLButtonElement).click();
+      await vi.waitFor(() => expect(env.flow.dialogOpen).toBe(false), { timeout: 10000, interval: 5 });
+      await flushPromises();
+      expect(env.mock.outLog.filter((f) => frameNameOf(f) === 'getDeviceInfo')).toHaveLength(1);
+    } finally {
+      setItemSpy.mockRestore();
+    }
+  });
 });

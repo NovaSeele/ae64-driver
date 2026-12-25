@@ -40,8 +40,15 @@ function pauseProfilePoll(): () => void {
 }
 
 function makePinia(): InternalPinia {
+  try {
+    const dev = pinia?._s.get('device') as ReturnType<typeof useDeviceStore> | undefined;
+    if (dev?.transport) void dev.disconnect({ flush: false });
+  } catch {
+    // ignore
+  }
   pinia?._e?.stop();
   const p = createPinia() as InternalPinia;
+  pinia = p;
   setActivePinia(p);
   return p;
 }
@@ -2934,5 +2941,345 @@ describe('Review fixes STEP3: K1, K2, K3, K4, U5, U6', () => {
       expect(samples.some((x) => x.phase === 'writing' && x.step === 0 && x.total === 1)).toBe(true);
       expect(samples.some((x) => x.phase === 'writing' && x.step === 1 && x.total === 1)).toBe(true);
     }
+  });
+});
+
+describe('Review STEP3 §5 faults & lead edit: S16-S19, S21, S10, S12-S13, S3, closeRunCopy(keepId), copyMatches(homeMode)', () => {
+  it('S16: open copy holding the other mode keymap is NOT closed by a read in this mode even when all fields match', async () => {
+    // 1-bank keyboard (or equal banks): bank 0 and bank 1 have identical keymaps, homeMode=0, copy's payload.settings.systemMode=1.
+    const { ops } = await connectMock({ seed: 'max', keymapBanks: false, mode: 0 });
+    const r0 = await ops.read();
+    expect(r0.code).toBe('done');
+    if (r0.code !== 'done') return;
+
+    const otherModeBoard = structuredClone(r0.board);
+    otherModeBoard.settings.systemMode = 1;
+    // homeMode === 0 matches current mode 0, all profiles/macros/settings match, ONLY keymap's systemMode is 1 !== 0!
+    const otherModeCopy = buildKeptCopy(otherModeBoard, 'restore', 0, new Date('2026-12-25T10:00:00.000Z'), { open: true });
+    expect(storeCopy(otherModeCopy).ok).toBe(true);
+
+    const r1 = await ops.read();
+    expect(r1.code).toBe('done');
+    if (r1.code !== 'done') return;
+    expect(r1.closedKept).toEqual([]);
+    expect(ops.keptCopies(r1.ctx).find((c) => c.id === otherModeCopy.id)?.open).toBe(true);
+  });
+
+  it('S17: open copy stays open when only a macro differs', async () => {
+    const { mock, ops } = await connectMock({ seed: 'max', mode: 0 });
+    const r0 = await ops.read();
+    expect(r0.code).toBe('done');
+    if (r0.code !== 'done') return;
+
+    const openCopy = buildKeptCopy(r0.board, 'restore', 0, new Date('2026-12-25T10:00:00.000Z'), { open: true });
+    expect(storeCopy(openCopy).ok).toBe(true);
+
+    await mock.setMacroMeta({ id: 0, valid: true, actionCount: 2, repeatCount: 5, mode: 0 });
+    await mock.writeMacroActions(0, [
+      { down: true, delay: 10, keycode: 0x04 },
+      { down: false, delay: 10, keycode: 0x04 },
+    ]);
+    mock.syncFlash();
+
+    const r1 = await ops.read();
+    expect(r1.code).toBe('done');
+    if (r1.code !== 'done') return;
+    expect(r1.closedKept).toEqual([]);
+    expect(ops.keptCopies(r1.ctx).find((c) => c.id === openCopy.id)?.open).toBe(true);
+  });
+
+  it('S18: open copy stays open when only a device setting differs', async () => {
+    const { mock, ops } = await connectMock({ seed: 'max', mode: 0 });
+    const r0 = await ops.read();
+    expect(r0.code).toBe('done');
+    if (r0.code !== 'done') return;
+
+    const openCopy = buildKeptCopy(r0.board, 'restore', 0, new Date('2026-12-25T10:00:00.000Z'), { open: true });
+    expect(storeCopy(openCopy).ok).toBe(true);
+
+    await mock.setRgbSleep(r0.board.settings.rgbSleep === 30 ? 45 : 30);
+    mock.syncFlash();
+
+    const r1 = await ops.read();
+    expect(r1.code).toBe('done');
+    if (r1.code !== 'done') return;
+    expect(r1.closedKept).toEqual([]);
+    expect(ops.keptCopies(r1.ctx).find((c) => c.id === openCopy.id)?.open).toBe(true);
+  });
+
+  it('S19: open copy stays open when only a profile name differs', async () => {
+    const { mock, ops } = await connectMock({ seed: 'max', mode: 0 });
+    const r0 = await ops.read();
+    expect(r0.code).toBe('done');
+    if (r0.code !== 'done') return;
+
+    const openCopy = buildKeptCopy(r0.board, 'restore', 0, new Date('2026-12-25T10:00:00.000Z'), { open: true });
+    expect(storeCopy(openCopy).ok).toBe(true);
+
+    await mock.setProfileName(0, 'OnlyNameDiff');
+    mock.syncFlash();
+
+    const r1 = await ops.read();
+    expect(r1.code).toBe('done');
+    if (r1.code !== 'done') return;
+    expect(r1.closedKept).toEqual([]);
+    expect(ops.keptCopies(r1.ctx).find((c) => c.id === openCopy.id)?.open).toBe(true);
+  });
+
+  it('S21: run() with nothing to write closes a matching open copy even without a prior ops.read()', async () => {
+    const { ops } = await connectMock({ seed: 'max', mode: 0 });
+    const r0 = await ops.read();
+    expect(r0.code).toBe('done');
+    if (r0.code !== 'done') return;
+
+    const matchingOpen = buildKeptCopy(r0.board, 'restore', 0, new Date('2026-12-25T10:00:00.000Z'), { open: true });
+    expect(storeCopy(matchingOpen).ok).toBe(true);
+
+    const src = toSource(r0.board);
+    const sel = fullRestoreSelection();
+    const pl = ops.plan(src, sel);
+    expect(pl.ok).toBe(true);
+    if (!pl.ok) return;
+
+    const out = await ops.run(src, sel, pl.plan, 'restore');
+    expect(out.code).toBe('done');
+    if (out.code === 'done') expect(out.wrote).toBe(false);
+    expect(ops.keptCopies(r0.ctx).find((c) => c.id === matchingOpen.id)?.open).toBe(false);
+  });
+
+  it('S10: Step-3 mode switch succeeds, readKeymaps fails, and switching back to old mode fails -> run kept copy stays open', async () => {
+    const { mock, ops } = await connectMock({ seed: 'max', keymapBanks: true, mode: 0 });
+    const q = keyByName('Q');
+    const r0 = await ops.read();
+    expect(r0.code).toBe('done');
+    if (r0.code !== 'done') return;
+
+    const macFile = toSource(r0.board);
+    macFile.settings!.systemMode = 1;
+    macFile.profiles[0].keymap![0][q.id] = 0x0010;
+    const sel: Selection = { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false };
+    const pl = ops.plan(macFile, sel);
+    expect(pl.ok).toBe(true);
+    if (!pl.ok) return;
+
+    mock.resetCounters();
+    // 1. After Step 3 switches to mode 1 (setSystemMode #1 succeeds), drop the first getKeymapRow inside readKeymaps (which is in mode 1) -> readError.
+    let switched = false;
+    mock.addFault({
+      when: {
+        kind: 'match',
+        predicate: (_req, ctx) => {
+          if (ctx.name === 'setSystemMode' && !switched) { switched = true; return false; }
+          return switched && ctx.name === 'getKeymapRow';
+        },
+      },
+      action: { type: 'dropReply', lands: false },
+      times: 1,
+    });
+    // 2. Drop both tries of revertToOldMode (setSystemMode #2 and #3) so hardware STAYS in mode 1!
+    mock.addFault({ when: { kind: 'named', name: 'setSystemMode', nth: 2 }, action: { type: 'dropReply', lands: false }, times: 2 });
+
+    const out = await ops.run(macFile, sel, pl.plan, 'restore');
+    expect(out.code).toBe('notStarted');
+    if (out.code === 'notStarted') expect(out.reason).toBe('readError');
+    expect(mock.hardwareMode).toBe(1);
+
+    // Because mode stayed at 1 (revert failed), the run's copy MUST NOT be undone — it must stay open with homeMode 0!
+    const copies = ops.keptCopies(r0.ctx);
+    expect(copies).toHaveLength(1);
+    expect(copies[0].open).toBe(true);
+    expect(copies[0].homeMode).toBe(0);
+  });
+
+  it('S12: stopped with back=true and otherBank=true leaves the run copy open', async () => {
+    const { mock, ops } = await connectMock({ seed: 'max', keymapBanks: true, mode: 0 });
+    const q = keyByName('Q');
+    const w = keyByName('W');
+    mock.injectKeycode(0, 0, q, 0x0004, 0);
+    mock.injectKeycode(0, 0, w, 0x0005, 0);
+    mock.injectKeycode(0, 0, q, 0x0006, 1);
+    mock.injectKeycode(0, 0, w, 0x0007, 1);
+    mock.syncFlash();
+
+    const r0 = await ops.read();
+    expect(r0.code).toBe('done');
+    if (r0.code !== 'done') return;
+
+    // Same-mode restore (no Step-3 mode switch -> otherKeymaps is unknown!).
+    const src = toSource(r0.board);
+    src.profiles[0].keymap![0][q.id] = 0x0010;
+    src.profiles[0].keymap![0][w.id] = 0x0011;
+    const sel: Selection = { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false };
+    const pl = ops.plan(src, sel);
+    expect(pl.ok).toBe(true);
+    if (!pl.ok) return;
+
+    mock.resetCounters();
+    // Flip to mode 1 right before 2nd setKeycode so it lands in the unknown bank 1 -> back=true, otherBank=true!
+    mock.addFault({ when: { kind: 'named', name: 'setKeycode', nth: 2 }, action: { type: 'switchMode', to: 1, timing: 'before' } });
+
+    const out = await ops.run(src, sel, pl.plan, 'restore');
+    expect(out.code).toBe('stopped');
+    if (out.code !== 'stopped') return;
+    expect(out.outcome.back).toBe(true);
+    expect(out.outcome.otherBank).toBe(true);
+
+    const copies = ops.keptCopies(r0.ctx);
+    expect(copies).toHaveLength(1);
+    expect(copies[0].open).toBe(true);
+  });
+
+  it('S13: stopped with back=true and otherBank=false after Step-3 mode switch when reverting to old mode fails -> run copy stays open', async () => {
+    const { mock, ops } = await connectMock({ seed: 'max', keymapBanks: true, mode: 0 });
+    const q = keyByName('Q');
+    const w = keyByName('W');
+
+    const r0 = await ops.read();
+    expect(r0.code).toBe('done');
+    if (r0.code !== 'done') return;
+
+    const macFile = toSource(r0.board);
+    macFile.settings!.systemMode = 1;
+    macFile.profiles[0].keymap![0][q.id] = 0x0010;
+    macFile.profiles[0].keymap![0][w.id] = 0x0011;
+    const sel: Selection = { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false };
+    const pl = ops.plan(macFile, sel);
+    expect(pl.ok).toBe(true);
+    if (!pl.ok) return;
+
+    mock.resetCounters();
+    // Refuse 2nd setKeycode -> put-back succeeds (back=true, otherBank=false, done=[]), then Step 5 tries to revert mode 1 -> 0.
+    mock.addFault({ when: { kind: 'named', name: 'setKeycode', nth: 2 }, action: { type: 'refuse' } });
+    // Drop both tries of Step 5's mode revert (setSystemMode #2 and #3) so revertFailed=true!
+    mock.addFault({ when: { kind: 'named', name: 'setSystemMode', nth: 2 }, action: { type: 'dropReply', lands: false }, times: 2 });
+
+    const out = await ops.run(macFile, sel, pl.plan, 'restore');
+    expect(out.code).toBe('stopped');
+    if (out.code !== 'stopped') return;
+    expect(out.outcome.back).toBe(true);
+    expect(out.outcome.otherBank).toBe(false);
+    expect(out.modeReverted).toBe(false);
+    expect(mock.hardwareMode).toBe(1);
+
+    const copies = ops.keptCopies(r0.ctx);
+    expect(copies).toHaveLength(1);
+    expect(copies[0].open).toBe(true);
+    expect(copies[0].homeMode).toBe(0);
+  });
+
+  it('S3: S4 double-read where read1 and read2 have equal fingerprints and differ ONLY in systemMode returns moved(mode) with 0 writes', async () => {
+    // 1-bank keyboard so mode 0 and mode 1 have identical keymaps -> fp2 === fp1 while modeDiff === true!
+    const { mock, ops } = await connectMock({ seed: 'max', keymapBanks: false, mode: 0 });
+    const q = keyByName('Q');
+    const w = keyByName('W');
+
+    const r0 = await ops.read();
+    expect(r0.code).toBe('done');
+    if (r0.code !== 'done') return;
+    const seen = { fingerprint: boardFingerprint(r0.board), mode: 0 };
+
+    const src = toSource(r0.board);
+    src.profiles[0].keymap![0][q.id] = 0x0015;
+    const sel: Selection = { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false };
+    const pl = ops.plan(src, sel);
+    expect(pl.ok).toBe(true);
+    if (!pl.ok) return;
+
+    // Change W so read1 differs from seen (triggers S4 second read), and flip ONLY hardware mode 0 -> 1 before read2 starts!
+    mock.injectKeycode(0, 0, w, 0x0019);
+    mock.syncFlash();
+    mock.resetCounters();
+    let devInfoCalls = 0;
+    const origGetDeviceInfo = mock.getDeviceInfo.bind(mock);
+    vi.spyOn(mock, 'getDeviceInfo').mockImplementation(async () => {
+      devInfoCalls++;
+      return origGetDeviceInfo();
+    });
+    // Flip mode 0 -> 1 right before the 2nd readBoard's initial getSystemMode (every readBoard calls getSystemMode 6 times: 1 start + 4 profiles + 1 end -> 7th is start of read2!)
+    mock.addFault({ when: { kind: 'named', name: 'getSystemMode', nth: 7 }, action: { type: 'switchMode', to: 1, timing: 'before' } });
+
+    const out = await ops.run(src, sel, pl.plan, 'restore', { seen });
+    expect(devInfoCalls).toBe(2);
+    expect(out.code).toBe('moved');
+    if (out.code !== 'moved') return;
+    expect(out.which).toBe('mode');
+    expect(out.mode).toBe(1);
+    expect(mock.outLog.filter((f) => isDataWriteFrame(f) || frameNameOf(f).startsWith('commit:'))).toEqual([]);
+    expect(mock.snapshotBoard('ram', 0).profiles[0].keymap[0][q.id]).toBe(r0.board.profiles[0].keymap[0][q.id]);
+  });
+
+  it('lead edit: closeRunCopy passes keepId so a partial restore from a closed kept copy keeps that closed copy alive beside the new closed copy', async () => {
+    const { ops } = await connectMock({ seed: 'max', mode: 0 });
+    const q = keyByName('Q');
+    const r0 = await ops.read();
+    expect(r0.code).toBe('done');
+    if (r0.code !== 'done') return;
+
+    // 1. Overwrite BOTH profile 0 and profile 1 -> creates a closed kept copy C1 holding original P0 & P1!
+    const src1 = toSource(r0.board);
+    src1.profiles[0].keymap![0][q.id] = 0x0008;
+    src1.profiles[1].keymap![0][q.id] = 0x0009;
+    const sel01: Selection = { kind: 'restore', targets: [{ from: 0, to: 0, name: false }, { from: 1, to: 1, name: false }], macros: false, settings: false };
+    const pl1 = ops.plan(src1, sel01);
+    expect(pl1.ok).toBe(true);
+    if (!pl1.ok) return;
+    expect((await ops.run(src1, sel01, pl1.plan, 'restore')).code).toBe('done');
+    const c1 = ops.keptCopies(r0.ctx)[0];
+    expect(c1.open).toBe(false);
+
+    // 2. Partially restore ONLY profile 0 from C1 (with keptId = c1.id); profile 1 still differs from C1!
+    expect((await ops.read()).code).toBe('done');
+    const sel0Only: Selection = { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false };
+    const plPart = ops.plan(c1.source, sel0Only);
+    expect(plPart.ok).toBe(true);
+    if (!plPart.ok) return;
+    const outPart = await ops.run(c1.source, sel0Only, plPart.plan, 'restore', { homeMode: c1.homeMode, keptId: c1.id });
+    expect(outPart.code).toBe('done');
+
+    // C1 MUST still be in storage (not dropped by D3 in closeRunCopy!) because profile 1 still differs from C1!
+    const after = ops.keptCopies(r0.ctx);
+    expect(after.some((c) => c.id === c1.id && !c.open)).toBe(true);
+    expect(after).toHaveLength(2);
+  });
+
+  it('lead edit: copyMatches checks homeMode — an open copy matching mode-1 keymaps with homeMode=0 stays open on read() in mode 1, and a closed copy with homeMode=0 stays via keepId when Step 6 fails', async () => {
+    const { mock, ops } = await connectMock({ seed: 'max', keymapBanks: true, mode: 1 });
+    const q = keyByName('Q');
+    const r0 = await ops.read();
+    expect(r0.code).toBe('done');
+    if (r0.code !== 'done') return;
+
+    // 1. Open copy whose payload.settings.systemMode === 1 (matches current mode 1 & all data) but homeMode === 0!
+    const openHome0 = buildKeptCopy(r0.board, 'restore', 0, new Date('2026-12-25T10:00:00.000Z'), { open: true });
+    expect(storeCopy(openHome0).ok).toBe(true);
+
+    const r1 = await ops.read();
+    expect(r1.code).toBe('done');
+    if (r1.code !== 'done') return;
+    expect(r1.closedKept).toEqual([]);
+    expect(ops.keptCopies(r1.ctx).find((c) => c.id === openHome0.id)?.open).toBe(true);
+
+    // 2. Closed copy whose payload.settings.systemMode === 1 and homeMode === 0: restore it in mode 1 while Step 6 fails ->
+    //    closeRunCopy calls copyMatches(from, now, ctx, 1) which MUST return false (homeMode 0 !== 1) so the closed copy stays via keepId!
+    localStorage.clear();
+    const closedHome0Board = structuredClone(r0.board);
+    closedHome0Board.profiles[0].keymap[0][q.id] = 0x001a;
+    const closedHome0 = buildKeptCopy(closedHome0Board, 'restore', 0, new Date('2026-12-25T10:01:00.000Z'), { open: false });
+    expect(storeCopy(closedHome0, { open: false }).ok).toBe(true);
+    const saved = ops.keptCopies(r1.ctx)[0];
+
+    const sel = fullRestoreSelection();
+    const pl = ops.plan(saved.source, sel);
+    expect(pl.ok).toBe(true);
+    if (!pl.ok) return;
+
+    mock.resetCounters();
+    // Drop both tries of Step 6 setSystemMode(0) so hardware stays in mode 1!
+    mock.addFault({ when: { kind: 'named', name: 'setSystemMode', nth: 1 }, action: { type: 'dropReply', lands: false }, times: 2 });
+    const out = await ops.run(saved.source, sel, pl.plan, 'restore', { homeMode: 0, keptId: saved.id });
+    expect(out.code).toBe('done');
+    if (out.code === 'done') expect(out.homeModeRestored).toBe(false);
+    expect(mock.hardwareMode).toBe(1);
+    expect(ops.keptCopies(r1.ctx).some((c) => c.id === saved.id && !c.open)).toBe(true);
   });
 });

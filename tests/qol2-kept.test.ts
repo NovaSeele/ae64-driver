@@ -505,3 +505,158 @@ describe('B1 + S1: keptCopy multi-copy store / close / replace / undo / parse', 
     expect(diffSection('settings', null, board, board, ctx)).toEqual([]);
   });
 });
+
+describe('Review STEP3 §5 faults & lead edit: K6, K9, K11, K12, K13, closeCopy(matches)', () => {
+  it('K6: quota retry drops only closed copies and preserves open copies of every keyboard', async () => {
+    const b1 = await sampleBoard('max');
+    const b2 = await sampleBoard('pro');
+    const b3 = await sampleBoard('max', '33333333');
+
+    const open1 = buildKeptCopy(b1.board, 'restore', 0, new Date('2026-12-25T10:00:00.000Z'), { open: true });
+    const closed2 = buildKeptCopy(b2.board, 'restore', 0, new Date('2026-12-25T10:01:00.000Z'), { open: false });
+    expect(storeCopy(open1).ok).toBe(true);
+    expect(storeCopy(closed2, { open: false }).ok).toBe(true);
+
+    // Quota rejects 3 copies, accepts 2 copies -> retry drops ONLY closed2 and MUST keep open1 beside open3!
+    const origSet = Storage.prototype.setItem;
+    let attempts = 0;
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
+      if (k === KEPT_COPY_KEY) {
+        attempts++;
+        const parsed = JSON.parse(v) as { copies: KeptCopyRecord[] };
+        if (parsed.copies.length > 2) throw new DOMException('QuotaExceededError', 'QuotaExceededError');
+      }
+      return origSet.call(this, k, v);
+    });
+
+    const open3 = buildKeptCopy(b3.board, 'restore', 0, new Date('2026-12-25T10:05:00.000Z'), { open: true });
+    const res = storeCopy(open3);
+    expect(attempts).toBe(2);
+    expect(res.ok).toBe(true);
+    if (res.ok) expect(res.displaced.map((d) => d.id)).toEqual([closed2.id]);
+    // Open copy of b1 MUST still be present in storage; only closed copy of b2 was dropped!
+    expect(readKeptCopies(b1.ctx).map((c) => [c.id, c.open])).toEqual([[open1.id, true]]);
+    expect(readKeptCopies(b2.ctx)).toEqual([]);
+    const rawIds = (JSON.parse(localStorage.getItem(KEPT_COPY_KEY)!) as { copies: KeptCopyRecord[] }).copies.map((c) => c.id);
+    expect(rawIds).toEqual([open1.id, open3.id]);
+  });
+
+  it('K9: closeCopy drops only older closed copies of the same keyboard and leaves all other open copies intact', async () => {
+    const { board, ctx } = await sampleBoard('max');
+
+    const openKeep = buildKeptCopy(board, 'restore', 0, new Date('2026-12-25T10:00:00.000Z'), { open: true });
+    const openToClose = buildKeptCopy(board, 'restore', 0, new Date('2026-12-25T10:01:00.000Z'), { open: true });
+    const newerClosed = buildKeptCopy(board, 'restore', 0, new Date('2026-12-25T10:02:00.000Z'), { open: false });
+    expect(storeCopy(openKeep).ok).toBe(true);
+    expect(storeCopy(openToClose).ok).toBe(true);
+    expect(storeCopy(newerClosed, { open: false }).ok).toBe(true);
+
+    // Closing openToClose triggers D3 (2 closed copies on this board): newerClosed stays, openToClose goes, openKeep MUST stay open!
+    expect(closeCopy(openToClose.id)).toBe(true);
+    expect(readKeptCopies(ctx).map((c) => [c.id, c.open])).toEqual([
+      [openKeep.id, true],
+      [newerClosed.id, false],
+    ]);
+  });
+
+  it('K11 (new rules): undoStoreCopy keeps another tab copy on the same keyboard and never duplicates an already-present id', async () => {
+    const b1 = await sampleBoard('max');
+    const rawEntries = () => (JSON.parse(localStorage.getItem(KEPT_COPY_KEY)!) as { copies: KeptCopyRecord[] }).copies;
+
+    const prevClosed = buildKeptCopy(b1.board, 'restore', 0, new Date('2026-12-25T10:00:00.000Z'), { open: false });
+    expect(storeCopy(prevClosed, { open: false }).ok).toBe(true);
+
+    const runCopy = buildKeptCopy(b1.board, 'restore', 0, new Date('2026-12-25T10:01:00.000Z'), { open: true });
+    const s = storeCopy(runCopy);
+    expect(s.ok).toBe(true);
+    if (!s.ok) return;
+    expect(s.displaced.map((d) => d.id)).toEqual([prevClosed.id]);
+
+    // Another tab stores an open copy of b1 while our run is in flight!
+    const tabOpen = buildKeptCopy(b1.board, 'copy', 0, new Date('2026-12-25T10:02:00.000Z'), { open: true });
+    expect(storeCopy(tabOpen).ok).toBe(true);
+
+    undoStoreCopy(runCopy.id, s.displaced);
+    expect(readKeptCopies(b1.ctx).map((c) => [c.id, c.open])).toEqual([
+      [tabOpen.id, true],
+      [prevClosed.id, false],
+    ]);
+
+    // If another tab already has an entry with the same id (even open, so K12 does not shadow it), undoStoreCopy must not duplicate it!
+    const runCopyDup = buildKeptCopy(b1.board, 'restore', 0, new Date('2026-12-25T10:03:00.000Z'), { open: true });
+    expect(storeCopy(runCopyDup).ok).toBe(true);
+    localStorage.setItem(KEPT_COPY_KEY, JSON.stringify({ v: 1, copies: [tabOpen, runCopyDup] }));
+    undoStoreCopy(runCopyDup.id, [tabOpen]);
+    const idsAfterDup = rawEntries().map((e) => e.id);
+    expect(idsAfterDup.filter((id) => id === tabOpen.id)).toHaveLength(1);
+  });
+
+  it('K12 (new rules): undoStoreCopy never restores a displaced closed copy when another tab already wrote a closed copy for that keyboard', async () => {
+    const b1 = await sampleBoard('max');
+
+    const oldClosed = buildKeptCopy(b1.board, 'restore', 0, new Date('2026-12-25T10:00:00.000Z'), { open: false });
+    expect(storeCopy(oldClosed, { open: false }).ok).toBe(true);
+
+    const runCopy = buildKeptCopy(b1.board, 'restore', 0, new Date('2026-12-25T10:01:00.000Z'), { open: true });
+    const s = storeCopy(runCopy);
+    expect(s.ok).toBe(true);
+    if (!s.ok) return;
+    expect(s.displaced.map((d) => d.id)).toEqual([oldClosed.id]);
+
+    // Another tab stores a newer closed copy of b1 before undoStoreCopy!
+    const tabClosed = buildKeptCopy(b1.board, 'restore', 0, new Date('2026-12-25T10:02:00.000Z'), { open: false });
+    expect(storeCopy(tabClosed, { open: false }).ok).toBe(true);
+
+    undoStoreCopy(runCopy.id, s.displaced);
+    const b1Copies = readKeptCopies(b1.ctx);
+    expect(b1Copies.filter((c) => !c.open)).toHaveLength(1);
+    expect(b1Copies.map((c) => [c.id, c.open])).toEqual([[tabClosed.id, false]]);
+  });
+
+  it('K13 (new rules, cap 5): undoStoreCopy never exceeds MAX_KEPT_COPIES = 5 and preserves all open copies', async () => {
+    const b1 = await sampleBoard('max');
+    const b2 = await sampleBoard('pro');
+    const b3 = await sampleBoard('max', '33333333');
+    const b4 = await sampleBoard('max', '44444444');
+    const b5 = await sampleBoard('max', '55555555');
+    const b6 = await sampleBoard('max', '66666666');
+    const rawEntries = () => (JSON.parse(localStorage.getItem(KEPT_COPY_KEY)!) as { copies: KeptCopyRecord[] }).copies;
+
+    const d1 = buildKeptCopy(b1.board, 'restore', 0, new Date('2026-12-25T10:00:00.000Z'), { open: false });
+    const d2 = buildKeptCopy(b2.board, 'restore', 0, new Date('2026-12-25T10:01:00.000Z'), { open: false });
+    const o3 = buildKeptCopy(b3.board, 'restore', 0, new Date('2026-12-25T10:02:00.000Z'), { open: true });
+    const o4 = buildKeptCopy(b4.board, 'restore', 0, new Date('2026-12-25T10:03:00.000Z'), { open: true });
+    const o5 = buildKeptCopy(b5.board, 'restore', 0, new Date('2026-12-25T10:04:00.000Z'), { open: true });
+    const o6 = buildKeptCopy(b6.board, 'restore', 0, new Date('2026-12-25T10:05:00.000Z'), { open: true });
+    const runCopy = buildKeptCopy(b1.board, 'restore', 0, new Date('2026-12-25T10:06:00.000Z'), { open: true });
+
+    // Storage currently holds 4 open copies + runCopy (5 total); run displaced [d1, d2] (e.g. via quota retry).
+    localStorage.setItem(KEPT_COPY_KEY, JSON.stringify({ v: 1, copies: [o3, o4, o5, o6, runCopy] }));
+    undoStoreCopy(runCopy.id, [d1, d2]);
+    const after = rawEntries();
+    expect(after.length).toBe(MAX_KEPT_COPIES);
+    for (const o of [o3, o4, o5, o6]) {
+      expect(after.some((e) => e.id === o.id && e.open)).toBe(true);
+    }
+  });
+
+  it('lead edit: closeCopy(id, { matches: true }) drops the matching copy when an older closed copy exists instead of dropping the older copy', async () => {
+    const { board, ctx } = await sampleBoard('max');
+
+    const olderClosed = buildKeptCopy(board, 'restore', 0, new Date('2026-12-25T10:00:00.000Z'), { open: false });
+    const newerOpen = buildKeptCopy(board, 'restore', 0, new Date('2026-12-25T10:05:00.000Z'), { open: true });
+    expect(storeCopy(olderClosed, { open: false }).ok).toBe(true);
+    // Keep olderClosed beside newerOpen (e.g. via keepId or another open copy that already matched)
+    expect(storeCopy(newerOpen, { open: true, keepId: olderClosed.id }).ok).toBe(true);
+    expect(readKeptCopies(ctx).map((c) => [c.id, c.open])).toEqual([
+      [newerOpen.id, true],
+      [olderClosed.id, false],
+    ]);
+
+    // newerOpen equals the keyboard now -> closeCopy with { matches: true } MUST drop newerOpen and keep olderClosed!
+    expect(closeCopy(newerOpen.id, { matches: true })).toBe(true);
+    expect(readKeptCopies(ctx).map((c) => [c.id, c.open])).toEqual([
+      [olderClosed.id, false],
+    ]);
+  });
+});

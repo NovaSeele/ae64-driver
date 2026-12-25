@@ -2080,6 +2080,118 @@ describe('MODE-3 review findings (R2, R1, R4, R3)', () => {
     expect(cmds.slice(-2)).toEqual(['02 04 01', '02 03 01']);
     assertNeverSent020402(mock);
   });
+
+  it('A9: profile switched while facts read follows mode does not adopt the old profile layer 0', async () => {
+    const { mock, device, mkbw } = await connectG60({ keymapBanks: true });
+    const q = device.keys.find((k) => k.row === 2 && k.col === 1)!;
+
+    // Give profile 1 and profile 2 distinct macOS layer-0 codes on Q.
+    ramBankOf(mock, 1, 1)[0][q.row][q.col] = 0x0010;
+    flashBankOf(mock, 1, 1)[0][q.row][q.col] = 0x0010;
+    ramBankOf(mock, 1, 2)[0][q.row][q.col] = 0x0020;
+    flashBankOf(mock, 1, 2)[0][q.row][q.col] = 0x0020;
+
+    // Trigger a facts read for profile 1 in macOS (1) while the app still thinks Windows (0).
+    mock.setHardwareSystemMode(1);
+    mock.setHardwareProfile(1);
+
+    const origFollow = device.followKeyboardMode.bind(device);
+    const origSetLayer0 = device.setLayer0.bind(device);
+    let switchedDuringFollow = false;
+    const adoptedOnP2: number[] = [];
+    vi.spyOn(device, 'setLayer0').mockImplementation((codes, unread) => {
+      origSetLayer0(codes, unread);
+      if (switchedDuringFollow && device.activeProfile === 2) adoptedOnP2.push(codes[q.id]);
+    });
+    vi.spyOn(device, 'followKeyboardMode').mockImplementationOnce(async (real, dropped, opts) => {
+      await origFollow(real, dropped, opts);
+      // While profile 1's facts read is still awaiting followReadModeAfterExclusive, keyboard moves to profile 2.
+      switchedDuringFollow = true;
+      mock.setHardwareProfile(2);
+      await device.profileChangedOnKeyboard(2);
+    });
+
+    await device.profileChangedOnKeyboard(1);
+    await mkbw.waitForFactsRead();
+    await flushPromises();
+
+    expect(switchedDuringFollow).toBe(true);
+    expect(device.activeProfile).toBe(2);
+    expect(device.keyboardMode).toBe(1);
+    // adoptVerifiedLayer0 must NEVER adopt profile 1's layer 0 (0x0010) after moving to profile 2.
+    expect(adoptedOnP2).not.toContain(0x0010);
+    expect(device.layer0[q.id]).toBe(0x0020);
+    assertNeverSent020402(mock);
+  });
+
+  it('A10: mode switched while facts read follows mode does not adopt the old mode layer 0', async () => {
+    const { mock, device, mkbw } = await connectG60({ keymapBanks: true });
+    const lwin = device.keys.find((k) => k.row === 5 && k.col === 1)!;
+
+    // Trigger a facts read for profile 1 in macOS (1) while the app still thinks Windows (0).
+    mock.setHardwareSystemMode(1);
+    mock.setHardwareProfile(1);
+
+    const origFollow = device.followKeyboardMode.bind(device);
+    let flippedDuringFollow = false;
+    vi.spyOn(device, 'followKeyboardMode').mockImplementationOnce(async (real, dropped, opts) => {
+      await origFollow(real, dropped, opts);
+      // While profile 1's facts read is still awaiting followReadModeAfterExclusive, keyboard flips back to Windows (0).
+      flippedDuringFollow = true;
+      mock.setHardwareSystemMode(0);
+      await origFollow(0, 0, { from: 1 });
+    });
+
+    await device.profileChangedOnKeyboard(1);
+    await mkbw.waitForFactsRead();
+    await flushPromises();
+
+    expect(flippedDuringFollow).toBe(true);
+    expect(device.activeProfile).toBe(1);
+    expect(device.keyboardMode).toBe(0);
+    // adoptVerifiedLayer0 must NOT overwrite Windows layer 0 (0x00e3) with the stale macOS backup (0x00e2).
+    expect(device.layer0[lwin.id]).toBe(0x00e3);
+    assertNeverSent020402(mock);
+  });
+
+  it('A5: restore with unknown mode does not count a mode-tagged journal entry with unusable before as unusable', async () => {
+    const { mock, device, mkbw } = await connectG60({ keymapBanks: true });
+    const kbKey = mkbw.activeKbKey!;
+    const rec = readStoredRecordRaw(kbKey) as unknown as MkbwRecord;
+    const q = device.keys.find((k) => k.row === 2 && k.col === 1)!;
+    const v1 = to082Backup(mkbw.getBaseline(0)!);
+    localStorage.setItem(`${MKBW_BACKUP_PREFIX}${rec.baselines[0]}`, JSON.stringify(v1));
+
+    const mock2 = mock.replug();
+    seedRecord(kbKey, {
+      v: 2,
+      baselines: rec.baselines,
+      journal: [{
+        id: 'mode-unusable:1',
+        profile: 0,
+        kind: 'keymap',
+        applied: 'onCommit',
+        targets: [{ target: `keymap:0:${q.row},${q.col}`, before: -1 }],
+        state: 'stray',
+        mode: 0,
+      }],
+    });
+    vi.spyOn(mock2, 'getSystemMode').mockRejectedValue(new TransportTimeoutError([0x02, 0x04, 0x01]));
+
+    setActivePinia(createPinia());
+    const d2 = useDeviceStore();
+    const m2 = useMkbwStore();
+    await d2.adoptFromFirmware(mock2, true);
+    await m2.waitForFactsRead();
+    expect(d2.keyboardMode).toBeNull();
+
+    const res = await m2.restoreFromBaseline(0);
+    await m2.waitForFactsRead();
+
+    expect(res.ok, res.message).toBe(true);
+    expect(res.message).not.toContain(tr('mkbw.restore.journalUnusable', { m: 1 }));
+    assertNeverSent020402(mock2);
+  });
 });
 
 // ============================================================================

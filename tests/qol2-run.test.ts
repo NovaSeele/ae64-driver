@@ -2893,6 +2893,97 @@ describe('Review survivor table: R31, R32, R39, R51, R7, R6, R9, R10, R12, R18, 
     }
     expect(unclear).toBeGreaterThan(0);
   }, 60000);
+
+  it('N4: profile moves during put-back read -> no data write goes out while another profile is active, and retry restores cleanly', async () => {
+    const rowsPerKm = LAYER_COUNT * FIRMWARE_ROWS.length;
+    const q = keyByName('Q');
+    const w = keyByName('W');
+
+    const mock = new BoardRunMock({ seed: 'max', keymapBanks: true, globalLog: ALL_RUN_FRAMES });
+    await mock.getDeviceInfo();
+    await mock.getProtocolVersion();
+    await mock.setSystemMode(1);
+    mock.syncFlash();
+
+    const before = mock.snapshotBoard('ram', 1);
+    const ctx = mock.snapshotContext();
+    const src = toSource(before);
+    src.profiles[0].keymap![0][q.id] = 0x0004;
+    src.profiles[0].keymap![0][w.id] = 0x0005;
+    const p = planBoard(src, before, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, ctx);
+    expect(p.ok).toBe(true);
+    if (!p.ok) return;
+
+    mock.resetCounters();
+    // Forward write #2 drops -> enters put-back for profile 0.
+    mock.addFault({ when: { kind: 'named', name: 'setKeycode', nth: 2 }, action: { type: 'dropReply', lands: false } });
+    // Right after the last row of put-back's readSection (nth: rowsPerKm), hardware switches from profile 0 to profile 2!
+    mock.addFault({ when: { kind: 'named', name: 'getKeymapRow', nth: rowsPerKm }, action: { type: 'switchProfile', to: 2, timing: 'after' } });
+
+    const dataWritesOnWrongProfile: number[] = [];
+    const detach = mock.onPacketRaw((dir, bytes) => {
+      if (dir === 'out' && isDataWriteFrame(Array.from(bytes)) && mock.hardwareProfile !== 0) {
+        dataWritesOnWrongProfile.push(mock.hardwareProfile);
+      }
+    });
+
+    const out = await runPlan(mock, { plan: p.plan, before, ctx, home: 0, mode: 1 });
+    detach();
+
+    expect(out.end).toBe('stopped');
+    expect(out.back).toBe(true);
+    // Zero data write frames may go out while another profile (profile 2) is active!
+    expect(dataWritesOnWrongProfile).toEqual([]);
+    // Profile 0 is put back and Profile 2 is completely untouched in RAM and flash!
+    expect(diffSection('keymap', 0, before, mock.snapshotBoard('ram', 1), ctx)).toEqual([]);
+    expect(diffSection('keymap', 2, before, mock.snapshotBoard('ram', 1), ctx)).toEqual([]);
+    mock.simulateReplug();
+    expect(diffSection('keymap', 0, before, mock.snapshotBoard('ram', 1), ctx)).toEqual([]);
+    expect(diffSection('keymap', 2, before, mock.snapshotBoard('ram', 1), ctx)).toEqual([]);
+    await mock.close();
+  });
+
+  it('N7: put-back keymap write lands in the other bank because mode flips for that frame and flips right back -> otherBank is true', async () => {
+    const rowsPerKm = LAYER_COUNT * FIRMWARE_ROWS.length;
+    const q = keyByName('Q');
+    const w = keyByName('W');
+
+    const mock = new BoardRunMock({ seed: 'max', keymapBanks: true, globalLog: ALL_RUN_FRAMES });
+    await mock.getDeviceInfo();
+    await mock.getProtocolVersion();
+    await mock.setSystemMode(1);
+    mock.injectKeycode(0, 0, q, 0x0033, 0);
+    mock.injectKeycode(0, 0, w, 0x0034, 0);
+    mock.syncFlash();
+
+    const macBefore = mock.snapshotBoard('ram', 1);
+    const ctx = mock.snapshotContext();
+    const src = toSource(macBefore);
+    src.profiles[0].keymap![0][q.id] = 0x0004;
+    src.profiles[0].keymap![0][w.id] = 0x0005;
+    const p = planBoard(src, macBefore, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, ctx);
+    expect(p.ok).toBe(true);
+    if (!p.ok) return;
+
+    mock.resetCounters();
+    // Forward write #2 drops -> enters put-back for profile 0 (mode 1, no otherKeymaps).
+    mock.addFault({ when: { kind: 'named', name: 'setKeycode', nth: 2 }, action: { type: 'dropReply', lands: false } });
+    // Right before put-back's setKeycode (#3), hardware flips mode 1 -> 0 so the put-back write lands in Windows bank...
+    mock.addFault({ when: { kind: 'named', name: 'setKeycode', nth: 3 }, action: { type: 'switchMode', to: 0, timing: 'before' } });
+    // ...and flips right back 0 -> 1 before verify's first getKeymapRow (rowsPerKm + 1), so getSystemMode never sees mode 0!
+    mock.addFault({ when: { kind: 'named', name: 'getKeymapRow', nth: rowsPerKm + 1 }, action: { type: 'switchMode', to: 1, timing: 'before' } });
+
+    const out = await runPlan(mock, { plan: p.plan, before: macBefore, ctx, home: 0, mode: 1 });
+
+    expect(out.end).toBe('stopped');
+    expect(out.back).toBe(true);
+    // Windows bank was actually modified by the stray put-back write, so otherBank MUST be reported true!
+    expect(mock.snapshotBoard('ram', 0).profiles[0].keymap[0][q.id]).not.toBe(0x0033);
+    expect(out.otherBank).toBe(true);
+    // macOS bank itself was put back on attempt 2!
+    expect(diffSection('keymap', 0, macBefore, mock.snapshotBoard('ram', 1), ctx)).toEqual([]);
+    await mock.close();
+  });
 });
 
 // ------------------------------------------------------------------ 6. Whole-file frame log audit

@@ -21,6 +21,7 @@ import { PHYSICAL_KEYS } from '../src/protocol';
 import { isWriteCommand } from '../src/protocol/safety';
 import { useBoardFlowStore, isBoardFlowDialogVisible } from '../src/stores/boardFlow';
 import { useBoardOpsStore } from '../src/stores/boardOps';
+import { useCalibrationStore } from '../src/stores/calibration';
 import { useDeviceStore } from '../src/stores/device';
 import { useHistoryStore } from '../src/stores/history';
 import { usePerformanceStore } from '../src/stores/performance';
@@ -1591,5 +1592,119 @@ describe('Step 3 fix review: K1/K2/K3/K5 kept restore and U1-U4/U7 page fixes', 
       flow.resetDialog();
       await nextTick();
     }
+  });
+
+  it('F10: confirm passes seen to ops.run so a keyboard change after dialog open triggers a second read', async () => {
+    const { w, mock, flow } = await mountProfiles();
+    const snap = await readBoard(mock);
+    if (!snap.ok) throw new Error('read failed');
+    const payload = buildBackup(snap.board, new Date());
+    payload.profiles[0].keymap[0][0] = payload.profiles[0].keymap[0][0] === 0x0005 ? 0x0006 : 0x0005;
+
+    pickInputFile(w, makeFile(JSON.stringify(payload), 'f10.json'));
+    await vi.waitFor(() => expect(dialogPanel()).not.toBeNull(), { timeout: 10000, interval: 5 });
+    await flushPromises();
+
+    // Mutate an unrelated profile after the dialog opened so fp1 !== seen.fingerprint.
+    mock.injectKeycode(2, 0, PHYSICAL_KEYS[0], 0x000b, 0);
+    mock.resetCounters();
+
+    dialogPanel()!.querySelector<HTMLButtonElement>('[data-test="board-confirm"]')!.click();
+    await vi.waitFor(() => expect(flow.dialogOpen).toBe(false), { timeout: 10000, interval: 5 });
+    await flushPromises();
+
+    // S4 saw the fingerprint mismatch against `seen` and read the board twice (2 getDeviceInfo calls).
+    expect(mock.outLog.filter((f) => frameNameOf(f) === 'getDeviceInfo')).toHaveLength(2);
+  });
+
+  it('F22: copy onto an equal profile keeps Confirm disabled', async () => {
+    const { w, flow } = await mountProfiles();
+    // First copy profile 0 -> profile 1 so profile 1 matches profile 0 on all copied sections.
+    await w.findAll('[data-test="copy-profile"]')[0].trigger('click');
+    await vi.waitFor(() => expect(dialogPanel()).not.toBeNull(), { timeout: 10000, interval: 5 });
+    const panel1 = dialogPanel()!;
+    const radio1 = panel1.querySelector<HTMLInputElement>('[data-test="cp-target-1"] input')!;
+    radio1.checked = true;
+    radio1.dispatchEvent(new Event('change'));
+    await nextTick();
+    panel1.querySelector<HTMLButtonElement>('[data-test="board-confirm"]')!.click();
+    await vi.waitFor(() => expect(flow.dialogOpen).toBe(false), { timeout: 10000, interval: 5 });
+    await flushPromises();
+
+    // Open copy from profile 0 again and choose the now-equal profile 1: Confirm MUST stay off.
+    await w.findAll('[data-test="copy-profile"]')[0].trigger('click');
+    await vi.waitFor(() => expect(dialogPanel()).not.toBeNull(), { timeout: 10000, interval: 5 });
+    const panel2 = dialogPanel()!;
+    const radio2 = panel2.querySelector<HTMLInputElement>('[data-test="cp-target-1"] input')!;
+    radio2.checked = true;
+    radio2.dispatchEvent(new Event('change'));
+    await nextTick();
+
+    expect(panel2.querySelector('[data-test="copy-same"]')?.textContent).toContain(t('bk.same'));
+    expect(flow.canConfirm).toBe(false);
+    expect(panel2.querySelector<HTMLButtonElement>('[data-test="board-confirm"]')!.disabled).toBe(true);
+  });
+
+  it('F23: v1 file equal to the active profile but differing from another slot still opens the dialog', async () => {
+    const { w, mock, flow } = await mountProfiles();
+    const snap = await readBoard(mock);
+    if (!snap.ok) throw new Error('read failed');
+    const p0 = snap.board.profiles[0];
+    // Identical to active profile 0 (name + keymap), but profile 1 has a different name/keymap.
+    const v1 = {
+      schemaVersion: 1,
+      appName: 'ae64max',
+      boardIdHex: snap.board.boardIdHex,
+      timestamp: '2026-12-25T12:00:00Z',
+      profileIndex: 0,
+      profileName: p0.name,
+      keymap: { 0: { ...p0.keymap[0] } },
+    };
+
+    clearToasts();
+    pickInputFile(w, makeFile(JSON.stringify(v1), 'v1-same-active.json'));
+    await vi.waitFor(() => expect(dialogPanel()).not.toBeNull(), { timeout: 10000, interval: 5 });
+    await flushPromises();
+
+    expect(flow.dialogOpen).toBe(true);
+    expect(toastTexts()).not.toContain(t('bk.nothing'));
+    const panel = dialogPanel()!;
+    expect(panel.querySelector('[data-test="bk-row-profile-0"]')?.textContent).toContain(t('bk.same'));
+    expect(panel.querySelector<HTMLButtonElement>('[data-test="board-confirm"]')!.disabled).toBe(true);
+
+    // Switching target slot to profile 1 enables Confirm.
+    const select = panel.querySelector<HTMLSelectElement>('[data-test="bk-v1-slot"]')!;
+    select.value = '1';
+    select.dispatchEvent(new Event('change'));
+    await nextTick();
+    expect(panel.querySelector<HTMLButtonElement>('[data-test="board-confirm"]')!.disabled).toBe(false);
+  });
+
+  it('V6: BackupSection buttons are disabled while a calibration runs', async () => {
+    const { w, mock, ops } = await mountProfiles();
+    const snap = await readBoard(mock);
+    if (!snap.ok) throw new Error('read failed');
+    const keptBoard = structuredClone(snap.board);
+    keptBoard.profiles[0].name = 'CalGuard';
+    const rec = buildKeptCopy(keptBoard, 'restore', 0);
+    expect(storeCopy(rec).ok).toBe(true);
+    ops.notifyKeptCopyChanged();
+    await nextTick();
+
+    const btns = () => [
+      w.get('[data-test="bk-download"]').element as HTMLButtonElement,
+      w.get('[data-test="bk-restore"]').element as HTMLButtonElement,
+      w.get('[data-test="bk-kept-restore"]').element as HTMLButtonElement,
+      w.get('[data-test="bk-kept-download"]').element as HTMLButtonElement,
+    ];
+    expect(btns().every((b) => !b.disabled)).toBe(true);
+
+    useCalibrationStore().phase = 'running';
+    await nextTick();
+    expect(btns().every((b) => b.disabled)).toBe(true);
+
+    useCalibrationStore().phase = 'idle';
+    await nextTick();
+    expect(btns().every((b) => !b.disabled)).toBe(true);
   });
 });
