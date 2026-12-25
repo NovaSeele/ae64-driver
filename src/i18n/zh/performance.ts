@@ -412,4 +412,13 @@ export const performanceZh: Record<keyof typeof performanceVi, string> = {
   'swl.fetch.manual': '手动方式',
   'swl.pageBack': '返回连接界面',
   'swl.pageSub': '无需在此连接键盘，即可从厂商网页获取轴体列表。',
+  'perf.copy': '复制参数',
+  'perf.copyTip': '复制所选按键的模式、触发行程、Rapid Trigger 和死区。',
+  'perf.copied': '已复制：{what}',
+  'perf.paste': '粘贴到 {n} 个按键',
+  'perf.pasteNone': '请选择要粘贴的按键。',
+  'perf.pasteLabel': '粘贴参数',
+  'perf.pasted': '已粘贴到 {n} 个按键。',
+  'perf.copyForget': '清除已复制的参数',
+  'perf.pasteShort': '粘贴',
 };

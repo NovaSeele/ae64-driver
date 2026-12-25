@@ -411,4 +411,13 @@ export const performanceVi = {
   'swl.fetch.manual': 'Cách thủ công',
   'swl.pageBack': 'Quay lại màn hình kết nối',
   'swl.pageSub': 'Lấy danh sách switch từ web hãng mà không cần kết nối bàn phím ở đây.',
+  'perf.copy': 'Chép thông số',
+  'perf.copyTip': 'Chép chế độ, actuation, Rapid Trigger và deadzone của phím đang chọn.',
+  'perf.copied': 'Đã chép: {what}',
+  'perf.paste': 'Dán vào {n} phím',
+  'perf.pasteNone': 'Chọn phím để dán.',
+  'perf.pasteLabel': 'Dán thông số',
+  'perf.pasted': 'Đã dán vào {n} phím.',
+  'perf.copyForget': 'Bỏ bản đã chép',
+  'perf.pasteShort': 'Dán',
 } as const;

@@ -20,6 +20,7 @@ import TabKeyboard from '../keyboard/TabKeyboard.vue';
 import MkbwPageLine from '../shell/MkbwPageLine.vue';
 import type { LegendItem } from '../keyboard/SelectionBar.vue';
 import TravelEditor from './TravelEditor.vue';
+import TravelCopyBar from './TravelCopyBar.vue';
 import StdCycleCard from './StdCycleCard.vue';
 import ProPresetsDialog from './ProPresetsDialog.vue';
 import InfoTip from '../ui/InfoTip.vue';
@@ -44,6 +45,9 @@ import { LIMITS, PRESETS, actuationOf, isKnownMode, perfMinMm, rangeMm, usePerfo
 import type { KeptField, KeptNotice, PerfEdit } from '../../stores/performance';
 import { USER_PRESET_MAX, USER_PRESET_NAME_MAX, useUserPresetsStore } from '../../stores/userPresets';
 import type { UserPreset } from '../../stores/userPresets';
+import { useTravelClipboardStore } from '../../stores/travelClipboard';
+import type { TravelCopySource } from '../../stores/travelClipboard';
+import { travelPatch } from '../../data/travelCopy';
 import { releasePoint, settingsFrom } from '../../stores/live';
 import { isRtMode, supportsIntervalRt } from '../../protocol';
 import type { Performance, PerfMode, PhysicalKey } from '../../protocol';
@@ -63,6 +67,7 @@ const sel = useSelectionStore();
 const perf = usePerformanceStore();
 const history = useHistoryStore();
 const userPresets = useUserPresetsStore();
+const clipboard = useTravelClipboardStore();
 const router = useRouter();
 const toast = useToast();
 const isGeneric = computed(() => device.support === 'generic');
@@ -338,6 +343,9 @@ const scopeNames = computed(() => {
   const names = loadedIds.value.map((id) => device.legend(device.keys[id]));
   return names.length > SCOPE_NAMES ? `${names.slice(0, SCOPE_NAMES).join(' ')} …` : names.join(' ');
 });
+const scopeHead = computed(() =>
+  scoped.value ? t('perf.scopeSel', { n: loadedIds.value.length }) : t('perf.scopeAll', { n: device.keys.length }),
+);
 
 // Deep-values note (DESIGN CSW §8): legends of keys with values above their switch's travel, first 8 then "+n".
 const DEEP_SHOWN = 8;
@@ -558,24 +566,8 @@ function applyPreset(id: (typeof PRESETS)[number]['id']) {
 /** A saved preset: its values are already validated; perf.apply clamps them again to each key's own range and the model's precision. */
 function applyUserPreset(p: UserPreset) {
   if (ro.value) return;
-  const n = perf.apply(
-    ids.value,
-    (cur) => {
-      const edit: Partial<PerfEdit> = {
-        mode: p.mode === 0 ? 0 : p.continuous ? 1 : supportsIntervalRt(device.version) || cur.mode === 2 ? 2 : 1,
-        normalPress: p.actuation,
-        rtFirstTouch: p.actuation,
-        pressDeadStroke: p.deadTop,
-        releaseDeadStroke: p.deadBottom,
-      };
-      if (p.mode === 1) {
-        edit.rtPress = p.rtPress;
-        edit.rtRelease = p.rtRelease;
-      }
-      return edit;
-    },
-    p.name,
-  );
+  const interval = supportsIntervalRt(device.version);
+  const n = perf.apply(ids.value, (cur) => travelPatch(p, cur, interval), p.name);
   presetApplied(p.name, n);
 }
 const modeLabel = (m: 0 | 1) => (m === 0 ? t('perf.modeStandard') : t('perf.modeRt'));
@@ -656,6 +648,52 @@ const saveBlocked = computed<string | null>(() => {
   if (!recs.value.length) return t('perf.presetNoKeys');
   return saveValues.value ? null : t('perf.presetMixed');
 });
+
+// ----- copy/paste travel values (in-memory clipboard; paste targets explicitly selected keys only)
+const showFineStep = computed(() =>
+  !(isGeneric.value && device.unknown.rtPrecision) && decimals.value === 3 && (!showMkbw.value || device.rtPrecision === 0.001),
+);
+const copyReason = computed<string | null>(() => {
+  if (!recs.value.length) return t('perf.presetNoKeys');
+  return saveValues.value ? null : t('perf.presetMixed');
+});
+/** Explicitly selected editable keys; never falls back to `ids` ("all keys"). */
+const pasteIds = computed(() => sel.ids.filter((id) => {
+  const p = perf.values[id];
+  return !!p && isKnownMode(p.mode);
+}));
+const pasteDisabled = computed(() => ro.value || !sel.selected.size || !pasteIds.value.length);
+const pasteReason = computed<string | null>(() => {
+  if (ro.value) return isGeneric.value ? null : t('perf.readOnly');
+  if (!sel.selected.size) return t('perf.pasteNone');
+  if (!pasteIds.value.length) return t('perf.presetNoKeys');
+  return null;
+});
+const copiedText = computed<string | null>(() => {
+  const item = clipboard.item;
+  if (!item) return null;
+  const src = item.source.kind === 'key' ? item.source.legend : t('sw.keys', { n: item.source.count });
+  const what = `${src} · ${modeLabel(item.values.mode)} · ${fmt(item.values.actuation)} mm`;
+  return t('perf.copied', { what });
+});
+function copyTravel() {
+  if (!saveValues.value || !ids.value.length) return;
+  const source: TravelCopySource = ids.value.length === 1
+    ? { kind: 'key', legend: device.keys[ids.value[0]] ? device.legend(device.keys[ids.value[0]]) : '' }
+    : { kind: 'keys', count: ids.value.length };
+  clipboard.copy(saveValues.value, source);
+}
+function pasteTravel() {
+  const item = clipboard.item;
+  if (ro.value || !item || !sel.selected.size) return;
+  const targets = pasteIds.value;
+  if (!targets.length) return;
+  const interval = supportsIntervalRt(device.version);
+  const n = perf.apply(targets, (cur) => travelPatch(item.values, cur, interval), msg('perf.pasteLabel'));
+  const text = t('perf.pasted', { n: targets.length });
+  if (n) showUndoToast(text);
+  else toast.show(text, 'success');
+}
 const saveOpen = ref(false);
 const saveName = ref('');
 function openSave() {
@@ -749,7 +787,7 @@ const modeOptions = computed(() => [
         />
         <template #lead>
           <span class="scope" aria-live="polite">
-            <strong class="num">{{ scoped ? t('perf.scopeSel', { n: loadedIds.length }) : t('perf.scopeAll', { n: device.keys.length }) }}</strong>
+            <strong class="num">{{ scopeHead }}</strong>
             <span v-if="scoped && scopeNames" class="scope__names sb__opt"> ({{ scopeNames }})</span>
             <span class="scope__hint sb__opt"> · {{ scoped ? t('perf.scopeSelHint') : t('perf.scopeAllHint') }}</span>
           </span>
@@ -789,13 +827,40 @@ const modeOptions = computed(() => [
 
       <!-- editors: row 1 is the column grid (its height is held); saved presets sit in their own row below -->
       <div v-else-if="hasKeys" class="editors">
-        <p v-if="isGeneric && device.unknown.rtPrecision" class="fst__desc wall-plate" data-testid="travel-precision-unknown">
-          {{ t('settings.rtPrecision') }}: {{ t('mkb.common.unknown') }}
-        </p>
-        <div v-else-if="decimals === 3 && (!showMkbw || device.rtPrecision === 0.001)" ref="fstEl" class="fst wall-plate">
-          <Switch v-model="fineStep" :label="t('perf.fineStep')" :describedby="fineStepDescId" />
-          <span :id="fineStepDescId" class="fst__desc num">{{ fineStep ? t('perf.fineStepOn') : t('perf.fineStepOff') }}</span>
-          <InfoTip :text="t('perf.fineStepTip')" />
+        <div v-if="showFineStep" ref="fstEl" class="fst wall-plate">
+          <div class="fst__left">
+            <Switch v-model="fineStep" :label="t('perf.fineStep')" :describedby="fineStepDescId" />
+            <span :id="fineStepDescId" class="fst__desc num">{{ fineStep ? t('perf.fineStepOn') : t('perf.fineStepOff') }}</span>
+            <InfoTip :text="t('perf.fineStepTip')" />
+          </div>
+          <TravelCopyBar
+            :copy-disabled="!!copyReason"
+            :copy-reason="copyReason"
+            :copied-text="copiedText"
+            :paste-count="pasteIds.length"
+            :paste-disabled="pasteDisabled"
+            :paste-reason="pasteReason"
+            @copy="copyTravel"
+            @paste="pasteTravel"
+            @forget="clipboard.clear()"
+          />
+        </div>
+        <div v-else class="copy-bar">
+          <p v-if="isGeneric && device.unknown.rtPrecision" class="fst__desc wall-plate" data-testid="travel-precision-unknown">
+            {{ t('settings.rtPrecision') }}: {{ t('mkb.common.unknown') }}
+          </p>
+          <TravelCopyBar
+            class="wall-plate"
+            :copy-disabled="!!copyReason"
+            :copy-reason="copyReason"
+            :copied-text="copiedText"
+            :paste-count="pasteIds.length"
+            :paste-disabled="pasteDisabled"
+            :paste-reason="pasteReason"
+            @copy="copyTravel"
+            @paste="pasteTravel"
+            @forget="clipboard.clear()"
+          />
         </div>
         <div ref="keptEl" class="kept" :class="{ 'kept--empty': !perf.keptNotices.length, 'wall-plate': perf.keptNotices.length > 0 }">
           <p class="kept__text num" role="status">{{ perf.keptNotices.map(keptText).join(' · ') }}</p>
@@ -1131,8 +1196,15 @@ const modeOptions = computed(() => [
 /* Saved presets: a second row with the same columns, so nothing in it can stretch row 1. */
 .editors { display: flex; flex-direction: column; gap: var(--s-4); }
 :root[data-wall] .editors { gap: 18px; }
-.fst { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--s-3); row-gap: var(--s-1); }
-:root[data-wall] .fst, :root[data-wall] .fst__desc.wall-plate { width: fit-content; }
+/* The copy controls never change the row's height: one row where they always fit, two rows below that. */
+.fst { display: flex; align-items: center; column-gap: var(--s-4); row-gap: var(--s-2); min-height: 28px; }
+.fst__left { flex: none; max-width: 100%; display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--s-3); row-gap: var(--s-1); }
+.copy-bar { display: flex; align-items: center; column-gap: var(--s-4); row-gap: var(--s-2); min-height: 28px; }
+@media (max-width: 1000px) {
+  .fst { flex-wrap: wrap; }
+  .fst > .tcopy { flex: 1 0 100%; }
+}
+:root[data-wall] .fst__desc.wall-plate { width: fit-content; }
 .fst__desc { font-size: var(--fs-label); color: var(--fg-2); }
 .kept { display: flex; align-items: center; gap: var(--s-2); font-size: var(--fs-label); color: var(--fg-2); }
 .kept--empty { margin-top: calc(-1 * var(--s-4)); }

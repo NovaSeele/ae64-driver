@@ -412,4 +412,13 @@ export const performanceEn: Record<keyof typeof performanceVi, string> = {
   'swl.fetch.manual': 'Manual way',
   'swl.pageBack': 'Back to connect screen',
   'swl.pageSub': 'Get a switch list from the maker’s page without connecting a keyboard here.',
+  'perf.copy': 'Copy values',
+  'perf.copyTip': 'Copy the mode, actuation, Rapid Trigger and deadzones of the selected keys.',
+  'perf.copied': 'Copied: {what}',
+  'perf.paste': 'Paste to {n|# key|# keys}',
+  'perf.pasteNone': 'Select keys to paste to.',
+  'perf.pasteLabel': 'Paste values',
+  'perf.pasted': 'Pasted to {n|# key|# keys}.',
+  'perf.copyForget': 'Forget the copied values',
+  'perf.pasteShort': 'Paste',
 };
