@@ -3,8 +3,8 @@
 // persistence across paste/tabs/profiles, drop on disconnect/reconnect (also when unmounted),
 // 0 HID on copy/forget, and frame equivalence with saved user presets.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createPinia, setActivePinia } from 'pinia';
-import { nextTick } from 'vue';
+import { createPinia, disposePinia, setActivePinia } from 'pinia';
+import { nextTick, watch } from 'vue';
 import { flushPromises, type VueWrapper } from '@vue/test-utils';
 import { MockTransport, PHYSICAL_KEYS } from '../src/protocol';
 import type { PerfMode } from '../src/protocol';
@@ -653,5 +653,130 @@ describe('R4: userPresets re-reads storage before writing and handles throwing s
     expect(store.presets.map((p) => p.name)).toEqual(['Stored', 'S1', 'S2']);
     store.remove(s1!.id);
     expect(store.presets.map((p) => p.name)).toEqual(['Stored', 'S2']);
+  });
+
+  it('persisted returns to true once storage accepts writes again, so another tab\'s preset is seen again', () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([makePreset('b1', 'Stored')]));
+    const store = useUserPresetsStore();
+    const setSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('QuotaExceededError'); });
+
+    expect(store.add('S1', vals)).not.toBeNull();
+    // While persisted=false, another tab's write in storage is ignored.
+    setSpy.mockRestore();
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([makePreset('b1', 'Stored'), makePreset('b2', 'FromB1')]));
+    window.dispatchEvent(new StorageEvent('storage', { key: STORAGE_KEY }));
+    expect(store.presets.map((p) => p.name)).toEqual(['Stored', 'S1']);
+
+    // Storage now accepts writes: a successful save flips persisted back to true.
+    expect(store.add('S2', vals)).not.toBeNull();
+    expect(store.presets.map((p) => p.name)).toEqual(['Stored', 'S1', 'S2']);
+
+    // Now another tab's preset IS seen again (both via storage event and on next write).
+    const withTabB = [...JSON.parse(localStorage.getItem(STORAGE_KEY)!), makePreset('b3', 'FromB2')];
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(withTabB));
+    window.dispatchEvent(new StorageEvent('storage', { key: STORAGE_KEY }));
+    expect(store.presets.map((p) => p.name)).toEqual(['Stored', 'S1', 'S2', 'FromB2']);
+
+    const withTabB3 = [...JSON.parse(localStorage.getItem(STORAGE_KEY)!), makePreset('b4', 'FromB3')];
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(withTabB3));
+    expect(store.add('S3', vals)).not.toBeNull();
+    expect(store.presets.map((p) => p.name)).toEqual(['Stored', 'S1', 'S2', 'FromB2', 'FromB3', 'S3']);
+  });
+
+  it('V2: storage event updates presets without writing, ignores other keys/unchanged data, respects persisted=false and scope disposal', () => {
+    const p1 = createPinia();
+    const p2 = createPinia();
+    try {
+      const s1 = useUserPresetsStore(p1);
+      const s2 = useUserPresetsStore(p2);
+      const changes = vi.fn();
+      const stop = watch(() => s1.presets, changes, { flush: 'sync' });
+      const setSpy = vi.spyOn(Storage.prototype, 'setItem');
+      const remSpy = vi.spyOn(Storage.prototype, 'removeItem');
+
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify([makePreset('b1', 'TabB')]));
+        setSpy.mockClear();
+        remSpy.mockClear();
+        window.dispatchEvent(new StorageEvent('storage', { key: STORAGE_KEY }));
+        expect(s1.presets.map((p) => p.name)).toEqual(['TabB']);
+        expect(s2.presets.map((p) => p.name)).toEqual(['TabB']);
+        expect(changes).toHaveBeenCalledTimes(1);
+        expect(setSpy).not.toHaveBeenCalled();
+        expect(remSpy).not.toHaveBeenCalled();
+
+        // Identical content in storage does not replace the ref.
+        window.dispatchEvent(new StorageEvent('storage', { key: STORAGE_KEY }));
+        expect(changes).toHaveBeenCalledTimes(1);
+
+        // Other key changes nothing.
+        localStorage.setItem(STORAGE_KEY, JSON.stringify([makePreset('b2', 'TabB2')]));
+        window.dispatchEvent(new StorageEvent('storage', { key: 'ae64.theme' }));
+        expect(s1.presets.map((p) => p.name)).toEqual(['TabB']);
+        expect(changes).toHaveBeenCalledTimes(1);
+
+        // Disposing p2 unregisters its listener without disturbing p1.
+        disposePinia(p2);
+        window.dispatchEvent(new StorageEvent('storage', { key: STORAGE_KEY }));
+        expect(s1.presets.map((p) => p.name)).toEqual(['TabB2']);
+        expect(s2.presets.map((p) => p.name)).toEqual(['TabB']);
+
+        // key: null (storage cleared) clears p1.
+        localStorage.clear();
+        window.dispatchEvent(new StorageEvent('storage', { key: null }));
+        expect(s1.presets).toEqual([]);
+
+        // Refused write (persisted=false): storage events keep this session's list.
+        setSpy.mockImplementation(() => { throw new DOMException('QuotaExceededError'); });
+        expect(s1.add('LocalOnly', vals)).not.toBeNull();
+        window.dispatchEvent(new StorageEvent('storage', { key: STORAGE_KEY }));
+        window.dispatchEvent(new StorageEvent('storage', { key: null }));
+        expect(s1.presets.map((p) => p.name)).toEqual(['LocalOnly']);
+      } finally {
+        stop();
+      }
+    } finally {
+      disposePinia(p1);
+      disposePinia(p2);
+      setActivePinia(createPinia());
+    }
+  });
+
+  it('V2: 6 presets, tab A deletes p1, tab B saves one -> undo toast closes, stale Undo loses no preset; unchanged storage event keeps toast open', async () => {
+    const six = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6'].map((n) => makePreset(n, n));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(six));
+    await setup({ select: [W], uniform: true });
+
+    const presetToasts = () => useToast().items.value.filter((x) => x.kind === 'info' && !!x.action);
+    const rowNames = () => [...document.body.querySelectorAll<HTMLElement>('.preset-row .preset__name')].map((el) => el.textContent);
+
+    // Tab A deletes p1 -> 5 presets, undo toast opens.
+    document.body.querySelectorAll<HTMLButtonElement>('.preset-x')[0].click();
+    await flushPromises();
+    expect(rowNames()).toEqual(['p2', 'p3', 'p4', 'p5', 'p6']);
+    expect(presetToasts()).toHaveLength(1);
+    const undoAction = presetToasts()[0].action!;
+
+    // Storage event for another key or with unchanged list must keep the undo toast open.
+    window.dispatchEvent(new StorageEvent('storage', { key: 'ae64.theme' }));
+    window.dispatchEvent(new StorageEvent('storage', { key: STORAGE_KEY }));
+    await flushPromises();
+    expect(presetToasts()).toHaveLength(1);
+
+    // Tab B saves a preset into storage and fires storage event -> Tab A shows all 6 and closes the stale undo toast.
+    const fromB = [...JSON.parse(localStorage.getItem(STORAGE_KEY)!), makePreset('fromB', 'fromB')];
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(fromB));
+    window.dispatchEvent(new StorageEvent('storage', { key: STORAGE_KEY }));
+    await flushPromises();
+
+    expect(presetToasts()).toHaveLength(0);
+    expect(rowNames()).toEqual(['p2', 'p3', 'p4', 'p5', 'p6', 'fromB']);
+
+    // Even if Tab A invokes the stale Undo callback, no preset is lost (p6 stays).
+    undoAction.run();
+    await flushPromises();
+    expect(rowNames()).toEqual(['p2', 'p3', 'p4', 'p5', 'p6', 'fromB']);
+    expect((JSON.parse(localStorage.getItem(STORAGE_KEY)!) as { name: string }[]).map((p) => p.name))
+      .toEqual(['p2', 'p3', 'p4', 'p5', 'p6', 'fromB']);
   });
 });

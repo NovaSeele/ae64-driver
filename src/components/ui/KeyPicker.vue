@@ -138,6 +138,7 @@ defineExpose({ focusSearch: () => searchInput.value?.focus() });
       <input
         ref="searchInput"
         v-model="query"
+        :data-app-keys="query ? undefined : ''"
         type="search"
         role="combobox"
         aria-autocomplete="list"

@@ -1,9 +1,10 @@
 // User-saved key selection groups for the connected keyboard (QOL §6).
 // Lives in localStorage only (ae64.keyGroups); saving, selecting or deleting never sends anything to the keyboard.
 import { defineStore } from 'pinia';
-import { computed, ref } from 'vue';
+import { computed, onScopeDispose, ref } from 'vue';
 import { isAe64 } from '../protocol';
 import {
+  OWN_GROUPS_KEY,
   OWN_GROUPS_MAX,
   OWN_GROUP_NAME_MAX,
   groupNameKey,
@@ -24,6 +25,25 @@ export interface ResolvedOwnGroup extends OwnKeyGroup {
   ids: number[];
 }
 
+function sameOwnGroupsData(a: OwnGroupsData, b: OwnGroupsData): boolean {
+  if (a === b) return true;
+  const keysA = Object.keys(a.boards);
+  const keysB = Object.keys(b.boards);
+  if (keysA.length !== keysB.length) return false;
+  for (const k of keysA) {
+    const la = a.boards[k];
+    const lb = b.boards[k];
+    if (!lb || la.length !== lb.length) return false;
+    for (let i = 0; i < la.length; i++) {
+      if (la[i].name !== lb[i].name || la[i].keys.length !== lb[i].keys.length) return false;
+      for (let j = 0; j < la[i].keys.length; j++) {
+        if (la[i].keys[j] !== lb[i].keys[j]) return false;
+      }
+    }
+  }
+  return true;
+}
+
 export const useOwnGroupsStore = defineStore('ownGroups', () => {
   const device = useDeviceStore();
   const data = ref<OwnGroupsData>(readOwnGroups());
@@ -32,6 +52,17 @@ export const useOwnGroupsStore = defineStore('ownGroups', () => {
   function currentData(): OwnGroupsData {
     if (!persisted) return data.value;
     return tryReadOwnGroups() ?? data.value;
+  }
+
+  // Other open tabs follow a change (key is null when storage was cleared); never write from here.
+  function onStorage(e: StorageEvent): void {
+    if (e.key !== OWN_GROUPS_KEY && e.key !== null) return;
+    const next = currentData();
+    if (!sameOwnGroupsData(data.value, next)) data.value = next;
+  }
+  if (typeof window !== 'undefined') {
+    window.addEventListener('storage', onStorage);
+    onScopeDispose(() => window.removeEventListener('storage', onStorage));
   }
 
   const layoutKey = computed(() => layoutKeyOf({

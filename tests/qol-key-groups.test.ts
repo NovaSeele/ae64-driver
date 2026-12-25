@@ -3,9 +3,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { createPinia, setActivePinia } from 'pinia';
+import { createPinia, disposePinia, setActivePinia } from 'pinia';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
-import { defineComponent, h, nextTick, ref } from 'vue';
+import { defineComponent, h, nextTick, ref, watch } from 'vue';
 import { createMemoryHistory, createRouter } from 'vue-router';
 import {
   OWN_GROUPS_KEY,
@@ -300,6 +300,99 @@ describe('useOwnGroupsStore: sharing, isolation, limits and partial boards', () 
     expect(own.groups.map((g) => g.name)).toEqual(['Stored', 'S1', 'S2']);
     expect(own.remove('S1')).toBe(true);
     expect(own.groups.map((g) => g.name)).toEqual(['Stored', 'S2']);
+  });
+
+  it('ownGroups.remove with refused storage keeps the group removed in this session', async () => {
+    await demo('max');
+    const own = useOwnGroupsStore();
+    expect(own.save('G1', [0])).not.toBeNull();
+    expect(own.save('G2', [1])).not.toBeNull();
+
+    // Refuse setItem while storage still holds G1 and G2 -> remove('G1') marks persisted=false and keeps G1 gone.
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('QuotaExceededError'); });
+    vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => { throw new DOMException('QuotaExceededError'); });
+    expect(own.remove('G1')).toBe(true);
+    expect(own.groups.map((g) => g.name)).toEqual(['G2']);
+
+    // A later storage event or save must not resurrect G1 from the stale storage.
+    window.dispatchEvent(new StorageEvent('storage', { key: OWN_GROUPS_KEY }));
+    expect(own.groups.map((g) => g.name)).toEqual(['G2']);
+    expect(own.save('G3', [2])).not.toBeNull();
+    expect(own.groups.map((g) => g.name)).toEqual(['G2', 'G3']);
+
+    // Removing the last group when removeItem refuses also keeps the list empty in this session.
+    expect(own.remove('G2')).toBe(true);
+    expect(own.remove('G3')).toBe(true);
+    expect(own.groups).toEqual([]);
+    window.dispatchEvent(new StorageEvent('storage', { key: OWN_GROUPS_KEY }));
+    expect(own.groups).toEqual([]);
+  });
+
+  it('V2: storage event updates groups without writing, ignores other keys/unchanged data, respects persisted=false and scope disposal', async () => {
+    const p1 = createPinia();
+    const p2 = createPinia();
+    try {
+      setActivePinia(p1);
+      const d1 = await demo('max');
+      const own1 = useOwnGroupsStore(p1);
+      setActivePinia(p2);
+      await demo('max');
+      const own2 = useOwnGroupsStore(p2);
+
+      const k0 = keyCoord(d1.keys[0]);
+      const k1 = keyCoord(d1.keys[1]);
+      const changes = vi.fn();
+      const stop = watch(() => own1.groups, changes, { flush: 'sync' });
+      const setSpy = vi.spyOn(Storage.prototype, 'setItem');
+      const remSpy = vi.spyOn(Storage.prototype, 'removeItem');
+
+      try {
+        // Another tab saves TabB -> storage event updates both active Pinia instances without writing storage.
+        localStorage.setItem(OWN_GROUPS_KEY, JSON.stringify({ v: 1, boards: { ae64: [{ name: 'TabB', keys: [k0] }] } }));
+        setSpy.mockClear();
+        remSpy.mockClear();
+        window.dispatchEvent(new StorageEvent('storage', { key: OWN_GROUPS_KEY }));
+        expect(own1.groups.map((g) => g.name)).toEqual(['TabB']);
+        expect(own2.groups.map((g) => g.name)).toEqual(['TabB']);
+        expect(changes).toHaveBeenCalledTimes(1);
+        expect(setSpy).not.toHaveBeenCalled();
+        expect(remSpy).not.toHaveBeenCalled();
+
+        // Identical storage event does not replace the ref (no extra watch trigger).
+        window.dispatchEvent(new StorageEvent('storage', { key: OWN_GROUPS_KEY }));
+        expect(changes).toHaveBeenCalledTimes(1);
+
+        // Event for another key changes nothing.
+        localStorage.setItem(OWN_GROUPS_KEY, JSON.stringify({ v: 1, boards: { ae64: [{ name: 'TabB2', keys: [k1] }] } }));
+        window.dispatchEvent(new StorageEvent('storage', { key: 'ae64.theme' }));
+        expect(own1.groups.map((g) => g.name)).toEqual(['TabB']);
+        expect(changes).toHaveBeenCalledTimes(1);
+
+        // Dispose p2: p2 stops following storage events while p1 continues independently.
+        disposePinia(p2);
+        window.dispatchEvent(new StorageEvent('storage', { key: OWN_GROUPS_KEY }));
+        expect(own1.groups.map((g) => g.name)).toEqual(['TabB2']);
+        expect(own2.groups.map((g) => g.name)).toEqual(['TabB']);
+
+        // Storage cleared (key: null) clears p1's groups.
+        localStorage.clear();
+        window.dispatchEvent(new StorageEvent('storage', { key: null }));
+        expect(own1.groups).toEqual([]);
+
+        // Refused write (persisted=false): storage events keep this session's list.
+        setSpy.mockImplementation(() => { throw new DOMException('QuotaExceededError'); });
+        expect(own1.save('LocalOnly', [0])).not.toBeNull();
+        expect(own1.groups.map((g) => g.name)).toEqual(['LocalOnly']);
+        window.dispatchEvent(new StorageEvent('storage', { key: OWN_GROUPS_KEY }));
+        window.dispatchEvent(new StorageEvent('storage', { key: null }));
+        expect(own1.groups.map((g) => g.name)).toEqual(['LocalOnly']);
+      } finally {
+        stop();
+      }
+    } finally {
+      disposePinia(p1);
+      disposePinia(p2);
+    }
   });
 });
 
@@ -739,6 +832,28 @@ describe('SelectionBar + OwnGroups popover UI, focus, shortcuts, Esc (M) and 0 H
       expect(popSaveBtn().textContent!.trim()).toBe(saveText);
     }
     await setLocale('vi');
+  });
+
+  it('V2: open popover shows a group saved in another tab at once and offers Replace for its name', async () => {
+    const { device, sel, ownBtn } = await mountWithBoard();
+    sel.selectMany([16, 29]);
+    await ownBtn().trigger('click');
+    await nextTick();
+    expect(popButtons()).toHaveLength(0);
+
+    await typeName('TabB');
+    expect(popSaveBtn().textContent!.trim()).toBe(tr('sel.ownSave', { n: 2 }));
+
+    localStorage.setItem(OWN_GROUPS_KEY, JSON.stringify({
+      v: 1,
+      boards: { ae64: [{ name: 'TabB', keys: [keyCoord(device.keys[0])] }] },
+    }));
+    window.dispatchEvent(new StorageEvent('storage', { key: OWN_GROUPS_KEY }));
+    await nextTick();
+
+    expect(popButtons()).toHaveLength(1);
+    expect(popButtons()[0].textContent).toContain('TabB');
+    expect(popSaveBtn().textContent!.trim()).toBe(tr('sel.ownReplace', { name: 'TabB' }));
   });
 });
 

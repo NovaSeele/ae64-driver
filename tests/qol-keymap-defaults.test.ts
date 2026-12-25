@@ -871,4 +871,90 @@ describe('7c. Back to default button', () => {
     await flushPromises();
     expect(dlgTitle()).toBe(t('keymap.restoreDefaultTitle'));
   });
+
+  it('V1: Ctrl+Z after "Về mặc định" restores codes (1 key and 10 keys); with text it leaves keymap alone; Esc once clears text, twice clears selection', async () => {
+    await connectAe64();
+    const keymap = useKeymapStore();
+    const sel = useSelectionStore();
+    const history = useHistoryStore();
+    const sync = useSyncStore();
+    const w = await mountKeymapPage();
+    await waitDefaultsLoaded();
+    const removeShortcuts = history.installShortcuts();
+
+    try {
+      const kCaps = keyByName('Caps');
+      const defCaps = keymap.defaults[0][kCaps.id]!;
+      keymap.activeLayer = 0;
+      keymap.applyKeycode([kCaps.id], 0x0005); // B
+      await sync.flush();
+
+      const defaultBtn = () => w.get<HTMLButtonElement>('[data-testid="keymap-quick-default"]').element;
+      const searchInput = () => w.get<HTMLInputElement>('.kp__search input').element;
+
+      // 1. Single key reset with focus on button -> focus lands in empty search (data-app-keys=""), Ctrl+Z restores B.
+      sel.select(kCaps.id);
+      await nextTick();
+      defaultBtn().focus();
+      await w.get('[data-testid="keymap-quick-default"]').trigger('click');
+      await nextTick();
+      expect(keymap.values[0][kCaps.id]).toBe(defCaps);
+      expect(document.activeElement).toBe(searchInput());
+      expect(searchInput().hasAttribute('data-app-keys')).toBe(true);
+
+      const ctrlZ1 = new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true });
+      searchInput().dispatchEvent(ctrlZ1);
+      await nextTick();
+      expect(ctrlZ1.defaultPrevented).toBe(true);
+      expect(keymap.values[0][kCaps.id]).toBe(0x0005);
+
+      // 2. 10 keys reset via dialog confirmation -> focus lands in empty search, Ctrl+Z restores all 10 keys.
+      const ten = PHYSICAL_KEYS.slice(0, 10).map((k) => k.id);
+      keymap.applyKeycode(ten, 0x0005);
+      await sync.flush();
+      sel.selectMany(ten, 'replace');
+      await nextTick();
+      defaultBtn().focus();
+      await w.get('[data-testid="keymap-quick-default"]').trigger('click');
+      await flushPromises();
+      const confirmBtn = [...document.body.querySelectorAll('button')].find((b) => b.textContent?.trim() === t('keymap.restoreDefaultConfirm', { n: 10 }))!;
+      confirmBtn.click();
+      await flushPromises();
+      expect(document.activeElement).toBe(searchInput());
+      expect(keymap.values[0][ten[0]]).toBe(keymap.defaults[0][ten[0]]);
+
+      // Typing text in search removes data-app-keys: Ctrl+Z belongs to the input and does NOT touch the keymap.
+      await w.get('.kp__search input').setValue('caps');
+      await nextTick();
+      expect(searchInput().hasAttribute('data-app-keys')).toBe(false);
+      const ctrlZText = new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true });
+      searchInput().dispatchEvent(ctrlZText);
+      await nextTick();
+      expect(ctrlZText.defaultPrevented).toBe(false);
+      expect(keymap.values[0][ten[0]]).toBe(keymap.defaults[0][ten[0]]);
+
+      // Esc once clears the text and keeps the key selection (and focus in search).
+      searchInput().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      await nextTick();
+      expect(searchInput().value).toBe('');
+      expect(searchInput().hasAttribute('data-app-keys')).toBe(true);
+      expect(sel.ids).toEqual(ten);
+
+      // Now empty: Ctrl+Z restores all 10 keys to B.
+      const ctrlZ10 = new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true });
+      searchInput().dispatchEvent(ctrlZ10);
+      await nextTick();
+      expect(ctrlZ10.defaultPrevented).toBe(true);
+      for (const id of ten) expect(keymap.values[0][id]).toBe(0x0005);
+
+      // Esc a second time (on empty search) clears selection and moves focus to the keyboard plate.
+      searchInput().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      await nextTick();
+      expect(sel.ids).toEqual([]);
+      expect((document.activeElement as HTMLElement | null)?.hasAttribute('data-key')).toBe(true);
+      await sync.flush();
+    } finally {
+      removeShortcuts();
+    }
+  });
 });

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import { MockTransport, PHYSICAL_KEYS } from '../src/protocol';
+import { checkPerformanceWrite } from '../src/protocol/safety';
 import { findSwitch } from '../src/protocol/switches';
 import { useDeviceStore } from '../src/stores/device';
 import { useSyncStore } from '../src/stores/sync';
@@ -151,5 +152,49 @@ describe('write guard memory', () => {
     expect(seen).toHaveLength(8);
     expect(seen[0].axisV2Id).toBe(UR.axisV2Id);
     expect(seen[seen.length - 1].axisV2Id).toBe(APOLLO.axisV2Id);
+  });
+
+  it('keeps the page\'s own read history across 10 more reads after a switch change so undo and restore are not refused', async () => {
+    const device = useDeviceStore();
+    await device.connectDemo();
+    const mock = device.transport as MockTransport;
+    // Start W with an unlisted triple (only allowed back because the key reported it on this connection).
+    const ORIG = { axisV2Id: 0x5555, axisRangeMax: 3310, axisCoefficient: 20500 };
+    (mock as unknown as { axis: Map<string, { calibrate: number; axisV2Id: number; axisRangeMax: number; axisCoefficient: number }> })
+      .axis.set(`${W.row}:${W.col}`, { calibrate: 1, ...ORIG });
+
+    const perf = usePerformanceStore();
+    await perf.load();
+    const origRec = { ...perf.values[W.id] };
+    expect(origRec).toMatchObject(ORIG);
+
+    const apollo = findSwitch(perf.catalog, 4208)!;
+    perf.applySwitch({ kind: 'catalog', entry: apollo }, [W.id]);
+    await useSyncStore().flush();
+    expect(perf.values[W.id]).toMatchObject(APOLLO);
+
+    // 10 more reads of the key through both the transport and the store's noteFresh history.
+    for (let i = 0; i < 10; i++) {
+      const read = await mock.getPerformance(W);
+      perf.noteRead(device.activeProfile, W.id, read);
+    }
+
+    // Store's own read history (seenFor) still allows restoring the original triple.
+    const restoreCandidate = { ...perf.values[W.id], ...ORIG };
+    expect(checkPerformanceWrite(restoreCandidate, perf.seenFor(W.id), { intervalRt: true, boardIdHex: device.info?.boardIdHex })).toBeNull();
+
+    // Undo is not refused and puts the original triple back.
+    useHistoryStore().undo();
+    await useSyncStore().flush();
+    expect(useSyncStore().state).toBe('saved');
+    expect(await mock.getPerformance(W)).toMatchObject(ORIG);
+    expect(perf.values[W.id]).toMatchObject(ORIG);
+
+    // Redo back to Apollo, then restoreAxis (which checks perf.seenFor) is also not refused.
+    useHistoryStore().redo();
+    await useSyncStore().flush();
+    const res = await perf.restoreAxis({ [W.id]: origRec });
+    expect(res).toEqual({ restored: [W.id], failed: [], refused: [] });
+    expect(await mock.getPerformance(W)).toMatchObject(ORIG);
   });
 });

@@ -1,9 +1,9 @@
 // QOL-1 item 5 (5a, 5b, 5c): macro names (data + store + inline rename), copy to another slot, bulk delay.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Pinia } from 'pinia';
+import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia';
 import { flushPromises, mount } from '@vue/test-utils';
 import type { VueWrapper } from '@vue/test-utils';
-import { nextTick } from 'vue';
+import { nextTick, watch } from 'vue';
 import { createMemoryHistory, createRouter } from 'vue-router';
 import type { Router } from 'vue-router';
 import MacroPage from '../src/pages/MacroPage.vue';
@@ -286,6 +286,87 @@ describe('5a. useMacroNamesStore persistence and isolation', () => {
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('QuotaExceededError'); });
     expect(() => s2.rename(2, 'Session Only')).not.toThrow();
     expect(s2.names[2]).toBe('Session Only');
+  });
+
+  it('V2: storage event updates macro names without writing, ignores other keys/unchanged data, respects persisted=false and scope disposal', async () => {
+    fakeProfilePollInterval();
+    const p1 = createPinia();
+    const p2 = createPinia();
+    try {
+      setActivePinia(p1);
+      const d1 = useDeviceStore(p1);
+      await d1.connectDemo('max');
+      const s1 = useMacroNamesStore(p1);
+
+      setActivePinia(p2);
+      const d2 = useDeviceStore(p2);
+      await d2.connectDemo('max');
+      const s2 = useMacroNamesStore(p2);
+
+      const bk = s1.boardKey!;
+      const changes = vi.fn();
+      const stop = watch(() => s1.names, changes, { flush: 'sync' });
+      const setSpy = vi.spyOn(Storage.prototype, 'setItem');
+      const remSpy = vi.spyOn(Storage.prototype, 'removeItem');
+
+      try {
+        // Another tab writes slot 0 -> storage event updates both Pinia instances without writing storage.
+        localStorage.setItem(MACRO_NAMES_KEY, JSON.stringify({ v: 1, boards: { [bk]: { at: 10, names: { 0: 'FromB' } } } }));
+        setSpy.mockClear();
+        remSpy.mockClear();
+        window.dispatchEvent(new StorageEvent('storage', { key: MACRO_NAMES_KEY }));
+        expect(s1.names).toEqual({ 0: 'FromB' });
+        expect(s2.names).toEqual({ 0: 'FromB' });
+        expect(changes).toHaveBeenCalledTimes(1);
+        expect(setSpy).not.toHaveBeenCalled();
+        expect(remSpy).not.toHaveBeenCalled();
+
+        // Identical storage event does not replace the ref.
+        window.dispatchEvent(new StorageEvent('storage', { key: MACRO_NAMES_KEY }));
+        expect(changes).toHaveBeenCalledTimes(1);
+
+        // Other key changes nothing.
+        localStorage.setItem(MACRO_NAMES_KEY, JSON.stringify({ v: 1, boards: { [bk]: { at: 20, names: { 0: 'FromB2' } } } }));
+        window.dispatchEvent(new StorageEvent('storage', { key: 'ae64.theme' }));
+        expect(s1.names).toEqual({ 0: 'FromB' });
+        expect(changes).toHaveBeenCalledTimes(1);
+
+        // Disposing s2 unregisters its listener without disturbing s1.
+        s2.$dispose();
+        window.dispatchEvent(new StorageEvent('storage', { key: MACRO_NAMES_KEY }));
+        expect(s1.names).toEqual({ 0: 'FromB2' });
+        expect(s2.names).toEqual({ 0: 'FromB' });
+
+        // key: null (storage cleared) clears p1.
+        localStorage.clear();
+        window.dispatchEvent(new StorageEvent('storage', { key: null }));
+        expect(s1.names).toEqual({});
+
+        // Refused write (persisted=false): storage events keep this session's names.
+        setSpy.mockImplementation(() => { throw new DOMException('QuotaExceededError'); });
+        s1.rename(1, 'SessionOne');
+        s1.rename(2, 'SessionTwo');
+        expect(s1.names).toEqual({ 1: 'SessionOne', 2: 'SessionTwo' });
+        window.dispatchEvent(new StorageEvent('storage', { key: MACRO_NAMES_KEY }));
+        window.dispatchEvent(new StorageEvent('storage', { key: null }));
+        expect(s1.names).toEqual({ 1: 'SessionOne', 2: 'SessionTwo' });
+
+        // Once storage accepts writes again, another tab's name is seen again.
+        setSpy.mockRestore();
+        s1.rename(3, 'PersistedAgain');
+        expect(s1.names).toEqual({ 1: 'SessionOne', 2: 'SessionTwo', 3: 'PersistedAgain' });
+        localStorage.setItem(MACRO_NAMES_KEY, JSON.stringify({ v: 1, boards: { [bk]: { at: 30, names: { 0: 'TabBAfter' } } } }));
+        window.dispatchEvent(new StorageEvent('storage', { key: MACRO_NAMES_KEY }));
+        expect(s1.names).toEqual({ 0: 'TabBAfter' });
+      } finally {
+        stop();
+        if (d1.transport) await d1.disconnect({ flush: false });
+        if (d2.transport) await d2.disconnect({ flush: false });
+      }
+    } finally {
+      disposePinia(p1);
+      disposePinia(p2);
+    }
   });
 });
 

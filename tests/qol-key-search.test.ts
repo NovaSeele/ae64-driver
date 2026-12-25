@@ -125,11 +125,17 @@ describe('7d. Pure keySearch ordering and IME Enter guard', () => {
 // ----------------------------------------------------------------- 2. KeyPicker Enter, outline, ARIA, IME & macroNames
 
 describe('7d & 5a. KeyPicker search Enter, screen-reader active descendant and macro names', () => {
-  it('empty box keeps group view, has no outline/activedescendant, and Enter does nothing', async () => {
+  it('empty box keeps group view, has no outline/activedescendant, marks data-app-keys only when empty, and Enter does nothing', async () => {
     activeWrapper = mount(KeyPicker, { attachTo: document.body });
     const input = activeWrapper.find<HTMLInputElement>('input[type="search"]');
     expect(activeWrapper.find('.kp__key--enter').exists()).toBe(false);
     expect(input.attributes('aria-activedescendant')).toBeUndefined();
+    expect(input.element.hasAttribute('data-app-keys')).toBe(true);
+
+    await input.setValue('a');
+    expect(input.element.hasAttribute('data-app-keys')).toBe(false);
+    await input.setValue('');
+    expect(input.element.hasAttribute('data-app-keys')).toBe(true);
 
     dispatchEnter(input.element);
     await nextTick();
@@ -348,8 +354,9 @@ describe('7d. OutputPicker search Enter, ordering and IME guard', () => {
     });
     const input = activeWrapper.find<HTMLInputElement>('input[type="search"]');
 
-    // Empty search: no outline, Enter does nothing.
+    // Empty search: no outline, no data-app-keys (OutputPicker lives in dialogs), Enter does nothing.
     expect(activeWrapper.find('.op__key--enter').exists()).toBe(false);
+    expect(input.element.hasAttribute('data-app-keys')).toBe(false);
     dispatchEnter(input.element);
     await nextTick();
     expect(activeWrapper.emitted('pick')).toBeUndefined();

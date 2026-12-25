@@ -3,7 +3,7 @@
 // entry is validated and clamped on load; applying one still goes through performance.apply, which clamps again to each
 // key's own range and the connected model's precision.
 import { defineStore } from 'pinia';
-import { ref } from 'vue';
+import { onScopeDispose, ref } from 'vue';
 import { LIMITS } from './performance';
 
 export interface UserPreset {
@@ -96,6 +96,16 @@ function tryRead(): UserPreset[] | null {
   return out.slice(0, USER_PRESET_MAX);
 }
 
+function samePresetList(a: readonly UserPreset[], b: readonly UserPreset[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i], y = b[i];
+    if (PRESET_FIELDS.some((f) => x[f] !== y[f])) return false;
+  }
+  return true;
+}
+
 export const useUserPresetsStore = defineStore('userPresets', () => {
   const presets = ref<UserPreset[]>(tryRead() ?? []);
   let persisted = true;
@@ -103,6 +113,17 @@ export const useUserPresetsStore = defineStore('userPresets', () => {
   function currentList(): UserPreset[] {
     if (!persisted) return presets.value;
     return tryRead() ?? presets.value;
+  }
+
+  // Other open tabs follow a change (key is null when storage was cleared); never write from here.
+  function onStorage(e: StorageEvent): void {
+    if (e.key !== STORAGE_KEY && e.key !== null) return;
+    const next = currentList();
+    if (!samePresetList(presets.value, next)) presets.value = next;
+  }
+  if (typeof window !== 'undefined') {
+    window.addEventListener('storage', onStorage);
+    onScopeDispose(() => window.removeEventListener('storage', onStorage));
   }
 
   function persist(list: UserPreset[]): void {

@@ -55,10 +55,6 @@ function parseJson(raw: string): unknown {
   try { return JSON.parse(raw); } catch { return null; }
 }
 
-function getStorage(key: string): string | null {
-  try { return typeof localStorage === 'undefined' ? null : localStorage.getItem(key); } catch { return null; }
-}
-
 function setStorage(key: string, value: string): boolean {
   try {
     localStorage.setItem(key, value);
@@ -108,9 +104,15 @@ export function macroNamesValid(raw: string): boolean {
   return true;
 }
 
-/** Reads untrusted localStorage data, dropping invalid boards/entries and capping to MACRO_NAMES_BOARD_MAX. */
-export function readMacroNamesStore(): MacroNamesData {
-  const raw = getStorage(MACRO_NAMES_KEY);
+/** Reads untrusted localStorage data, or null if storage is unavailable or throws. */
+function tryReadMacroNamesStore(): MacroNamesData | null {
+  let raw: string | null;
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    raw = localStorage.getItem(MACRO_NAMES_KEY);
+  } catch {
+    return null;
+  }
   if (raw === null) return { v: 1, boards: {} };
   const v = parseJson(raw);
   if (!isPlain(v) || v.v !== 1 || !isPlain(v.boards)) return { v: 1, boards: {} };
@@ -129,32 +131,45 @@ export function readMacroNamesStore(): MacroNamesData {
   return { v: 1, boards: trimBoards(boards) };
 }
 
-/** Macro names for one board (slot index 0..15 → name). Empty when the board key is null or unknown. */
-export function readMacroNames(boardKey: string | null | undefined): Record<number, string> {
+/** Reads untrusted localStorage data, dropping invalid boards/entries and capping to MACRO_NAMES_BOARD_MAX. */
+export function readMacroNamesStore(): MacroNamesData {
+  return tryReadMacroNamesStore() ?? { v: 1, boards: {} };
+}
+
+/** Macro names for one board (slot index 0..15 → name), or null if storage is unavailable or throws. */
+export function tryReadMacroNames(boardKey: string | null | undefined): Record<number, string> | null {
   if (!boardKey || !isMacroBoardKey(boardKey)) return {};
-  const board = readMacroNamesStore().boards[boardKey];
+  const data = tryReadMacroNamesStore();
+  if (!data) return null;
+  const board = data.boards[boardKey];
   if (!board) return {};
   const out: Record<number, string> = {};
   for (const [k, name] of Object.entries(board.names)) out[Number(k)] = name;
   return out;
 }
 
-/** Sets or removes one macro slot's name for a board; returns false if localStorage refused the write. */
-export function writeMacroName(
+/** Macro names for one board (slot index 0..15 → name). Empty when the board key is null or unknown. */
+export function readMacroNames(boardKey: string | null | undefined): Record<number, string> {
+  return tryReadMacroNames(boardKey) ?? {};
+}
+
+/** Replaces one board's macro names in localStorage; returns false if localStorage refused the write. */
+export function writeBoardMacroNames(
   boardKey: string | null | undefined,
-  index: number,
-  name: string,
+  slotNames: Readonly<Record<number, string>>,
   opts: { now?: number } = {},
 ): boolean {
   if (!boardKey || !isMacroBoardKey(boardKey)) return false;
-  if (!Number.isInteger(index) || index < 0 || index >= MACRO_SLOTS) return false;
-  const cleaned = cleanMacroName(name);
-  const data = readMacroNamesStore();
+  const data = tryReadMacroNamesStore();
+  if (!data) return false;
+  const names: Record<string, string> = {};
+  for (const [k, raw] of Object.entries(slotNames)) {
+    const idx = Number(k);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= MACRO_SLOTS) continue;
+    const cleaned = cleanMacroName(raw);
+    if (cleaned) names[String(idx)] = cleaned;
+  }
   const prev = data.boards[boardKey];
-  const names: Record<string, string> = prev ? { ...prev.names } : {};
-  const key = String(index);
-  if (cleaned) names[key] = cleaned;
-  else delete names[key];
   if (!Object.keys(names).length) {
     if (!prev) return true;
     delete data.boards[boardKey];
@@ -166,4 +181,16 @@ export function writeMacroName(
   return Object.keys(data.boards).length
     ? setStorage(MACRO_NAMES_KEY, JSON.stringify(data))
     : removeStorage(MACRO_NAMES_KEY);
+}
+
+/** Sets or removes one macro slot's name for a board; returns false if localStorage refused the write. */
+export function writeMacroName(
+  boardKey: string | null | undefined,
+  index: number,
+  name: string,
+  opts: { now?: number } = {},
+): boolean {
+  if (!boardKey || !isMacroBoardKey(boardKey)) return false;
+  if (!Number.isInteger(index) || index < 0 || index >= MACRO_SLOTS) return false;
+  return writeBoardMacroNames(boardKey, { ...readMacroNames(boardKey), [index]: name }, opts);
 }
