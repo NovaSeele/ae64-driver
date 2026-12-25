@@ -10,7 +10,7 @@ import MacroPage from '../src/pages/MacroPage.vue';
 import ActionTable from '../src/components/macro/ActionTable.vue';
 import {
   MACRO_NAMES_BOARD_MAX, MACRO_NAMES_KEY, MACRO_NAME_MAX,
-  cleanMacroName, macroBoardKey, macroNamesValid, readMacroNames, readMacroNamesStore, writeMacroName,
+  cleanMacroName, macroBoardKey, macroNamesValid, readMacroNames, readMacroNamesStore, writeBoardMacroNames, writeMacroName,
 } from '../src/data/macroNames';
 import { useMacroNamesStore } from '../src/stores/macroNames';
 import { useDeviceStore } from '../src/stores/device';
@@ -223,6 +223,22 @@ describe('5a. macroNames pure data, validation, corruption and board bound', () 
     expect(localStorage.getItem(MACRO_NAMES_KEY)).toBeNull();
     expect(cleanMacroName('  Mua\u202E súng  ')).toBe('Mua súng');
   });
+
+  it('V6: when getItem throws while setItem works, writeBoardMacroNames writes nothing and other keyboards stay intact', () => {
+    expect(writeBoardMacroNames(SERIAL_2, { 0: 'OtherBoard' }, { now: 100 })).toBe(true);
+    const getSpy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('blocked'); });
+    const setSpy = vi.spyOn(Storage.prototype, 'setItem');
+    const remSpy = vi.spyOn(Storage.prototype, 'removeItem');
+
+    expect(writeBoardMacroNames(SERIAL_1, { 0: 'ShouldNotWrite' }, { now: 200 })).toBe(false);
+    expect(writeMacroName(SERIAL_1, 1, 'AlsoNotWritten', { now: 201 })).toBe(false);
+    expect(setSpy).not.toHaveBeenCalled();
+    expect(remSpy).not.toHaveBeenCalled();
+
+    getSpy.mockRestore();
+    expect(readMacroNames(SERIAL_2)).toEqual({ 0: 'OtherBoard' });
+    expect(readMacroNames(SERIAL_1)).toEqual({});
+  });
 });
 
 // ----------------------------------------------------------------- 2. Store: reload, per-board, demo separation, full storage
@@ -367,6 +383,52 @@ describe('5a. useMacroNamesStore persistence and isolation', () => {
       disposePinia(p1);
       disposePinia(p2);
     }
+  });
+
+  it('V4: rename starts from storage, keeping a slot written there without a storage event', async () => {
+    fakeProfilePollInterval();
+    const p = pinias.freshPinia();
+    const d = useDeviceStore(p);
+    await d.connectDemo('max');
+    const s = useMacroNamesStore(p);
+    const bk = s.boardKey!;
+
+    // Another tab stores a name for slot 2 without a storage event reaching this tab.
+    localStorage.setItem(MACRO_NAMES_KEY, JSON.stringify({
+      v: 1,
+      boards: { [bk]: { at: 10, names: { 2: 'OtherTabSlot2' } } },
+    }));
+    expect(s.names).toEqual({});
+
+    s.rename(3, 'ThisTabSlot3');
+    expect(s.names).toEqual({ 2: 'OtherTabSlot2', 3: 'ThisTabSlot3' });
+    expect(readMacroNames(bk)).toEqual({ 2: 'OtherTabSlot2', 3: 'ThisTabSlot3' });
+  });
+
+  it('V5: persisted resets when another keyboard connects, so another tab renaming on B is followed', async () => {
+    fakeProfilePollInterval();
+    const p = pinias.freshPinia();
+    const d = useDeviceStore(p);
+    await d.connectDemo('max');
+    const s = useMacroNamesStore(p);
+
+    // Refused save on keyboard A marks persisted = false.
+    const setSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('QuotaExceededError');
+    });
+    s.rename(0, 'UnsavedOnA');
+    expect(s.names).toEqual({ 0: 'UnsavedOnA' });
+    setSpy.mockRestore();
+
+    // Connect keyboard B; another tab renames slot 1 on B -> this tab follows.
+    await d.connectDemo('pro');
+    const bkB = s.boardKey!;
+    localStorage.setItem(MACRO_NAMES_KEY, JSON.stringify({
+      v: 1,
+      boards: { [bkB]: { at: 20, names: { 1: 'TabBOnPro' } } },
+    }));
+    window.dispatchEvent(new StorageEvent('storage', { key: MACRO_NAMES_KEY }));
+    expect(s.names).toEqual({ 1: 'TabBOnPro' });
   });
 });
 

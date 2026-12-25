@@ -2443,16 +2443,208 @@ describe('boardPlan: half-pair recovery, sensor fields, item-level leaving, macr
     const srcWithoutMacros = toSource(nowNull);
     srcWithoutMacros.settings!.rgbSleep = 30;
     expect(planBoard(srcWithoutMacros, nowNull, { kind: 'restore', targets: [], macros: true, settings: true }, ctx).ok).toBe(true);
-    expect(diffSection('macros', null, base, nowNull, ctx)).toEqual([]);
+    expect(diffSection('macros', null, base, nowNull, ctx)).toEqual([
+      { section: 'macros', profile: null, kind: 'macro', reason: 'missing' },
+    ]);
     expect(diffSection('macros', null, nowNull, base, ctx)).toEqual([]);
-    expect(planPutBack('macros', null, base, nowNull, ctx)).toEqual({
-      plan: { mode: null, macros: [], profiles: [], settings: {}, left: [] },
-      cannot: [],
-    });
+    const pbBaseFromNull = planPutBack('macros', null, base, nowNull, ctx);
+    expect(pbBaseFromNull.cannot).toEqual([]);
+    expect(pbBaseFromNull.plan.macros).toHaveLength(MACRO_SLOTS);
+    const firstNonEmpty = pbBaseFromNull.plan.macros.findIndex((m) => m.actions.length > 0);
+    expect(firstNonEmpty).toBeGreaterThan(0);
+    expect(pbBaseFromNull.plan.macros.slice(0, firstNonEmpty).every((m) => m.actions.length === 0)).toBe(true);
+    expect(pbBaseFromNull.plan.macros.slice(firstNonEmpty).every((m) => m.actions.length > 0)).toBe(true);
     expect(planPutBack('macros', null, nowNull, base, ctx)).toEqual({
       plan: { mode: null, macros: [], profiles: [], settings: {}, left: [] },
       cannot: [],
     });
+  });
+
+  it('F2: overwriting an unknown unwritable keycode (0x9999) is listed in factory (planBoard, newFactoryKeys, planPutBack), unless omitted from source', async () => {
+    const { board: now, ctx } = await readMock('max');
+    const q = keyByName('Q');
+    const w = keyByName('W');
+    now.profiles[0].keymap[0][q.id] = 0x9999;
+
+    // 1. Source overwrites 0x9999 with 0x0004: written in keymap and listed in factory.
+    const src = toSource(now);
+    src.profiles[0].keymap![0][q.id] = 0x0004;
+    const sel: Selection = { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false };
+    const res = planBoard(src, now, sel, ctx);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.plan.profiles[0].keymap).toEqual([{ layer: 0, id: q.id, code: 0x0004, was: 0x9999 }]);
+    expect(res.plan.profiles[0].factory).toEqual([{ layer: 0, id: q.id, code: 0x0004, factory: 0x9999 }]);
+    assertAllFramesSafe(res.plan, now, ctx);
+
+    // newFactoryKeys picks up a newly appearing unwritable code too.
+    const emptyPlan = planBoard(toSource(now), now, sel, ctx);
+    expect(emptyPlan.ok).toBe(true);
+    if (emptyPlan.ok) {
+      expect(newFactoryKeys(res.plan, emptyPlan.plan)).toEqual([{ profile: 0, layer: 0, id: q.id }]);
+    }
+
+    // 2. Partial source with no code for Q: Q is neither written nor listed in factory.
+    const partialSrc: BoardSource = {
+      boardIdHex: now.boardIdHex,
+      profiles: [{ index: 0, name: '', keymap: { 0: { [w.id]: 0x0005 } } }],
+    };
+    const rPartial = planBoard(partialSrc, now, sel, ctx);
+    expect(rPartial.ok).toBe(true);
+    if (rPartial.ok) {
+      expect(rPartial.plan.profiles[0].keymap).toEqual([{ layer: 0, id: w.id, code: 0x0005, was: now.profiles[0].keymap[0][w.id] }]);
+      expect(rPartial.plan.profiles[0].factory).toEqual([]);
+    }
+
+    // 3. planPutBack('keymap'): overwriting 0x9999 currently on keyboard lists it in factory; putting 0x9999 back goes to cannot ('guard').
+    const beforeKnown = structuredClone(now);
+    beforeKnown.profiles[0].keymap[0][q.id] = 0x0004;
+    const pbOver = planPutBack('keymap', 0, beforeKnown, now, ctx);
+    expect(pbOver.cannot).toEqual([]);
+    expect(pbOver.plan.profiles[0].keymap).toEqual([{ layer: 0, id: q.id, code: 0x0004, was: 0x9999 }]);
+    expect(pbOver.plan.profiles[0].factory).toEqual([{ layer: 0, id: q.id, code: 0x0004, factory: 0x9999 }]);
+
+    const pbRestoreUnk = planPutBack('keymap', 0, now, beforeKnown, ctx);
+    expect(pbRestoreUnk.plan.profiles).toEqual([]);
+    expect(pbRestoreUnk.cannot).toEqual([expect.objectContaining({ section: 'keymap', profile: 0, kind: 'keymap', layer: 0, id: q.id, reason: 'guard' })]);
+  });
+
+  it('G7: Fn rule is judged on the keymap that will be, not on the keymap of now', async () => {
+    const { board: now, ctx } = await readMock('max');
+    const q = keyByName('Q');
+    const sel: Selection = { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false };
+
+    // Case 1: keyboard has plain key on Main and Transparent on Fn1..Fn3; source puts Fn1 on Main AND a code on Fn1 -> left on both layers.
+    const nowPlain = structuredClone(now);
+    nowPlain.profiles[0].keymap[0][q.id] = 0x0004;
+    nowPlain.profiles[0].keymap[1][q.id] = 0x0001;
+    nowPlain.profiles[0].keymap[2][q.id] = 0x0001;
+    nowPlain.profiles[0].keymap[3][q.id] = 0x0001;
+    const srcBothBad = toSource(nowPlain);
+    srcBothBad.profiles[0].keymap![0][q.id] = 0xf101;
+    srcBothBad.profiles[0].keymap![1][q.id] = 0x0005;
+    const rBad = planBoard(srcBothBad, nowPlain, sel, ctx);
+    expect(rBad.ok).toBe(true);
+    if (rBad.ok) {
+      expect(rBad.plan.profiles[0].keymap).toEqual([]);
+      expect(rBad.plan.left).toEqual([
+        { section: 'keymap', profile: 0, kind: 'keymap', layer: 0, id: q.id, reason: 'fn_rule' },
+        { section: 'keymap', profile: 0, kind: 'keymap', layer: 1, id: q.id, reason: 'fn_rule' },
+      ]);
+    }
+
+    // Case 2 (reverse): keyboard has Fn1 on Main and Transparent above; source puts plain key on Main AND a code on Fn1 -> both written.
+    const nowFn = structuredClone(nowPlain);
+    nowFn.profiles[0].keymap[0][q.id] = 0xf101;
+    const srcBothGood = toSource(nowFn);
+    srcBothGood.profiles[0].keymap![0][q.id] = 0x0004;
+    srcBothGood.profiles[0].keymap![1][q.id] = 0x0005;
+    const rGood = planBoard(srcBothGood, nowFn, sel, ctx);
+    expect(rGood.ok).toBe(true);
+    if (rGood.ok) {
+      expect(rGood.plan.left).toEqual([]);
+      expect(rGood.plan.profiles[0].keymap).toEqual([
+        { layer: 0, id: q.id, code: 0x0004, was: 0xf101 },
+        { layer: 1, id: q.id, code: 0x0005, was: 0x0001 },
+      ]);
+    }
+  });
+
+  it('G8: a pair left for travel_not_writable where only one half differs lists only that differing key', async () => {
+    const { board: now, ctx } = await readMock('max');
+    const a = keyByName('A');
+    const d = keyByName('D');
+    const sel: Selection = { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false };
+
+    const socdA: AdvancedRecord = { mode: 6, row: a.row, col: a.col, type: 'SOCD', pairedRow: d.row, pairedCol: d.col, keycodes: [0x04, 0x07], delay: 5, socdMode: 1 };
+    const socdD: AdvancedRecord = { mode: 6, row: d.row, col: d.col, type: 'SOCD', pairedRow: a.row, pairedCol: a.col, keycodes: [0x07, 0x04], delay: 5, socdMode: 2 };
+    // Keyboard has half-pair on A (equal to source's A), D is NONE, and A's travel cannot be restored after reset.
+    now.profiles[0].advanced[a.id] = structuredClone(socdA);
+    now.profiles[0].advanced[d.id] = { mode: 0, row: d.row, col: d.col, type: 'NONE' };
+    now.profiles[0].travel[a.id] = { ...now.profiles[0].travel[a.id], mode: 1, rtFirstTouch: 0 };
+
+    const src = toSource(now);
+    src.profiles[0].advanced![a.id] = structuredClone(socdA);
+    src.profiles[0].advanced![d.id] = structuredClone(socdD);
+
+    const res = planBoard(src, now, sel, ctx);
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.plan.profiles[0].advanced).toEqual([]);
+      expect(res.plan.left).toEqual([
+        { section: 'advanced', profile: 0, kind: 'advanced', id: d.id, reason: 'travel_not_writable' },
+      ]);
+    }
+  });
+
+  it('G9: a bad lighting base does not drop the palette or LED pages of the same area', async () => {
+    const { board: now, ctx } = await readMock('max');
+    const sel: Selection = { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false };
+    const src = toSource(now);
+    src.profiles[0].lighting![0].base.brightness = 150;
+    src.profiles[0].lighting![0].palette[1] = { r: 11, g: 22, b: 33, hue: 0 };
+    src.profiles[0].lighting![0].leds[0] = { r: 44, g: 55, b: 66, custom: true };
+
+    const res = planBoard(src, now, sel, ctx);
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.plan.left).toEqual([
+        { section: 'lighting', profile: 0, kind: 'lightBase', area: 0, reason: 'bad_lighting_base' },
+      ]);
+      expect(res.plan.profiles[0].lighting.map((op) => (op.type === 'leds' ? `leds:${op.area}:${op.page}` : `${op.type}:${op.area}`))).toEqual([
+        'palette:0', 'leds:0:0',
+      ]);
+    }
+  });
+
+  it('G10: a bad rgbSleep does not drop a differing shakeOptimization', async () => {
+    const { board: now, ctx } = await readMock('max');
+    const sel: Selection = { kind: 'restore', targets: [], macros: false, settings: true };
+    const src = toSource(now);
+    src.settings!.rgbSleep = -1;
+    src.settings!.shakeOptimization = !now.settings.shakeOptimization;
+
+    const res = planBoard(src, now, sel, ctx);
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.plan.left).toEqual([
+        { section: 'settings', profile: null, kind: 'rgbSleep', reason: 'bad_rgb_sleep' },
+      ]);
+      expect(res.plan.settings).toEqual({ shakeOptimization: !now.settings.shakeOptimization });
+    }
+  });
+
+  it('G11: macros are ordered by change (delta), not by new length (slot 1: 0->300, slot 5: 800->400 => slot 5 first)', async () => {
+    const { board: base, ctx } = await readMock('max');
+    const sel: Selection = { kind: 'restore', targets: [], macros: true, settings: false };
+    const now = structuredClone(base);
+    for (let id = 0; id < MACRO_SLOTS; id++) {
+      now.macros![id] = { meta: { id, valid: false, actionCount: 0, repeatCount: 1, mode: 0 }, actions: [] };
+    }
+    now.macros![5] = { meta: { id: 5, valid: true, actionCount: 800, repeatCount: 1, mode: 0 }, actions: makeActions(800) };
+
+    const src = toSource(now);
+    src.macros![1] = { meta: { id: 1, valid: true, actionCount: 300, repeatCount: 1, mode: 0 }, actions: makeActions(300) };
+    src.macros![5] = { meta: { id: 5, valid: true, actionCount: 400, repeatCount: 1, mode: 0 }, actions: makeActions(400) };
+
+    const res = planBoard(src, now, sel, ctx);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.plan.macros.map((m) => m.id)).toEqual([5, 1]);
+
+    // Running total never exceeds capacity 960 when slot 5 shrinks first.
+    let running = MACRO_SLOTS + 800;
+    for (const op of res.plan.macros) {
+      const curLen = now.macros![op.id].meta.valid ? now.macros![op.id].actions.length : 0;
+      running += op.actions.length - curLen;
+      expect(running).toBeLessThanOrEqual(ctx.macroSpace.capacity);
+    }
+
+    // planPutBack uses the same delta-first order too (before: slot 1=300, slot 5=400; now: slot 1=0, slot 5=800).
+    const after = expectedAfter(now, res.plan, ctx);
+    const pb = planPutBack('macros', null, after, now, ctx);
+    expect(pb.cannot).toEqual([]);
+    expect(pb.plan.macros.map((m) => m.id)).toEqual([5, 1]);
   });
 
   it('catches single travel-field diffs, first/last LED pages, put-back over new MT/TGL/END, and out-of-order source profiles', async () => {

@@ -1249,7 +1249,7 @@ function planKeymap(
 
   for (const entry of pending) {
     profPlan.keymap.push(entry);
-    if (BLOCKED_KEYCODES.has(entry.was)) {
+    if (!isWritableKeycode(entry.was)) {
       profPlan.factory.push({ layer: entry.layer, id: entry.id, code: entry.code, factory: entry.was });
     }
   }
@@ -1839,7 +1839,11 @@ export function diffSection(
 
   switch (section) {
     case 'macros': {
-      if (want.macros === null || got.macros === null) return diffs;
+      if (want.macros === null) return diffs;
+      if (got.macros === null) {
+        diffs.push({ section, profile: null, kind: 'macro', reason: 'missing' });
+        return diffs;
+      }
       for (let id = 0; id < MACRO_SLOTS; id++) {
         const w = findMacro(want, id);
         const g = findMacro(got, id);
@@ -1986,18 +1990,20 @@ export function planPutBack(
 
   switch (section) {
     case 'macros': {
-      if (before.macros === null || now.macros === null) return { plan, cannot };
+      if (before.macros === null) return { plan, cannot };
       for (let id = 0; id < MACRO_SLOTS; id++) {
         const bm = findMacro(before, id);
+        if (!bm) continue;
         const nm = findMacro(now, id);
-        if (!bm || !nm || macroExactEqual(bm, nm)) continue;
+        if (nm && macroExactEqual(bm, nm)) continue;
         if (isMacroEmpty(bm)) {
-          const mode = MACRO_MODES.includes(nm.meta.mode as MacroMode) ? nm.meta.mode : 0;
+          const refMeta = nm ? nm.meta : bm.meta;
+          const mode = MACRO_MODES.includes(refMeta.mode as MacroMode) ? refMeta.mode : 0;
           const meta: MacroMeta = {
             id,
             valid: true,
             actionCount: 0,
-            repeatCount: storedRepeat({ mode, repeatCount: nm.meta.repeatCount }),
+            repeatCount: storedRepeat({ mode, repeatCount: refMeta.repeatCount }),
             mode,
           };
           const res = tryBuildFrame(() => encodeMacroMeta(meta));
@@ -2084,7 +2090,7 @@ export function planPutBack(
             continue;
           }
           profPlan.keymap.push({ layer, id: k.id, code: bCode, was: nCode });
-          if (BLOCKED_KEYCODES.has(nCode)) profPlan.factory.push({ layer, id: k.id, code: bCode, factory: nCode });
+          if (!isWritableKeycode(nCode)) profPlan.factory.push({ layer, id: k.id, code: bCode, factory: nCode });
         }
       }
       if (profileHasWrites(profPlan)) plan.profiles.push(profPlan);

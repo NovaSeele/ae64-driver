@@ -1090,4 +1090,49 @@ describe('boardPlan run against MockTransport', () => {
       await mock.close();
     }
   });
+
+  it('F1: write one macro on the mock, re-read as null -> one missing difference, put-back writes all 16 slots and board equals before', async () => {
+    const mock = new RunMock({ seed: 'max' });
+    const { board: before, ctx } = await readFullBoard(mock);
+
+    // Write one macro (slot 1) on the mock.
+    const source = toSource(before);
+    const acts: MacroAction[] = [
+      { down: true, delay: 20, keycode: 0x04 },
+      { down: false, delay: 15, keycode: 0x04 },
+    ];
+    source.macros![1] = { meta: { id: 1, valid: true, actionCount: 2, repeatCount: 3, mode: 1 }, actions: acts };
+    const res = planBoard(source, before, { kind: 'restore', targets: [], macros: true, settings: false }, ctx);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.plan.macros.map((m) => m.id)).toEqual([1]);
+
+    await executePlan(mock, res.plan, ctx, before);
+    const want = expectedAfter(before, res.plan, ctx);
+
+    // Re-read after write with macros unreadable (null): diffSection reports one `missing` difference.
+    const { board: afterWrite } = await readFullBoard(mock);
+    const gotNull: LiveBoard = { ...afterWrite, macros: null };
+    expect(diffSection('macros', null, want, gotNull, ctx)).toEqual([
+      { section: 'macros', profile: null, kind: 'macro', reason: 'missing' },
+    ]);
+
+    // Put-back from null writes all 16 slots of `before` (clears first, then non-empty), and board equals `before` afterwards.
+    mock.outLog.length = 0;
+    const pb = planPutBack('macros', null, before, gotNull, ctx);
+    expect(pb.cannot).toEqual([]);
+    expect(pb.plan.macros).toHaveLength(MACRO_SLOTS);
+    expect(new Set(pb.plan.macros.map((m) => m.id)).size).toBe(MACRO_SLOTS);
+    const firstNonEmpty = pb.plan.macros.findIndex((m) => m.actions.length > 0);
+    expect(firstNonEmpty).toBeGreaterThan(0);
+    expect(pb.plan.macros.slice(0, firstNonEmpty).every((m) => m.actions.length === 0)).toBe(true);
+    expect(pb.plan.macros.slice(firstNonEmpty).every((m) => m.actions.length > 0)).toBe(true);
+
+    await executePlan(mock, pb.plan, ctx, before);
+    assertWriteLogSafe(mock.outLog);
+
+    const { board: afterPb } = await readFullBoard(mock);
+    assertAllSectionsEqual(before, afterPb, ctx);
+    await mock.close();
+  });
 });

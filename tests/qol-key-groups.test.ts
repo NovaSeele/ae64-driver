@@ -394,6 +394,25 @@ describe('useOwnGroupsStore: sharing, isolation, limits and partial boards', () 
       disposePinia(p2);
     }
   });
+
+  it('V3: another tab changing the keys of a group (same name and same count) is followed by this tab', async () => {
+    const device = await demo('max');
+    const own = useOwnGroupsStore();
+    expect(own.save('FPS', [0, 1])).toEqual({
+      name: 'FPS',
+      keys: [keyCoord(device.keys[0]), keyCoord(device.keys[1])],
+    });
+
+    const newKeys = [keyCoord(device.keys[2]), keyCoord(device.keys[3])];
+    localStorage.setItem(OWN_GROUPS_KEY, JSON.stringify({
+      v: 1,
+      boards: { ae64: [{ name: 'FPS', keys: newKeys }] },
+    }));
+    window.dispatchEvent(new StorageEvent('storage', { key: OWN_GROUPS_KEY }));
+
+    expect(own.groups).toEqual([{ name: 'FPS', keys: newKeys }]);
+    expect(own.resolved[0].ids).toEqual([2, 3]);
+  });
 });
 
 describe('SelectionBar + OwnGroups popover UI, focus, shortcuts, Esc (M) and 0 HID', () => {
