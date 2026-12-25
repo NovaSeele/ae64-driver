@@ -1278,9 +1278,13 @@ const modeOptions = computed(() => [
 :root[data-wall] .kept--empty { margin-top: -18px; }
 .kept__text { flex: 1 1 auto; min-width: 0; margin: 0; }
 .saved { display: grid; grid-template-columns: repeat(var(--cols, 3), minmax(0, 1fr)); gap: var(--s-4); align-items: start; }
-.saved__card { grid-column: 1; }
-.saved[data-cols='3'] .saved__board { grid-column: 2 / 4; }
-.saved[data-cols='2'] .saved__board { grid-column: 2; }
+.saved__card { grid-column: var(--cols, 3); grid-row: 1; }
+.saved[data-cols='3'] .saved__card { grid-column: 3; }
+.saved[data-cols='2'] .saved__card { grid-column: 2; }
+.saved[data-cols='1'] .saved__card { grid-column: 1; }
+.saved[data-cols='3'] .saved__board { grid-column: 1 / 3; grid-row: 1; }
+.saved[data-cols='2'] .saved__board { grid-column: 1; grid-row: 1; }
+.saved[data-cols='1'] .saved__board { grid-column: 1; grid-row: 2; }
 .pcol { display: flex; flex-direction: column; gap: var(--s-4); min-width: 0; }
 /* The grower of a column takes its spare height (Mode and RT split it); each puts it in a named region, never a blank tail. */
 .pcol > .grow { flex: 1 1 auto; }

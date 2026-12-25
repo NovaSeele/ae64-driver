@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { compileStyle, parse } from '@vue/compiler-sfc';
 import { createPinia, setActivePinia } from 'pinia';
 import { flushPromises } from '@vue/test-utils';
 import type { VueWrapper } from '@vue/test-utils';
@@ -27,9 +30,30 @@ function stubWidth(width: number) {
 }
 
 let w: VueWrapper | null = null;
+let injectedStyle: HTMLStyleElement | null = null;
+function injectTravelTabStyles(scopeId: string): void {
+  injectedStyle?.remove();
+  const src = readFileSync(resolve('src/components/performance/TravelTab.vue'), 'utf8');
+  const { descriptor } = parse(src);
+  const scoped = descriptor.styles.find((s) => s.scoped);
+  if (!scoped) throw new Error('TravelTab.vue missing scoped style');
+  const compiled = compileStyle({
+    source: scoped.content,
+    filename: 'src/components/performance/TravelTab.vue',
+    id: scopeId,
+    scoped: true,
+  });
+  expect(compiled.errors).toEqual([]);
+  const styleEl = document.createElement('style');
+  styleEl.textContent = compiled.code;
+  document.head.appendChild(styleEl);
+  injectedStyle = styleEl;
+}
 function teardown() {
   w?.unmount();
   w = null;
+  injectedStyle?.remove();
+  injectedStyle = null;
   document.body.innerHTML = '';
 }
 const setModeOf = (perf: Perf, keys: number[], mode: PerfMode) => {
@@ -91,15 +115,34 @@ describe('Performance columns', () => {
     expect(growing()).toEqual([]);
   });
 
-  it('the saved presets (own, whole keyboard) are in a second row below the grid, at 3 / 2 / 1 columns', async () => {
-    for (const [width, cols] of [[1440, 3], [1280, 2], [760, 1]] as const) {
+  it('the saved row puts Mẫu riêng in the last column and whole-keyboard presets to its left, at 3 / 2 / 1 columns', async () => {
+    const cases = [
+      [1440, 3, '3', '1', '1 / 3', '1'],
+      [1280, 2, '2', '1', '1', '1'],
+      [760, 1, '1', '1', '1', '2'],
+    ] as const;
+    for (const [width, cols, ownCol, ownRow, boardCol, boardRow] of cases) {
       stubWidth(width);
       await setup([W]);
       const saved = document.body.querySelector<HTMLElement>('.saved')!;
+      const scopeId = Array.from(saved.attributes).find((a) => a.name.startsWith('data-v-'))?.name;
+      expect(scopeId).toBeTruthy();
+      injectTravelTabStyles(scopeId!);
       expect(saved.previousElementSibling).toBe(document.body.querySelector('.grid')); // a row of its own, after row 1
+      expect(saved.dataset.cols).toBe(String(cols));
       expect(saved.style.getPropertyValue('--cols')).toBe(String(cols));
-      // own presets first, then the whole-keyboard presets
-      expect([...saved.querySelectorAll('.card')].map((c) => c.classList.contains('saved__board'))).toEqual([false, true]);
+      const cards = [...saved.querySelectorAll<HTMLElement>(':scope > .card')];
+      expect(cards).toHaveLength(2);
+      const own = saved.querySelector<HTMLElement>('.saved__card')!;
+      const board = saved.querySelector<HTMLElement>('.saved__board')!;
+      // DOM order puts Mẫu riêng first (used in 1-column layout); grid placement puts it in the last column at 2 / 3 columns
+      expect(cards).toEqual([own, board]);
+      const ownStyle = getComputedStyle(own);
+      const boardStyle = getComputedStyle(board);
+      expect(ownStyle.gridColumn).toBe(ownCol);
+      expect(ownStyle.gridRow).toBe(ownRow);
+      expect(boardStyle.gridColumn).toBe(boardCol);
+      expect(boardStyle.gridRow).toBe(boardRow);
       expect(document.body.querySelector('.grid .saved')).toBeNull();
       teardown();
     }

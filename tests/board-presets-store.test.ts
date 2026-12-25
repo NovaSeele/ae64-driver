@@ -174,6 +174,18 @@ describe('useBoardPresetsStore', () => {
     }
   });
 
+  it('keeps earlier in-memory presets when saving a second preset after storage refuses', () => {
+    const store = useBoardPresetsStore();
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError');
+    });
+    const first = store.save('First', sampleData(0.4));
+    expect(first.ok).toBe(true);
+    const second = store.save('Second', sampleData(0.6));
+    expect(second.ok).toBe(true);
+    expect(store.presets.map((p) => p.name)).toEqual(['First', 'Second']);
+  });
+
   it('handles storage quota/unavailability gracefully and follows storage events from other tabs', () => {
     const store = useBoardPresetsStore();
     const setSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
