@@ -56,7 +56,6 @@ export const macroVi = {
   'macro.assignedTo': 'Đang gán: {keys}',
   'macro.openKeymap': 'Mở Keymap',
 
-  'macro.capacityNote': 'Tối đa {n} thao tác mỗi macro.',
   'macro.readOnly': 'Bàn phím này chỉ xem được, chưa sửa được macro.',
   'macro.leaveTitle': 'Bỏ thay đổi chưa lưu?',
   'macro.leaveBody': 'Bạn đã sửa {names} nhưng chưa lưu vào bàn phím. Rời trang bây giờ sẽ mất các thay đổi này.',

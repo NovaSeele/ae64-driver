@@ -58,7 +58,6 @@ export const macroEn: Record<keyof typeof macroVi, string> = {
   'macro.assignedTo': 'Assigned: {keys}',
   'macro.openKeymap': 'Open Keymap',
 
-  'macro.capacityNote': 'Up to {n} actions per macro.',
   'macro.readOnly': 'This keyboard is view only: macros cannot be changed.',
   'macro.leaveTitle': 'Discard unsaved changes?',
   'macro.leaveBody': 'You edited {names} but did not save to the keyboard. Leaving now loses these changes.',

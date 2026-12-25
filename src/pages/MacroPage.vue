@@ -412,7 +412,6 @@ async function discard() {
             <span v-else-if="macro.waiting.has(s.id)" class="slot__dirty" :title="t('macro.waiting')" />
           </button>
         </div>
-        <p class="note">{{ t('macro.capacityNote', { n: macro.limit }) }}</p>
       </Card>
 
       <div id="macro-panel" class="main" role="tabpanel" :aria-labelledby="`macro-tab-${current}`">
@@ -575,7 +574,6 @@ async function discard() {
 .slot[aria-selected='true'] .slot__id { color: var(--acc); }
 .slot__count { flex: 1; font-size: var(--fs-label); color: var(--fg-3); }
 .slot--used .slot__count { color: var(--fg-2); }
-.note { margin: var(--s-3) 0 0; margin-top: auto; font-size: var(--fs-label); color: var(--fg-3); }
 .warn-note { margin: 0; padding: 10px 12px; border-radius: var(--r-control); background: var(--warn-soft); color: var(--warn); font-size: var(--fs-label); }
 .slot__dirty { width: 7px; height: 7px; border-radius: 50%; background: var(--warn); }
 

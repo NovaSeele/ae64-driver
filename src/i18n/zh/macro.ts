@@ -58,7 +58,6 @@ export const macroZh: Record<keyof typeof macroVi, string> = {
   'macro.assignedTo': '已分配：{keys}',
   'macro.openKeymap': '打开按键映射',
 
-  'macro.capacityNote': '每个宏最多 {n} 个动作。',
   'macro.readOnly': '此键盘仅可查看，无法修改宏。',
   'macro.leaveTitle': '放弃未保存的更改？',
   'macro.leaveBody': '你编辑了 {names} 但未保存到键盘。现在离开将丢失这些更改。',
