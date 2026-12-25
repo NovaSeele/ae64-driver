@@ -72,6 +72,8 @@ const baseZh: Record<keyof typeof base, string> = {
   'device.keyboardSwitched': '键盘已自行切换到配置 {n}。',
   'device.keyboardSwitchedDropped': '键盘已切换到配置 {n}。配置 {m} 的 {k|# 项未保存更改|# 项未保存更改}已放弃。',
   'device.keyboardSwitchedAlsoDropped': '配置 {m} 的 {k|# 项未保存更改|# 项未保存更改}已放弃。',
+  'device.keyboardMode': '键盘已自行切换到 {mode} 模式。',
+  'device.keyboardModeDropped': '键盘已切换到 {mode} 模式。{k} 项未保存的键位更改已放弃。',
   'device.busyWith': '正在执行{what}，完成后再切换配置。',
   'device.busy': '正在与键盘交互，请稍候重试。',
   'connect.title': '连接键盘',

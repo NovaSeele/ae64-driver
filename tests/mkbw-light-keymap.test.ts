@@ -513,7 +513,8 @@ describe('T4 — RG2 Keymap (max vs gmax + g75 row 0)', () => {
 
     const genExtras = genWindow.filter((r) => !isWriteCommand(r));
     expect(genExtras.map((r) => hexPrefix(r, 5))).toEqual([
-      '02 03 01 00 00', // step 1
+      '02 03 01 00 00', // step 1 profile
+      '02 04 01 00 00', // step 1 system mode
       '03 03 00 01 00', // D3 read-back
       '02 03 01 00 00', // step 4 (D4)
       '02 03 01 00 00', // step 6 (D4)
@@ -1101,15 +1102,15 @@ describe('T10 — RG3 Keymap W3 seen codes, D9 02 04 01 / 03 06, Settings reuse 
     await gen.sync.flush();
     expect(await gen.mock.getKeycode(k1, 0)).toBe(0x20e9);
 
-    // 2nd keymap.load(true) on same connection must NOT repeat D9
+    // 2nd keymap.load(true) on same connection must NOT repeat D9 (load() still checks 02 04 01 once)
     const reloadStart = gen.mock.frameLog.length;
     await gen.keymap.load(true);
     const reloadFrames = gen.mock.frameLog.slice(reloadStart).map((e) => e.req);
-    expect(reloadFrames.filter((r) => r[0] === 0x02 && r[1] === 0x04 && r[2] === 0x01)).toHaveLength(0);
+    expect(reloadFrames.filter((r) => r[0] === 0x02 && r[1] === 0x04 && r[2] === 0x01)).toHaveLength(1);
     expect(reloadFrames.filter((r) => r[0] === 0x03 && r[1] === 0x06)).toHaveLength(0);
   });
 
-  it('T10d: when Settings already loaded, D9 skips 02 04 01 and reuses settings.systemMode in 03 06 (kills MW3A2-15)', async () => {
+  it('T10d: when Settings already loaded, D9 skips 02 04 01 and reuses loadedMode in 03 06 (kills MW3A2-15)', async () => {
     const gen = await connectGenericAndEnable('g60', {
       overrideReply: (req) => {
         if (req[0] === 0x02 && req[1] === 0x04 && req[2] === 0x01) {
@@ -1128,7 +1129,8 @@ describe('T10 — RG3 Keymap W3 seen codes, D9 02 04 01 / 03 06, Settings reuse 
     await gen.keymap.load();
     const frames = gen.mock.frameLog.slice(start).map((e) => e.req);
 
-    expect(frames.filter((r) => r[0] === 0x02 && r[1] === 0x04 && r[2] === 0x01)).toHaveLength(0);
+    // 1 × 02 04 01 from keymap.load() itself; D9 adds 0 extra 02 04 01 and reuses mode 1 in 03 06.
+    expect(frames.filter((r) => r[0] === 0x02 && r[1] === 0x04 && r[2] === 0x01)).toHaveLength(1);
     const d9Frames = frames.filter((r) => r[0] === 0x03 && r[1] === 0x06);
     expect(d9Frames).toHaveLength(4 * gen.device.rows.length);
     for (const f of d9Frames) {

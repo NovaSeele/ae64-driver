@@ -367,8 +367,9 @@ export const useDiagnosticsStore = defineStore('diagnostics', () => {
           macros.push({ meta, actions });
         }
 
-        // A backup holds one profile: the keyboard must still be on the one it was read from (its P1–P4 keys, a switch).
+        // A backup holds one profile and one system-mode bank: both must still match the start of the read.
         if ((await t.getActiveProfile()) !== activeProfile) throw new Error(tr('diagnostics.backupProfileChanged'));
+        if ((await t.getSystemMode()) !== globalSettings.systemMode) throw new Error(tr('diagnostics.backupModeChanged'));
 
         const payload: BackupPayload = {
           schemaVersion: 1,
@@ -480,11 +481,26 @@ export const useDiagnosticsStore = defineStore('diagnostics', () => {
       let plan: RestorePlan;
       let modeSwitched = false;
       const old = { systemMode: 0, rgbSleep: 0, shakeOptimization: false };
+      let expectedMode = 0;
       /** The keyboard's own active profile when it is not the one the baseline was read from (nothing is written then). */
       let moved = null as number | null;
+      /** The keyboard's own system mode when it changed before the main write session. */
+      let modeMoved = null as number | null;
+      let modePutBackInMain = false;
       const factoryUnconfirmed = (p: RestorePlan) => {
         const shown = new Set((diff.factory ?? []).map((f) => `${f.layer}:${f.id}`));
         return p.factory.length > 0 && (!opts.factoryOk || p.factory.some((f) => !shown.has(`${f.layer}:${f.id}`)));
+      };
+      const publishFactoryDiff = (p: RestorePlan) => {
+        importDiff.value = {
+          payload,
+          keymapDiffCount: p.keys.length,
+          perfDiffCount: p.perf.length,
+          settingsDiffCount: Object.keys(p.settings).length,
+          unrestorable: p.unrestorable,
+          factory: p.factory,
+          refused: null,
+        };
       };
       /** Puts the old mode back before `why` is thrown; returns what to throw (another error when the board kept the new mode). */
       const revertMode = async (why: Error): Promise<Error> => {
@@ -493,8 +509,11 @@ export const useDiagnosticsStore = defineStore('diagnostics', () => {
           try {
             await device.withTransport(async (t) => {
               if (!t.connected) return;
+              device.forgetKeyboardMode();
               await t.setSystemMode(old.systemMode);
-              back = (await t.getSystemMode()) === old.systemMode;
+              const got = await t.getSystemMode();
+              device.noteKeyboardMode(got);
+              back = got === old.systemMode;
             }, { exclusive: true, what: tr('diagnostics.whatRestore') });
           } catch {
             // said below
@@ -521,12 +540,14 @@ export const useDiagnosticsStore = defineStore('diagnostics', () => {
         if (
           keymapStore.loadError || perfStore.loadError || settingsStore.loadError || !settingsStore.loaded
           || keymapStore.loadedProfile !== device.activeProfile || perfStore.loadedProfile !== device.activeProfile
+          || keymapStore.loadedMode !== settingsStore.systemMode
         ) {
           throw new Error(tr('diagnostics.importUnreadable'));
         }
         old.systemMode = settingsStore.systemMode;
         old.rgbSleep = settingsStore.rgbSleep;
         old.shakeOptimization = settingsStore.shakeOptimization;
+        expectedMode = old.systemMode;
 
         const fileMode = payload.globalSettings?.systemMode;
         if (fileMode !== undefined && fileMode !== old.systemMode) {
@@ -545,14 +566,19 @@ export const useDiagnosticsStore = defineStore('diagnostics', () => {
                 }
                 b2Wrote = true;
                 try {
+                  device.forgetKeyboardMode();
                   await t.setSystemMode(nextMode);
                   const got = await t.getSystemMode();
+                  device.noteKeyboardMode(got);
                   if (got !== nextMode) throw new Error(tr('sync.verifyMismatch'));
                 } catch (err) {
                   let back = true;
                   if (!t.connected) back = false;
                   else {
-                    try { await t.setSystemMode(old.systemMode); } catch { back = false; }
+                    try {
+                      device.forgetKeyboardMode();
+                      await t.setSystemMode(old.systemMode);
+                    } catch { back = false; }
                   }
                   const msg = err instanceof Error ? err.message : String(err);
                   throw new Error(tr(back ? 'diagnostics.restoreFailedBack' : 'diagnostics.restoreFailedUnsaved', {
@@ -578,11 +604,16 @@ export const useDiagnosticsStore = defineStore('diagnostics', () => {
               throw err;
             }
             modeSwitched = true;
+            expectedMode = nextMode;
 
             // B3: force a fresh keymap load from the target bank, then plan the full payload against it.
             keymapStore.forgetBank();
             await keymapStore.load(true);
-            if (keymapStore.loadError || keymapStore.loadedProfile !== device.activeProfile) {
+            if (
+              keymapStore.loadError
+              || keymapStore.loadedProfile !== device.activeProfile
+              || keymapStore.loadedMode !== nextMode
+            ) {
               throw await revertMode(new Error(tr('diagnostics.importUnreadable')));
             }
             try {
@@ -593,31 +624,23 @@ export const useDiagnosticsStore = defineStore('diagnostics', () => {
             if (factoryUnconfirmed(plan)) {
               const refusal = await revertMode(new RestoreRefusedError(tr('diagnostics.restoreFactoryUnconfirmed')));
               // B4: replace importDiff with the target bank's factory list so the open dialog updates for retry.
-              importDiff.value = {
-                ...(importDiff.value ?? {
-                  payload,
-                  keymapDiffCount: 0,
-                  perfDiffCount: plan.perf.length,
-                  settingsDiffCount: Object.keys(plan.settings).length,
-                  unrestorable: [],
-                  factory: [],
-                  refused: null,
-                }),
-                payload,
-                keymapDiffCount: plan.keys.length,
-                unrestorable: plan.unrestorable,
-                factory: plan.factory,
-              };
+              publishFactoryDiff(plan);
               throw refusal;
             }
           } else {
             plan = planNow(payload);
-            if (factoryUnconfirmed(plan)) throw new RestoreRefusedError(tr('diagnostics.restoreFactoryUnconfirmed'));
+            if (factoryUnconfirmed(plan)) {
+              publishFactoryDiff(plan);
+              throw new RestoreRefusedError(tr('diagnostics.restoreFactoryUnconfirmed'));
+            }
           }
         } else {
           plan = planNow(payload);
           // Factory keys are written over only when the user confirmed exactly these (the keyboard may have changed since).
-          if (factoryUnconfirmed(plan)) throw new RestoreRefusedError(tr('diagnostics.restoreFactoryUnconfirmed'));
+          if (factoryUnconfirmed(plan)) {
+            publishFactoryDiff(plan);
+            throw new RestoreRefusedError(tr('diagnostics.restoreFactoryUnconfirmed'));
+          }
         }
       } catch (err) {
         release();
@@ -645,6 +668,13 @@ export const useDiagnosticsStore = defineStore('diagnostics', () => {
             if (real !== device.activeProfile) {
               moved = real;
               throw new Error(tr('diagnostics.restoreProfileChanged', { n: real + 1 }));
+            }
+            const realMode = await t.getSystemMode();
+            if (realMode !== expectedMode) {
+              modeMoved = realMode;
+              throw new Error(tr('diagnostics.restoreModeChanged', {
+                mode: tr(realMode === 1 ? 'settings.systemModeMac' : 'settings.systemModeWin'),
+              }));
             }
             // 1. Keymap (only changed keys)
             if (plan.keys.length) {
@@ -681,7 +711,11 @@ export const useDiagnosticsStore = defineStore('diagnostics', () => {
             if (st.systemMode !== undefined || st.rgbSleep !== undefined || st.shakeOptimization !== undefined) {
               begin('settings');
               if (st.systemMode !== undefined && !modeSwitched) {
-                putBack.push(() => t.setSystemMode(old.systemMode));
+                putBack.push(async () => {
+                  device.forgetKeyboardMode();
+                  await t.setSystemMode(old.systemMode);
+                });
+                device.forgetKeyboardMode();
                 await t.setSystemMode(st.systemMode);
               }
               if (st.rgbSleep !== undefined) {
@@ -698,9 +732,11 @@ export const useDiagnosticsStore = defineStore('diagnostics', () => {
             }
           } catch (err) {
             if (section === null) {
-              if (modeSwitched && t.connected) {
+              if (modeSwitched && t.connected && modeMoved !== old.systemMode) {
                 try {
+                  device.forgetKeyboardMode();
                   await t.setSystemMode(old.systemMode);
+                  modePutBackInMain = true;
                 } catch {
                   const msg = err instanceof Error ? err.message : String(err);
                   throw new Error(tr('diagnostics.restoreFailedUnsaved', { section: tr('diagnostics.secSettings'), msg }));
@@ -728,7 +764,10 @@ export const useDiagnosticsStore = defineStore('diagnostics', () => {
             if (modeSwitched) {
               if (!t.connected) back = false;
               else {
-                try { await t.setSystemMode(old.systemMode); } catch { back = false; }
+                try {
+                  device.forgetKeyboardMode();
+                  await t.setSystemMode(old.systemMode);
+                } catch { back = false; }
               }
             }
             const said = !back ? 'diagnostics.restoreFailedUnsaved' : saved ? 'diagnostics.restoreFailedBack' : 'diagnostics.restoreFailedMayReturn';
@@ -742,8 +781,9 @@ export const useDiagnosticsStore = defineStore('diagnostics', () => {
         }, { exclusive: true, what: tr('diagnostics.whatRestore') });
       } catch (err) {
         restoreError = err instanceof Error ? err : new Error(String(err));
-        // Follow the keyboard (one toast; the reloads below then read the profile it is on).
+        // Follow the keyboard (one toast; the reloads below then read the profile/mode it is on).
         if (moved !== null) await device.profileChangedOnKeyboard(moved);
+        else if (modeMoved !== null && !modePutBackInMain) await device.followKeyboardMode(modeMoved);
       } finally {
         if (modeSwitched && restoreError) keymapStore.forgetBank();
         try {

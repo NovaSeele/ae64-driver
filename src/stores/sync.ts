@@ -45,6 +45,8 @@ export interface SyncJob {
   group?: SaveGroup;
   /** Onboard profile this job belongs to; never written while another profile is active. Omit for global data. */
   profile?: number;
+  /** System mode (`02 04 01`) the keymap was read in; never written while the keyboard is in another mode. */
+  keymapMode?: number | null;
   /** Resolve `'skip'` when nothing was written: the job is then neither committed nor verified. */
   write: (t: Ae64Transport) => Promise<void | 'skip'>;
   verify?: (t: Ae64Transport) => Promise<boolean>;
@@ -611,6 +613,12 @@ export const useSyncStore = defineStore('sync', () => {
     } = {
       read: false, error: null, errorMsg: null, moved: null, from: device.activeProfile, count: 0, after: null, wrote: 0,
     };
+    const modeGuard: {
+      read: boolean; error: unknown; errorMsg: StoredMessage | null;
+      real: number | null; moved: number | null; count: number;
+    } = {
+      read: false, error: null, errorMsg: null, real: null, moved: null, count: 0,
+    };
     try {
       await device.withTransport(async (t) => {
         const written: Entry[] = [];
@@ -649,6 +657,32 @@ export const useSyncStore = defineStore('sync', () => {
             problems.push({ label: labelMsg, reason: reasonMsg });
             drop(e, `${formatMessage(labelMsg)}: ${reason}`, dropped, reasonMsg);
             continue;
+          }
+          if (e.job.keymapMode !== undefined && device.modeReads !== 'no') {
+            if (!modeGuard.read) {
+              modeGuard.read = true;
+              try {
+                modeGuard.real = await t.getSystemMode();
+              } catch (err) {
+                modeGuard.error = err ?? new Error(tr('sync.error'));
+                modeGuard.errorMsg = err != null ? errorReasonDesc(err) : msg('sync.error');
+              }
+            }
+            if (modeGuard.error !== null) {
+              fail(e, modeGuard.error, modeGuard.errorMsg ?? errorReasonDesc(modeGuard.error));
+              continue;
+            }
+            if (modeGuard.real !== null && e.job.keymapMode !== modeGuard.real) {
+              modeGuard.moved = modeGuard.real;
+              const modeName = msg(modeGuard.real === 1 ? 'settings.systemModeMac' : 'settings.systemModeWin');
+              const reasonMsg = msg('device.keyboardMode', { mode: modeName });
+              const reason = formatMessage(reasonMsg);
+              const labelMsg = labelDescOf(e.job);
+              problems.push({ label: labelMsg, reason: reasonMsg });
+              drop(e, `${formatMessage(labelMsg)}: ${reason}`, [], reasonMsg);
+              modeGuard.count++;
+              continue;
+            }
           }
           try {
             if ((await e.job.write(t)) !== 'skip') written.push(e);
@@ -730,6 +764,12 @@ export const useSyncStore = defineStore('sync', () => {
           drop(e, `${formatLabel(e.job)}: ${reason}`, [], reasonMsg);
         }
       }
+    }
+    if (modeGuard.moved !== null && guard.moved === null) {
+      await device.followKeyboardMode(modeGuard.moved, modeGuard.count);
+      if (gen !== mine) return end(true, tr('sync.lost'));
+    } else if (modeGuard.real !== null && modeGuard.moved === null && device.keyboardMode === null) {
+      device.noteKeyboardMode(modeGuard.real);
     }
     reportDropped(dropped);
     for (const e of retry) if (!queued.has(e.job.key)) failed.set(e.job.key, e);
@@ -885,6 +925,13 @@ export const useSyncStore = defineStore('sync', () => {
       from: device.activeProfile,
       count: 0,
       f4Profile: null as number | null,
+    };
+    const modeGuard = {
+      real: null as number | null,
+      moved: null as number | null,
+      count: 0,
+      errMsg: null as StoredMessage | null,
+      errSource: 'other' as DropSource,
     };
 
     interface ValidatedEntry {
@@ -1251,6 +1298,32 @@ export const useSyncStore = defineStore('sync', () => {
           }
         }
 
+        const hasKeymapMode = validEntries.some((v) => v.entry.job.keymapMode !== undefined);
+        if (hasKeymapMode && guard.moved === null && !step1NoEcho && device.modeReads !== 'no') {
+          try {
+            modeGuard.real = await t.getSystemMode();
+          } catch (err) {
+            if (err instanceof GenericIdentityChangedError) {
+              identityDrifted = true;
+              throw err;
+            }
+            if (gen !== mine || !t.connected) {
+              transportClosed = true;
+              batchEnded = true;
+              return;
+            }
+            if (!device.noteModeReadMiss(err)) {
+              if (err instanceof NoEchoError) {
+                modeGuard.errMsg = msg('mkbw.feat.noEcho', { cmd: '02 04 01' });
+                modeGuard.errSource = 'own';
+              } else {
+                modeGuard.errMsg = errorReasonDesc(err);
+                modeGuard.errSource = err instanceof TransportTimeoutError ? 'timeout' : 'other';
+              }
+            }
+          }
+        }
+
         const runnable: ValidatedEntry[] = [];
         for (const v of validEntries) {
           const e = v.entry;
@@ -1277,6 +1350,24 @@ export const useSyncStore = defineStore('sync', () => {
             const lMsg = labelDescOf(e.job);
             problems.push({ label: lMsg, reason: reasonMsg, source: 'otherProfile' });
             dropOwn(e, `${formatMessage(lMsg)}: ${reason}`, dropped, reasonMsg, 'otherProfile');
+            continue;
+          }
+          if (e.job.keymapMode !== undefined && modeGuard.errMsg !== null) {
+            const reason = formatMessage(modeGuard.errMsg);
+            const lMsg = labelDescOf(e.job);
+            problems.push({ label: lMsg, reason: modeGuard.errMsg, source: modeGuard.errSource });
+            dropOwn(e, `${formatMessage(lMsg)}: ${reason}`, dropped, modeGuard.errMsg, modeGuard.errSource);
+            continue;
+          }
+          if (e.job.keymapMode !== undefined && modeGuard.real !== null && e.job.keymapMode !== modeGuard.real) {
+            modeGuard.moved = modeGuard.real;
+            const modeName = msg(modeGuard.real === 1 ? 'settings.systemModeMac' : 'settings.systemModeWin');
+            const reasonMsg = msg('device.keyboardMode', { mode: modeName });
+            const reason = formatMessage(reasonMsg);
+            const lMsg = labelDescOf(e.job);
+            problems.push({ label: lMsg, reason: reasonMsg, source: 'otherProfile' });
+            dropOwn(e, `${formatMessage(lMsg)}: ${reason}`, [], reasonMsg, 'otherProfile');
+            modeGuard.count++;
             continue;
           }
           runnable.push(v);
@@ -2094,6 +2185,13 @@ export const useSyncStore = defineStore('sync', () => {
       reported = true;
       if (gen !== mine) return fail(true, tr('sync.lost'), 'lost', msg('sync.lost'));
     }
+    if (modeGuard.moved !== null && guard.moved === null) {
+      await device.followKeyboardMode(modeGuard.moved, modeGuard.count);
+      reported = true;
+      if (gen !== mine) return fail(true, tr('sync.lost'), 'lost', msg('sync.lost'));
+    } else if (modeGuard.real !== null && modeGuard.moved === null && device.keyboardMode === null) {
+      device.noteKeyboardMode(modeGuard.real);
+    }
 
     if (batchEnded) {
       const closedWithoutStop = transportClosed && stopReason === null;
@@ -2470,6 +2568,39 @@ export const useSyncStore = defineStore('sync', () => {
     return gone.length;
   }
 
+  /** True when a job with `key` is queued or waiting to retry. */
+  function hasPending(key: string): boolean {
+    return queued.has(key) || failed.has(key);
+  }
+
+  /**
+   * Drop, unwritten and without a toast, every queued or retrying keymap job (the keyboard switched system mode by itself).
+   * Returns how many were dropped.
+   */
+  function dropKeymap(): number {
+    const gone: Entry[] = [];
+    for (const m of [queued, failed]) {
+      for (const [k, e] of m) {
+        if (e.job.keymapMode === undefined && !k.startsWith('keymap:')) continue;
+        m.delete(k);
+        gone.push(e);
+      }
+    }
+    const curMode = useDeviceStore().keyboardMode;
+    const reason = curMode === null
+      ? tr('sync.error')
+      : tr('device.keyboardMode', { mode: tr(curMode === 1 ? 'settings.systemModeMac' : 'settings.systemModeWin') });
+    for (const e of gone) drop(e, `${formatLabel(e.job)}: ${reason}`, []);
+    if (!queued.size && !failed.size) {
+      if (timer) { clearTimeout(timer); timer = null; }
+      if (state.value !== 'writing') state.value = 'saved';
+    } else if (!failed.size && state.value === 'error') {
+      if (holds.value === 0) schedule();
+      else state.value = 'pending';
+    }
+    return gone.length;
+  }
+
   /**
    * Drop queued/failed edits without bumping `gen` or cancelling the currently running batch (S2PB-2, §14.4.1).
    * Calls each dropped job's `onDrop(reason)` so pages show the keyboard's values again.
@@ -2497,7 +2628,7 @@ export const useSyncStore = defineStore('sync', () => {
   }
 
   return {
-    state, held, lastError, lastErrorDetail, lastProblem, lastRejectReason, enqueue, flush, retry, reset, pendingCount, hold, dropProfile, busy,
+    state, held, lastError, lastErrorDetail, lastProblem, lastRejectReason, enqueue, flush, retry, reset, pendingCount, hasPending, hold, dropProfile, dropKeymap, busy,
     dropQueued, waitCurrentBatch, runGenericBatch, runGenericExclusive, setGenericHooks, enqueueRefusal, inFlightSnapshot,
   };
 });

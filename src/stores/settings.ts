@@ -95,6 +95,13 @@ export const useSettingsStore = defineStore('settings', () => {
     if (c && pollingState.value === 'error') { pollingState.value = 'idle'; pollingError.value = null; }
   });
 
+  /** Record a system mode read from the keyboard (without overwriting a mode pick still queued in the app). */
+  function adoptKeyboardMode(m: number): void {
+    boardValue.set('systemMode', m);
+    if (!sync.hasPending('settings:systemMode')) systemMode.value = m;
+    if (loaded.value && !answered.value.systemMode) answered.value = { ...answered.value, systemMode: true };
+  }
+
   async function load(): Promise<void> {
     if (loadPromise) return loadPromise;
     loadPromise = (async () => {
@@ -114,16 +121,28 @@ export const useSettingsStore = defineStore('settings', () => {
             lightingAreas: false,
           };
           // Each optional read uses its own withTransport so a TO1 liveness check triggered on the 3rd miss settles before the next read.
-          const tryRead = async <T>(fn: (t: Ae64Transport) => Promise<T>): Promise<{ ok: true; value: T } | { ok: false }> => {
-            if (!device.connected || device.connection !== conn) return { ok: false };
+          const tryRead = async <T>(fn: (t: Ae64Transport) => Promise<T>): Promise<{ ok: true; value: T } | { ok: false; err: unknown }> => {
+            if (!device.connected || device.connection !== conn) return { ok: false, err: null };
             try {
               return { ok: true, value: await device.withTransport(fn) };
-            } catch {
-              return { ok: false };
+            } catch (err) {
+              return { ok: false, err };
             }
           };
-          const sys = await tryRead((t) => t.getSystemMode());
-          if (sys.ok) { systemMode.value = sys.value; boardValue.set('systemMode', sys.value); next.systemMode = true; }
+          let modeMoved: number | null = null;
+          let modeFrom: number | null = null;
+          if (device.modeReads !== 'no') {
+            modeFrom = device.keyboardMode;
+            const sys = await tryRead((t) => t.getSystemMode());
+            if (!device.connected || device.connection !== conn) return;
+            if (sys.ok) {
+              next.systemMode = true;
+              if (device.noteKeyboardMode(sys.value)) modeMoved = sys.value;
+              else adoptKeyboardMode(sys.value);
+            } else {
+              device.noteModeReadMiss(sys.err);
+            }
+          }
           if (!device.connected || device.connection !== conn) return;
           let gotRates = false;
           const rates = await tryRead((t) => t.getPollingRates());
@@ -154,11 +173,19 @@ export const useSettingsStore = defineStore('settings', () => {
           if (!device.connected || device.connection !== conn) return;
           answered.value = next;
           loaded.value = true;
+          if (modeMoved !== null) await device.followKeyboardMode(modeMoved, 0, { from: modeFrom });
           return;
         }
 
+        const conn = device.connection;
+        let sys = 0;
+        let modeFrom: number | null = null;
+        let modeMoved = false;
         await device.withTransport(async (t) => {
-          systemMode.value = await t.getSystemMode();
+          modeFrom = device.keyboardMode;
+          sys = await t.getSystemMode();
+          if (device.connection !== conn) return;
+          modeMoved = device.noteKeyboardMode(sys);
           try {
             const rates = await t.getPollingRates();
             if (rates.length) supportedRates.value = rates;
@@ -171,11 +198,13 @@ export const useSettingsStore = defineStore('settings', () => {
           macroSpace.value = await t.getMacroSpace();
           lightingAreas.value = await t.getLightingAreas();
         });
-        boardValue.set('systemMode', systemMode.value);
+        if (!device.connected || device.connection !== conn) return;
+        if (!modeMoved) adoptKeyboardMode(sys);
         boardValue.set('rgbSleep', rgbSleep.value);
         boardValue.set('shakeOptimization', shakeOptimization.value);
         resetAnswered(true);
         loaded.value = true;
+        if (modeMoved) await device.followKeyboardMode(sys, 0, { from: modeFrom });
       } catch (err) {
         loadError.value = err instanceof Error ? err.message : String(err);
       } finally {
@@ -193,7 +222,7 @@ export const useSettingsStore = defineStore('settings', () => {
     state: { value: T },
     write: (t: Ae64Transport, v: T) => Promise<void>,
     read: (t: Ae64Transport) => Promise<T>,
-    opts?: { generic?: { kind: 'rgbSleep'; target: string }; bankSwitch?: boolean },
+    opts?: { generic?: { kind: 'rgbSleep'; target: string }; bankSwitch?: boolean; historyOwner?: string },
   ) {
     function apply(v: T): void {
       const beforeFallback = state.value;
@@ -220,12 +249,13 @@ export const useSettingsStore = defineStore('settings', () => {
           const conn = device.connection;
           const keymap = useKeymapStore();
           keymap.forgetBank();
+          device.forgetKeyboardMode();
           try {
             await write(t, v);
           } catch (err) {
             if (device.connection === conn && device.transport === t && device.connected && t.connected) {
               keymap.forgetBank();
-              keymap.reloadForgotten(true); // the board may have switched all the same: layer 0 must be read again too
+              void keymap.reloadForgotten(true); // the board may have switched all the same: layer 0 must be read again too
             }
             throw err;
           }
@@ -246,13 +276,14 @@ export const useSettingsStore = defineStore('settings', () => {
           } catch (err) {
             if (stillSame()) {
               keymap.forgetBank();
-              keymap.reloadForgotten(true); // the board may have switched all the same: layer 0 must be read again too
+              void keymap.reloadForgotten(true); // the board may have switched all the same: layer 0 must be read again too
             }
             throw err;
           }
           if (!stillSame()) return false;
+          device.noteKeyboardMode(got as number);
           boardValue.set(key, got);
-          state.value = got;
+          if (!sync.hasPending(`settings:${key}`)) state.value = got;
           keymap.forgetBank();
           try {
             await device.readLayer0(t);
@@ -260,7 +291,7 @@ export const useSettingsStore = defineStore('settings', () => {
             if (stillSame()) device.setLayer0([]);
           }
           if (!stillSame()) return false;
-          keymap.reloadForgotten();
+          void keymap.reloadForgotten();
           return got === v;
         },
         // Not saved: show what the keyboard really has, unless a newer change is already showing.
@@ -275,12 +306,17 @@ export const useSettingsStore = defineStore('settings', () => {
       const prev = state.value;
       if (prev === v) return;
       apply(v);
-      history.push({ labelMsg, undo: () => apply(prev), redo: () => apply(v) });
+      history.push({
+        labelMsg,
+        ...(opts?.historyOwner ? { owner: opts.historyOwner } : {}),
+        undo: () => apply(prev),
+        redo: () => apply(v),
+      });
     };
   }
 
   const setSystemMode = setting('systemMode', msg('settings.systemMode'), systemMode,
-    (t, v) => t.setSystemMode(v), (t) => t.getSystemMode(), { bankSwitch: true });
+    (t, v) => t.setSystemMode(v), (t) => t.getSystemMode(), { bankSwitch: true, historyOwner: 'systemMode' });
   const setRgbSleep = setting('rgbSleep', msg('settings.rgbSleep'), rgbSleep,
     (t, v) => t.setRgbSleep(v), (t) => t.getRgbSleep(), { generic: { kind: 'rgbSleep', target: 'rgbSleep' } });
   const setShakeOptimization = setting('shakeOptimization', msg('settings.shakeOptimization'), shakeOptimization,
@@ -334,6 +370,6 @@ export const useSettingsStore = defineStore('settings', () => {
   return {
     systemMode, pollingRate, supportedRates, rgbSleep, shakeOptimization, macroSpace, lightingAreas,
     pollingState, pollingError, pollingTarget, answered,
-    loading, loaded, loadError, load, setSystemMode, setPollingRate, setRgbSleep, setShakeOptimization,
+    loading, loaded, loadError, load, adoptKeyboardMode, setSystemMode, setPollingRate, setRgbSleep, setShakeOptimization,
   };
 });

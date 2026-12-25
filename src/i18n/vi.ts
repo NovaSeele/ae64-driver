@@ -74,6 +74,8 @@ export const base = {
   'device.keyboardSwitched': 'Bàn phím đã tự chuyển sang profile {n}.',
   'device.keyboardSwitchedDropped': 'Bàn phím đã chuyển sang profile {n}. {k} thay đổi chưa lưu của profile {m} đã bị bỏ.',
   'device.keyboardSwitchedAlsoDropped': '{k} thay đổi chưa lưu của profile {m} đã bỏ.',
+  'device.keyboardMode': 'Bàn phím đã tự chuyển sang chế độ {mode}.',
+  'device.keyboardModeDropped': 'Bàn phím đã chuyển sang chế độ {mode}. {k} thay đổi keymap chưa lưu đã bị bỏ.',
   'device.busyWith': 'Đang chạy {what}, đổi profile sau khi xong.',
   'device.busy': 'Đang có việc với bàn phím, thử lại sau khi xong.',
   'connect.title': 'Kết nối bàn phím',

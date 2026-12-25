@@ -510,7 +510,18 @@ describe.each([true, false])('AE64 system-mode bank handling (keymapBanks=%s)', 
       await settings.load();
       await keymap.load();
 
-      vi.spyOn(mock, 'getSystemMode').mockRejectedValue(new Error('read timeout'));
+      // Fail only the verify read-back after each setSystemMode attempt; recovery keymap.load() reads the real mode.
+      const origSetMode = MockTransport.prototype.setSystemMode;
+      const origGetMode = MockTransport.prototype.getSystemMode;
+      let failNextReadBack = false;
+      vi.spyOn(mock, 'setSystemMode').mockImplementation(async (m: number) => {
+        await origSetMode.call(mock, m);
+        failNextReadBack = true;
+      });
+      vi.spyOn(mock, 'getSystemMode').mockImplementation(async () => {
+        if (failNextReadBack) { failNextReadBack = false; throw new Error('read timeout'); }
+        return origGetMode.call(mock);
+      });
       settings.setSystemMode(1);
       for (let i = 0; i < 3; i++) await sync.flush().catch(() => undefined);
       await waitKeymapReady();
@@ -572,7 +583,17 @@ describe.each([true, false])('AE64 system-mode bank handling (keymapBanks=%s)', 
     const settings = useSettingsStore();
     const sync = useSyncStore();
     await settings.load();
-    vi.spyOn(mock, 'getSystemMode').mockRejectedValue(new Error('read timeout'));
+    const origSetMode = MockTransport.prototype.setSystemMode;
+    const origGetMode = MockTransport.prototype.getSystemMode;
+    let failNextReadBack = false;
+    vi.spyOn(mock, 'setSystemMode').mockImplementation(async (m: number) => {
+      await origSetMode.call(mock, m);
+      failNextReadBack = true;
+    });
+    vi.spyOn(mock, 'getSystemMode').mockImplementation(async () => {
+      if (failNextReadBack) { failNextReadBack = false; throw new Error('read timeout'); }
+      return origGetMode.call(mock);
+    });
     settings.setSystemMode(1);
     for (let i = 0; i < 3; i++) await sync.flush().catch(() => undefined);
     await waitKeymapReady();
@@ -937,8 +958,8 @@ describe.each([true, false])('AE64 system-mode bank handling (keymapBanks=%s)', 
       let calls = 0;
       vi.spyOn(mock, 'getSystemMode').mockImplementation(async function (this: MockTransport) {
         calls++;
-        // Call 1 is settingsStore.load() before B2; call 2 is B2 read-back -> mismatch!
-        if (calls === 2) return 0;
+        // Call 1 is keymapStore.load(true), call 2 is settingsStore.load() before B2; call 3 is B2 read-back -> mismatch!
+        if (calls === 3) return 0;
         return origGetMode.call(mock);
       });
       const writes = captureWrites(mock);
@@ -1175,12 +1196,12 @@ describe.each([true, false])('AE64 system-mode bank handling (keymapBanks=%s)', 
       '02 0d 00 0a',
     ];
     const preAndMain = [...keymap20, ...perf64, ...settings7, ...mainSession];
-    // Notice: isProfilePoll drops `02 03 01` in captureOut, so filter it from expected too.
-    const expectedPrefix = preAndMain.filter((f) => !f.startsWith('02 03 01'));
+    // Notice: isProfilePoll drops `02 03 01` and `02 04 01` in captureOut, so filter both from expected too.
+    const expectedPrefix = preAndMain.filter((f) => !f.startsWith('02 03 01') && !f.startsWith('02 04 01'));
     expect(frames.slice(0, expectedPrefix.length)).toEqual(expectedPrefix);
     // Zero 02 04 02 mode writes anywhere in the entire restore
     expect(frames.some((f) => f.startsWith('02 04 02'))).toBe(false);
-    // Post-restore reload count matches exactly (20 keymap + 64 perf + 7 settings + 5 layer0 = 96 frames)
-    expect(frames.length - expectedPrefix.length).toBe(96);
+    // Post-restore reload count matches exactly (20 keymap + 64 perf + 6 non-poll settings + 5 layer0 = 95 frames)
+    expect(frames.length - expectedPrefix.length).toBe(95);
   });
 });

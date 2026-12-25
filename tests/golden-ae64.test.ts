@@ -1,8 +1,8 @@
 // MKB-V step 0 (DESIGN §16.1, safety rule S8): golden outgoing HID frame logs for the three AE64 seeds
 // (`max`, `pro`, `pro-xinput`). Recorded on the untouched pre-MKB base (eeab422). Every outgoing 64-byte frame
 // sent through BaseTransport (MockTransport, HidTransport, MockBootloader) is captured with fake timers and
-// compared byte for byte against tests/golden/<seed>-<scenario>.json. Only the periodic active-profile poll
-// (`02 03 01`, isProfilePoll) is dropped.
+// compared byte for byte against tests/golden/<seed>-<scenario>.json. Dropped: `02 03 01` and a `02 04 01`
+// right after it (the idle check, and the same two reads before a keymap write). Every other mode read is kept.
 //
 // Re-record (only before MKB starts): AE64_GOLDEN_RECORD=1 npx vitest run tests/golden-ae64.test.ts
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -141,8 +141,11 @@ function installRecorder(): Recorder {
   };
   const proto = BaseTransport.prototype as unknown as { log: (d: 'out' | 'in', b: Uint8Array, note?: string) => void };
   const orig = proto.log;
+  let afterProfileRead = false;
   vi.spyOn(proto, 'log').mockImplementation(function (this: BaseTransport, dir, bytes, note) {
-    if (dir === 'out' && !isProfilePoll(bytes)) {
+    const poll = isProfilePoll(bytes) && (bytes[1] === 0x03 || afterProfileRead);
+    if (dir === 'out') afterProfileRead = bytes[0] === 0x02 && bytes[1] === 0x03 && bytes[2] === 0x01;
+    if (dir === 'out' && !poll) {
       const hex = toHex(bytes);
       if (rec.active) rec.frames.push(hex);
       rec.onOut?.(bytes, hex);

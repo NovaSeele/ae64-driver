@@ -157,8 +157,10 @@ describe('keyboard info export (DESIGN §13, §16.2)', () => {
     });
     expect(out.tags()).toEqual(expected);
 
-    // Exactly two `02 03 01` reads (#4 start and #12 end), zero interleaved profile polls.
-    expect(out.frames.filter(isProfilePoll)).toHaveLength(2);
+    // Exactly two `02 03 01` reads (#4 start and #12 end) + one `02 04 01` read (#4), zero interleaved idle polls.
+    expect(out.frames.filter(isProfilePoll)).toHaveLength(3);
+    expect(out.frames.filter((f) => exportTag(f) === '02 03 01')).toHaveLength(2);
+    expect(out.frames.filter((f) => exportTag(f) === '02 04 01')).toHaveLength(1);
     expect(exportTag(out.frames[0])).toBe('01 02');
     expect(exportTag(out.frames[out.frames.length - 1])).toBe('02 03 01');
 

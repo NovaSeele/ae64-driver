@@ -324,7 +324,7 @@ describe('W-01: follow the keyboard while idle', () => {
     }
     let rows = device.packetEntries();
     expect(rows.length).toBe(base + 1);
-    expect(rows[base].repeat).toBe(10);
+    expect(rows[base].repeat).toBe(20);
     const t = device.transport as MockTransport;
     await t.getAxisData('route', 1);
     vi.advanceTimersByTime(PROFILE_POLL_MS);
@@ -332,7 +332,7 @@ describe('W-01: follow the keyboard while idle', () => {
     rows = device.packetEntries();
     // A live-travel group and a profile-poll group never merge; with only polls between, each continues its own row (N-WX1-1).
     expect(rows.length).toBe(base + 2);
-    expect([rows[base].repeat, rows[base + 1].repeat]).toEqual([12, 2]);
+    expect([rows[base].repeat, rows[base + 1].repeat]).toEqual([24, 2]);
     expect(rows[base].bytes.slice(0, 3)).toEqual([0x02, 0x03, 0x01]);
     await t.getProfileCount(); // any other packet closes both rows
     vi.advanceTimersByTime(PROFILE_POLL_MS);
@@ -340,7 +340,7 @@ describe('W-01: follow the keyboard while idle', () => {
     await t.getAxisData('route', 1);
     rows = device.packetEntries();
     expect(rows.length).toBe(base + 6);
-    expect([rows[base].repeat, rows[base + 1].repeat, rows[base + 4].repeat, rows[base + 5].repeat]).toEqual([12, 2, 2, 2]);
+    expect([rows[base].repeat, rows[base + 1].repeat, rows[base + 4].repeat, rows[base + 5].repeat]).toEqual([24, 2, 4, 2]);
     expect(rows[base + 4].bytes.slice(0, 3)).toEqual([0x02, 0x03, 0x01]);
   });
 });

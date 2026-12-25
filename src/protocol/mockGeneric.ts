@@ -607,6 +607,8 @@ export interface GenericMockOptions {
   overrideReply?: (req: readonly number[]) => number[] | null | undefined;
   /** Frame-level quirks for MKB-W testing (DESIGN §15.1). */
   quirks?: GenericMockQuirks;
+  /** Separate Windows (mode 0) and macOS (mode 1) keymap banks per profile (as on two-bank firmware). */
+  keymapBanks?: boolean;
 }
 
 export interface MockFrameLogEntry {
@@ -663,6 +665,8 @@ interface MockAxis {
 interface MockProfileData {
   nameBytes: number[];
   keymap: number[][][];            // [layer 0..3][row 0..5][col 0..29]
+  /** Mode-1 (macOS) keymap bank; present only when `keymapBanks: true`. */
+  keymapMac?: number[][][];
   perf: Map<string, number[]>;     // row:col -> 16 bytes (mode, 7x u16 dists, axis)
   axis: Map<string, MockAxis>;     // per-profile axis table used when quirks.sharedTable === false
   advanced: Map<string, number[]>; // row:col -> bytes 4.. of 06 01
@@ -686,10 +690,24 @@ interface MockBackingStorage {
   areasDeclaredCount: number;
   profileCount: number;
   factoryKeymap: number[][][]; // [layer 0..3][row 0..5][col 0..29]
+  factoryKeymapMac?: number[][][];
   deviceInfo0102: number[];
   features0103: number[];
   ram: MockDeviceState;
   flash: MockDeviceState;
+}
+
+function makeMacKeymap(win: number[][][]): number[][][] {
+  const mac = win.map((layer) => layer.map((row) => row.slice()));
+  const row5 = mac[0]?.[5];
+  if (row5) {
+    if (row5[1] === 0xe3 && row5[2] === 0xe2) {
+      row5[1] = 0xe2;
+      row5[2] = 0xe3;
+    }
+    if (row5[9] === 0xe6) row5[9] = 0xe7;
+  }
+  return mac;
 }
 
 function cloneProfile(p: MockProfileData): MockProfileData {
@@ -708,6 +726,7 @@ function cloneProfile(p: MockProfileData): MockProfileData {
   return {
     nameBytes: p.nameBytes.slice(),
     keymap: p.keymap.map((layer) => layer.map((row) => row.slice())),
+    ...(p.keymapMac ? { keymapMac: p.keymapMac.map((layer) => layer.map((row) => row.slice())) } : {}),
     perf,
     axis,
     advanced,
@@ -751,7 +770,7 @@ function resolveAreas(spec: GenericMockSpec, quirks: GenericMockQuirks): { areas
   return { areas: out, declared: n };
 }
 
-function buildInitialStorage(spec: GenericMockSpec, quirks: GenericMockQuirks): MockBackingStorage {
+function buildInitialStorage(spec: GenericMockSpec, quirks: GenericMockQuirks, keymapBanks = false): MockBackingStorage {
   const { areas, declared } = resolveAreas(spec, quirks);
   const profileCount = quirks.profiles ?? spec.profileCount ?? 4;
   const profileSlots = Math.max(4, profileCount);
@@ -763,6 +782,7 @@ function buildInitialStorage(spec: GenericMockSpec, quirks: GenericMockQuirks): 
   const axis = new Map<string, MockAxis>();
   const profiles: MockProfileData[] = [];
   let factoryKeymap: number[][][];
+  let factoryKeymapMac: number[][][] | undefined;
 
   if (spec.seedFromMax) {
     const seed = new MockTransport({ seed: 'max', latencyMs: 0 });
@@ -778,6 +798,7 @@ function buildInitialStorage(spec: GenericMockSpec, quirks: GenericMockQuirks): 
         return Array.from({ length: KEYMAP_COLS }, (_, col) => read16(rep, 4 + col * 2));
       }),
     );
+    if (keymapBanks) factoryKeymapMac = makeMacKeymap(factoryKeymap);
     for (let p = 0; p < profileSlots; p++) {
       seed.handle([0x02, 0x03, 0x02, p % 4]);
       const nameRep = Array.from(seed.handle([0x02, 0x03, 0x03, p % 4]).slice(4, 36));
@@ -818,7 +839,12 @@ function buildInitialStorage(spec: GenericMockSpec, quirks: GenericMockQuirks): 
         palette.set(ar.id, pal);
         leds.set(ar.id, Array.from({ length: areaLedLen(ar) }, () => [0xc5, 0xe0, 0x3f, 0]));
       }
-      profiles.push({ nameBytes: nameRep.slice(0, end), keymap, perf, axis: profAxis, advanced, lightBase, palette, leds });
+      profiles.push({
+        nameBytes: nameRep.slice(0, end),
+        keymap,
+        ...(keymapBanks ? { keymapMac: makeMacKeymap(keymap) } : {}),
+        perf, axis: profAxis, advanced, lightBase, palette, leds,
+      });
     }
     void seed.close();
   } else {
@@ -841,6 +867,7 @@ function buildInitialStorage(spec: GenericMockSpec, quirks: GenericMockQuirks): 
         }),
       ),
     );
+    if (keymapBanks) factoryKeymapMac = makeMacKeymap(factoryKeymap);
     for (const k of spec.keys) {
       const rangeMax = k.rangeMax ?? spec.defaultRangeMaxUm ?? 3310;
       axis.set(posKey(k.row, k.col), {
@@ -883,7 +910,12 @@ function buildInitialStorage(spec: GenericMockSpec, quirks: GenericMockQuirks): 
       }
       const profAxis = new Map<string, MockAxis>();
       for (const [k, v] of axis) profAxis.set(k, { ...v });
-      profiles.push({ nameBytes, keymap, perf, axis: profAxis, advanced: new Map(), lightBase, palette, leds });
+      profiles.push({
+        nameBytes,
+        keymap,
+        ...(keymapBanks ? { keymapMac: makeMacKeymap(keymap) } : {}),
+        perf, axis: profAxis, advanced: new Map(), lightBase, palette, leds,
+      });
     }
   }
 
@@ -937,6 +969,7 @@ function buildInitialStorage(spec: GenericMockSpec, quirks: GenericMockQuirks): 
     areasDeclaredCount: declared,
     profileCount,
     factoryKeymap,
+    ...(factoryKeymapMac ? { factoryKeymapMac } : {}),
     deviceInfo0102,
     features0103,
     ram,
@@ -1026,7 +1059,7 @@ export class GenericMockTransport extends BaseTransport {
       collections: [CONFIG_COLLECTION, ...(spec.extraCollections ?? [])],
     };
     for (const k of spec.keys) this.keysByPos.set(posKey(k.row, k.col), k);
-    this.storage = sharedStorage ?? buildInitialStorage(spec, this.quirks);
+    this.storage = sharedStorage ?? buildInitialStorage(spec, this.quirks, Boolean(opts.keymapBanks));
   }
 
   override get identity(): TransportIdentity {
@@ -1077,6 +1110,15 @@ export class GenericMockTransport extends BaseTransport {
   /** Test helper: simulate hardware profile switch (e.g. Fn profile key mid-export). */
   setHardwareProfile(index: number): void {
     this.storage.ram.activeProfile = index;
+  }
+
+  /** Test helper: simulate hardware system-mode switch (e.g. held 0xF201/0xF202 keys). */
+  setHardwareSystemMode(mode: number): void {
+    this.storage.ram.systemMode = mode;
+  }
+
+  private activeKeymap(prof: MockProfileData): number[][][] {
+    return this.storage.ram.systemMode === 1 && prof.keymapMac ? prof.keymapMac : prof.keymap;
   }
 
   private axisTable(state: MockDeviceState, profileIndex = state.activeProfile): Map<string, MockAxis> {
@@ -1218,6 +1260,7 @@ export class GenericMockTransport extends BaseTransport {
     }
     if (group === 0 || group === 4) {
       fp.keymap = rp.keymap.map((layer) => layer.map((row) => row.slice()));
+      if (rp.keymapMac) fp.keymapMac = rp.keymapMac.map((layer) => layer.map((row) => row.slice()));
     }
     if (group === 0 || group === 5) {
       fp.advanced.clear();
@@ -1445,20 +1488,22 @@ export class GenericMockTransport extends BaseTransport {
         return set([0x03, 0x05, a, ...entries]);
       }
       if (op === 0x01) {
-        const codes = prof.keymap[a]?.[b] ?? [];
+        const codes = this.activeKeymap(prof)[a]?.[b] ?? [];
         return set([0x03, 0x01, a, b, ...codes.flatMap((code) => le16(code))]);
       }
       if (op === 0x06) {
+        const sys = a >> 4;
         const layer = a & 15;
-        const codes = this.storage.factoryKeymap[layer]?.[b] ?? [];
+        const src = sys === 1 && this.storage.factoryKeymapMac ? this.storage.factoryKeymapMac : this.storage.factoryKeymap;
+        const codes = src[layer]?.[b] ?? [];
         return set([0x03, 0x06, a, b, ...codes.flatMap((code) => le16(code))]);
       }
       if (op === 0x03) {
-        const code = prof.keymap[a]?.[b]?.[c2] ?? 0;
+        const code = this.activeKeymap(prof)[a]?.[b]?.[c2] ?? 0;
         return set([0x03, 0x03, a, b, c2, ...le16(code)]);
       }
       if (op === 0x04) {
-        const row = prof.keymap[a]?.[b];
+        const row = this.activeKeymap(prof)[a]?.[b];
         if (row && c2 < row.length) {
           const code = read16(req, 5);
           row[c2] = mismatch ? (code === 0x04 ? 0x05 : 0x04) : code;

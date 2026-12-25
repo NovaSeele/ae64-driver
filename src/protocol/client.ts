@@ -916,7 +916,12 @@ export abstract class BaseTransport implements Ae64Transport {
   }
 
   async getSystemMode(): Promise<number> {
-    return (await this.request([FAMILY.GLOBAL, 0x04, 0x01]))[3];
+    const req = [FAMILY.GLOBAL, 0x04, 0x01];
+    const d = await this.request(req);
+    if (this.support === 'generic' && (d.length < 4 || d[0] !== FAMILY.GLOBAL || d[1] !== 0x04 || d[2] !== 0x01)) {
+      throw new NoEchoError(req, Array.from(d.slice(0, 4)));
+    }
+    return d[3];
   }
 
   async setSystemMode(mode: number): Promise<void> {

@@ -53,10 +53,12 @@ describe('load started before a new connection', () => {
       const { device, mock } = await setup();
       const keymap = useKeymapStore();
       const g = gate();
+      const entered = gate();
       const real = mock.getKeymapRow.bind(mock);
-      vi.spyOn(mock, 'getKeymapRow').mockImplementation(async (layer, row) => { await g.promise; return real(layer, row); });
+      vi.spyOn(mock, 'getKeymapRow').mockImplementation(async (layer, row) => { entered.release(); await g.promise; return real(layer, row); });
 
       const stale = keymap.load();
+      await entered.promise;
       await device.connectDemo();
       if (outcome === 'resolves') g.release(); else g.fail(new Error('old transport gone'));
       await stale;

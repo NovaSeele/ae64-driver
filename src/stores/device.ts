@@ -21,6 +21,7 @@ import { recoveryToastAction } from '../lib/mkbwRoute';
 import { formatMessage, msg } from '../lib/readErrorText';
 import { useCalibrationStore } from './calibration';
 import { useHistoryStore } from './history';
+import { useKeymapStore } from './keymap';
 import { useSettingsStore } from './settings';
 import { isReported, ReportedError, useSyncStore, type BatchOutcome, type SyncJob } from './sync';
 import { useFirmwareStore } from './firmware';
@@ -75,12 +76,12 @@ export const PROFILE_POLL_MS = 2000;
 
 /**
  * Packets of a poll that the log collapses into one entry while they repeat (both the request and its reply):
- * 'travel' = live-travel axis read `04 03 …` (FAMILY.PERFORMANCE, command 0x03); 'profile' = the idle active-profile read
- * `02 03 01`; null for anything else.
+ * 'travel' = live-travel axis read `04 03 …` (FAMILY.PERFORMANCE, command 0x03); 'profile' = the idle active-profile
+ * (`02 03 01`) and system-mode (`02 04 01`) reads; null for anything else.
  */
 export function pollKind(bytes: Uint8Array | number[]): 'travel' | 'profile' | null {
   if (bytes[0] === 0x04 && bytes[1] === 0x03) return 'travel';
-  if (bytes[0] === 0x02 && bytes[1] === 0x03 && bytes[2] === 0x01) return 'profile';
+  if (bytes[0] === 0x02 && ((bytes[1] === 0x03 && bytes[2] === 0x01) || (bytes[1] === 0x04 && bytes[2] === 0x01))) return 'profile';
   return null;
 }
 
@@ -143,6 +144,10 @@ export const useDeviceStore = defineStore('device', () => {
   const keys = shallowRef<PhysicalKey[]>(PHYSICAL_KEYS.map((k) => ({ ...k })));
   const profileCount = ref(0);
   const activeProfile = ref(0);
+  /** Last Windows/macOS system mode confirmed by a `02 04 01` read on this connection (null: unknown). Never a queued app pick. */
+  const keyboardMode = ref<number | null>(null);
+  /** Whether this connection answers `02 04 01`; `'no'` only on a generic keyboard whose first read missed. */
+  const modeReads = ref<'unknown' | 'yes' | 'no'>('unknown');
   const profileNames = ref<string[]>([]);
   const rtPrecision = ref(0.001);
 
@@ -529,6 +534,8 @@ export const useDeviceStore = defineStore('device', () => {
     keys.value = PHYSICAL_KEYS.map((k) => ({ ...k }));
     profileCount.value = 0;
     activeProfile.value = 0;
+    keyboardMode.value = null;
+    modeReads.value = 'unknown';
     rtPrecision.value = 0.001;
     setLayer0([]);
     profileNames.value = [];
@@ -751,6 +758,8 @@ export const useDeviceStore = defineStore('device', () => {
     }
     status.value = 'connecting';
     error.value = null;
+    keyboardMode.value = null;
+    modeReads.value = 'unknown';
     connection.value++;
     transport.value = t;
     const mine = session;
@@ -1274,6 +1283,81 @@ export const useDeviceStore = defineStore('device', () => {
     for (const cb of [...profileListeners]) cb();
   }
 
+  /** Clear the last confirmed system mode right before an app-initiated `02 04 02` write so the next read only records. */
+  function forgetKeyboardMode(): void {
+    keyboardMode.value = null;
+  }
+
+  /**
+   * Record a confirmed `02 04 01` answer.
+   * Returns true only when it differs from a previously confirmed mode (the caller then calls `followKeyboardMode`).
+   */
+  function noteKeyboardMode(m: number): boolean {
+    modeReads.value = 'yes';
+    if (keyboardMode.value === null) {
+      keyboardMode.value = m;
+      return false;
+    }
+    return m !== keyboardMode.value;
+  }
+
+  /**
+   * Called when a `02 04 01` read misses. Returns true only on a generic keyboard's first miss (`modeReads === 'unknown'`
+   * with timeout or no-echo), switching `modeReads` to `'no'` so it is not asked again on this connection.
+   */
+  function noteModeReadMiss(err: unknown): boolean {
+    if (support.value !== 'generic' || modeReads.value !== 'unknown') return false;
+    if (!(err instanceof TransportTimeoutError) && !(err instanceof NoEchoError)) return false;
+    if (!transport.value?.connected || status.value !== 'connected') return false;
+    modeReads.value = 'no';
+    return true;
+  }
+
+  /**
+   * The keyboard is in system mode `real`, not the last confirmed mode (held 0xF201/0xF202 keys or another app switched it).
+   * Follow it without writing anything: drop unsaved keymap edits (`dropped`: those a running batch already dropped),
+   * forget the keymap bank and keymap/mode undo, update settings unless a mode pick is queued, one toast, re-read layer 0
+   * and reload the keymap if it was loaded.
+   */
+  async function followKeyboardMode(
+    real: number,
+    dropped = 0,
+    opts?: { from?: number | null; reload?: boolean },
+  ): Promise<void> {
+    if (!transport.value || status.value !== 'connected') return;
+    if (opts?.from !== undefined && opts.from !== keyboardMode.value) return;
+    if (real === keyboardMode.value && dropped === 0) return;
+    const mine = session;
+    modeReads.value = 'yes';
+    keyboardMode.value = real;
+    const k = dropped + useSyncStore().dropKeymap();
+    const keymap = useKeymapStore();
+    keymap.forgetBank();
+    useHistoryStore().dropOwned('systemMode');
+    useSettingsStore().adoptKeyboardMode(real);
+    const modeName = msg(real === 1 ? 'settings.systemModeMac' : 'settings.systemModeWin');
+    const text = k > 0
+      ? formatMessage(msg('device.keyboardModeDropped', { mode: modeName, k }))
+      : formatMessage(msg('device.keyboardMode', { mode: modeName }));
+    useToast().show(text, 'warn', k > 0 ? 8000 : 4000);
+    try {
+      await withTransport(async (t) => {
+        const map = new Map<number, number[]>();
+        for (const row of rows.value) {
+          const rowCodes = await t.getKeymapRow(0, row);
+          if (mine !== session || transport.value !== t || keyboardMode.value !== real) return;
+          map.set(row, rowCodes);
+        }
+        if (mine !== session || transport.value !== t || keyboardMode.value !== real) return;
+        setLayer0(keys.value.map((key) => map.get(key.row)?.[key.col] ?? 0));
+      });
+    } catch {
+      if (mine === session && keyboardMode.value === real) setLayer0([]);
+    }
+    if (mine !== session || !transport.value || status.value !== 'connected' || keyboardMode.value !== real) return;
+    if (opts?.reload !== false) await keymap.reloadForgotten(false, true);
+  }
+
   /**
    * Quietly follow a profile change (or post-restore reload) inside a generic restore slot (DESIGN §14.12 pin (b), §14.6):
    * sets `activeProfile`, clears `layer0` and re-reads it (or adopts `layer0Codes` when already read), and notifies
@@ -1330,7 +1414,20 @@ export const useDeviceStore = defineStore('device', () => {
         if (mine === session) profilePollMisses = 0;
         // Anything that started meanwhile (a write batch reads it itself, a sidebar switch) wins over this read.
         if (mine !== session || activeProfile.value !== seen || !idleForProfilePoll()) return;
-        if (real !== seen) await profileChangedOnKeyboard(real, 0, seen);
+        if (real !== seen) {
+          await profileChangedOnKeyboard(real, 0, seen);
+          return;
+        }
+        if (modeReads.value !== 'no') {
+          const seenMode = keyboardMode.value;
+          try {
+            const realMode = await withTransport((t) => t.getSystemMode());
+            if (mine !== session || activeProfile.value !== seen || keyboardMode.value !== seenMode || !idleForProfilePoll()) return;
+            if (noteKeyboardMode(realMode)) await followKeyboardMode(realMode, 0, { from: seenMode });
+          } catch (err) {
+            if (mine === session) noteModeReadMiss(err);
+          }
+        }
       } catch (err) {
         if (mine === session && support.value === 'generic') {
           if (err instanceof TransportTimeoutError) {
@@ -1455,9 +1552,11 @@ export const useDeviceStore = defineStore('device', () => {
 
   return {
     transport, status, error, info, version, features, support, rows, refusal, unknown, switchList, switchKind, boardAllowed, demo, otherTab, retryOtherTab, staleCalibration, retryLeftCalibration, demoSeed, keys, profileCount, activeProfile,
+    keyboardMode, modeReads,
     profileNames, rtPrecision, layer0, layer0Unread, setLayer0, noteLayer0Key, latencyMs, connection, packetSeq, statsTick, addressFailureTick, exclusiveActive, connected, hidAvailable, model, modelName, displayName, packetEntries, activeProfileName,
     legend, canWrite, withTransport, calibrationLocked, watchPackets, onProfileChanged, readLayer0, refreshLayer0, connect, connectDemo, connectGenericMock,
     tryAutoReconnect, disconnect, changeKeyboard, leaveForMaker, switchDemoModel, switchProfile, renameProfile, holdExclusive, adoptFromFirmware,
     profileChangedOnKeyboard, followRestoredProfile, checkKeyboardProfile,
+    forgetKeyboardMode, noteKeyboardMode, noteModeReadMiss, followKeyboardMode,
   };
 });

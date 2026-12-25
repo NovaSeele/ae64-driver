@@ -135,10 +135,10 @@ describe('7a. Default codes in keymap store', () => {
     const withTransport = vi.spyOn(device, 'withTransport');
     await keymap.loadDefaults();
 
-    // 1 getSystemMode + 20 getDefaultKeymapRow, each in its own withTransport call
+    // 20 getDefaultKeymapRow (reusing loadedMode from keymap.load()), each in its own withTransport call
     const defFrames = frames.filter((f) => f.startsWith('03 06 '));
     expect(defFrames).toHaveLength(4 * device.rows.length);
-    expect(withTransport.mock.calls.length).toBe(1 + 4 * device.rows.length);
+    expect(withTransport.mock.calls.length).toBe(4 * device.rows.length);
     expect(keymap.defaults[0][keyByName('Caps').id]).toBe(0x39);
     expect(keymap.defaults[1][keyByPos(1, 1).id]).toBe(0x0001); // MockTransport factory defaults on Fn1 are Transparent
   });
