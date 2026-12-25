@@ -107,8 +107,10 @@ beforeEach(() => {
   });
   if (!Element.prototype.scrollIntoView) Element.prototype.scrollIntoView = () => {};
 });
-afterEach(() => {
+afterEach(async () => {
   while (mounted.length) mounted.pop()!.unmount();
+  // A settings read still running (the Overview starts one) would make this test's pinia the active one in the next test.
+  await vi.waitFor(() => expect(useSettingsStore(pinia).loading).toBe(false), { timeout: 5000, interval: 5 });
   document.body.innerHTML = '';
   locale.value = 'vi';
   vi.unstubAllGlobals();

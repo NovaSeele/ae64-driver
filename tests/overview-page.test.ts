@@ -334,7 +334,9 @@ describe('Overview: reads (DESIGN F §3.10)', () => {
     const first = await mountOv();
     const frames = sent(ex);
     expect(frames.slice(0, 64)).toEqual(Array(64).fill('04 01'));
-    expect(frames.length).toBe(64 + 7);
+    // `sent` leaves out the idle reads, and the first of the 7 settings (02 04 01) is one of them: checked on its own.
+    expect(frames.length).toBe(64 + 6);
+    expect(ex.mock.calls.some(([f]) => f[0] === 0x02 && f[1] === 0x04 && f[2] === 0x01)).toBe(true);
     expect(frames.slice(64).includes('04 01')).toBe(false);
     expect(useSettingsStore().loaded).toBe(true);
     expect(called(writes)).toEqual([]);
