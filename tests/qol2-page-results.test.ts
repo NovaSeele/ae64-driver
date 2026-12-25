@@ -13,7 +13,7 @@ import { t } from '../src/i18n/vi';
 import { locale } from '../src/i18n/locale';
 import { buildBackup } from '../src/lib/boardBackup';
 import { readBoard } from '../src/lib/boardRun';
-import { buildKeptCopy, writeKeptCopy } from '../src/lib/keptCopy';
+import { buildKeptCopy, closeCopy, storeCopy } from '../src/lib/keptCopy';
 import { PHYSICAL_KEYS } from '../src/protocol';
 import { useBoardFlowStore } from '../src/stores/boardFlow';
 import { useBoardOpsStore } from '../src/stores/boardOps';
@@ -21,7 +21,7 @@ import { useCalibrationStore } from '../src/stores/calibration';
 import { useDeviceStore } from '../src/stores/device';
 import { usePerformanceStore } from '../src/stores/performance';
 import { clearTuningSnapshots } from '../src/stores/tuning';
-import { BoardRunMock, isDataWriteFrame } from './helpers/boardRunMock';
+import { BoardRunMock, frameNameOf, isDataWriteFrame } from './helpers/boardRunMock';
 
 type InternalPinia = Pinia & { _s: Map<string, unknown>; _e?: { stop(): void } };
 
@@ -171,7 +171,9 @@ describe('Results table rows: done, homeModeRestored=false, wrote=false', () => 
     // Build kept copy with keymap from mode 0 (differs on key 0) and homeMode = 1 (macOS).
     const beforeBoard = structuredClone(snap.board);
     beforeBoard.profiles[0].keymap[0][0] = 0x0007;
-    writeKeptCopy(buildKeptCopy(beforeBoard, 'restore', 1));
+    const rec = buildKeptCopy(beforeBoard, 'restore', 1);
+    storeCopy(rec);
+    closeCopy(rec.id);
     env.ops.notifyKeptCopyChanged();
     await nextTick();
 
@@ -262,21 +264,32 @@ describe('Results table rows: review, needDownload, refused(reason), refused(pla
       b.profiles[0].keymap[1][q.id] = 0x0005;
       b.profiles[0].keymap[2][tab.id] = 0x0004;
     });
+    // With plan.mode set, keymap count is a guess -> shows bk.part.keymap without a number!
+    const row0MetaBefore = panel.querySelector('[data-test="bk-row-profile-0"] .bcd__row-meta')?.textContent ?? '';
+    expect(row0MetaBefore).toContain(t('bk.part.keymap'));
+    expect(row0MetaBefore).not.toMatch(/\d+\s+phím keymap/);
+
     // Initially shows mode 0's factory key (Q); user ticks it and confirms.
     expect(panel.querySelector('[data-test="board-factory"]')?.textContent).toContain('Q');
     (panel.querySelector('[data-test="board-factory-ok"]') as HTMLInputElement).click();
     await nextTick();
     expect((panel.querySelector('[data-test="board-confirm"]') as HTMLButtonElement).disabled).toBe(false);
 
-    // 1st confirm switches to mode 1, discovers Tab's factory key in bank 1, puts mode back to 0, stays open with bk.review.
+    // D4: 1st confirm switches to mode 1, discovers Tab's factory key in bank 1, puts mode back to 0, writes 0 keycodes, stays open with bk.review.
+    env.mock.resetCounters();
     (panel.querySelector('[data-test="board-confirm"]') as HTMLButtonElement).click();
     await vi.waitFor(() => expect(panel.querySelector('[data-test="board-review"]')).not.toBeNull(), { timeout: 10000, interval: 5 });
+    expect(env.mock.outLog.filter((f) => frameNameOf(f) === 'setKeycode')).toEqual([]);
     expect(await env.mock.getSystemMode()).toBe(0);
     expect(env.flow.dialogOpen).toBe(true);
     expect(panel.querySelector('[data-test="board-factory"]')?.textContent).toContain('Tab');
     expect(panel.querySelector('[data-test="board-factory"]')?.textContent).not.toContain('Fn1 · Q');
     expect((panel.querySelector('[data-test="board-factory-ok"]') as HTMLInputElement).checked).toBe(false);
     expect((panel.querySelector('[data-test="board-confirm"]') as HTMLButtonElement).disabled).toBe(true);
+
+    // After review, board is already in mode 1 so the exact keymap count is now known and shown!
+    const row0MetaAfter = panel.querySelector('[data-test="bk-row-profile-0"] .bcd__row-meta')?.textContent ?? '';
+    expect(row0MetaAfter).toMatch(/\d+\s+phím keymap/);
 
     // The mode line stays, also after the ticks change.
     const mode = () => panel.querySelector('[data-test="board-mode"]')?.textContent ?? '';
@@ -286,11 +299,13 @@ describe('Results table rows: review, needDownload, refused(reason), refused(pla
     await nextTick();
     expect(mode()).toContain(t('settings.systemModeMac'));
 
-    // Tick the refreshed checkbox and confirm -> writes mode 1 bank and succeeds!
+    // Tick the refreshed checkbox and confirm -> writes mode 1 bank and succeeds with 0 extra S4 reads!
+    env.mock.resetCounters();
     (panel.querySelector('[data-test="board-factory-ok"]') as HTMLInputElement).click();
     await nextTick();
     (panel.querySelector('[data-test="board-confirm"]') as HTMLButtonElement).click();
     await vi.waitFor(() => expect(env.flow.dialogOpen).toBe(false), { timeout: 10000, interval: 5 });
+    expect(env.mock.outLog.filter((f) => frameNameOf(f) === 'getDeviceInfo')).toHaveLength(1);
     expect(await env.mock.getSystemMode()).toBe(1);
     expect(env.mock.snapshotBoard('ram', 1).profiles[0].keymap[2][tab.id]).toBe(0x0004);
   });
@@ -450,6 +465,9 @@ describe('Results table rows: moved, stopped (back true/false, shared, extras), 
 
     // 2) Restore stopped, back=false on shared settings (both write & put-back refused -> bk.failNotBackShared + strong error)
     env.mock.clearFaults();
+    localStorage.clear();
+    env.ops.notifyKeptCopyChanged();
+    await nextTick();
     const { panel: pShared } = await openRestore(env, (p) => {
       p.settings.rgbSleep = p.settings.rgbSleep === 10 ? 15 : 10;
     });
@@ -461,6 +479,37 @@ describe('Results table rows: moved, stopped (back true/false, shared, extras), 
     expect(rvNotBackShared.text).toContain(t('bk.part.settings'));
     (rvNotBackShared.panel.querySelector('[data-test="board-result-close"]') as HTMLButtonElement).click();
     await nextTick();
+    // STEP2-FIX-DESIGN §3: after bk.failNotBackShared, the open kept-copy row for this run is right there on the Profile page!
+    const rowsAfterShared = env.w.findAll('[data-test="bk-kept"]');
+    expect(rowsAfterShared.length).toBeGreaterThanOrEqual(1);
+    expect(rowsAfterShared[0].attributes('data-open')).toBe('1');
+    expect(rowsAfterShared[0].text()).toContain('(lần ghi chưa xong)');
+    expect(rowsAfterShared[0].find('[data-test="bk-kept-restore"]').exists()).toBe(true);
+
+    // 2b) Restore stopped, back=false on profile keymap -> bk.failNotBack, and after closing the open kept-copy row is right there!
+    env.mock.clearFaults();
+    localStorage.clear();
+    env.ops.notifyKeptCopyChanged();
+    await nextTick();
+    const { panel: pKeymap } = await openRestore(env, (p) => {
+      p.profiles[0].keymap[0][0] = p.profiles[0].keymap[0][0] === 0x0018 ? 0x001a : 0x0018;
+      p.profiles[0].keymap[0][1] = p.profiles[0].keymap[0][1] === 0x0019 ? 0x001b : 0x0019;
+    });
+    // First write lands, second and all put-back writes are refused -> back: false -> bk.failNotBack!
+    env.mock.resetCounters();
+    env.mock.addFault({ when: { kind: 'named', name: 'setKeycode', nth: 2 }, action: { type: 'refuse' }, times: Infinity });
+    (pKeymap.querySelector('[data-test="board-confirm"]') as HTMLButtonElement).click();
+    const rvNotBackProf = await expectResultView(t('bk.title'));
+    expect(rvNotBackProf.box.className).toContain('bcd__result--error');
+    expect(rvNotBackProf.text).toContain('Khôi phục lại');
+    expect(rvNotBackProf.text).toContain(t('bk.part.keymap'));
+    (rvNotBackProf.panel.querySelector('[data-test="board-result-close"]') as HTMLButtonElement).click();
+    await nextTick();
+    const rowsAfterProf = env.w.findAll('[data-test="bk-kept"]');
+    expect(rowsAfterProf).toHaveLength(1);
+    expect(rowsAfterProf[0].attributes('data-open')).toBe('1');
+    expect(rowsAfterProf[0].text()).toContain('(lần ghi chưa xong)');
+    expect(rowsAfterProf[0].find('[data-test="bk-kept-restore"]').exists()).toBe(true);
 
     // 3) Copy stopped, back=false + otherBank + sensorKeys (verified on real store outcome rendered in dialog)
     env.mock.clearFaults();
@@ -476,6 +525,7 @@ describe('Results table rows: moved, stopped (back true/false, shared, extras), 
         cannot: [],
         sensorKeys: [0, 1],
         otherBank: true,
+        wroteData: true,
         current: env.mock.snapshotBoard('ram'),
         active: 0,
       },

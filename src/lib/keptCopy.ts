@@ -1,15 +1,17 @@
-// Pre-write safety copy kept in localStorage (`ae64.beforeWrite`), one per browser, newest only (QOL-2 step 2B1).
+// Pre-write safety copies kept in localStorage (`ae64.beforeWrite`), multi-copy with open-copy protection (QOL-2 S1/S1b).
 // Pure module: no Vue, no Pinia store, no transport, no i18n text.
 import { BACKUP_MAX_BYTES, buildBackup, parseBackup } from './boardBackup';
 import type { BackupFileV2 } from './boardBackup';
 import type { BoardContext, BoardSource, LiveBoard } from './boardState';
 
 export const KEPT_COPY_KEY = 'ae64.beforeWrite';
+export const MAX_KEPT_COPIES = 3;
 
 export type KeptCopyWhat = 'restore' | 'copy';
 
 export interface KeptCopyRecord {
-  v: 1;
+  id: string;
+  open: boolean;
   board: string;
   at: string;
   what: KeptCopyWhat;
@@ -18,6 +20,8 @@ export interface KeptCopyRecord {
 }
 
 export interface KeptCopy {
+  id: string;
+  open: boolean;
   board: string;
   at: string;
   what: KeptCopyWhat;
@@ -26,12 +30,31 @@ export interface KeptCopy {
   source: BoardSource;
 }
 
-const ALLOWED_KEYS = new Set(['v', 'board', 'at', 'what', 'homeMode', 'payload']);
+export type StoreCopyResult =
+  | { ok: true; displaced: KeptCopyRecord[] }
+  | { ok: false };
+
+export type KeptCopyStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+
+const ENVELOPE_KEYS = new Set(['v', 'copies']);
+const ENTRY_KEYS = new Set(['id', 'open', 'board', 'at', 'what', 'homeMode', 'payload']);
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
-const MAX_ENVELOPE_EXTRA = 2048;
+export const MAX_KEPT_RAW_BYTES = 4 * 1024 * 1024;
+
+let nextCopySeq = 0;
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+function defaultStorage(): KeptCopyStorage | undefined {
+  return typeof localStorage !== 'undefined' ? localStorage : undefined;
+}
+
+function makeCopyId(at: Date): string {
+  nextCopySeq++;
+  const rand = Math.floor(Math.random() * 0x100000).toString(36);
+  return `kc-${at.getTime().toString(36)}-${nextCopySeq.toString(36)}-${rand}`;
 }
 
 /**
@@ -63,16 +86,18 @@ export function boardFingerprint(board: LiveBoard): string {
   return JSON.stringify(normalized);
 }
 
-/** Builds a v1 kept-copy envelope around `buildBackup(board, at)`. */
+/** Builds a kept-copy record (`open: true` by default) around `buildBackup(board, at)`. */
 export function buildKeptCopy(
   board: LiveBoard,
   what: KeptCopyWhat,
   homeMode: number,
   at: Date = new Date(),
+  opts?: { id?: string; open?: boolean },
 ): KeptCopyRecord {
   const payload = buildBackup(board, at);
   return {
-    v: 1,
+    id: opts?.id ?? makeCopyId(at),
+    open: opts?.open ?? true,
     board: board.boardIdHex.toLowerCase(),
     at: payload.timestamp,
     what,
@@ -81,110 +106,378 @@ export function buildKeptCopy(
   };
 }
 
-/**
- * Strictly parses a raw JSON string from `ae64.beforeWrite` through `parseBackup`.
- * Anything malformed, newer (`v !== 1` or `schemaVersion > 2`), wrong board, or failing `parseBackup`
- * returns `null`. Never throws.
- */
-export function parseKeptCopy(raw: string, ctx: BoardContext): KeptCopy | null {
-  try {
-    if (typeof raw !== 'string' || raw.length === 0 || raw.length > BACKUP_MAX_BYTES + MAX_ENVELOPE_EXTRA) {
-      return null;
-    }
-    const parsed: unknown = JSON.parse(raw);
-    if (!isRecord(parsed)) return null;
+function validateEntry(entry: unknown): KeptCopyRecord | null {
+  if (!isRecord(entry)) return null;
+  if (Object.keys(entry).some((k) => !ENTRY_KEYS.has(k))) return null;
 
-    if (Object.keys(parsed).some((k) => !ALLOWED_KEYS.has(k))) return null;
-
-    if (parsed.v !== 1) return null;
-
-    if (typeof parsed.board !== 'string' || parsed.board.length === 0) return null;
-    const boardLower = parsed.board.toLowerCase();
-    if (boardLower !== ctx.boardIdHex.toLowerCase()) return null;
-
-    if (
-      typeof parsed.at !== 'string'
-      || parsed.at.length === 0
-      || parsed.at.length > 64
-      || CONTROL_CHAR_RE.test(parsed.at)
-      || Number.isNaN(Date.parse(parsed.at))
-    ) {
-      return null;
-    }
-
-    if (parsed.what !== 'restore' && parsed.what !== 'copy') return null;
-    if (parsed.homeMode !== 0 && parsed.homeMode !== 1) return null;
-    if (!isRecord(parsed.payload)) return null;
-
-    const payloadResult = parseBackup(JSON.stringify(parsed.payload), ctx);
-    if (!payloadResult.ok || payloadResult.version !== 2) return null;
-
-    return {
-      board: payloadResult.source.boardIdHex,
-      at: parsed.at,
-      what: parsed.what,
-      homeMode: parsed.homeMode,
-      payload: parsed.payload as unknown as BackupFileV2,
-      source: payloadResult.source,
-    };
-  } catch {
+  if (
+    typeof entry.id !== 'string'
+    || entry.id.length === 0
+    || entry.id.length > 64
+    || CONTROL_CHAR_RE.test(entry.id)
+  ) {
     return null;
+  }
+  if (typeof entry.open !== 'boolean') return null;
+  if (
+    typeof entry.board !== 'string'
+    || entry.board.length === 0
+    || entry.board.length > 64
+    || CONTROL_CHAR_RE.test(entry.board)
+  ) {
+    return null;
+  }
+  if (
+    typeof entry.at !== 'string'
+    || entry.at.length === 0
+    || entry.at.length > 64
+    || CONTROL_CHAR_RE.test(entry.at)
+    || Number.isNaN(Date.parse(entry.at))
+  ) {
+    return null;
+  }
+  if (entry.what !== 'restore' && entry.what !== 'copy') return null;
+  if (entry.homeMode !== 0 && entry.homeMode !== 1) return null;
+  if (!isRecord(entry.payload)) return null;
+  if (entry.payload.schemaVersion !== 2) return null;
+  if (
+    typeof entry.payload.boardIdHex !== 'string'
+    || entry.payload.boardIdHex.toLowerCase() !== entry.board.toLowerCase()
+  ) {
+    return null;
+  }
+  const payloadJson = JSON.stringify(entry.payload);
+  if (payloadJson.length > BACKUP_MAX_BYTES) return null;
+
+  return {
+    id: entry.id,
+    open: entry.open,
+    board: entry.board.toLowerCase(),
+    at: entry.at,
+    what: entry.what,
+    homeMode: entry.homeMode,
+    payload: entry.payload as unknown as BackupFileV2,
+  };
+}
+
+/** Parses `{ v: 1, copies: [...] }`, dropping only damaged entries and keeping all valid entries in stored order. */
+function readRawEnvelope(raw: string | null): KeptCopyRecord[] {
+  if (typeof raw !== 'string' || raw.length === 0 || raw.length > MAX_KEPT_RAW_BYTES) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!isRecord(parsed)) return [];
+    if (Object.keys(parsed).some((k) => !ENVELOPE_KEYS.has(k))) return [];
+    if (parsed.v !== 1) return [];
+    if (!Array.isArray(parsed.copies)) return [];
+
+    const out: KeptCopyRecord[] = [];
+    const seenIds = new Set<string>();
+    for (const item of parsed.copies) {
+      const rec = validateEntry(item);
+      if (!rec || seenIds.has(rec.id)) continue;
+      seenIds.add(rec.id);
+      out.push(rec);
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function oldestOf(items: readonly { rec: KeptCopyRecord; idx: number }[]): { rec: KeptCopyRecord; idx: number } | undefined {
+  let best: { rec: KeptCopyRecord; idx: number; ts: number } | undefined;
+  for (const item of items) {
+    const ts = Date.parse(item.rec.at);
+    if (!best || ts < best.ts || (ts === best.ts && item.idx < best.idx)) {
+      best = { ...item, ts };
+    }
+  }
+  return best ? { rec: best.rec, idx: best.idx } : undefined;
+}
+
+function newestOf(items: readonly { rec: KeptCopyRecord; idx: number }[]): { rec: KeptCopyRecord; idx: number } | undefined {
+  let best: { rec: KeptCopyRecord; idx: number; ts: number } | undefined;
+  for (const item of items) {
+    const ts = Date.parse(item.rec.at);
+    if (!best || ts > best.ts || (ts === best.ts && item.idx > best.idx)) {
+      best = { ...item, ts };
+    }
+  }
+  return best ? { rec: best.rec, idx: best.idx } : undefined;
+}
+
+/** Returns the ID of the oldest open copy for every board present in `entries` (each is protected). */
+function protectedOpenIds(entries: readonly KeptCopyRecord[]): Set<string> {
+  const byBoard = new Map<string, { rec: KeptCopyRecord; idx: number }[]>();
+  entries.forEach((rec, idx) => {
+    if (!rec.open) return;
+    const list = byBoard.get(rec.board);
+    if (list) list.push({ rec, idx });
+    else byBoard.set(rec.board, [{ rec, idx }]);
+  });
+  const ids = new Set<string>();
+  for (const list of byBoard.values()) {
+    const oldest = oldestOf(list);
+    if (oldest) ids.add(oldest.rec.id);
+  }
+  return ids;
+}
+
+function serializeEnvelope(copies: readonly KeptCopyRecord[]): string {
+  return JSON.stringify({ v: 1, copies });
+}
+
+/**
+ * Strictly parses a raw JSON string from `ae64.beforeWrite` through `parseBackup`, returning
+ * all valid copies for `ctx`'s board sorted open first, then newest first.
+ * Damaged entries are dropped alone; malformed envelopes or old single-copy format return `[]`. Never throws.
+ */
+export function parseKeptCopies(raw: string, ctx: BoardContext): KeptCopy[] {
+  try {
+    const targetBoard = ctx.boardIdHex.toLowerCase();
+    const records = readRawEnvelope(raw);
+    const parsed: { copy: KeptCopy; idx: number; ts: number }[] = [];
+
+    records.forEach((rec, idx) => {
+      if (rec.board !== targetBoard) return;
+      const payloadResult = parseBackup(JSON.stringify(rec.payload), ctx);
+      if (!payloadResult.ok || payloadResult.version !== 2) return;
+      parsed.push({
+        copy: {
+          id: rec.id,
+          open: rec.open,
+          board: payloadResult.source.boardIdHex,
+          at: rec.at,
+          what: rec.what,
+          homeMode: rec.homeMode,
+          payload: rec.payload,
+          source: payloadResult.source,
+        },
+        idx,
+        ts: Date.parse(rec.at),
+      });
+    });
+
+    parsed.sort((a, b) => {
+      if (a.copy.open !== b.copy.open) return a.copy.open ? -1 : 1;
+      if (a.ts !== b.ts) return b.ts - a.ts;
+      return b.idx - a.idx;
+    });
+
+    return parsed.map((x) => x.copy);
+  } catch {
+    return [];
   }
 }
 
 /**
- * Reads and validates the kept copy for `ctx`.
- * Returns `null` when absent, unreadable, damaged, newer, or for another board;
- * leaves the raw value in storage untouched until the next write replaces it.
+ * Reads and validates all kept copies for `ctx`, sorted open first, then newest first.
+ * Leaves raw storage untouched on read. Never throws.
  */
-export function readKeptCopy(
+export function readKeptCopies(
   ctx: BoardContext,
   storage?: Pick<Storage, 'getItem'>,
-): KeptCopy | null {
+): KeptCopy[] {
   try {
-    const st = storage ?? (typeof localStorage !== 'undefined' ? localStorage : undefined);
-    if (!st) return null;
+    const st = storage ?? defaultStorage();
+    if (!st) return [];
     const raw = st.getItem(KEPT_COPY_KEY);
-    if (raw === null) return null;
-    return parseKeptCopy(raw, ctx);
+    if (raw === null) return [];
+    return parseKeptCopies(raw, ctx);
   } catch {
-    return null;
-  }
-}
-
-/** The stored value as it is, to put it back when a run ends before anything was written. Never throws. */
-export function keptCopyRaw(): string | null {
-  try {
-    return localStorage.getItem(KEPT_COPY_KEY);
-  } catch {
-    return null;
-  }
-}
-
-/** Puts back a value from `keptCopyRaw()`; storage that refuses keeps what it has. Never throws. */
-export function putKeptCopyRaw(raw: string | null): void {
-  try {
-    if (raw === null) localStorage.removeItem(KEPT_COPY_KEY);
-    else localStorage.setItem(KEPT_COPY_KEY, raw);
-  } catch {
-    // the newer copy stays
+    return [];
   }
 }
 
 /**
- * Stores a kept copy in localStorage. Returns `false` when storage is unavailable or throws (quota/private window).
+ * Stores `copy` with `open: true` under the S1 protection and capacity rules:
+ * - Per keyboard: oldest open copy is protected; beside it at most one more (replaced by the new copy).
+ * - Across all keyboards: at most 3 copies total (oldest closed dropped first, then oldest unprotected;
+ *   if only protected copies remain, storage is unchanged and `{ ok: false }` is returned).
+ * - On quota error: retries once without closed copies; if still refused, leaves storage unchanged and returns `{ ok: false }`.
  * Never throws.
  */
-export function writeKeptCopy(
+export function storeCopy(
   copy: KeptCopyRecord,
-  storage?: Pick<Storage, 'setItem'>,
+  storage?: Pick<Storage, 'getItem' | 'setItem'>,
+): StoreCopyResult {
+  try {
+    const st = storage ?? defaultStorage();
+    if (!st) return { ok: false };
+
+    const entry: KeptCopyRecord = {
+      ...copy,
+      open: true,
+      board: copy.board.toLowerCase(),
+    };
+    const entries = readRawEnvelope(st.getItem(KEPT_COPY_KEY)).filter((e) => e.id !== entry.id);
+
+    const prot = protectedOpenIds(entries);
+    const displaced: KeptCopyRecord[] = [];
+    const remaining: KeptCopyRecord[] = [];
+
+    // Per keyboard: keep only the protected oldest open copy; displace any other copy of this keyboard.
+    for (const e of entries) {
+      if (e.board === entry.board && !prot.has(e.id)) {
+        displaced.push(e);
+      } else {
+        remaining.push(e);
+      }
+    }
+
+    // Global cap (at most MAX_KEPT_COPIES = 3 including the new copy).
+    while (remaining.length >= MAX_KEPT_COPIES) {
+      const remProt = protectedOpenIds(remaining);
+      const indexed = remaining.map((rec, idx) => ({ rec, idx }));
+      const victim = oldestOf(indexed.filter((x) => !x.rec.open))
+        ?? oldestOf(indexed.filter((x) => !remProt.has(x.rec.id)));
+      if (!victim) {
+        // Only protected copies remain: cannot make room without losing a protected copy.
+        return { ok: false };
+      }
+      remaining.splice(victim.idx, 1);
+      displaced.push(victim.rec);
+    }
+
+    const next = [...remaining, entry];
+    try {
+      st.setItem(KEPT_COPY_KEY, serializeEnvelope(next));
+      return { ok: true, displaced };
+    } catch {
+      const closedDropped = remaining.filter((e) => !e.open);
+      if (closedDropped.length === 0) return { ok: false };
+      const retryNext = [...remaining.filter((e) => e.open), entry];
+      try {
+        st.setItem(KEPT_COPY_KEY, serializeEnvelope(retryNext));
+        return { ok: true, displaced: [...displaced, ...closedDropped] };
+      } catch {
+        return { ok: false };
+      }
+    }
+  } catch {
+    return { ok: false };
+  }
+}
+
+/**
+ * Replaces `prevId` (the same run's step-2 copy) in-place with `nextCopy` (step-3 mode-branch copy),
+ * never touching any protected copy. Falls back to `storeCopy` when `prevId` is absent. Never throws.
+ */
+export function replaceCopy(
+  prevId: string,
+  nextCopy: KeptCopyRecord,
+  storage?: Pick<Storage, 'getItem' | 'setItem'>,
+): StoreCopyResult {
+  try {
+    const st = storage ?? defaultStorage();
+    if (!st) return { ok: false };
+
+    const entries = readRawEnvelope(st.getItem(KEPT_COPY_KEY));
+    const idx = entries.findIndex((e) => e.id === prevId);
+    if (idx === -1) return storeCopy(nextCopy, st);
+
+    const entry: KeptCopyRecord = {
+      ...nextCopy,
+      open: true,
+      board: nextCopy.board.toLowerCase(),
+    };
+    const next = entries.map((e, i) => (i === idx ? entry : e));
+    try {
+      st.setItem(KEPT_COPY_KEY, serializeEnvelope(next));
+      return { ok: true, displaced: [] };
+    } catch {
+      const closedDropped = entries.filter((e, i) => i !== idx && !e.open);
+      if (closedDropped.length === 0) return { ok: false };
+      const retryNext = next.filter((e, i) => i === idx || e.open);
+      try {
+        st.setItem(KEPT_COPY_KEY, serializeEnvelope(retryNext));
+        return { ok: true, displaced: closedDropped };
+      } catch {
+        return { ok: false };
+      }
+    }
+  } catch {
+    return { ok: false };
+  }
+}
+
+/**
+ * Marks copy `id` as closed (`open: false`). Enforces newest-only among closed copies of the same
+ * keyboard (D3: closing an older open copy when a newer closed copy exists drops the older closed copy).
+ * Never throws.
+ */
+export function closeCopy(
+  id: string,
+  storage?: Pick<Storage, 'getItem' | 'setItem'>,
 ): boolean {
   try {
-    const st = storage ?? (typeof localStorage !== 'undefined' ? localStorage : undefined);
+    const st = storage ?? defaultStorage();
     if (!st) return false;
-    st.setItem(KEPT_COPY_KEY, JSON.stringify(copy));
+
+    const entries = readRawEnvelope(st.getItem(KEPT_COPY_KEY));
+    const idx = entries.findIndex((e) => e.id === id);
+    if (idx === -1) return false;
+
+    const targetBoard = entries[idx].board;
+    const updated = entries.map((e, i) => (i === idx ? { ...e, open: false } : e));
+
+    // D3: closed copies of one keyboard: newest only.
+    const closedForBoard = updated
+      .map((rec, i) => ({ rec, idx: i }))
+      .filter((x) => !x.rec.open && x.rec.board === targetBoard);
+    let finalEntries = updated;
+    if (closedForBoard.length > 1) {
+      const newest = newestOf(closedForBoard)!;
+      finalEntries = updated.filter(
+        (e) => e.board !== targetBoard || e.open || e.id === newest.rec.id,
+      );
+    }
+
+    st.setItem(KEPT_COPY_KEY, serializeEnvelope(finalEntries));
     return true;
   } catch {
     return false;
+  }
+}
+
+/**
+ * Reverts a `storeCopy` / `replaceCopy` after a run that sent no data write and left mode as before (S1b + D1):
+ * reads storage fresh, removes only `id`, and puts back `displaced` copies that still fit without overwriting
+ * copies stored by another tab meanwhile. Never throws.
+ */
+export function undoStoreCopy(
+  id: string,
+  displaced: readonly KeptCopyRecord[],
+  storage?: KeptCopyStorage,
+): void {
+  try {
+    const st = storage ?? defaultStorage();
+    if (!st) return;
+
+    const current = readRawEnvelope(st.getItem(KEPT_COPY_KEY)).filter((e) => e.id !== id);
+    const restored: KeptCopyRecord[] = [];
+
+    for (const d of displaced) {
+      if (current.some((e) => e.id === d.id) || restored.some((e) => e.id === d.id)) continue;
+      if (current.length + restored.length >= MAX_KEPT_COPIES) continue;
+      const allNow = [...restored, ...current];
+      const sameBoard = allNow.filter((e) => e.board === d.board);
+      if (sameBoard.length >= 2) continue;
+      if (!d.open && sameBoard.some((e) => !e.open)) continue;
+      restored.push(d);
+    }
+
+    // Preserve chronological order (displaced entries precede later-stored entries on equal timestamps).
+    const combined = [...restored, ...current].map((rec, idx) => ({ rec, idx, ts: Date.parse(rec.at) }));
+    combined.sort((a, b) => (a.ts !== b.ts ? a.ts - b.ts : a.idx - b.idx));
+    const finalEntries = combined.map((x) => x.rec);
+
+    if (finalEntries.length === 0) {
+      st.removeItem(KEPT_COPY_KEY);
+    } else {
+      st.setItem(KEPT_COPY_KEY, serializeEnvelope(finalEntries));
+    }
+  } catch {
+    // storage refused — leave what it has
   }
 }

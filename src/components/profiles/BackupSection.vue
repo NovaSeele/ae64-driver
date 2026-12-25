@@ -1,12 +1,12 @@
 <script setup lang="ts">
 // Backup and restore section on the Profile page (QOL-2 §3, STEP3-DESIGN §1–§2).
 // Never sends HID frames directly: all keyboard work runs through boardFlow → boardOps.
-import { computed, ref, watch } from 'vue';
+import { computed, ref, useId, watch } from 'vue';
 import { IconDownload, IconHistory, IconLock, IconUpload } from '@tabler/icons-vue';
 import Button from '../ui/Button.vue';
 import Card from '../ui/Card.vue';
 import { PROFILE_SLOTS } from '../../lib/boardState';
-import { PART_KEYS } from '../../lib/boardSummary';
+import { PART_KEYS, capitalizePart } from '../../lib/boardSummary';
 import { useBoardFlowStore } from '../../stores/boardFlow';
 import { useBoardOpsStore } from '../../stores/boardOps';
 import { useCalibrationStore } from '../../stores/calibration';
@@ -19,19 +19,20 @@ const ops = useBoardOpsStore();
 const flow = useBoardFlowStore();
 
 const fileInput = ref<HTMLInputElement | null>(null);
+const keptLabelPrefix = useId();
 
 const visible = computed(() => device.support === 'ae64' || device.support === 'ae64-unlisted');
 const readOnly = computed(() => device.support !== 'ae64' || !device.boardAllowed);
 const calibrating = computed(() => calibration.phase !== 'idle' || device.calibrationLocked());
 const disabled = computed(() => readOnly.value || calibrating.value || flow.isWorking);
 
-const keptCopy = computed(() => {
+const keptCopies = computed(() => {
   void ops.keptCopyVersion;
   void device.connection;
   void device.connected;
   void device.info?.boardIdHex;
-  if (readOnly.value) return null;
-  return ops.keptCopy();
+  if (readOnly.value) return [];
+  return ops.keptCopies();
 });
 
 function formatKeptTime(iso: string): string {
@@ -40,7 +41,6 @@ function formatKeptTime(iso: string): string {
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${pad(d.getDate())}/${pad(d.getMonth() + 1)} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
-const keptTime = computed(() => (keptCopy.value ? formatKeptTime(keptCopy.value.at) : ''));
 
 const showInlineProgress = computed(() => ops.phase !== 'idle' && !flow.dialogOpen);
 
@@ -50,7 +50,7 @@ const progressText = computed(() => {
   if (at.profile === null) {
     return t(at.section === 'macros' ? 'bk.macros' : 'bk.settings');
   }
-  return t('bk.progress', { n: at.profile + 1, total: PROFILE_SLOTS, part: t(PART_KEYS[at.section]) });
+  return t('bk.progress', { n: at.profile + 1, total: PROFILE_SLOTS, part: capitalizePart(t(PART_KEYS[at.section])) });
 });
 
 const progressPct = computed(() => {
@@ -144,19 +144,30 @@ function onFileChange(e: Event): void {
       <span class="sr-only" role="status" aria-live="polite" data-test="bk-progress-live">{{ announced }}</span>
     </div>
 
-    <div v-if="keptCopy" class="bk__kept" data-test="bk-kept">
+    <div
+      v-for="copy in keptCopies"
+      :key="copy.id"
+      class="bk__kept"
+      :class="{ 'bk__kept--open': copy.open }"
+      data-test="bk-kept"
+      :data-copy-id="copy.id"
+      :data-open="copy.open ? '1' : '0'"
+    >
       <div class="bk__kept-info">
         <IconHistory :size="16" stroke-width="1.6" aria-hidden="true" />
-        <span class="bk__kept-label">{{ t('bk.before', { time: keptTime }) }}</span>
+        <span :id="`${keptLabelPrefix}-${copy.id}`" class="bk__kept-label">
+          {{ t(copy.open ? 'bk.beforeOpen' : 'bk.before', { time: formatKeptTime(copy.at) }) }}
+        </span>
       </div>
       <div class="bk__kept-btns">
         <Button
           variant="secondary"
           size="sm"
-          :loading="flow.busyAction === 'restore-kept'"
+          :loading="flow.busyAction === 'restore-kept' && flow.busyKeptId === copy.id"
           :disabled="disabled"
+          :aria-describedby="`${keptLabelPrefix}-${copy.id}`"
           data-test="bk-kept-restore"
-          @click="flow.startRestoreKept()"
+          @click="flow.startRestoreKept(copy.id)"
         >
           {{ t('bk.beforeRestore') }}
         </Button>
@@ -164,8 +175,9 @@ function onFileChange(e: Event): void {
           variant="ghost"
           size="sm"
           :disabled="disabled"
+          :aria-describedby="`${keptLabelPrefix}-${copy.id}`"
           data-test="bk-kept-download"
-          @click="flow.downloadKept()"
+          @click="flow.downloadKept(copy.id)"
         >
           {{ t('bk.beforeDownload') }}
         </Button>

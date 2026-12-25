@@ -10,7 +10,7 @@ import { PROFILE_SLOTS, TRAVEL_FIELDS } from '../src/lib/boardState';
 import type { BoardSource, LiveBoard, SourceProfile, Travel } from '../src/lib/boardState';
 import { diffSection } from '../src/lib/boardPlan';
 import type { Selection } from '../src/lib/boardPlan';
-import { KEPT_COPY_KEY, boardFingerprint } from '../src/lib/keptCopy';
+import { KEPT_COPY_KEY, boardFingerprint, buildKeptCopy, closeCopy, storeCopy } from '../src/lib/keptCopy';
 import { useAdvancedStore } from '../src/stores/advanced';
 import { useBoardOpsStore } from '../src/stores/boardOps';
 import { useCalibrationStore } from '../src/stores/calibration';
@@ -900,8 +900,8 @@ describe('B2: disconnect in the middle, new session isolation, Compare snapshots
     // 1. Profile moved during read() -> returns moved and calls profileChangedOnKeyboard if left on another profile
     {
       const { mock, device, ops } = await connectMock();
-      // Move profile during readBoard AND make both returnToHome attempts fail so keyboard ends on profile 2!
-      mock.addFault({ when: { kind: 'named', name: 'getActiveProfile', nth: 4 }, action: { type: 'switchProfile', to: 2, timing: 'before' } });
+      // Move profile at start of p1 (getActiveProfile #7) AND make both returnToHome attempts (setActiveProfile #3) fail so keyboard ends on profile 2!
+      mock.addFault({ when: { kind: 'named', name: 'getActiveProfile', nth: 7 }, action: { type: 'switchProfile', to: 2, timing: 'before' } });
       mock.addFault({ when: { kind: 'named', name: 'setActiveProfile', nth: 3 }, action: { type: 'dropReply', lands: false }, times: 2 });
 
       const out = await ops.read();
@@ -1062,11 +1062,16 @@ describe('B2: a run that ends before anything was written', () => {
   }
 
   it('keeps the copy from before the last write', async () => {
-    const { mock, run } = await otherBankReview();
-    localStorage.setItem(KEPT_COPY_KEY, 'earlier copy');
+    const { mock, ops, run } = await otherBankReview();
+    const earlier = buildKeptCopy(mock.snapshotBoard('ram', 0), 'restore', 0, new Date('2026-12-25T09:00:00.000Z'));
+    expect(storeCopy(earlier).ok).toBe(true);
+    expect(closeCopy(earlier.id)).toBe(true);
     expect((await run()).code).toBe('review');
     expect(mock.hardwareMode).toBe(0);
-    expect(localStorage.getItem(KEPT_COPY_KEY)).toBe('earlier copy');
+    const copies = ops.keptCopies();
+    expect(copies).toHaveLength(1);
+    expect(copies[0].id).toBe(earlier.id);
+    expect(copies[0].open).toBe(false);
   });
 
   it('leaves no kept copy when there was none', async () => {
@@ -1384,5 +1389,899 @@ describe('B2: survivor guards (o-otherkm, o-km-reload, o-token, o-clear-dl, o-la
     expect(mock.hardwareMode).toBe(0);
     // Hardware is in bank 0 (A = 0x0004), NOT bank 1 (M = 0x0010 from `current`)!
     expect(device.layer0[q.id]).toBe(0x0004);
+  });
+});
+
+describe('Review fixes: S1, S1b (kept copies)', () => {
+  it('S1: recovery interrupted too keeps original open copy across reconnects and restores original on second recovery', async () => {
+    const { mock, device, ops } = await connectMock({ seed: 'max', keymapBanks: true });
+    const q = keyByName('Q');
+    const w = keyByName('W');
+
+    const r1 = await ops.read();
+    expect(r1.code).toBe('done');
+    if (r1.code !== 'done') return;
+    const orig = structuredClone(r1.board);
+    const ctx = r1.ctx;
+
+    const src = toSource(r1.board);
+    for (const p of [0, 1]) {
+      src.profiles[p].keymap![0][q.id] = 0x0008;
+      src.profiles[p].keymap![0][w.id] = 0x0009;
+    }
+    const sel: Selection = { kind: 'restore', targets: [0, 1].map((i) => ({ from: i, to: i, name: false })), macros: false, settings: false };
+    const pl1 = ops.plan(src, sel);
+    expect(pl1.ok).toBe(true);
+    if (!pl1.ok) return;
+
+    // Step 1: restore unplugged after profile 0 committed, halfway through profile 1 -> half-written keyboard
+    mock.resetCounters();
+    mock.addFault({ when: { kind: 'named', name: 'setKeycode', nth: 3 }, action: { type: 'unplug', lands: false } });
+    const out1 = await ops.run(src, sel, pl1.plan, 'restore');
+    expect(out1.code).toBe('lost');
+
+    // Reconnect (simulating reload with fresh Pinia too)
+    await device.disconnect({ flush: false });
+    mock.simulateReplug();
+    makePinia();
+    const device2 = useDeviceStore();
+    await device2.adoptFromFirmware(mock, true, 'max');
+    const ops2 = useBoardOpsStore();
+    const keptAfter1 = ops2.keptCopy(ctx);
+    expect(keptAfter1).not.toBeNull();
+    expect(keptAfter1!.source.profiles[0].keymap![0][q.id]).toBe(orig.profiles[0].keymap[0][q.id]);
+
+    // Step 2: start recovery from keptAfter1, unplugged on 1st setKeycode!
+    const r2 = await ops2.read();
+    expect(r2.code).toBe('done');
+    const pl2 = ops2.plan(keptAfter1!.source, sel);
+    expect(pl2.ok).toBe(true);
+    if (!pl2.ok) return;
+    mock.resetCounters();
+    mock.addFault({ when: { kind: 'named', name: 'setKeycode', nth: 1 }, action: { type: 'unplug', lands: false } });
+    const out2 = await ops2.run(keptAfter1!.source, sel, pl2.plan, 'restore', { homeMode: keptAfter1!.homeMode });
+    expect(out2.code).toBe('lost');
+
+    // Step 3: reconnect again after reload — original state MUST still be kept and restore cleanly!
+    await device2.disconnect({ flush: false });
+    mock.simulateReplug();
+    makePinia();
+    const device3 = useDeviceStore();
+    await device3.adoptFromFirmware(mock, true, 'max');
+    const ops3 = useBoardOpsStore();
+    const r3 = await ops3.read();
+    expect(r3.code).toBe('done');
+
+    const copies3 = ops3.keptCopies(ctx);
+    expect(copies3).toHaveLength(2);
+    expect(copies3.every((c) => c.open)).toBe(true);
+    const origKept = copies3.find((c) => c.source.profiles[0].keymap![0][q.id] === orig.profiles[0].keymap[0][q.id]);
+    expect(origKept).toBeDefined();
+    if (!origKept) return;
+
+    const fullSel = fullRestoreSelection();
+    const pl3 = ops3.plan(origKept.source, fullSel);
+    expect(pl3.ok).toBe(true);
+    if (!pl3.ok) return;
+    const out3 = await ops3.run(origKept.source, fullSel, pl3.plan, 'restore', { homeMode: origKept.homeMode });
+    expect(out3.code).toBe('done');
+    expect([0, 1].flatMap((p) => diffSection('keymap', p, orig, mock.snapshotBoard('ram'), ctx))).toEqual([]);
+    mock.simulateReplug();
+    expect([0, 1].flatMap((p) => diffSection('keymap', p, orig, mock.snapshotBoard('ram'), ctx))).toEqual([]);
+    // D3: after complete recovery, original closes and only the single newest closed copy remains!
+    const afterDone = ops3.keptCopies(ctx);
+    expect(afterDone).toHaveLength(1);
+    expect(afterDone[0].open).toBe(false);
+    expect(afterDone[0].id).not.toBe(origKept.id);
+  });
+
+  it('S1: full storage at step 2 returns needDownload while keeping the original open copy intact', async () => {
+    const { mock, device, ops } = await connectMock({ seed: 'max', keymapBanks: true });
+    const q = keyByName('Q');
+    const w = keyByName('W');
+
+    const r1 = await ops.read();
+    expect(r1.code).toBe('done');
+    if (r1.code !== 'done') return;
+    const orig = structuredClone(r1.board);
+    const ctx = r1.ctx;
+
+    const src = toSource(r1.board);
+    for (const p of [0, 1]) {
+      src.profiles[p].keymap![0][q.id] = 0x0008;
+      src.profiles[p].keymap![0][w.id] = 0x0009;
+    }
+    const sel: Selection = { kind: 'restore', targets: [0, 1].map((i) => ({ from: i, to: i, name: false })), macros: false, settings: false };
+    const pl1 = ops.plan(src, sel);
+    expect(pl1.ok).toBe(true);
+    if (!pl1.ok) return;
+
+    mock.resetCounters();
+    mock.addFault({ when: { kind: 'named', name: 'setKeycode', nth: 3 }, action: { type: 'unplug', lands: false } });
+    expect((await ops.run(src, sel, pl1.plan, 'restore')).code).toBe('lost');
+
+    // Reconnect and simulate full localStorage on step 2
+    await device.disconnect({ flush: false });
+    mock.simulateReplug();
+    await device.adoptFromFirmware(mock, true, 'max');
+    const copiesBefore = ops.keptCopies(ctx);
+    expect(copiesBefore).toHaveLength(1);
+    expect(copiesBefore[0].open).toBe(true);
+    const origId = copiesBefore[0].id;
+    const rawBefore = localStorage.getItem(KEPT_COPY_KEY);
+
+    expect((await ops.read()).code).toBe('done');
+    const pl2 = ops.plan(copiesBefore[0].source, fullRestoreSelection());
+    expect(pl2.ok).toBe(true);
+    if (!pl2.ok) return;
+
+    const setSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('QuotaExceededError', 'QuotaExceededError');
+    });
+    mock.resetCounters();
+    const outNeed = await ops.run(copiesBefore[0].source, fullRestoreSelection(), pl2.plan, 'restore', { homeMode: copiesBefore[0].homeMode });
+    expect(outNeed.code).toBe('needDownload');
+    expect(mock.outLog.filter((f) => isDataWriteFrame(f))).toEqual([]);
+    // Original open copy MUST remain untouched!
+    expect(localStorage.getItem(KEPT_COPY_KEY)).toBe(rawBefore);
+    expect(ops.keptCopies(ctx).map((c) => c.id)).toEqual([origId]);
+
+    // After downloading current state, recovery proceeds even with full storage, restoring original!
+    expect(ops.download()).not.toBeNull();
+    setSpy.mockRestore();
+    const outDone = await ops.run(copiesBefore[0].source, fullRestoreSelection(), pl2.plan, 'restore', { homeMode: copiesBefore[0].homeMode });
+    expect(outDone.code).toBe('done');
+    expect([0, 1].flatMap((p) => diffSection('keymap', p, orig, mock.snapshotBoard('ram'), ctx))).toEqual([]);
+  });
+
+  it('S1 + D2 + D3: interrupted restore that switched mode — partial recovery or failed homeMode switch keeps open copy open; complete recovery closes it', async () => {
+    const { mock, device, ops } = await connectMock({ seed: 'max', keymapBanks: true, mode: 0 });
+    const q = keyByName('Q');
+    const w = keyByName('W');
+    mock.injectKeycode(0, 0, q, 0x0004, 0);
+    mock.injectKeycode(0, 0, q, 0x0006, 1);
+    mock.injectKeycode(1, 0, w, 0x0007, 1);
+    mock.syncFlash();
+
+    const r1 = await ops.read();
+    expect(r1.code).toBe('done');
+    if (r1.code !== 'done') return;
+    const ctx = r1.ctx;
+
+    const macSrc = toSource(mock.snapshotBoard('ram', 1));
+    macSrc.settings!.systemMode = 1;
+    macSrc.profiles[0].keymap![0][q.id] = 0x0010;
+    macSrc.profiles[1].keymap![0][w.id] = 0x0011;
+    const sel01: Selection = { kind: 'restore', targets: [0, 1].map((i) => ({ from: i, to: i, name: false })), macros: false, settings: false };
+    const pl1 = ops.plan(macSrc, sel01);
+    expect(pl1.ok).toBe(true);
+    if (!pl1.ok) return;
+
+    // Unplug after profile 0 committed in macOS mode (mode 1), before profile 1 finishes
+    mock.resetCounters();
+    mock.addFault({ when: { kind: 'named', name: 'setKeycode', nth: 2 }, action: { type: 'unplug', lands: false } });
+    expect((await ops.run(macSrc, sel01, pl1.plan, 'restore')).code).toBe('lost');
+
+    // Reconnect: keyboard is in mode 1; open copy holds mode-1 keymaps with homeMode = 0!
+    await device.disconnect({ flush: false });
+    mock.simulateReplug();
+    await device.adoptFromFirmware(mock, true, 'max');
+    expect(mock.hardwareMode).toBe(1);
+    const openBefore = ops.keptCopies(ctx);
+    expect(openBefore).toHaveLength(1);
+    expect(openBefore[0].open).toBe(true);
+    expect(openBefore[0].homeMode).toBe(0);
+    expect(openBefore[0].payload.settings.systemMode).toBe(1);
+    const origOpenId = openBefore[0].id;
+
+    // 1. Partial recovery (only profile 1, leaving profile 0 changed, no homeMode) -> open copy stays OPEN!
+    expect((await ops.read()).code).toBe('done');
+    const partialSel: Selection = { kind: 'restore', targets: [{ from: 1, to: 1, name: false }], macros: false, settings: false };
+    const plPart = ops.plan(openBefore[0].source, partialSel);
+    expect(plPart.ok).toBe(true);
+    if (!plPart.ok) return;
+    expect((await ops.run(openBefore[0].source, partialSel, plPart.plan, 'restore')).code).toBe('done');
+    const afterPartial = ops.keptCopies(ctx);
+    expect(afterPartial.some((c) => c.id === origOpenId && c.open)).toBe(true);
+
+    // 2. Full recovery where Step 6 (switch back to homeMode=0) FAILS -> keymap matches, but mode is still 1 !== homeMode(0) -> stays OPEN!
+    expect((await ops.read()).code).toBe('done');
+    const fullSel = fullRestoreSelection();
+    const plFull1 = ops.plan(openBefore[0].source, fullSel);
+    expect(plFull1.ok).toBe(true);
+    if (!plFull1.ok) return;
+    mock.resetCounters();
+    mock.addFault({ when: { kind: 'named', name: 'setSystemMode', nth: 1 }, action: { type: 'dropReply', lands: false }, times: 2 });
+    const outFailHome = await ops.run(openBefore[0].source, fullSel, plFull1.plan, 'restore', { homeMode: 0 });
+    expect(outFailHome.code).toBe('done');
+    if (outFailHome.code === 'done') expect(outFailHome.homeModeRestored).toBe(false);
+    expect(mock.hardwareMode).toBe(1);
+    const afterFailHome = ops.keptCopies(ctx);
+    expect(afterFailHome.find((c) => c.id === origOpenId)?.open).toBe(true);
+
+    // 3. Complete recovery where Step 6 succeeds -> mode returns to 0, open copy closes, and D3 leaves only 1 closed row!
+    expect((await ops.read()).code).toBe('done');
+    const plFull2 = ops.plan(openBefore[0].source, fullSel);
+    expect(plFull2.ok).toBe(true);
+    if (!plFull2.ok) return;
+    const outComplete = await ops.run(openBefore[0].source, fullSel, plFull2.plan, 'restore', { homeMode: 0 });
+    expect(outComplete.code).toBe('done');
+    if (outComplete.code === 'done') expect(outComplete.homeModeRestored).toBe(true);
+    expect(mock.hardwareMode).toBe(0);
+    const afterComplete = ops.keptCopies(ctx);
+    expect(afterComplete).toHaveLength(1);
+    expect(afterComplete[0].open).toBe(false);
+    expect(afterComplete[0].id).not.toBe(origOpenId);
+  });
+
+  it('S1b + D1: a run stopped or lost before its first data write removes its own copy, restores the displaced copy, and keeps another tab copy', async () => {
+    const { mock, device, ops } = await connectMock({ seed: 'max' });
+    const q = keyByName('Q');
+
+    // Run 1 succeeds -> stores a closed kept copy with original Q value
+    const r1 = await ops.read();
+    expect(r1.code).toBe('done');
+    if (r1.code !== 'done') return;
+    const origQ = r1.board.profiles[1].keymap[0][q.id];
+    const src1 = toSource(r1.board);
+    src1.profiles[1].keymap![0][q.id] = 0x0008;
+    const sel: Selection = { kind: 'restore', targets: [{ from: 1, to: 1, name: false }], macros: false, settings: false };
+    const pl1 = ops.plan(src1, sel);
+    expect(pl1.ok).toBe(true);
+    if (!pl1.ok) return;
+    expect((await ops.run(src1, sel, pl1.plan, 'restore')).code).toBe('done');
+    const keptAfter1 = ops.keptCopies(r1.ctx);
+    expect(keptAfter1).toHaveLength(1);
+    const earlierId = keptAfter1[0].id;
+    expect(keptAfter1[0].open).toBe(false);
+    expect(keptAfter1[0].source.profiles[1].keymap![0][q.id]).toBe(origQ);
+
+    // Prepare a foreign-board copy that another tab will write mid-run (D1)
+    const proMock = new BoardRunMock({ seed: 'pro' });
+    await proMock.getDeviceInfo();
+    await proMock.getProtocolVersion();
+    const proBoard = proMock.snapshotBoard('ram', 0);
+    const proCtx = proMock.snapshotContext();
+    await proMock.close();
+    const otherTabCopy = buildKeptCopy(proBoard, 'restore', 0, new Date('2026-12-25T23:59:00.000Z'));
+
+    // Run 2 stops before its first data write while another tab writes otherTabCopy!
+    const r2 = await ops.read();
+    expect(r2.code).toBe('done');
+    if (r2.code !== 'done') return;
+    const src2 = toSource(r2.board);
+    src2.profiles[1].keymap![0][q.id] = 0x0009;
+    const pl2 = ops.plan(src2, sel);
+    expect(pl2.ok).toBe(true);
+    if (!pl2.ok) return;
+
+    mock.resetCounters();
+    let writeFrames = 0;
+    mock.addFault({
+      when: {
+        kind: 'match',
+        predicate: () => {
+          if (ops.phase !== 'writing') return false;
+          writeFrames++;
+          if (writeFrames === 1) {
+            // Simulate another tab storing its copy during this run!
+            storeCopy(otherTabCopy);
+            return true;
+          }
+          return false;
+        },
+      },
+      action: { type: 'switchProfile', to: 3, timing: 'before' },
+    });
+
+    const out2 = await ops.run(src2, sel, pl2.plan, 'restore');
+    expect(out2.code).toBe('stopped');
+    if (out2.code !== 'stopped') return;
+    expect(out2.outcome.why).toBe('profileMoved');
+    expect(out2.outcome.back).toBe(true);
+    expect(out2.outcome.wroteData).toBe(false);
+    expect(mock.outLog.filter((f) => isDataWriteFrame(f))).toEqual([]);
+
+    // Earlier kept copy is back AND otherTabCopy from the other tab was NOT lost (D1)!
+    const keptAfter2 = ops.keptCopies(r1.ctx);
+    expect(keptAfter2).toHaveLength(1);
+    expect(keptAfter2[0].id).toBe(earlierId);
+    expect(keptAfter2[0].source.profiles[1].keymap![0][q.id]).toBe(origQ);
+    expect(ops.keptCopies(proCtx).map((c) => c.id)).toEqual([otherTabCopy.id]);
+
+    // Run 3 is LOST before its first data write -> also restores earlierId & keeps otherTabCopy!
+    mock.resetCounters();
+    let writeFrames3 = 0;
+    mock.addFault({
+      when: {
+        kind: 'match',
+        predicate: () => {
+          if (ops.phase !== 'writing') return false;
+          writeFrames3++;
+          return writeFrames3 === 1;
+        },
+      },
+      action: { type: 'unplug', lands: false },
+    });
+    const out3 = await ops.run(src2, sel, pl2.plan, 'restore');
+    expect(out3.code).toBe('lost');
+    if (out3.code === 'lost' && out3.outcome) expect(out3.outcome.wroteData).toBe(false);
+    expect(ops.keptCopies(r1.ctx).map((c) => c.id)).toEqual([earlierId]);
+    expect(ops.keptCopies(proCtx).map((c) => c.id)).toEqual([otherTabCopy.id]);
+    await device.disconnect({ flush: false });
+  });
+});
+
+describe('Review fixes: S5 (copy source and mode guard)', () => {
+  it('S5: copy planned in Windows mode, mode switched to macOS before run() -> moved(mode), 0 data writes, both banks untouched', async () => {
+    const { mock, device, ops } = await connectMock({ seed: 'max', keymapBanks: true, mode: 0 });
+    const q = keyByName('Q');
+    mock.injectKeycode(0, 0, q, 0x0010, 0);
+    mock.injectKeycode(0, 0, q, 0x0011, 1);
+    mock.injectKeycode(1, 0, q, 0x0004, 0);
+    mock.injectKeycode(1, 0, q, 0x0005, 1);
+    mock.syncFlash();
+
+    const r = await ops.read();
+    expect(r.code).toBe('done');
+    if (r.code !== 'done') return;
+    const src = toSource(r.board);
+    const cs: Selection = { kind: 'copy', targets: [{ from: 0, to: 1, name: false }], macros: false, settings: false };
+    const pl = ops.plan(src, cs);
+    expect(pl.ok).toBe(true);
+    if (!pl.ok) return;
+
+    // Switch hardware to macOS mode before Confirm!
+    mock.setHardwareMode(1);
+    mock.resetCounters();
+    const out = await ops.run(src, cs, pl.plan, 'copy');
+    expect(out.code).toBe('moved');
+    if (out.code !== 'moved') return;
+    expect(out.which).toBe('mode');
+    expect(out.mode).toBe(1);
+    expect(device.keyboardMode).toBe(1);
+    expect(mock.outLog.filter((f) => isDataWriteFrame(f) || frameNameOf(f).startsWith('commit:'))).toEqual([]);
+    // Both banks untouched!
+    expect(mock.snapshotBoard('ram', 0).profiles[1].keymap[0][q.id]).toBe(0x0004);
+    expect(mock.snapshotBoard('ram', 1).profiles[1].keymap[0][q.id]).toBe(0x0005);
+  });
+
+  it('S5: copy takes its source from the read inside run(), never the stale source from behind the dialog', async () => {
+    const { mock, ops } = await connectMock({ seed: 'max', keymapBanks: true, mode: 0 });
+    const q = keyByName('Q');
+    mock.injectKeycode(0, 0, q, 0x0010, 0);
+    mock.injectKeycode(1, 0, q, 0x0004, 0);
+    mock.syncFlash();
+
+    const r = await ops.read();
+    expect(r.code).toBe('done');
+    if (r.code !== 'done') return;
+    const staleSrc = toSource(r.board);
+    const cs: Selection = { kind: 'copy', targets: [{ from: 0, to: 1, name: false }], macros: false, settings: false };
+    const pl = ops.plan(staleSrc, cs);
+    expect(pl.ok).toBe(true);
+    if (!pl.ok) return;
+
+    // Profile 0 changes on the keyboard BEFORE Confirm (now Q = 0x0019 instead of stale 0x0010)!
+    mock.injectKeycode(0, 0, q, 0x0019, 0);
+    mock.syncFlash();
+
+    const out = await ops.run(staleSrc, cs, pl.plan, 'copy');
+    expect(out.code).toBe('done');
+    expect(mock.snapshotBoard('ram', 0).profiles[1].keymap[0][q.id]).toBe(0x0019);
+    expect(mock.snapshotBoard('flash', 0).profiles[1].keymap[0][q.id]).toBe(0x0019);
+  });
+});
+
+describe('Review fixes: S3 (follow mode after modeMoved even when back=true)', () => {
+  it('S3: mode switched right before first write of run -> app follows real mode and clears lastRead', async () => {
+    const { mock, device, ops } = await connectMock({ seed: 'max', keymapBanks: true, mode: 0 });
+    const q = keyByName('Q');
+    mock.injectKeycode(0, 0, q, 0x0004, 0);
+    mock.injectKeycode(0, 0, q, 0x000c, 1);
+    mock.syncFlash();
+
+    const r = await ops.read();
+    expect(r.code).toBe('done');
+    if (r.code !== 'done') return;
+    const src = toSource(r.board);
+    src.profiles[0].keymap![0][q.id] = 0x0008;
+    const sel: Selection = { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false };
+    const pl = ops.plan(src, sel);
+    expect(pl.ok).toBe(true);
+    if (!pl.ok) return;
+
+    mock.resetCounters();
+    let fired = false;
+    mock.addFault({
+      when: {
+        kind: 'match',
+        predicate: (_req, ctx) => {
+          if (fired || ops.phase !== 'writing' || ctx.name !== 'getActiveProfile') return false;
+          fired = true;
+          return true;
+        },
+      },
+      action: { type: 'switchMode', to: 1, timing: 'after' },
+    });
+
+    const out = await ops.run(src, sel, pl.plan, 'restore');
+    expect(out.code).toBe('stopped');
+    if (out.code !== 'stopped') return;
+    expect(out.outcome.why).toBe('modeMoved');
+    expect(out.outcome.back).toBe(true);
+    expect(mock.hardwareMode).toBe(1);
+    expect(device.keyboardMode).toBe(1);
+    expect(ops.lastRead).toBeNull();
+    expect(device.layer0[q.id]).toBe(0x000c);
+  });
+
+  it('S3: mode switched before next section after a keymap section already finished (Step 3 mode switch) -> app follows real mode and clears lastRead', async () => {
+    const { mock, device, ops } = await connectMock({ seed: 'max', keymapBanks: true, mode: 0 });
+    const q = keyByName('Q');
+    mock.injectKeycode(0, 0, q, 0x0004, 0);
+    mock.injectKeycode(0, 0, q, 0x0006, 1);
+    mock.syncFlash();
+
+    const r = await ops.read();
+    expect(r.code).toBe('done');
+    if (r.code !== 'done') return;
+    const macSrc = toSource(mock.snapshotBoard('ram', 1));
+    macSrc.settings!.systemMode = 1;
+    macSrc.profiles[0].keymap![0][q.id] = 0x0010;
+    macSrc.profiles[0].lighting![0].base.brightness = 42;
+    const sel: Selection = { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false };
+    const pl = ops.plan(macSrc, sel);
+    expect(pl.ok).toBe(true);
+    if (!pl.ok) return;
+
+    mock.resetCounters();
+    // After keymap section commits, switch hardware mode back to 0 right before lighting section checks mode!
+    let sawLayoutCommit = false;
+    let switched = false;
+    mock.addFault({
+      when: {
+        kind: 'match',
+        predicate: (_req, ctx) => {
+          if (ctx.name === 'commit:LAYOUT') { sawLayoutCommit = true; return false; }
+          if (sawLayoutCommit && !switched && ops.progress?.section === 'lighting' && ctx.name === 'getActiveProfile') {
+            switched = true;
+            return true;
+          }
+          return false;
+        },
+      },
+      action: { type: 'switchMode', to: 0, timing: 'after' },
+    });
+
+    const out = await ops.run(macSrc, sel, pl.plan, 'restore');
+    expect(out.code).toBe('stopped');
+    if (out.code !== 'stopped') return;
+    expect(out.outcome.done).toContainEqual({ section: 'keymap', profile: 0 });
+    expect(out.outcome.why).toBe('modeMoved');
+    expect(out.outcome.back).toBe(true);
+    expect(mock.hardwareMode).toBe(0);
+    expect(device.keyboardMode).toBe(0);
+    expect(ops.lastRead).toBeNull();
+    expect(device.layer0[q.id]).toBe(0x0004);
+  });
+});
+
+describe('Review fixes: S4 (seen.fingerprint double-read guard in boardOps.run)', () => {
+  it('S4: matching seen.fingerprint costs 1 read; differing seen re-reads once (equal twice proceeds, differing again returns moved with 0 writes)', async () => {
+    const { mock, ops } = await connectMock({ seed: 'max', keymapBanks: true, mode: 0 });
+    const q = keyByName('Q');
+    const w = keyByName('W');
+
+    const r = await ops.read();
+    expect(r.code).toBe('done');
+    if (r.code !== 'done') return;
+    const seen = { fingerprint: boardFingerprint(r.board), mode: r.board.settings.systemMode };
+
+    const src = toSource(r.board);
+    src.profiles[0].keymap![0][q.id] = 0x0008;
+    const sel: Selection = { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false };
+    const pl = ops.plan(src, sel);
+    expect(pl.ok).toBe(true);
+    if (!pl.ok) return;
+
+    // 1. Normal case (seen matches read1): exactly 1 readBoard (1 getDeviceInfo), proceeds to done!
+    mock.resetCounters();
+    const outNormal = await ops.run(src, sel, pl.plan, 'restore', { seen });
+    expect(outNormal.code).toBe('done');
+    expect(mock.outLog.filter((f) => frameNameOf(f) === 'getDeviceInfo')).toHaveLength(1);
+
+    // 2. Keyboard changed cleanly between dialog and Confirm (stable across both reads): re-reads once (2 getDeviceInfo), equal twice -> proceeds!
+    mock.injectKeycode(0, 0, q, r.board.profiles[0].keymap[0][q.id]);
+    mock.injectKeycode(0, 0, w, 0x0013); // stable change vs `seen`
+    mock.syncFlash();
+    mock.resetCounters();
+    const outStable = await ops.run(src, sel, pl.plan, 'restore', { seen });
+    expect(outStable.code).toBe('done');
+    expect(mock.outLog.filter((f) => frameNameOf(f) === 'getDeviceInfo')).toHaveLength(2);
+    expect(mock.snapshotBoard('ram').profiles[0].keymap[0][q.id]).toBe(0x0008);
+
+    // 3. Disturbed read (read1 differs from seen AND read2 differs from read1): stops with `moved` and 0 data writes!
+    mock.injectKeycode(0, 0, q, r.board.profiles[0].keymap[0][q.id]);
+    mock.injectKeycode(0, 0, w, 0x0014); // differs from `seen`
+    mock.syncFlash();
+    mock.resetCounters();
+    let devInfoCalls = 0;
+    const origGetDeviceInfo = mock.getDeviceInfo.bind(mock);
+    vi.spyOn(mock, 'getDeviceInfo').mockImplementation(async () => {
+      devInfoCalls++;
+      if (devInfoCalls === 2) {
+        // Mutate keyboard before the second read so read1 !== read2!
+        mock.injectKeycode(0, 0, w, 0x0015);
+      }
+      return origGetDeviceInfo();
+    });
+
+    const outUnstable = await ops.run(src, sel, pl.plan, 'restore', { seen });
+    expect(outUnstable.code).toBe('moved');
+    expect(devInfoCalls).toBe(2);
+    expect(mock.outLog.filter((f) => isDataWriteFrame(f) || frameNameOf(f).startsWith('commit:'))).toEqual([]);
+  });
+
+  it('S4: after mode-branch review, res.seen holds the old-mode board really read so a second press costs 0 extra reads', async () => {
+    const { mock, ops } = await connectMock({ seed: 'max', keymapBanks: true, mode: 0 });
+    const esc = keyByName('Esc');
+    const q = keyByName('Q');
+    mock.injectKeycode(0, 0, q, 0x0004, 0);
+    mock.injectKeycode(0, 0, q, 0x0006, 1); // distinct bank 1
+    mock.injectKeycode(0, 2, esc, 0xf200, 1); // factory key only in bank 1
+    mock.syncFlash();
+
+    const r = await ops.read();
+    expect(r.code).toBe('done');
+    if (r.code !== 'done') return;
+    const seen0 = { fingerprint: boardFingerprint(r.board), mode: r.board.settings.systemMode };
+
+    const macFile = toSource(r.board);
+    macFile.settings!.systemMode = 1;
+    macFile.profiles[0].keymap![2][esc.id] = 0x0005;
+    macFile.profiles[0].keymap![0][q.id] = 0x0010;
+    const sel: Selection = { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false };
+    const pl = ops.plan(macFile, sel);
+    expect(pl.ok).toBe(true);
+    if (!pl.ok) return;
+
+    const revOut = await ops.run(macFile, sel, pl.plan, 'restore', { seen: seen0 });
+    expect(revOut.code).toBe('review');
+    if (revOut.code !== 'review') return;
+    // Second press passing revOut.seen must do ONLY 1 readBoard (no extra read even though revOut.board is bank 1)!
+    const seenAfterRev = (revOut as { seen?: { fingerprint: string; mode: number } }).seen;
+    expect(seenAfterRev).toEqual(seen0);
+
+    mock.resetCounters();
+    const doneOut = await ops.run(macFile, sel, revOut.plan, 'restore', { seen: seenAfterRev });
+    expect(doneOut.code).toBe('done');
+    expect(mock.outLog.filter((f) => frameNameOf(f) === 'getDeviceInfo')).toHaveLength(1);
+  });
+});
+
+describe('Review survivor table: O37, O33, O11-O13, O16, O35-O36, O38', () => {
+  it('O37: keyboard in macOS mode with no mode change -> first kept copy has homeMode === 1', async () => {
+    const { ops } = await connectMock({ seed: 'max', keymapBanks: true, mode: 1 });
+    const q = keyByName('Q');
+    const r = await ops.read();
+    expect(r.code).toBe('done');
+    if (r.code !== 'done') return;
+    expect(r.board.settings.systemMode).toBe(1);
+
+    const src = toSource(r.board);
+    src.profiles[0].keymap![0][q.id] = 0x0015;
+    const sel: Selection = { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false };
+    const pl = ops.plan(src, sel);
+    expect(pl.ok).toBe(true);
+    if (!pl.ok) return;
+    expect(pl.plan.mode).toBeNull();
+
+    const out = await ops.run(src, sel, pl.plan, 'restore');
+    expect(out.code).toBe('done');
+    const copies = ops.keptCopies(r.ctx);
+    expect(copies).toHaveLength(1);
+    expect(copies[0].homeMode).toBe(1);
+    expect(copies[0].payload.settings.systemMode).toBe(1);
+  });
+
+  it('O33: switchModeConfirmed retries when first setSystemMode is accepted without effect, and fails when both tries have no effect', async () => {
+    const q = keyByName('Q');
+
+    // Case 1: 1st setSystemMode resolves without changing hardware mode -> 2nd try succeeds!
+    {
+      const { mock, ops } = await connectMock({ seed: 'max', keymapBanks: true, mode: 0 });
+      const r = await ops.read();
+      expect(r.code).toBe('done');
+      if (r.code !== 'done') return;
+
+      const macSrc = toSource(r.board);
+      macSrc.settings!.systemMode = 1;
+      macSrc.profiles[0].keymap![0][q.id] = 0x0016;
+      const sel: Selection = { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false };
+      const pl = ops.plan(macSrc, sel);
+      expect(pl.ok).toBe(true);
+      if (!pl.ok) return;
+
+      const origSetMode = mock.setSystemMode.bind(mock);
+      let calls = 0;
+      vi.spyOn(mock, 'setSystemMode').mockImplementation(async (m) => {
+        calls++;
+        if (calls === 1) return; // accepted silently without changing hardware mode!
+        return origSetMode(m);
+      });
+
+      const out = await ops.run(macSrc, sel, pl.plan, 'restore');
+      expect(out.code).toBe('done');
+      expect(calls).toBe(2);
+      expect(mock.hardwareMode).toBe(1);
+      expect(mock.snapshotBoard('ram', 1).profiles[0].keymap[0][q.id]).toBe(0x0016);
+    }
+
+    // Case 2: BOTH setSystemMode tries resolve without changing hardware mode -> notStarted(modeSwitchFailed), 0 data writes!
+    {
+      makePinia();
+      localStorage.clear();
+      const { mock, ops } = await connectMock({ seed: 'max', keymapBanks: true, mode: 0 });
+      const r = await ops.read();
+      expect(r.code).toBe('done');
+      if (r.code !== 'done') return;
+
+      const macSrc = toSource(r.board);
+      macSrc.settings!.systemMode = 1;
+      macSrc.profiles[0].keymap![0][q.id] = 0x0016;
+      const sel: Selection = { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false };
+      const pl = ops.plan(macSrc, sel);
+      expect(pl.ok).toBe(true);
+      if (!pl.ok) return;
+
+      const origSetMode = mock.setSystemMode.bind(mock);
+      let calls = 0;
+      vi.spyOn(mock, 'setSystemMode').mockImplementation(async (m) => {
+        calls++;
+        if (calls <= 2) return; // both switch attempts have no effect
+        return origSetMode(m);
+      });
+
+      mock.resetCounters();
+      const out = await ops.run(macSrc, sel, pl.plan, 'restore');
+      expect(out.code).toBe('notStarted');
+      if (out.code === 'notStarted') expect(out.reason).toBe('modeSwitchFailed');
+      expect(mock.hardwareMode).toBe(0);
+      expect(mock.outLog.filter((f) => isDataWriteFrame(f) && frameNameOf(f) !== 'setSystemMode')).toEqual([]);
+    }
+  });
+
+  it('O11, O12, O13: advanced, lighting, and macro pages open -> new values shown after a run', async () => {
+    const { ops } = await connectMock({ seed: 'max' });
+    const adv = useAdvancedStore();
+    const light = useLightingStore();
+    const macro = useMacroStore();
+    await adv.load();
+    await light.load();
+    await macro.load();
+
+    const r = await ops.read();
+    expect(r.code).toBe('done');
+    if (r.code !== 'done') return;
+
+    const z = keyByName('Z');
+    const src = toSource(r.board);
+    src.profiles[0].advanced![z.id] = {
+      mode: 1, row: z.row, col: z.col, type: 'DKS',
+      keycodes: [0x04, 0x05, 0, 0], travels: [1, 4, 0, 0], deadzones: [1.0, 2.5],
+    };
+    const newBright = r.board.profiles[0].lighting[0].base.brightness === 33 ? 66 : 33;
+    src.profiles[0].lighting![0].base.brightness = newBright;
+    src.macros![0] = {
+      meta: { id: 0, valid: true, actionCount: 2, repeatCount: 7, mode: 0 },
+      actions: [
+        { down: true, delay: 12, keycode: 0x04 },
+        { down: false, delay: 15, keycode: 0x04 },
+      ],
+    };
+
+    const sel: Selection = { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: true, settings: false };
+    const pl = ops.plan(src, sel);
+    expect(pl.ok).toBe(true);
+    if (!pl.ok) return;
+
+    const out = await ops.run(src, sel, pl.plan, 'restore');
+    expect(out.code).toBe('done');
+
+    // O11: advanced store reloaded with new DKS record
+    expect(adv.records[z.id]?.type).toBe('DKS');
+    // O12: lighting store reloaded with new brightness
+    expect(light.area0Base.brightness).toBe(newBright);
+    // O13: macro store reloaded with new slot 0 meta
+    expect(macro.slots[0].valid).toBe(true);
+    expect(macro.slots[0].repeatCount).toBe(7);
+  });
+
+  it('O16: device.layer0 shows new keys after a run without another getKeymapRow read (keymap page closed)', async () => {
+    const { mock, device, ops } = await connectMock({ seed: 'max' });
+    const q = keyByName('Q');
+    expect('keymap' in pinia.state.value).toBe(false);
+
+    const r = await ops.read();
+    expect(r.code).toBe('done');
+    if (r.code !== 'done') return;
+
+    const src = toSource(r.board);
+    src.profiles[0].keymap![0][q.id] = 0x0017; // T
+    const sel: Selection = { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false };
+    const pl = ops.plan(src, sel);
+    expect(pl.ok).toBe(true);
+    if (!pl.ok) return;
+
+    // Count getKeymapRow calls after phase returns to idle (finish() must NOT re-read layer0!)
+    let extraReadsAfterCommit = 0;
+    let sawCommit = false;
+    const origGetKmRow = mock.getKeymapRow.bind(mock);
+    vi.spyOn(mock, 'getKeymapRow').mockImplementation(async (layer, row) => {
+      if (sawCommit) extraReadsAfterCommit++;
+      return origGetKmRow(layer, row);
+    });
+    const origCommit = mock.commit.bind(mock);
+    vi.spyOn(mock, 'commit').mockImplementation(async (group) => {
+      const res = await origCommit(group);
+      sawCommit = true;
+      return res;
+    });
+
+    const out = await ops.run(src, sel, pl.plan, 'restore');
+    expect(out.code).toBe('done');
+    expect(sawCommit).toBe(true);
+    expect(extraReadsAfterCommit).toBe(0);
+    expect(device.layer0[q.id]).toBe(0x0017);
+  });
+
+  it('O35, O36, O38: lastRead equals new state after done and after stopped; second read() clears needDownloadBoard', async () => {
+    const { mock, ops } = await connectMock({ seed: 'max' });
+    const q = keyByName('Q');
+
+    const r1 = await ops.read();
+    expect(r1.code).toBe('done');
+    if (r1.code !== 'done') return;
+
+    // O36: after done, lastRead holds the NEW restored value!
+    const srcDone = toSource(r1.board);
+    srcDone.profiles[0].keymap![0][q.id] = 0x0018;
+    const sel0: Selection = { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false };
+    const plDone = ops.plan(srcDone, sel0);
+    expect(plDone.ok).toBe(true);
+    if (!plDone.ok) return;
+    expect((await ops.run(srcDone, sel0, plDone.plan, 'restore')).code).toBe('done');
+    expect(ops.lastRead?.board.profiles[0].keymap[0][q.id]).toBe(0x0018);
+
+    // O35: after stopped (profile 0 finishes, profile 1 fails and is put back), lastRead holds profile 0's NEW value!
+    const srcStop = toSource(ops.lastRead!.board);
+    srcStop.profiles[0].keymap![0][q.id] = 0x0019;
+    srcStop.profiles[1].keymap![0][q.id] = 0x001a;
+    const sel01: Selection = { kind: 'restore', targets: [0, 1].map((i) => ({ from: i, to: i, name: false })), macros: false, settings: false };
+    const plStop = ops.plan(srcStop, sel01);
+    expect(plStop.ok).toBe(true);
+    if (!plStop.ok) return;
+    mock.resetCounters();
+    // 1st setKeycode (p0) succeeds & commits; 2nd setKeycode (p1) refuses -> stopped with p0 done!
+    mock.addFault({ when: { kind: 'named', name: 'setKeycode', nth: 2 }, action: { type: 'refuse' } });
+    const outStop = await ops.run(srcStop, sel01, plStop.plan, 'restore');
+    expect(outStop.code).toBe('stopped');
+    expect(ops.lastRead?.board.profiles[0].keymap[0][q.id]).toBe(0x0019);
+
+    // O38: storage throws -> needDownload sets needDownloadBoard; a subsequent ops.read() clears needDownloadBoard!
+    const srcDl = toSource(ops.lastRead!.board);
+    srcDl.profiles[0].keymap![0][q.id] = 0x001b;
+    const plDl = ops.plan(srcDl, sel0);
+    expect(plDl.ok).toBe(true);
+    if (!plDl.ok) return;
+    const setSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('quota'); });
+    expect((await ops.run(srcDl, sel0, plDl.plan, 'restore')).code).toBe('needDownload');
+    expect(ops.needDownloadBoard).not.toBeNull();
+    setSpy.mockRestore();
+
+    expect((await ops.read()).code).toBe('done');
+    expect(ops.needDownloadBoard).toBeNull();
+  });
+
+  it('fuzz regression (seeds 5209, 5261): stopped with refused after mode move, or transient timeout on post-stop getSystemMode, still follows hardware mode', async () => {
+    const q = keyByName('Q');
+
+    // Seed 5209: mode moves right after getActiveProfile, then setActiveProfile is refused -> why=refused, back=true, app MUST still follow mode 1!
+    {
+      const { mock, device, ops } = await connectMock({ seed: 'max', keymapBanks: true, mode: 0 });
+      const r = await ops.read();
+      expect(r.code).toBe('done');
+      if (r.code !== 'done') return;
+
+      const src = toSource(r.board);
+      src.profiles[1].keymap![0][q.id] = 0x0018;
+      const sel: Selection = { kind: 'restore', targets: [{ from: 1, to: 1, name: false }], macros: false, settings: false };
+      const pl = ops.plan(src, sel);
+      expect(pl.ok).toBe(true);
+      if (!pl.ok) return;
+
+      mock.resetCounters();
+      let moved = false;
+      let refused = false;
+      mock.addFault({
+        when: {
+          kind: 'match',
+          predicate: (_req, ctx) => {
+            if (moved || ops.phase !== 'writing' || ctx.name !== 'getActiveProfile') return false;
+            moved = true;
+            return true;
+          },
+        },
+        action: { type: 'switchMode', to: 1, timing: 'after' },
+      });
+      mock.addFault({
+        when: {
+          kind: 'match',
+          predicate: (_req, ctx) => {
+            if (refused || !moved || ctx.name !== 'setActiveProfile') return false;
+            refused = true;
+            return true;
+          },
+        },
+        action: { type: 'refuse' },
+      });
+
+      const out = await ops.run(src, sel, pl.plan, 'restore');
+      expect(out.code).toBe('stopped');
+      expect(mock.hardwareMode).toBe(1);
+      expect(device.keyboardMode).toBe(1);
+      expect(ops.lastRead).toBeNull();
+    }
+
+    // Seed 5261: modeMoved before first write AND post-stop getSystemMode drops once -> retry succeeds and app follows mode 0!
+    {
+      makePinia();
+      localStorage.clear();
+      const { mock, device, ops } = await connectMock({ seed: 'max', keymapBanks: true, mode: 1 });
+      const r = await ops.read();
+      expect(r.code).toBe('done');
+      if (r.code !== 'done') return;
+
+      const src = toSource(r.board);
+      src.profiles[0].keymap![0][q.id] = 0x0018;
+      const sel: Selection = { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false };
+      const pl = ops.plan(src, sel);
+      expect(pl.ok).toBe(true);
+      if (!pl.ok) return;
+
+      mock.resetCounters();
+      let moved = false;
+      let modeGetsInWrite = 0;
+      mock.addFault({
+        when: {
+          kind: 'match',
+          predicate: (_req, ctx) => {
+            if (moved || ops.phase !== 'writing' || ctx.name !== 'getActiveProfile') return false;
+            moved = true;
+            return true;
+          },
+        },
+        action: { type: 'switchMode', to: 0, timing: 'before' },
+      });
+      mock.addFault({
+        when: {
+          kind: 'match',
+          predicate: (_req, ctx) => {
+            if (!moved || ctx.name !== 'getSystemMode') return false;
+            modeGetsInWrite++;
+            // 1st getSystemMode is inside runPlan (detects modeMoved); 2nd is Step 5's first try -> drop it!
+            return modeGetsInWrite === 2;
+          },
+        },
+        action: { type: 'dropReply', lands: false },
+      });
+
+      const out = await ops.run(src, sel, pl.plan, 'restore');
+      expect(out.code).toBe('stopped');
+      expect(mock.hardwareMode).toBe(0);
+      expect(device.keyboardMode).toBe(0);
+      expect(ops.lastRead).toBeNull();
+    }
   });
 });

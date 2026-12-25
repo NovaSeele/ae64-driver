@@ -74,6 +74,13 @@ export const PART_KEYS: Record<Section, MessageKey> = {
   settings: 'bk.part.settings',
 };
 
+/** Capitalizes the first character of a lower-case `bk.part.*` label for progress lines ("Profile 2 / 4 · Keymap"). */
+export function capitalizePart(part: string): string {
+  if (!part) return part;
+  const [first, ...rest] = [...part];
+  return first.toLocaleUpperCase() + rest.join('');
+}
+
 export const WHY_KEYS: Record<RunWhy, MessageKey> = {
   mismatch: 'bk.why.mismatch',
   noReply: 'bk.why.noReply',

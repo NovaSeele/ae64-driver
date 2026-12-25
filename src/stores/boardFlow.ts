@@ -27,7 +27,9 @@ import {
 } from '../lib/boardSummary';
 import type { ProfileCounts, SingleProfileRowResult, SingleSharedRowResult, SummaryFormatters, TextSpec } from '../lib/boardSummary';
 import { useToast } from '../components/ui/toast';
+import { boardFingerprint } from '../lib/keptCopy';
 import { planHasWrites, useBoardOpsStore } from './boardOps';
+import type { BoardOpsRunOptions, BoardOpsSeen } from './boardOps';
 import { useDeviceStore } from './device';
 
 export type BoardFlowKind = 'restore-file' | 'restore-kept' | 'copy';
@@ -71,10 +73,12 @@ export const useBoardFlowStore = defineStore('boardFlow', () => {
   const dialogMounted = ref(false);
   const kind = ref<BoardFlowKind | null>(null);
   const busyAction = ref<BoardBusyAction | null>(null);
+  const busyKeptId = ref<string | null>(null);
 
   const source = shallowRef<BoardSource | null>(null);
   const board = shallowRef<LiveBoard | null>(null);
   const ctx = shallowRef<BoardContext | null>(null);
+  const seen = shallowRef<BoardOpsSeen | null>(null);
   const fileVersion = ref<1 | 2>(2);
   const v1Slot = ref(0);
   const wantHomeMode = ref<number | undefined>(undefined);
@@ -148,6 +152,7 @@ export const useBoardFlowStore = defineStore('boardFlow', () => {
     source.value = null;
     board.value = null;
     ctx.value = null;
+    seen.value = null;
     fileVersion.value = 2;
     v1Slot.value = 0;
     wantHomeMode.value = undefined;
@@ -417,6 +422,7 @@ export const useBoardFlowStore = defineStore('boardFlow', () => {
     board.value = cur;
     startMode.value = cur.settings.systemMode;
     ctx.value = c;
+    seen.value = { fingerprint: boardFingerprint(cur), mode: cur.settings.systemMode };
     fileVersion.value = version;
     v1Slot.value = home;
     wantHomeMode.value = homeMode;
@@ -481,7 +487,11 @@ export const useBoardFlowStore = defineStore('boardFlow', () => {
         return;
       }
       downloadKeyboardExport(dl.filename, dl.json);
-      toast.show(t('bk.saved'), 'success');
+      if (dl.payload.macros === undefined) {
+        toast.show(t('bk.savedNoMacros'), 'warn', 8000);
+      } else {
+        toast.show(t('bk.saved'), 'success');
+      }
     } finally {
       busyAction.value = null;
     }
@@ -529,10 +539,11 @@ export const useBoardFlowStore = defineStore('boardFlow', () => {
     }
   }
 
-  /** Flow 3: Restore from the kept copy saved before the last write. */
-  async function startRestoreKept(): Promise<void> {
+  /** Flow 3: Restore from a specific kept copy (identified by `id`). */
+  async function startRestoreKept(id?: string): Promise<void> {
     if (isWorking.value) return;
     busyAction.value = 'restore-kept';
+    busyKeptId.value = id ?? null;
     try {
       const readRes = await ops.read();
       if (readRes.code !== 'done') {
@@ -540,7 +551,8 @@ export const useBoardFlowStore = defineStore('boardFlow', () => {
         toast.show(renderTextSpec(fail.line), fail.tone);
         return;
       }
-      const kept = ops.keptCopy(readRes.ctx);
+      const copies = ops.keptCopies(readRes.ctx);
+      const kept = id !== undefined ? copies.find((c) => c.id === id) ?? null : copies[0] ?? null;
       if (!kept) {
         ops.notifyKeptCopyChanged();
         toast.show(t('bk.err.content'), 'error');
@@ -555,12 +567,14 @@ export const useBoardFlowStore = defineStore('boardFlow', () => {
       openRestoreDialog(parsed.source, 2, readRes.board, readRes.ctx, readRes.home, 'restore-kept', kept.homeMode);
     } finally {
       busyAction.value = null;
+      busyKeptId.value = null;
     }
   }
 
-  /** Downloads the kept copy directly from storage (0 HID frames). */
-  function downloadKept(): void {
-    const kept = ops.keptCopy();
+  /** Downloads a specific kept copy (identified by `id`) directly from storage (0 HID frames). */
+  function downloadKept(id?: string): void {
+    const copies = ops.keptCopies();
+    const kept = id !== undefined ? copies.find((c) => c.id === id) ?? null : copies[0] ?? null;
     if (!kept) {
       ops.notifyKeptCopyChanged();
       toast.show(t('bk.err.content'), 'error');
@@ -569,7 +583,11 @@ export const useBoardFlowStore = defineStore('boardFlow', () => {
     const at = new Date(kept.at);
     const filename = backupFileName(Number.isNaN(at.getTime()) ? new Date() : at);
     downloadKeyboardExport(filename, JSON.stringify(kept.payload, null, 2));
-    toast.show(t('bk.saved'), 'success');
+    if (kept.payload.macros === undefined) {
+      toast.show(t('bk.savedNoMacros'), 'warn', 8000);
+    } else {
+      toast.show(t('bk.saved'), 'success');
+    }
   }
 
   /** Flow 4: Copy a profile to one of the other three slots. */
@@ -589,6 +607,7 @@ export const useBoardFlowStore = defineStore('boardFlow', () => {
       source.value = liveSource(readRes.board);
       board.value = readRes.board;
       ctx.value = readRes.ctx;
+      seen.value = { fingerprint: boardFingerprint(readRes.board), mode: readRes.board.settings.systemMode };
       fileVersion.value = 2;
       wantHomeMode.value = undefined;
       copyFrom.value = from;
@@ -611,7 +630,11 @@ export const useBoardFlowStore = defineStore('boardFlow', () => {
     }
     downloadKeyboardExport(dl.filename, dl.json);
     needDownloadPressed.value = true;
-    toast.show(t('bk.saved'), 'success');
+    if (dl.payload.macros === undefined) {
+      toast.show(t('bk.savedNoMacros'), 'warn', 8000);
+    } else {
+      toast.show(t('bk.saved'), 'success');
+    }
   }
 
   /** Executes the confirmed plan through `ops.run()`. Guarded synchronously against double clicks. */
@@ -629,7 +652,10 @@ export const useBoardFlowStore = defineStore('boardFlow', () => {
     const capturedTo = copyTo.value ?? undefined;
     const capturedHomeMode = wantHomeMode.value;
     const what = flowKind === 'copy' ? 'copy' : 'restore';
-    const runOpts = capturedHomeMode !== undefined ? { homeMode: capturedHomeMode } : undefined;
+    const runOpts: BoardOpsRunOptions = {
+      ...(capturedHomeMode !== undefined ? { homeMode: capturedHomeMode } : {}),
+      ...(seen.value ? { seen: seen.value } : {}),
+    };
 
     try {
       const res = await ops.run(src, sel, shown, what, runOpts);
@@ -663,6 +689,7 @@ export const useBoardFlowStore = defineStore('boardFlow', () => {
           if (res.code === 'review') {
             board.value = res.board;
             ctx.value = res.ctx;
+            seen.value = res.seen;
             runRefusal.value = null;
             factoryOk.value = false;
             reviewAlert.value = true;
@@ -672,6 +699,9 @@ export const useBoardFlowStore = defineStore('boardFlow', () => {
           break;
         }
         case 'needDownload': {
+          if (res.code === 'needDownload') {
+            seen.value = res.seen;
+          }
           needDownload.value = true;
           needDownloadPressed.value = false;
           break;
@@ -705,6 +735,7 @@ export const useBoardFlowStore = defineStore('boardFlow', () => {
     dialogMounted,
     kind,
     busyAction,
+    busyKeptId,
     source,
     board,
     ctx,

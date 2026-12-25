@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
-  FAMILY, LAYER_COUNT, MACRO_SLOTS, PHYSICAL_KEYS,
+  FAMILY, FIRMWARE_ROWS, LAYER_COUNT, MACRO_SLOTS, PHYSICAL_KEYS,
 } from '../src/protocol';
 import type { AdvancedRecord, MacroAction, PhysicalKey } from '../src/protocol';
 import { isWriteCommand } from '../src/protocol/safety';
@@ -397,9 +397,9 @@ describe('A1: readBoard, readKeymaps, readSection', () => {
       await mock.setActiveProfile(3);
       mock.resetCounters();
       mock.setGlobalLog(ALL_READ_FRAMES);
-      // Profile 0: getActiveProfile #1 (home), #2 (start of p0), #3 (end of p0).
-      // Profile 1: getActiveProfile #4 (start of p1), #5 (end of p1).
-      const nth = where === 'start' ? 4 : 5;
+      // Profile 0: getActiveProfile #1 (home), #2 (start of p0), #3..#5 (after parts 1..3), #6 (end of p0).
+      // Profile 1: getActiveProfile #7 (start of p1), #8..#10 (after parts 1..3), #11 (end of p1).
+      const nth = where === 'start' ? 7 : 11;
       mock.addFault({ when: { kind: 'named', name: 'getActiveProfile', nth }, action: { type: 'switchProfile', to: 0, timing: 'before' } });
 
       const seenProfiles = new Set<number>();
@@ -2262,6 +2262,637 @@ describe('A3: Seeded random fault run (200 rounds)', () => {
       await fx.mock.close();
     }
   }, 60_000);
+});
+
+describe('Review fixes: S2 and S2b (mode away-and-back / put-back read mode move)', () => {
+  it.each([false, true])('S2: mode switched away and back inside a keymap section, otherKeymaps known=%s', async (known) => {
+    const mock = new BoardRunMock({ seed: 'max', keymapBanks: true, globalLog: ALL_RUN_FRAMES });
+    await mock.getDeviceInfo();
+    await mock.getProtocolVersion();
+    await mock.setSystemMode(1);
+    mock.syncFlash();
+
+    const mac = mock.snapshotBoard('ram', 1);
+    const win = mock.snapshotBoard('ram', 0);
+    const ctx = mock.snapshotContext();
+    const src = toSource(mac);
+    for (const [i, name] of ['Q', 'W', 'E'].entries()) {
+      src.profiles[0].keymap![0][keyByName(name).id] = 4 + i;
+    }
+    const p = planBoard(src, mac, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, ctx);
+    expect(p.ok).toBe(true);
+    if (!p.ok) return;
+
+    mock.resetCounters();
+    mock.addFault({ when: { kind: 'named', name: 'setKeycode', nth: 2 }, action: { type: 'switchMode', to: 0, timing: 'before' } });
+    mock.addFault({ when: { kind: 'named', name: 'setKeycode', nth: 3 }, action: { type: 'switchMode', to: 1, timing: 'before' } });
+
+    const out = await runPlan(mock, {
+      plan: p.plan,
+      before: mac,
+      ctx,
+      home: 0,
+      mode: 1,
+      hooks: known ? { otherKeymaps: win.profiles.map((x) => x.keymap) } : {},
+    });
+
+    expect(out.end).toBe('stopped');
+    expect(out.why).toBe('mismatch');
+    expect(out.back).toBe(true);
+    expect(out.otherBank).toBe(!known);
+    expect(diffSection('keymap', 0, mac, mock.snapshotBoard('ram', 1), ctx)).toEqual([]);
+    expect(diffSection('keymap', 0, mac, mock.snapshotBoard('flash', 1), ctx)).toEqual([]);
+    if (known) {
+      expect(diffSection('keymap', 0, win, mock.snapshotBoard('ram', 0), ctx)).toEqual([]);
+      expect(diffSection('keymap', 0, win, mock.snapshotBoard('flash', 0), ctx)).toEqual([]);
+    }
+    await mock.close();
+  });
+
+  it.each([false, true])('S2b: mode switched while put-back reads, otherKeymaps known=%s', async (known) => {
+    const mock = new BoardRunMock({ seed: 'max', keymapBanks: true, globalLog: ALL_RUN_FRAMES });
+    await mock.getDeviceInfo();
+    await mock.getProtocolVersion();
+    await mock.setSystemMode(1);
+    for (const name of ['Q', 'W', 'E', 'A']) mock.injectKeycode(0, 0, keyByName(name), 0x0020, 0);
+    mock.syncFlash();
+
+    const mac = mock.snapshotBoard('ram', 1);
+    const win = mock.snapshotBoard('ram', 0);
+    const ctx = mock.snapshotContext();
+    const src = toSource(mac);
+    for (const [i, name] of ['Q', 'W', 'E'].entries()) {
+      src.profiles[0].keymap![0][keyByName(name).id] = 4 + i;
+    }
+    const p = planBoard(src, mac, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, ctx);
+    expect(p.ok).toBe(true);
+    if (!p.ok) return;
+
+    mock.resetCounters();
+    // 2nd forward setKeycode drops reply (lands); then during put-back's readSection (1st getKeymapRow), mode switches to 0!
+    mock.addFault({ when: { kind: 'named', name: 'setKeycode', nth: 2 }, action: { type: 'dropReply', lands: true } });
+    mock.addFault({ when: { kind: 'named', name: 'getKeymapRow', nth: 1 }, action: { type: 'switchMode', to: 0, timing: 'before' } });
+
+    const out = await runPlan(mock, {
+      plan: p.plan,
+      before: mac,
+      ctx,
+      home: 0,
+      mode: 1,
+      hooks: known ? { otherKeymaps: win.profiles.map((x) => x.keymap) } : {},
+    });
+
+    expect(out.end).toBe('stopped');
+    expect(out.back).toBe(true);
+    expect(out.otherBank).toBe(!known);
+    expect(diffSection('keymap', 0, mac, mock.snapshotBoard('ram', 1), ctx)).toEqual([]);
+    expect(diffSection('keymap', 0, mac, mock.snapshotBoard('flash', 1), ctx)).toEqual([]);
+    // Put-back checked mode right before its first write, so bank 0 MUST NOT have been corrupted in either case!
+    expect(diffSection('keymap', 0, win, mock.snapshotBoard('ram', 0), ctx)).toEqual([]);
+    expect(diffSection('keymap', 0, win, mock.snapshotBoard('flash', 0), ctx)).toEqual([]);
+    await mock.close();
+  });
+
+  it.each([false, true])('S2b (flag): mode switches during put-back writes (after pre-write check), otherKeymaps known=%s', async (known) => {
+    const mock = new BoardRunMock({ seed: 'max', keymapBanks: true, globalLog: ALL_RUN_FRAMES });
+    await mock.getDeviceInfo();
+    await mock.getProtocolVersion();
+    await mock.setSystemMode(1);
+    for (const name of ['Q', 'W', 'E']) mock.injectKeycode(0, 0, keyByName(name), 0x0020, 0);
+    mock.syncFlash();
+
+    const mac = mock.snapshotBoard('ram', 1);
+    const win = mock.snapshotBoard('ram', 0);
+    const ctx = mock.snapshotContext();
+    const src = toSource(mac);
+    for (const [i, name] of ['Q', 'W', 'E'].entries()) {
+      src.profiles[0].keymap![0][keyByName(name).id] = 4 + i;
+    }
+    const p = planBoard(src, mac, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, ctx);
+    expect(p.ok).toBe(true);
+    if (!p.ok) return;
+
+    mock.resetCounters();
+    // Forward writes 1 & 2 succeed (2 drops reply & lands). Put-back try 1 writes key 1 in bank 1, then mode flips to 0 before key 2 (4th overall setKeycode)!
+    mock.addFault({ when: { kind: 'named', name: 'setKeycode', nth: 2 }, action: { type: 'dropReply', lands: true } });
+    mock.addFault({ when: { kind: 'named', name: 'setKeycode', nth: 4 }, action: { type: 'switchMode', to: 0, timing: 'before' } });
+
+    const out = await runPlan(mock, {
+      plan: p.plan,
+      before: mac,
+      ctx,
+      home: 0,
+      mode: 1,
+      hooks: known ? { otherKeymaps: win.profiles.map((x) => x.keymap) } : {},
+    });
+
+    expect(out.end).toBe('stopped');
+    expect(out.back).toBe(true);
+    expect(out.otherBank).toBe(!known);
+    expect(diffSection('keymap', 0, mac, mock.snapshotBoard('ram', 1), ctx)).toEqual([]);
+    expect(diffSection('keymap', 0, mac, mock.snapshotBoard('flash', 1), ctx)).toEqual([]);
+    if (known) {
+      expect(diffSection('keymap', 0, win, mock.snapshotBoard('ram', 0), ctx)).toEqual([]);
+      expect(diffSection('keymap', 0, win, mock.snapshotBoard('flash', 0), ctx)).toEqual([]);
+    }
+    await mock.close();
+  });
+});
+
+describe('Review fixes: S4 (readBoard checks profile after each of its 4 parts)', () => {
+  it.each([
+    { label: 'after name+keymap (away during keymap, back during travel)', awayFrame: 'getKeymapRow', awayNth: 1, backFrame: 'getPerformance', backNth: 1 },
+    { label: 'after travel (away during travel, back during lighting)', awayFrame: 'getPerformance', awayNth: 1, backFrame: 'getLightingBase', backNth: 1 },
+    { label: 'after lighting (away during lighting, back during advanced)', awayFrame: 'getLightingBase', awayNth: 1, backFrame: 'getAdvanced', backNth: 1 },
+  ] as const)('S4: readBoard catches profile away-and-back $label', async ({ awayFrame, awayNth, backFrame, backNth }) => {
+    const mock = new BoardRunMock({ seed: 'max', globalLog: ALL_READ_FRAMES });
+    mock.addFault({ when: { kind: 'named', name: awayFrame, nth: awayNth }, action: { type: 'switchProfile', to: 1, timing: 'before' } });
+    mock.addFault({ when: { kind: 'named', name: backFrame, nth: backNth }, action: { type: 'switchProfile', to: 0, timing: 'before' } });
+
+    const out = await readBoard(mock);
+    expect(out.ok).toBe(false);
+    if (!out.ok) expect(out.why).toBe('profileMoved');
+    expect(mock.hardwareProfile).toBe(0);
+    await mock.close();
+  });
+});
+
+describe('Review survivor table: R31, R32, R39, R51, R7, R6, R9, R10, R12, R18, R21, R28, R40', () => {
+  it('R31, R32: profile switch not taking (R31) and profile moving before first write on own profile (R32) both stop with 0 data writes', async () => {
+    const q = keyByName('Q');
+
+    // R31: home=0, writing profile 1; setActiveProfile(1) resolves silently without switching profile -> 0 data writes!
+    {
+      const { mock, before, ctx } = await setupFixture({ home: 0, globalLog: ALL_RUN_FRAMES });
+      const src = toSource(before);
+      src.profiles[1].keymap![0][q.id] = 0x0015;
+      const p = planBoard(src, before, { kind: 'restore', targets: [{ from: 1, to: 1, name: false }], macros: false, settings: false }, ctx);
+      expect(p.ok).toBe(true);
+      if (!p.ok) return;
+
+      const origSetProf = mock.setActiveProfile.bind(mock);
+      vi.spyOn(mock, 'setActiveProfile').mockImplementation(async (slot) => {
+        if (slot === 1) return mock.hardwareProfile; // does not take!
+        return origSetProf(slot);
+      });
+
+      mock.resetCounters();
+      const out = await runPlan(mock, { plan: p.plan, before, ctx, home: 0, mode: 0 });
+      expect(out.end).toBe('stopped');
+      expect(out.why).toBe('profileMoved');
+      expect(out.back).toBe(true);
+      expect(out.wroteData).toBe(false);
+      expect(mock.outLog.filter((f) => isDataWriteFrame(f))).toEqual([]);
+      await mock.close();
+    }
+
+    // R32: home=0, writing profile 0 (no switch needed); hardware switches to profile 2 before first check -> 0 data writes!
+    {
+      const { mock, before, ctx } = await setupFixture({ home: 0, globalLog: ALL_RUN_FRAMES });
+      const src = toSource(before);
+      src.profiles[0].keymap![0][q.id] = 0x0015;
+      const p = planBoard(src, before, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, ctx);
+      expect(p.ok).toBe(true);
+      if (!p.ok) return;
+
+      mock.resetCounters();
+      mock.addFault({ when: { kind: 'named', name: 'getActiveProfile', nth: 1 }, action: { type: 'switchProfile', to: 2, timing: 'before' } });
+
+      const out = await runPlan(mock, { plan: p.plan, before, ctx, home: 0, mode: 0 });
+      expect(out.end).toBe('stopped');
+      expect(out.why).toBe('profileMoved');
+      expect(out.back).toBe(true);
+      expect(out.wroteData).toBe(false);
+      expect(mock.outLog.filter((f) => isDataWriteFrame(f))).toEqual([]);
+      await mock.close();
+    }
+  });
+
+  it.each([false, true])('R39: no answer to a key write AND mode moved -> other keymap repaired when known=%s else otherBank=true', async (known) => {
+    const mock = new BoardRunMock({ seed: 'max', keymapBanks: true, globalLog: ALL_RUN_FRAMES });
+    await mock.getDeviceInfo();
+    await mock.getProtocolVersion();
+    await mock.setSystemMode(1);
+    mock.syncFlash();
+
+    const mac = mock.snapshotBoard('ram', 1);
+    const win = mock.snapshotBoard('ram', 0);
+    const ctx = mock.snapshotContext();
+    const src = toSource(mac);
+    src.profiles[0].keymap![0][keyByName('Q').id] = 0x0004;
+    src.profiles[0].keymap![0][keyByName('W').id] = 0x0005;
+    const p = planBoard(src, mac, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, ctx);
+    expect(p.ok).toBe(true);
+    if (!p.ok) return;
+
+    mock.resetCounters();
+    // Mode flips 1 -> 0 right after 1st setKeycode; 2nd setKeycode lands in bank 0 AND drops reply (noReply)!
+    mock.addFault({ when: { kind: 'named', name: 'setKeycode', nth: 1 }, action: { type: 'switchMode', to: 0, timing: 'after' } });
+    mock.addFault({ when: { kind: 'named', name: 'setKeycode', nth: 2 }, action: { type: 'dropReply', lands: true } });
+
+    const out = await runPlan(mock, {
+      plan: p.plan,
+      before: mac,
+      ctx,
+      home: 0,
+      mode: 1,
+      hooks: known ? { otherKeymaps: win.profiles.map((x) => x.keymap) } : {},
+    });
+
+    expect(out.end).toBe('stopped');
+    expect(out.why).toBe('noReply');
+    expect(out.back).toBe(true);
+    expect(out.otherBank).toBe(!known);
+    expect(diffSection('keymap', 0, mac, mock.snapshotBoard('ram', 1), ctx)).toEqual([]);
+    expect(diffSection('keymap', 0, mac, mock.snapshotBoard('flash', 1), ctx)).toEqual([]);
+    if (known) {
+      expect(diffSection('keymap', 0, win, mock.snapshotBoard('ram', 0), ctx)).toEqual([]);
+      expect(diffSection('keymap', 0, win, mock.snapshotBoard('flash', 0), ctx)).toEqual([]);
+    }
+    await mock.close();
+  });
+
+  it.each([false, true])('R51: keymap section where mode cannot be set back (both tries fail) -> otherBank=true, back=false (otherKeymaps known=%s)', async (known) => {
+    const mock = new BoardRunMock({ seed: 'max', keymapBanks: true, globalLog: ALL_RUN_FRAMES });
+    await mock.getDeviceInfo();
+    await mock.getProtocolVersion();
+    await mock.setSystemMode(1);
+    mock.syncFlash();
+
+    const mac = mock.snapshotBoard('ram', 1);
+    const win = mock.snapshotBoard('ram', 0);
+    const ctx = mock.snapshotContext();
+    const src = toSource(mac);
+    src.profiles[0].keymap![0][keyByName('Q').id] = 0x0004;
+    src.profiles[0].keymap![0][keyByName('W').id] = 0x0005;
+    const p = planBoard(src, mac, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, ctx);
+    expect(p.ok).toBe(true);
+    if (!p.ok) return;
+
+    mock.resetCounters();
+    mock.addFault({ when: { kind: 'named', name: 'setKeycode', nth: 2 }, action: { type: 'switchMode', to: 0, timing: 'before' } });
+    mock.addFault({ when: { kind: 'named', name: 'setSystemMode' }, action: { type: 'dropReply', lands: false }, times: 4 });
+
+    const out = await runPlan(mock, {
+      plan: p.plan,
+      before: mac,
+      ctx,
+      home: 0,
+      mode: 1,
+      hooks: known ? { otherKeymaps: win.profiles.map((x) => x.keymap) } : {},
+    });
+
+    expect(out.end).toBe('stopped');
+    expect(out.why).toBe('modeMoved');
+    expect(out.back).toBe(false);
+    expect(out.otherBank).toBe(true);
+    await mock.close();
+  });
+
+  it('R7: ensureSystemMode retries when first switch is accepted without effect, and fails when both tries have no effect', async () => {
+    // 1. First setSystemMode resolves without changing mode -> second try succeeds -> back=true!
+    {
+      const mock = new BoardRunMock({ seed: 'max', keymapBanks: true, globalLog: ALL_RUN_FRAMES });
+      await mock.getDeviceInfo();
+      await mock.getProtocolVersion();
+      await mock.setSystemMode(1);
+      mock.syncFlash();
+
+      const mac = mock.snapshotBoard('ram', 1);
+      const ctx = mock.snapshotContext();
+      const src = toSource(mac);
+      src.profiles[0].keymap![0][keyByName('Q').id] = 0x0004;
+      src.profiles[0].keymap![0][keyByName('W').id] = 0x0005;
+      const p = planBoard(src, mac, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, ctx);
+      expect(p.ok).toBe(true);
+      if (!p.ok) return;
+
+      mock.resetCounters();
+      mock.addFault({ when: { kind: 'named', name: 'setKeycode', nth: 2 }, action: { type: 'switchMode', to: 0, timing: 'before' } });
+      const origSetMode = mock.setSystemMode.bind(mock);
+      let calls = 0;
+      vi.spyOn(mock, 'setSystemMode').mockImplementation(async (m) => {
+        calls++;
+        if (calls === 1) return; // accepted silently without effect!
+        return origSetMode(m);
+      });
+
+      const noted: number[] = [];
+      const out = await runPlan(mock, { plan: p.plan, before: mac, ctx, home: 0, mode: 1, hooks: { modeNote: (m) => noted.push(m) } });
+      expect(out.end).toBe('stopped');
+      expect(out.back).toBe(true);
+      expect(calls).toBe(2);
+      expect(mock.hardwareMode).toBe(1);
+      expect(noted).not.toContain(0);
+      await mock.close();
+    }
+
+    // 2. Both setSystemMode tries resolve without changing mode -> back=false, otherBank=true, 0 put-back reads, modeNote never notes wrong mode!
+    {
+      const mock = new BoardRunMock({ seed: 'max', keymapBanks: true, globalLog: ALL_RUN_FRAMES });
+      await mock.getDeviceInfo();
+      await mock.getProtocolVersion();
+      await mock.setSystemMode(1);
+      mock.syncFlash();
+
+      const mac = mock.snapshotBoard('ram', 1);
+      const ctx = mock.snapshotContext();
+      const src = toSource(mac);
+      src.profiles[0].keymap![0][keyByName('Q').id] = 0x0004;
+      src.profiles[0].keymap![0][keyByName('W').id] = 0x0005;
+      const p = planBoard(src, mac, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, ctx);
+      expect(p.ok).toBe(true);
+      if (!p.ok) return;
+
+      mock.resetCounters();
+      mock.addFault({ when: { kind: 'named', name: 'setKeycode', nth: 2 }, action: { type: 'switchMode', to: 0, timing: 'before' } });
+      vi.spyOn(mock, 'setSystemMode').mockImplementation(async () => undefined); // both tries silent no-op!
+
+      const noted: number[] = [];
+      const out = await runPlan(mock, { plan: p.plan, before: mac, ctx, home: 0, mode: 1, hooks: { modeNote: (m) => noted.push(m) } });
+      expect(out.end).toBe('stopped');
+      expect(out.back).toBe(false);
+      expect(out.otherBank).toBe(true);
+      expect(mock.hardwareMode).toBe(0);
+      expect(noted).not.toContain(0);
+      // Since ensureSystemMode failed in step 1, put-back never entered step 2 (no extra put-back reads after forward read-back!)
+      expect(mock.outLog.filter((f) => frameNameOf(f) === 'getKeymapRow')).toHaveLength(LAYER_COUNT * FIRMWARE_ROWS.length);
+      await mock.close();
+    }
+  });
+
+  it('R6: returnToHome ending on another profile twice causes readBoard to fail and report the real active profile', async () => {
+    const mock = new BoardRunMock({ seed: 'max', globalLog: ALL_READ_FRAMES });
+    await mock.getDeviceInfo();
+    await mock.setActiveProfile(1);
+    mock.resetCounters();
+
+    const origSetProf = mock.setActiveProfile.bind(mock);
+    let sawProfile3 = false;
+    vi.spyOn(mock, 'setActiveProfile').mockImplementation(async (slot) => {
+      if (slot === 3) sawProfile3 = true;
+      // After reading profile 3, returnToHome(1) is accepted silently while keyboard stays on profile 3!
+      if (sawProfile3 && slot === 1) return mock.hardwareProfile;
+      return origSetProf(slot);
+    });
+
+    const out = await readBoard(mock);
+    expect(out.ok).toBe(false);
+    if (!out.ok) {
+      expect(out.why).toBe('profileMoved');
+      expect(out.home).toBe(1);
+      expect(out.active).toBe(3);
+    }
+    expect(mock.hardwareProfile).toBe(3);
+    await mock.close();
+  });
+
+  it('R9, R10, R12: readKeymaps detects moved profile at start (R9), moved mode at start (R10), and moved profile during a profile (R12)', async () => {
+    const base = new BoardRunMock({ seed: 'max', keymapBanks: true });
+    await base.getDeviceInfo();
+    await base.getProtocolVersion();
+    const ctx = base.snapshotContext();
+    await base.close();
+
+    // R9: moved profile at start (expected home=0, hardware is on profile 2)
+    {
+      const mock = new BoardRunMock({ seed: 'max', keymapBanks: true, globalLog: ALL_READ_FRAMES });
+      await mock.getDeviceInfo();
+      await mock.setActiveProfile(2);
+      mock.resetCounters();
+      const out = await readKeymaps(mock, { ctx, home: 0, mode: 0 });
+      expect(out).toEqual({ ok: false, why: 'profileMoved', home: 0, active: 0 });
+      expect(mock.outLog.filter((f) => frameNameOf(f) === 'getKeymapRow')).toEqual([]);
+      await mock.close();
+    }
+
+    // R10: moved mode at start (expected mode=1, hardware is in mode 0)
+    {
+      const mock = new BoardRunMock({ seed: 'max', keymapBanks: true, globalLog: ALL_READ_FRAMES });
+      await mock.getDeviceInfo();
+      mock.resetCounters();
+      const out = await readKeymaps(mock, { ctx, home: 0, mode: 1 });
+      expect(out).toEqual({ ok: false, why: 'modeMoved', home: 0, active: 0 });
+      expect(mock.outLog.filter((f) => frameNameOf(f) === 'getKeymapRow')).toEqual([]);
+      await mock.close();
+    }
+
+    // R12: moved profile during profile 1 (after profile 1 start check, before end-of-profile check)
+    {
+      const rowsPerKm = LAYER_COUNT * FIRMWARE_ROWS.length;
+      const mock = new BoardRunMock({ seed: 'max', keymapBanks: true, globalLog: ALL_READ_FRAMES });
+      await mock.getDeviceInfo();
+      mock.resetCounters();
+      mock.addFault({ when: { kind: 'named', name: 'getKeymapRow', nth: rowsPerKm + 1 }, action: { type: 'switchProfile', to: 3, timing: 'before' } });
+      const seenProfiles = new Set<number>();
+      const out = await readKeymaps(mock, {
+        ctx,
+        home: 0,
+        mode: 0,
+        hooks: { progress: (at) => { if (at.profile !== null) seenProfiles.add(at.profile); } },
+      });
+      expect(out).toEqual({ ok: false, why: 'profileMoved', home: 0, active: 0 });
+      expect(seenProfiles.has(2)).toBe(false);
+      expect(seenProfiles.has(3)).toBe(false);
+      await mock.close();
+    }
+  });
+
+  it('R18, R21, R28: profile moved before (R18) and after (R21) put-back commit; mode moved during sweep read (R28)', async () => {
+    const q = keyByName('Q');
+    const w = keyByName('W');
+    const rowsPerKm = LAYER_COUNT * FIRMWARE_ROWS.length;
+
+    // R18: profile moves right before commit:LAYOUT on both put-back attempts -> never commits on wrong profile, back=false!
+    {
+      const { mock, before, ctx } = await setupFixture({ home: 0, globalLog: ALL_RUN_FRAMES });
+      const src = toSource(before);
+      src.profiles[0].keymap![0][q.id] = 0x0018;
+      src.profiles[0].keymap![0][w.id] = 0x0019;
+      const p = planBoard(src, before, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, ctx);
+      expect(p.ok).toBe(true);
+      if (!p.ok) return;
+      expect(p.plan.profiles[0].keymap).toHaveLength(2);
+
+      mock.resetCounters();
+      // 2nd forward setKeycode drops reply -> enters put-back.
+      mock.addFault({ when: { kind: 'named', name: 'setKeycode', nth: 2 }, action: { type: 'dropReply', lands: false } });
+      // During put-back, right after verify read finishes (2 * rowsPerKm per try), switch hardware profile to 2 before pre-commit profile check!
+      mock.addFault({ when: { kind: 'named', name: 'getKeymapRow', nth: rowsPerKm * 2 }, action: { type: 'switchProfile', to: 2, timing: 'after' } });
+      mock.addFault({ when: { kind: 'named', name: 'getKeymapRow', nth: rowsPerKm * 4 }, action: { type: 'switchProfile', to: 2, timing: 'after' } });
+
+      const out = await runPlan(mock, { plan: p.plan, before, ctx, home: 0, mode: 0 });
+      expect(out.end).toBe('stopped');
+      expect(out.back).toBe(false);
+      expect(mock.outLog.filter((f) => frameNameOf(f) === 'commit:LAYOUT')).toEqual([]);
+      await mock.close();
+    }
+
+    // R21: profile moves right AFTER commit:LAYOUT on both put-back attempts -> put-back detects post-commit move and reports back=false!
+    {
+      const { mock, before, ctx } = await setupFixture({ home: 0, globalLog: ALL_RUN_FRAMES });
+      const src = toSource(before);
+      src.profiles[0].keymap![0][q.id] = 0x0018;
+      src.profiles[0].keymap![0][w.id] = 0x0019;
+      const p = planBoard(src, before, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, ctx);
+      expect(p.ok).toBe(true);
+      if (!p.ok) return;
+      expect(p.plan.profiles[0].keymap).toHaveLength(2);
+
+      mock.resetCounters();
+      mock.addFault({ when: { kind: 'named', name: 'setKeycode', nth: 2 }, action: { type: 'dropReply', lands: false } });
+      mock.addFault({ when: { kind: 'named', name: 'commit:LAYOUT', nth: 1 }, action: { type: 'switchProfile', to: 2, timing: 'after' }, times: 2 });
+
+      const out = await runPlan(mock, { plan: p.plan, before, ctx, home: 0, mode: 0 });
+      expect(out.end).toBe('stopped');
+      expect(out.back).toBe(false);
+      await mock.close();
+    }
+
+    // R28: mode moves during sweepOtherProfile's read on BOTH attempts (when bank 0 == bank 1 so diffs would be 0 if not checked!) -> back=false, otherBank=true!
+    {
+      const mock = new BoardRunMock({ seed: 'max', keymapBanks: true, globalLog: ALL_RUN_FRAMES });
+      await mock.getDeviceInfo();
+      await mock.getProtocolVersion();
+      await mock.setSystemMode(1);
+      mock.syncFlash();
+
+      const mac = mock.snapshotBoard('ram', 1);
+      const ctx = mock.snapshotContext();
+      const src = toSource(mac);
+      src.profiles[0].keymap![0][q.id] = 0x0004;
+      src.profiles[0].keymap![0][w.id] = 0x0005;
+      const p = planBoard(src, mac, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, ctx);
+      expect(p.ok).toBe(true);
+      if (!p.ok) return;
+
+      mock.resetCounters();
+      // 2nd forward setKeycode drops reply -> put-back of profile 0 finishes cleanly (2 * rowsPerKm getKeymapRows: read + verify).
+      // Then sweepOtherProfile(profile 1) runs: try 1 starts at 2*rowsPerKm + 1, try 2 starts at 3*rowsPerKm + 1!
+      mock.addFault({ when: { kind: 'named', name: 'setKeycode', nth: 2 }, action: { type: 'dropReply', lands: false } });
+      mock.addFault({ when: { kind: 'named', name: 'getKeymapRow', nth: rowsPerKm * 2 + 1 }, action: { type: 'switchMode', to: 0, timing: 'before' } });
+      mock.addFault({ when: { kind: 'named', name: 'getKeymapRow', nth: rowsPerKm * 3 + 1 }, action: { type: 'switchMode', to: 0, timing: 'before' } });
+
+      const out = await runPlan(mock, { plan: p.plan, before: mac, ctx, home: 0, mode: 1 });
+      expect(out.end).toBe('stopped');
+      expect(out.back).toBe(false);
+      expect(out.otherBank).toBe(true);
+      await mock.close();
+    }
+  });
+
+  it('R40: profile moved and travelWrites refuses -> why is profileMoved (not refused)', async () => {
+    const { mock, before, ctx } = await setupFixture({ home: 0, resetTravelOnAdvanced: false, globalLog: ALL_RUN_FRAMES });
+    const q = keyByName('Q');
+    const tKey = keyByName('T');
+    const src = toSource(before);
+    // Plan a valid advanced op + travel write on profile 0 (so wrote=true from advanced op, then travelWrites reads fresh performance and refuses!)
+    src.profiles[0].advanced![tKey.id] = {
+      mode: 1, row: tKey.row, col: tKey.col, type: 'DKS',
+      keycodes: [0x04, 0x05, 0, 0], travels: [0x01, 0x04, 0, 0], deadzones: [1.0, 2.5],
+    };
+    src.profiles[0].travel![q.id].normalPress = 2.0;
+    src.profiles[0].travel![q.id].normalRelease = 2.0;
+    const p = planBoard(src, before, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, ctx);
+    expect(p.ok).toBe(true);
+    if (!p.ok) return;
+    expect(p.plan.profiles[0].advanced).toHaveLength(1);
+    expect(Object.keys(p.plan.profiles[0].travel).length).toBeGreaterThan(0);
+
+    // On the first getPerformance inside writeSection, switch hardware profile to 1 AND return an unknown travel mode (mode=99 -> travelWrites refuses)!
+    const origGetPerf = mock.getPerformance.bind(mock);
+    let tricked = false;
+    vi.spyOn(mock, 'getPerformance').mockImplementation(async (pos) => {
+      const perf = await origGetPerf(pos);
+      if (!tricked && pos.row === q.row && pos.col === q.col) {
+        tricked = true;
+        mock.setHardwareProfile(1);
+        return { ...perf, mode: 99 as unknown as typeof perf.mode };
+      }
+      return perf;
+    });
+
+    const out = await runPlan(mock, { plan: p.plan, before, ctx, home: 0, mode: 0 });
+    expect(tricked).toBe(true);
+    expect(out.end).toBe('stopped');
+    expect(out.why).toBe('profileMoved');
+    await mock.close();
+  });
+
+  it('fuzz regression (seed 1309): 1-bank keyboard with otherKeymaps does not overwrite an already-finished profile keymap when mode moves on a later profile', async () => {
+    const mock = new BoardRunMock({ seed: 'max', keymapBanks: false, globalLog: ALL_RUN_FRAMES });
+    await mock.getDeviceInfo();
+    await mock.getProtocolVersion();
+    await mock.setSystemMode(1);
+    mock.syncFlash();
+
+    const before = mock.snapshotBoard('ram', 1);
+    const ctx = mock.snapshotContext();
+    const q = keyByName('Q');
+    const src = toSource(before);
+    src.profiles[0].keymap![0][q.id] = 0x0018;
+    src.profiles[1].keymap![0][q.id] = 0x0019;
+    const p = planBoard(src, before, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }, { from: 1, to: 1, name: false }], macros: false, settings: false }, ctx);
+    expect(p.ok).toBe(true);
+    if (!p.ok) return;
+
+    const rowsPerKm = LAYER_COUNT * FIRMWARE_ROWS.length;
+    mock.resetCounters();
+    // Profile 0 finishes (rowsPerKm getKeymapRows); during profile 1's read-back (rowsPerKm + 2), mode flips 1 -> 0!
+    mock.addFault({ when: { kind: 'named', name: 'getKeymapRow', nth: rowsPerKm + 2 }, action: { type: 'switchMode', to: 0, timing: 'after' } });
+
+    const out = await runPlan(mock, {
+      plan: p.plan,
+      before,
+      ctx,
+      home: 0,
+      mode: 1,
+      hooks: { otherKeymaps: before.profiles.map((pr) => structuredClone(pr.keymap)) },
+    });
+
+    expect(out.end).toBe('stopped');
+    expect(out.why).toBe('modeMoved');
+    expect(out.back).toBe(true);
+    expect(out.done).toEqual([{ section: 'keymap', profile: 0 }]);
+    // Profile 0 is in `done` -> MUST keep 0x0018 in RAM & flash; Profile 1 MUST be back to before!
+    expect(mock.snapshotBoard('ram', 1).profiles[0].keymap[0][q.id]).toBe(0x0018);
+    expect(mock.snapshotBoard('flash', 1).profiles[0].keymap[0][q.id]).toBe(0x0018);
+    expect(mock.snapshotBoard('ram', 1).profiles[1].keymap[0][q.id]).toBe(before.profiles[1].keymap[0][q.id]);
+    expect(mock.snapshotBoard('flash', 1).profiles[1].keymap[0][q.id]).toBe(before.profiles[1].keymap[0][q.id]);
+    await mock.close();
+  });
+
+  it('1-bank keyboard: a second disturbance at any later row read never takes back a finished profile; an unclear probe says otherBank', async () => {
+    const rowsPerKm = LAYER_COUNT * FIRMWARE_ROWS.length;
+    const q = keyByName('Q');
+    let unclear = 0;
+    for (let nth = rowsPerKm * 2 + 1; nth <= rowsPerKm * 9; nth += 3) {
+      const mock = new BoardRunMock({ seed: 'max', keymapBanks: false, globalLog: ALL_RUN_FRAMES });
+      await mock.getDeviceInfo();
+      await mock.getProtocolVersion();
+      await mock.setSystemMode(1);
+      mock.syncFlash();
+      const before = mock.snapshotBoard('ram', 1);
+      const ctx = mock.snapshotContext();
+      const src = toSource(before);
+      src.profiles[0].keymap![0][q.id] = 0x0018;
+      src.profiles[1].keymap![0][q.id] = 0x0019;
+      const p = planBoard(src, before, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }, { from: 1, to: 1, name: false }], macros: false, settings: false }, ctx);
+      if (!p.ok) throw new Error('plan');
+      mock.resetCounters();
+      mock.addFault({ when: { kind: 'named', name: 'getKeymapRow', nth: rowsPerKm + 2 }, action: { type: 'switchMode', to: 0, timing: 'after' } });
+      mock.addFault({ when: { kind: 'named', name: 'getKeymapRow', nth }, action: { type: 'switchMode', to: nth % 2 === 0 ? 0 : 1, timing: 'after' } });
+      const out = await runPlan(mock, {
+        plan: p.plan, before, ctx, home: 0, mode: 1,
+        hooks: { otherKeymaps: before.profiles.map((pr) => structuredClone(pr.keymap)) },
+      });
+      expect(out.end, `row read ${nth}`).toBe('stopped');
+      expect(mock.snapshotBoard('ram', 1).profiles[0].keymap[0][q.id], `row read ${nth}`).toBe(0x0018);
+      if (out.otherBank) unclear++;
+      await mock.close();
+    }
+    expect(unclear).toBeGreaterThan(0);
+  }, 60000);
 });
 
 // ------------------------------------------------------------------ 6. Whole-file frame log audit

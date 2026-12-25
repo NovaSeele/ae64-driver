@@ -74,6 +74,7 @@ export interface RunOutcome {
   cannot: Difference[];
   sensorKeys: number[];
   otherBank: boolean;
+  wroteData: boolean;
   current: LiveBoard;
   active: number | null;
 }
@@ -466,12 +467,24 @@ export async function readBoard(t: Ae64Transport, hooks: ReadHooks = {}): Promis
 
       hooks.progress?.({ section: 'keymap', profile: p });
       const keymap = await readKeymapLayers(t, ctx);
+      if ((await t.getActiveProfile()) !== p) {
+        failWhy = 'profileMoved';
+        break;
+      }
 
       hooks.progress?.({ section: 'advanced', profile: p });
       const travel = await readTravelAll(t, ctx);
+      if ((await t.getActiveProfile()) !== p) {
+        failWhy = 'profileMoved';
+        break;
+      }
 
       hooks.progress?.({ section: 'lighting', profile: p });
       const lighting = await readLightingAreasState(t);
+      if ((await t.getActiveProfile()) !== p) {
+        failWhy = 'profileMoved';
+        break;
+      }
 
       const advanced = await readAdvancedAll(t, ctx);
 
@@ -803,6 +816,7 @@ interface PutBackResult {
 /**
  * Puts one section (for `targetProfile`, or global when null) back to `targetBoard`, with two tries.
  * Always commits the section's save group(s) even when the re-read already equals `targetBoard`.
+ * Checks active profile and system mode after reading and right before the first write (S2b).
  */
 async function putBackTarget(
   t: Ae64Transport,
@@ -813,6 +827,7 @@ async function putBackTarget(
   expectedMode: number,
   baseCommitGroups: readonly SaveGroup[],
   hooks?: RunHooks,
+  onModeSuspect?: (seenMode?: number) => void,
 ): Promise<PutBackResult> {
   let lastCannot: Difference[] = [];
   let lastReadData: SectionData | undefined;
@@ -827,6 +842,7 @@ async function putBackTarget(
 
       const gotMode = await t.getSystemMode();
       if (gotMode !== expectedMode) {
+        onModeSuspect?.(gotMode);
         const modeRes = await ensureSystemMode(t, expectedMode, hooks);
         if (modeRes.lost) return { ok: false, lost: true, cannot: lastCannot, readData: lastReadData };
         if (!modeRes.ok) continue;
@@ -852,6 +868,17 @@ async function putBackTarget(
       const { plan: pbPlan, cannot } = planPutBack(section, targetProfile, targetBoard, nowBoard, ctx);
       lastCannot = cannot;
 
+      // S2b: confirm profile and mode after reading and right before the first write.
+      if (targetProfile !== null) {
+        if ((await t.getActiveProfile()) !== targetProfile) continue;
+      }
+      const modeBeforeWrite = await t.getSystemMode();
+      if (modeBeforeWrite !== expectedMode) {
+        onModeSuspect?.(modeBeforeWrite);
+        continue;
+      }
+      hooks?.modeNote?.(modeBeforeWrite);
+
       const writeRes = await writeSection(t, section, targetProfile, pbPlan, targetBoard, ctx);
       if (!writeRes.ok) {
         if (!t.connected) return { ok: false, lost: true, cannot, readData: lastReadData };
@@ -862,13 +889,26 @@ async function putBackTarget(
       lastReadData = verifyData;
       const gotBoard = applySectionToBoard(targetBoard, verifyData);
       const diffs = diffSection(section, targetProfile, targetBoard, gotBoard, ctx);
-      if (subtractCannot(diffs, cannot).length > 0) continue;
+      if (subtractCannot(diffs, cannot).length > 0) {
+        if (section === 'keymap' && targetProfile !== null && verifyData.section === 'keymap' && verifyData.profile === targetProfile) {
+          const plannedKeys = pbPlan.profiles[0]?.keymap ?? [];
+          if (plannedKeys.some((k) => verifyData.keymap[k.layer]?.[k.id] === k.was)) {
+            onModeSuspect?.();
+          }
+        }
+        const mAfterVerify = await t.getSystemMode();
+        if (mAfterVerify !== expectedMode) onModeSuspect?.(mAfterVerify);
+        continue;
+      }
 
       if (targetProfile !== null) {
         if ((await t.getActiveProfile()) !== targetProfile) continue;
       }
       const modeBeforeCommit = await t.getSystemMode();
-      if (modeBeforeCommit !== expectedMode) continue;
+      if (modeBeforeCommit !== expectedMode) {
+        onModeSuspect?.(modeBeforeCommit);
+        continue;
+      }
       hooks?.modeNote?.(modeBeforeCommit);
 
       const pbGroups = sectionCommitGroups(section, writeRes.wroteAdvanced, writeRes.wroteTravel);
@@ -879,12 +919,23 @@ async function putBackTarget(
         if ((await t.getActiveProfile()) !== targetProfile) continue;
       }
       const modeAfterCommit = await t.getSystemMode();
-      if (modeAfterCommit !== expectedMode) continue;
+      if (modeAfterCommit !== expectedMode) {
+        onModeSuspect?.(modeAfterCommit);
+        continue;
+      }
       hooks?.modeNote?.(modeAfterCommit);
 
       return { ok: true, lost: false, cannot, readData: verifyData };
     } catch {
       if (!t.connected) return { ok: false, lost: true, cannot: lastCannot, readData: lastReadData };
+      if (onModeSuspect) {
+        try {
+          const mErr = await t.getSystemMode();
+          if (mErr !== expectedMode) onModeSuspect(mErr);
+        } catch {
+          if (!t.connected) return { ok: false, lost: true, cannot: lastCannot, readData: lastReadData };
+        }
+      }
     }
   }
 
@@ -907,6 +958,7 @@ async function sweepOtherProfile(
   baseCommitGroups: readonly SaveGroup[],
   knownCannotSensors: ReadonlySet<number>,
   hooks?: RunHooks,
+  onModeSuspect?: (seenMode?: number) => void,
 ): Promise<PutBackResult> {
   let lastReadData: SectionData | undefined;
   let dirty = false;
@@ -920,6 +972,7 @@ async function sweepOtherProfile(
 
       const gotMode = await t.getSystemMode();
       if (gotMode !== expectedMode) {
+        onModeSuspect?.(gotMode);
         const modeRes = await ensureSystemMode(t, expectedMode, hooks);
         if (modeRes.lost) return { ok: false, lost: true, cannot: [], readData: lastReadData };
         if (!modeRes.ok) continue;
@@ -930,7 +983,10 @@ async function sweepOtherProfile(
       const readNow = await readSection(t, section, targetProfile, ctx);
       if ((await t.getActiveProfile()) !== targetProfile) continue;
       const modeAfter = await t.getSystemMode();
-      if (modeAfter !== expectedMode) continue;
+      if (modeAfter !== expectedMode) {
+        onModeSuspect?.(modeAfter);
+        continue;
+      }
       hooks?.modeNote?.(modeAfter);
 
       lastReadData = readNow;
@@ -960,7 +1016,7 @@ async function sweepOtherProfile(
   if (!dirty) {
     return { ok: true, lost: false, cannot: [], readData: lastReadData };
   }
-  return putBackTarget(t, section, targetProfile, targetBoard, ctx, expectedMode, baseCommitGroups, hooks);
+  return putBackTarget(t, section, targetProfile, targetBoard, ctx, expectedMode, baseCommitGroups, hooks, onModeSuspect);
 }
 
 // ------------------------------------------------------------------ A2: runPlan
@@ -1074,13 +1130,13 @@ export async function runPlan(t: Ae64Transport, opts: RunPlanOptions): Promise<R
 
   if (work.length === 0) {
     if (!t.connected) {
-      return { end: 'lost', done, cannot: [], sensorKeys: [], otherBank: false, current, active: null };
+      return { end: 'lost', done, cannot: [], sensorKeys: [], otherBank: false, wroteData: false, current, active: null };
     }
-    return { end: 'done', done, cannot: [], sensorKeys: [], otherBank: false, current, active: home };
+    return { end: 'done', done, cannot: [], sensorKeys: [], otherBank: false, wroteData: false, current, active: home };
   }
 
   if (!t.connected) {
-    return { end: 'lost', done, at: work[0].at, cannot: [], sensorKeys: [], otherBank: false, current, active: null };
+    return { end: 'lost', done, at: work[0].at, cannot: [], sensorKeys: [], otherBank: false, wroteData: false, current, active: null };
   }
 
   let expectedActive = home;
@@ -1092,6 +1148,15 @@ export async function runPlan(t: Ae64Transport, opts: RunPlanOptions): Promise<R
   const allCannot: Difference[] = [];
   const sensorKeySet = new Set<number>();
   let otherBank = false;
+  let anyDataWrite = false;
+  // S2/S2b: one flag per run — set if mode is ever seen different, or an own keymap write reads back as its old code,
+  // at any moment after the first write of a keymap section (put-back included).
+  let keymapModeSuspect = false;
+  let suspectOtherMode: number | null = null;
+  const noteKeymapModeSuspect = (seen?: number): void => {
+    keymapModeSuspect = true;
+    if (seen !== undefined && isMode(seen) && seen !== mode) suspectOtherMode = seen;
+  };
 
   try {
     for (const item of work) {
@@ -1145,7 +1210,10 @@ export async function runPlan(t: Ae64Transport, opts: RunPlanOptions): Promise<R
         // 2. Write the section's records
         let writeRes: WriteSectionResult = { ok: true, wroteAdvanced: false, wroteTravel: false };
         if (secFailWhy === null) {
-          writeRes = await writeSection(t, section, profile, item.plan, before, ctx, () => { wrote = true; });
+          writeRes = await writeSection(t, section, profile, item.plan, before, ctx, () => {
+            wrote = true;
+            anyDataWrite = true;
+          });
           if (!writeRes.ok) {
             secFailWhy = 'refused';
             secFailError = writeRes.refused;
@@ -1170,6 +1238,13 @@ export async function runPlan(t: Ae64Transport, opts: RunPlanOptions): Promise<R
             } else {
               secFailWhy = 'mismatch';
               addSensorKeys(sensorKeySet, diffs);
+              // S2: if a keymap write still reads back as its old code, it may have landed in the other bank.
+              if (section === 'keymap' && profile !== null && readBackData.section === 'keymap' && readBackData.profile === profile) {
+                const plannedKeys = item.plan.profiles[0]?.keymap ?? [];
+                if (plannedKeys.some((k) => readBackData!.section === 'keymap' && readBackData!.profile === profile && readBackData!.keymap[k.layer]?.[k.id] === k.was)) {
+                  noteKeymapModeSuspect();
+                }
+              }
             }
           }
         }
@@ -1265,6 +1340,9 @@ export async function runPlan(t: Ae64Transport, opts: RunPlanOptions): Promise<R
 
       // Put-back phase:
       // 1. If mode moved, switch back to `mode` and confirm first.
+      if (section === 'keymap' && foundMode !== null) {
+        noteKeymapModeSuspect(foundMode);
+      }
       let allPutBackOk = true;
       let modeRestoredOk = true;
       if (foundMode !== null) {
@@ -1292,9 +1370,10 @@ export async function runPlan(t: Ae64Transport, opts: RunPlanOptions): Promise<R
               : [profile];
 
       const pbRef = cloneLiveBoard(current);
+      const onSuspect = section === 'keymap' ? noteKeymapModeSuspect : undefined;
       if (modeRestoredOk) {
         for (const tp of affectedProfiles) {
-          const pbRes = await putBackTarget(t, section, tp, pbRef, ctx, mode, usedCommitGroups, hooks);
+          const pbRes = await putBackTarget(t, section, tp, pbRef, ctx, mode, usedCommitGroups, hooks, onSuspect);
           if (pbRes.readData) current = applySectionToBoard(current, pbRes.readData);
           allCannot.push(...pbRes.cannot);
           addSensorKeys(sensorKeySet, pbRes.cannot);
@@ -1316,7 +1395,7 @@ export async function runPlan(t: Ae64Transport, opts: RunPlanOptions): Promise<R
         }
         for (let sp = 0; sp < PROFILE_SLOTS; sp++) {
           if (affectedProfiles.includes(sp)) continue;
-          const swRes = await sweepOtherProfile(t, section, sp, pbRef, ctx, mode, usedCommitGroups, knownCannotSensors, hooks);
+          const swRes = await sweepOtherProfile(t, section, sp, pbRef, ctx, mode, usedCommitGroups, knownCannotSensors, hooks, onSuspect);
           if (swRes.readData) current = applySectionToBoard(current, swRes.readData);
           allCannot.push(...swRes.cannot);
           addSensorKeys(sensorKeySet, swRes.cannot);
@@ -1329,10 +1408,16 @@ export async function runPlan(t: Ae64Transport, opts: RunPlanOptions): Promise<R
       }
       if (lost) break;
 
-      // 3. If mode moved during a keymap section, handle the other bank.
-      if (foundMode !== null && section === 'keymap') {
-        if (hooks?.otherKeymaps && isMode(foundMode)) {
-          const toOther = await ensureSystemMode(t, foundMode, hooks);
+      // 3. S2/S2b: if mode was seen different or a keymap write read back as its old code at any moment
+      //    after the first write of a keymap section (put-back included), sweep the other bank (or report otherBank).
+      if (modeRestoredOk && section === 'keymap' && keymapModeSuspect) {
+        const otherMode = suspectOtherMode ?? (mode === 0 ? 1 : 0);
+        if (hooks?.otherKeymaps && isMode(otherMode)) {
+          const otherRef = buildOtherBankBoard(pbRef, hooks.otherKeymaps);
+          const knownTwoBanks = before.profiles.some(
+            (bp) => diffSection('keymap', bp.index, before, otherRef, ctx).length > 0,
+          );
+          const toOther = await ensureSystemMode(t, otherMode, hooks);
           if (toOther.lost) {
             lost = true;
             break;
@@ -1341,22 +1426,42 @@ export async function runPlan(t: Ae64Transport, opts: RunPlanOptions): Promise<R
             otherBank = true;
             allPutBackOk = false;
           } else {
-            const otherRef = buildOtherBankBoard(pbRef, hooks.otherKeymaps);
-            let otherOk = true;
-            for (const tp of affectedProfiles) {
-              const obRes = await putBackTarget(t, 'keymap', tp, otherRef, ctx, foundMode, [SAVE_GROUP.LAYOUT], hooks);
-              allCannot.push(...obRes.cannot);
-              if (obRes.lost) {
-                lost = true;
-                break;
+            // On a 1-bank keyboard (`!knownTwoBanks`), switching to `otherMode` still reads the same single bank:
+            // if an already-finished keymap profile still reads as `current` (which differs from pre-run `otherRef`),
+            // there is no separate other bank to sweep — do not overwrite `done` profiles.
+            // The probe could not be read under a confirmed profile and mode: nobody knows, so nothing is written and it is said.
+            let banks: 'one' | 'two' | 'unknown' = 'two';
+            if (!knownTwoBanks) {
+              const doneKmProfile = done.find((d) => d.section === 'keymap' && d.profile !== null)?.profile ?? null;
+              if (doneKmProfile !== null) {
+                banks = 'unknown';
+                try {
+                  await t.setActiveProfile(doneKmProfile);
+                  if ((await t.getActiveProfile()) === doneKmProfile && (await t.getSystemMode()) === otherMode) {
+                    const probeData = await readSection(t, 'keymap', doneKmProfile, ctx);
+                    if ((await t.getActiveProfile()) === doneKmProfile && (await t.getSystemMode()) === otherMode) {
+                      const probeBoard = applySectionToBoard(current, probeData);
+                      const matchesDone = diffSection('keymap', doneKmProfile, current, probeBoard, ctx).length === 0;
+                      const differsPreRun = diffSection('keymap', doneKmProfile, otherRef, probeBoard, ctx).length > 0;
+                      banks = matchesDone && differsPreRun ? 'one' : 'two';
+                    }
+                  }
+                } catch {
+                  if (!t.connected) {
+                    lost = true;
+                    break;
+                  }
+                }
               }
-              if (!obRes.ok) otherOk = false;
             }
-            if (!lost) {
+            if (banks === 'unknown') {
+              otherBank = true;
+              allPutBackOk = false;
+            } else if (banks === 'two') {
+              let otherOk = true;
               const emptySensors = new Set<number>();
               for (let sp = 0; sp < PROFILE_SLOTS; sp++) {
-                if (affectedProfiles.includes(sp)) continue;
-                const swOb = await sweepOtherProfile(t, 'keymap', sp, otherRef, ctx, foundMode, [SAVE_GROUP.LAYOUT], emptySensors, hooks);
+                const swOb = await sweepOtherProfile(t, 'keymap', sp, otherRef, ctx, otherMode, [SAVE_GROUP.LAYOUT], emptySensors, hooks);
                 allCannot.push(...swOb.cannot);
                 if (swOb.lost) {
                   lost = true;
@@ -1364,11 +1469,11 @@ export async function runPlan(t: Ae64Transport, opts: RunPlanOptions): Promise<R
                 }
                 if (!swOb.ok) otherOk = false;
               }
-            }
-            if (lost) break;
-            if (!otherOk) {
-              otherBank = true;
-              allPutBackOk = false;
+              if (lost) break;
+              if (!otherOk) {
+                otherBank = true;
+                allPutBackOk = false;
+              }
             }
             const backToMode = await ensureSystemMode(t, mode, hooks);
             if (backToMode.lost) {
@@ -1407,6 +1512,7 @@ export async function runPlan(t: Ae64Transport, opts: RunPlanOptions): Promise<R
       cannot: allCannot,
       sensorKeys,
       otherBank,
+      wroteData: anyDataWrite,
       current,
       active: null,
     };
@@ -1424,6 +1530,7 @@ export async function runPlan(t: Ae64Transport, opts: RunPlanOptions): Promise<R
       cannot: allCannot,
       sensorKeys,
       otherBank,
+      wroteData: anyDataWrite,
       current,
       active: null,
     };
@@ -1439,6 +1546,7 @@ export async function runPlan(t: Ae64Transport, opts: RunPlanOptions): Promise<R
       cannot: allCannot,
       sensorKeys,
       otherBank,
+      wroteData: anyDataWrite,
       current,
       active: homeRes.active,
     };
@@ -1450,6 +1558,7 @@ export async function runPlan(t: Ae64Transport, opts: RunPlanOptions): Promise<R
     cannot: allCannot,
     sensorKeys,
     otherBank,
+    wroteData: anyDataWrite,
     current,
     active: homeRes.active,
   };

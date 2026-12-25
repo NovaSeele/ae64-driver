@@ -16,7 +16,7 @@ import { t } from '../src/i18n/vi';
 import { locale } from '../src/i18n/locale';
 import { BACKUP_MAX_BYTES, buildBackup } from '../src/lib/boardBackup';
 import { readBoard } from '../src/lib/boardRun';
-import { KEPT_COPY_KEY, buildKeptCopy, writeKeptCopy } from '../src/lib/keptCopy';
+import { KEPT_COPY_KEY, buildKeptCopy, closeCopy, storeCopy } from '../src/lib/keptCopy';
 import { PHYSICAL_KEYS } from '../src/protocol';
 import { isWriteCommand } from '../src/protocol/safety';
 import { useBoardFlowStore } from '../src/stores/boardFlow';
@@ -378,7 +378,9 @@ describe('QOL-2 step 3: kept copy row & profile copy flow', () => {
     // Seed a kept copy differing on profile 1 name
     const beforeBoard = structuredClone(snap.board);
     beforeBoard.profiles[1].name = 'KeptFPS';
-    writeKeptCopy(buildKeptCopy(beforeBoard, 'restore', 0));
+    const c = buildKeptCopy(beforeBoard, 'restore', 0);
+    storeCopy(c);
+    closeCopy(c.id);
     ops.notifyKeptCopyChanged();
     await nextTick();
 
@@ -900,7 +902,9 @@ describe('QOL-2 step 3: targeted selection, rename toast, and shell-banner guard
     // ---- Part B: kept copy differing in profiles 1, 2, 3 (indices 0, 1, 2) ----
     clearToasts();
     const keptBoard = mock.snapshotBoard('ram');
-    expect(writeKeptCopy(buildKeptCopy(keptBoard, 'restore', 0))).toBe(true);
+    const keptRec = buildKeptCopy(keptBoard, 'restore', 0);
+    expect(storeCopy(keptRec).ok).toBe(true);
+    closeCopy(keptRec.id);
     ops.notifyKeptCopyChanged();
     await nextTick();
 
@@ -1144,5 +1148,126 @@ describe('QOL-2 step 3: targeted selection, rename toast, and shell-banner guard
     await vi.waitFor(() => expect(ops.phase).toBe('idle'), { timeout: 10000, interval: 5 });
     await flushPromises();
     expect(document.body.querySelector('[data-test="board-ops-banner"]')).toBeNull();
+  });
+});
+
+describe('Review step 3 page updates: multi-copy rows, bk.savedNoMacros, plan.mode counts, capitalized progress', () => {
+  it('BackupSection shows one row per copy (open first with bk.beforeOpen, closed with bk.before), aria-describedby on every button, and restores/downloads the chosen row by id', async () => {
+    const { w, mock, ops, flow } = await mountProfiles();
+    const snap = await readBoard(mock);
+    if (!snap.ok) throw new Error('read failed');
+
+    const origBoard = structuredClone(snap.board);
+    origBoard.profiles[0].name = 'OrigOpen';
+    const newerBoard = structuredClone(snap.board);
+    newerBoard.profiles[0].name = 'ClosedNew';
+
+    const openRec = buildKeptCopy(origBoard, 'restore', 0, new Date('2026-12-25T10:00:00.000Z'));
+    const closedRec = buildKeptCopy(newerBoard, 'restore', 0, new Date('2026-12-25T11:30:00.000Z'));
+    expect(storeCopy(openRec).ok).toBe(true);
+    expect(storeCopy(closedRec).ok).toBe(true);
+    expect(closeCopy(closedRec.id)).toBe(true);
+    ops.notifyKeptCopyChanged();
+    await nextTick();
+
+    const rows = w.findAll('[data-test="bk-kept"]');
+    expect(rows).toHaveLength(2);
+    // Open copy MUST come first with bk.beforeOpen; closed copy second with bk.before!
+    expect(rows[0].attributes('data-copy-id')).toBe(openRec.id);
+    expect(rows[0].attributes('data-open')).toBe('1');
+    expect(rows[0].text()).toContain('(lần ghi chưa xong)');
+    expect(rows[1].attributes('data-copy-id')).toBe(closedRec.id);
+    expect(rows[1].attributes('data-open')).toBe('0');
+    expect(rows[1].text()).not.toContain('(lần ghi chưa xong)');
+
+    // Every Restore & Download button has aria-describedby pointing to its own row's text span!
+    for (const row of rows) {
+      const labelEl = row.get('.bk__kept-label');
+      const labelId = labelEl.attributes('id');
+      expect(labelId).toBeTruthy();
+      expect(row.get('[data-test="bk-kept-restore"]').attributes('aria-describedby')).toBe(labelId);
+      expect(row.get('[data-test="bk-kept-download"]').attributes('aria-describedby')).toBe(labelId);
+    }
+
+    // Download the 2nd (closed) row -> downloads newerBoard (ClosedNew) with 0 HID frames!
+    const dlSpy = vi.spyOn(keyboardExport, 'downloadKeyboardExport').mockImplementation(() => {});
+    mock.resetCounters();
+    await rows[1].get('[data-test="bk-kept-download"]').trigger('click');
+    await flushPromises();
+    expect(mock.outLog).toHaveLength(0);
+    expect(dlSpy).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(dlSpy.mock.calls[0][1]).profiles[0].name).toBe('ClosedNew');
+
+    // Restore the 2nd (closed) row by its id -> restores ClosedNew (not OrigOpen)!
+    await rows[1].get('[data-test="bk-kept-restore"]').trigger('click');
+    await vi.waitFor(() => expect(dialogPanel()).not.toBeNull(), { timeout: 10000, interval: 5 });
+    expect(dialogPanel()!.querySelector('[data-test="bk-row-profile-0"]')?.textContent).toContain('ClosedNew');
+    dialogPanel()!.querySelector<HTMLButtonElement>('[data-test="board-confirm"]')!.click();
+    await vi.waitFor(() => expect(flow.dialogOpen).toBe(false), { timeout: 10000, interval: 5 });
+    await flushPromises();
+    expect(await mock.getProfileName(0)).toBe('ClosedNew');
+  });
+
+  it('shows bk.savedNoMacros (warn) instead of bk.saved whenever a downloaded board, kept copy, or needDownload has no macros', async () => {
+    const dlSpy = vi.spyOn(keyboardExport, 'downloadKeyboardExport').mockImplementation(() => {});
+    const { w, mock, ops } = await mountProfiles();
+
+    // 1. startDownload when macros cannot be read (both tries fail while connected -> board.macros === null)
+    mock.addFault({ when: { kind: 'named', name: 'getMacroMeta' }, action: { type: 'dropReply', lands: false }, times: 10 });
+    clearToasts();
+    await w.get('[data-test="bk-download"]').trigger('click');
+    await vi.waitFor(() => expect(dlSpy).toHaveBeenCalledTimes(1), { timeout: 10000, interval: 5 });
+    await flushPromises();
+    const toasts1 = useToast().items.value;
+    expect(toasts1.some((x) => x.text === t('bk.savedNoMacros') && x.kind === 'warn')).toBe(true);
+    expect(toasts1.some((x) => x.text === t('bk.saved'))).toBe(false);
+
+    // 2. downloadKept on a kept copy saved without macros
+    mock.clearFaults();
+    const noMacroBoard = mock.snapshotBoard('ram');
+    noMacroBoard.macros = null;
+    const rec = buildKeptCopy(noMacroBoard, 'restore', 0);
+    expect(storeCopy(rec).ok).toBe(true);
+    ops.notifyKeptCopyChanged();
+    await nextTick();
+    clearToasts();
+    await w.get('[data-test="bk-kept-download"]').trigger('click');
+    await flushPromises();
+    const toasts2 = useToast().items.value;
+    expect(toasts2.some((x) => x.text === t('bk.savedNoMacros') && x.kind === 'warn')).toBe(true);
+    expect(toasts2.some((x) => x.text === t('bk.saved'))).toBe(false);
+
+    // 3. pressNeedDownload when needDownloadBoard has macros === null
+    clearToasts();
+    ops.needDownloadBoard = noMacroBoard;
+    useBoardFlowStore().pressNeedDownload();
+    await flushPromises();
+    const toasts3 = useToast().items.value;
+    expect(toasts3.some((x) => x.text === t('bk.savedNoMacros') && x.kind === 'warn')).toBe(true);
+    expect(toasts3.some((x) => x.text === t('bk.saved'))).toBe(false);
+  });
+
+  it('progress line capitalizes the first letter of lowercase bk.part.* in both BackupSection and BoardChangeDialog', async () => {
+    const { w, ops, flow } = await mountProfiles();
+    // Inline progress in BackupSection (dialog closed)
+    ops.phase = 'reading';
+    ops.step = 2;
+    ops.total = 18;
+    ops.progress = { section: 'keymap', profile: 1 };
+    await nextTick();
+    expect(w.get('[data-test="bk-progress"]').text()).toContain('Profile 2 / 4 · Keymap');
+
+    ops.progress = { section: 'lighting', profile: 0 };
+    await nextTick();
+    expect(w.get('[data-test="bk-progress"]').text()).toContain('Profile 1 / 4 · Đèn');
+
+    // Dialog progress in BoardChangeDialog
+    flow.dialogOpen = true;
+    flow.kind = 'restore-file';
+    ops.progress = { section: 'keymap', profile: 2 };
+    await nextTick();
+    expect(dialogPanel()!.querySelector('[data-test="board-progress"]')?.textContent).toContain('Profile 3 / 4 · Keymap');
+    ops.phase = 'idle';
+    flow.resetDialog();
   });
 });

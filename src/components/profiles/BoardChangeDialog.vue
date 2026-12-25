@@ -6,7 +6,7 @@ import Button from '../ui/Button.vue';
 import Dialog from '../ui/Dialog.vue';
 import { keycodeLabel } from '../../protocol';
 import { PROFILE_SLOTS } from '../../lib/boardState';
-import { PART_KEYS, formatNamedList } from '../../lib/boardSummary';
+import { PART_KEYS, capitalizePart, formatNamedList } from '../../lib/boardSummary';
 import type { ProfileCounts } from '../../lib/boardSummary';
 import { renderTextSpec, useBoardFlowStore } from '../../stores/boardFlow';
 import { useBoardOpsStore } from '../../stores/boardOps';
@@ -40,9 +40,10 @@ const copyTargetSlots = computed(() => {
   return [0, 1, 2, 3].filter((i) => i !== from);
 });
 
-function formatCounts(c: ProfileCounts): string {
+function formatCounts(c: ProfileCounts, modeSwitch = false): string {
   const parts: string[] = [];
-  if (c.keymap > 0) parts.push(t('bk.count.keymap', { n: c.keymap }));
+  if (modeSwitch) parts.push(t('bk.part.keymap'));
+  else if (c.keymap > 0) parts.push(t('bk.count.keymap', { n: c.keymap }));
   if (c.travel > 0) parts.push(t('bk.count.travel', { n: c.travel }));
   if (c.advanced > 0) parts.push(t('bk.count.advanced', { n: c.advanced }));
   if (c.lighting) parts.push(t('bk.count.lighting'));
@@ -76,7 +77,7 @@ const progressText = computed(() => {
   if (at.profile === null) {
     return t(at.section === 'macros' ? 'bk.macros' : 'bk.settings');
   }
-  return t('bk.progress', { n: at.profile + 1, total: PROFILE_SLOTS, part: t(PART_KEYS[at.section]) });
+  return t('bk.progress', { n: at.profile + 1, total: PROFILE_SLOTS, part: capitalizePart(t(PART_KEYS[at.section])) });
 });
 
 const progressPct = computed(() => {
@@ -184,8 +185,8 @@ watch(
             <span v-if="!row.hasChanges && !row.refused" class="bcd__row-meta bcd__row-meta--same">
               {{ t('bk.same') }}
             </span>
-            <span v-else-if="row.hasChanges && formatCounts(row.counts)" class="bcd__row-meta num">
-              {{ formatCounts(row.counts) }}
+            <span v-else-if="row.hasChanges && formatCounts(row.counts, row.row.ok && row.row.plan.mode !== null)" class="bcd__row-meta num">
+              {{ formatCounts(row.counts, row.row.ok && row.row.plan.mode !== null) }}
             </span>
           </span>
         </label>

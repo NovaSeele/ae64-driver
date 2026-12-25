@@ -9,6 +9,7 @@ import {
   PART_KEYS,
   PRECHECK_ERROR_CODES,
   WHY_KEYS,
+  capitalizePart,
   describeReadFailure,
   describeRunResult,
   formatKeyList,
@@ -273,7 +274,7 @@ describe('boardSummary: error / refusal / results-table mapping', () => {
 
     // review
     const review = describeRunResult(
-      { code: 'review', plan: { mode: null, macros: [], profiles: [], settings: {}, left: [] }, newFactory: [], board, ctx },
+      { code: 'review', plan: { mode: null, macros: [], profiles: [], settings: {}, left: [] }, newFactory: [], board, ctx, seen: { fingerprint: 'fp', mode: 0 } },
       { kind: 'restore', fmt: FMT },
     );
     expect(review.display).toBe('review');
@@ -281,7 +282,7 @@ describe('boardSummary: error / refusal / results-table mapping', () => {
 
     // needDownload
     const needDl = describeRunResult(
-      { code: 'needDownload', board, fingerprint: 'fp', homeMode: 0 },
+      { code: 'needDownload', board, fingerprint: 'fp', homeMode: 0, seen: { fingerprint: 'fp', mode: 0 } },
       { kind: 'restore', fmt: FMT },
     );
     expect(needDl.display).toBe('needDownload');
@@ -313,6 +314,7 @@ describe('boardSummary: error / refusal / results-table mapping', () => {
       cannot: [],
       sensorKeys: [0, 1],
       otherBank: true,
+      wroteData: true,
       current: board,
       active: 0,
     };
@@ -357,5 +359,13 @@ describe('boardSummary: error / refusal / results-table mapping', () => {
     // notStarted
     const notStarted = describeRunResult({ code: 'notStarted', reason: 'readError' }, { kind: 'restore', fmt: FMT });
     expect(notStarted).toEqual({ display: 'resultView', tone: 'error', lines: [{ key: 'bk.notStarted' }] });
+  });
+
+  it('capitalizePart uppercases the first letter including Vietnamese diacritics and leaves CJK/empty intact', () => {
+    expect(capitalizePart('keymap')).toBe('Keymap');
+    expect(capitalizePart('đèn')).toBe('Đèn');
+    expect(capitalizePart('phím nâng cao và hành trình')).toBe('Phím nâng cao và hành trình');
+    expect(capitalizePart('键位')).toBe('键位');
+    expect(capitalizePart('')).toBe('');
   });
 });
