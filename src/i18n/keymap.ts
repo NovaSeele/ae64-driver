@@ -45,4 +45,8 @@ export const keymapVi = {
   'keymap.shows': 'chức năng ở {layer}',
   'keymap.showsTrans': 'theo layer dưới',
   'keymap.showsNone': 'trống',
+  'keymap.showsChanged': 'đã đổi',
+  'keymap.toDefault': 'Về mặc định',
+  'keymap.toDefaultOf': 'Về mặc định ({key})',
+  'keymap.toDefaultTip': 'Trả các phím đang chọn về mặc định ở layer này.',
 } as const;

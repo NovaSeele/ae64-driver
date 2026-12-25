@@ -47,4 +47,8 @@ export const keymapEn: Record<keyof typeof keymapVi, string> = {
   'keymap.shows': 'function on {layer}',
   'keymap.showsTrans': 'falls through',
   'keymap.showsNone': 'none',
+  'keymap.showsChanged': 'changed',
+  'keymap.toDefault': 'Back to default',
+  'keymap.toDefaultOf': 'Back to default ({key})',
+  'keymap.toDefaultTip': 'Set the selected keys back to default on this layer.',
 };

@@ -1,10 +1,11 @@
 <script setup lang="ts">
 // Restricted keycode picker: only the usages a feature allows (reference palettes), grouped with search.
 // Used where the shared KeyPicker would offer codes the firmware rejects (DKS, MPT, SOCD/RS, macro actions).
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onMounted, ref, useId, watch } from 'vue';
 import { IconSearch } from '@tabler/icons-vue';
 import Tabs from '../ui/Tabs.vue';
 import Button from '../ui/Button.vue';
+import { isSearchEnter, searchKeyEntries } from '../ui/keySearch';
 import { keycodeLabel } from '../../protocol';
 import type { OutputGroup } from '../../stores/advanced';
 import { t } from '../../i18n/vi';
@@ -23,9 +24,11 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ pick: [code: number]; clear: [] }>();
 
+const uid = useId();
 const group = ref(props.groups.find((g) => g.codes.includes(props.current ?? -1))?.id ?? props.groups[0]?.id ?? '');
 const query = ref('');
 const searchInput = ref<HTMLInputElement | null>(null);
+let reselectAfterDialog = false;
 onMounted(() => searchInput.value?.focus());
 const searching = computed(() => query.value.trim() !== '');
 function selectGroup(id: string) {
@@ -37,6 +40,7 @@ function onEsc(ev: KeyboardEvent) {
   ev.stopPropagation();
   query.value = '';
 }
+watch(query, () => { reselectAfterDialog = false; });
 function disabledReasonOf(code: number): string | null {
   if (props.disabledCodes?.includes(code) && props.current !== code) {
     return props.disabledReason ?? '';
@@ -48,12 +52,44 @@ watch(() => props.groups, (gs) => { if (!gs.some((g) => g.id === group.value)) g
 
 const tabs = computed(() => props.groups.map((g) => ({ id: g.id, label: `${g.label} · ${g.codes.length}` })));
 const entries = computed(() => {
-  const q = query.value.trim().toLowerCase();
-  const codes = q ? [...new Set(props.groups.flatMap((g) => g.codes))] : props.groups.find((g) => g.id === group.value)?.codes ?? [];
-  return codes
-    .map((code) => ({ code, ...keycodeLabel(code) }))
-    .filter((e) => !q || e.label.toLowerCase().includes(q) || (e.long ?? '').toLowerCase().includes(q) || e.code.toString(16) === q.replace(/^0x/, ''));
+  if (!searching.value) {
+    const codes = props.groups.find((g) => g.id === group.value)?.codes ?? [];
+    return codes.map((code) => ({ code, ...keycodeLabel(code) }));
+  }
+  const all = [...new Set(props.groups.flatMap((g) => g.codes))].map((code) => ({ code, ...keycodeLabel(code) }));
+  return searchKeyEntries(all, query.value);
 });
+/** First enabled search result: outlined and picked on Enter. */
+const enterTarget = computed(() => {
+  if (!searching.value) return null;
+  return entries.value.find((e) => !isDisabled(e.code)) ?? null;
+});
+function pickCode(code: number) {
+  if (isDisabled(code)) return;
+  emit('pick', code);
+}
+function onSearchKeydown(ev: KeyboardEvent) {
+  if (!isSearchEnter(ev)) return;
+  if (!searching.value || !enterTarget.value) return;
+  ev.preventDefault();
+  pickCode(enterTarget.value.code);
+  const input = searchInput.value;
+  if (!input) return;
+  input.focus();
+  input.select();
+  reselectAfterDialog = true;
+}
+function onSearchFocus() {
+  if (!reselectAfterDialog) return;
+  reselectAfterDialog = false;
+  searchInput.value?.select();
+}
+function onSearchBlur(ev: FocusEvent) {
+  const next = ev.relatedTarget;
+  if (next instanceof Element && !next.closest('[role="dialog"]')) {
+    reselectAfterDialog = false;
+  }
+}
 const hex = (c: number) => `0x${c.toString(16).padStart(4, '0').toUpperCase()}`;
 </script>
 
@@ -65,23 +101,32 @@ const hex = (c: number) => `0x${c.toString(16).padStart(4, '0').toUpperCase()}`;
         ref="searchInput"
         v-model="query"
         type="search"
+        role="combobox"
+        aria-autocomplete="list"
+        :aria-expanded="searching && !!enterTarget"
+        :aria-controls="entries.length ? `${uid}-list` : undefined"
+        :aria-activedescendant="enterTarget ? `${uid}-k-${enterTarget.code}` : undefined"
         :placeholder="t('picker.search')"
         :aria-label="t('picker.search')"
         @keydown.esc="onEsc"
+        @keydown="onSearchKeydown"
+        @focus="onSearchFocus"
+        @blur="onSearchBlur"
       >
     </label>
     <Tabs :model-value="searching ? '' : group" :items="tabs" :label="t('advanced.pickerTitle')" class="op__tabs" @update:model-value="selectGroup" />
-    <div v-if="entries.length" class="op__grid">
+    <div v-if="entries.length" :id="`${uid}-list`" class="op__grid">
       <button
         v-for="e in entries"
+        :id="`${uid}-k-${e.code}`"
         :key="e.code"
         type="button"
         class="op__key"
-        :class="{ 'op__key--current': current === e.code }"
+        :class="{ 'op__key--current': current === e.code, 'op__key--enter': enterTarget?.code === e.code }"
         :disabled="isDisabled(e.code)"
         :aria-description="disabledReasonOf(e.code) || undefined"
         :title="`${e.long ?? e.label} · ${hex(e.code)}${disabledReasonOf(e.code) ? ` — ${disabledReasonOf(e.code)}` : ''}`"
-        @click="!isDisabled(e.code) && emit('pick', e.code)"
+        @click="pickCode(e.code)"
       >
         <span class="op__label">{{ e.label }}</span>
         <span class="op__long">{{ e.long !== e.label ? e.long : hex(e.code) }}</span>
@@ -142,6 +187,7 @@ const hex = (c: number) => `0x${c.toString(16).padStart(4, '0').toUpperCase()}`;
 .op__key:active:not(:disabled) { transform: translateY(1px); }
 .op__key:disabled { opacity: 0.3; cursor: not-allowed; }
 .op__key--current { border-color: var(--acc); background: var(--acc-soft); }
+.op__key--enter { border-color: var(--acc); box-shadow: var(--focus-ring), inset 0 1px 0 var(--cap-hi), inset 0 -2px 0 var(--cap-shade); }
 .op__label { font-size: var(--fs-label); font-weight: 500; color: var(--fg-1); }
 .op__long { font-size: var(--fs-caption); color: var(--fg-3); line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .op__empty { color: var(--fg-3); padding: var(--s-4) 0; }

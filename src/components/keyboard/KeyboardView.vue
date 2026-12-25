@@ -58,6 +58,8 @@ const props = defineProps<{
   pick?: (key: PhysicalKey) => void;
   /** Shows skeleton value lines while page data loads. */
   loading?: boolean;
+  /** Key ids showing the top-right changed dot (e.g. Keymap keys differing from default). */
+  changed?: ReadonlySet<number>;
 }>();
 /** U-04: a key the user picked on a selectable board: exactly one key added to the selection by a click / tap on it, or
  *  Enter / Space on it (not a box, a range, the selection bar or a toggle-off). Pages that wait for "a key" listen here
@@ -369,6 +371,7 @@ const tabStop = computed(() => focusId.value ?? sel.focused ?? props.keys[0]?.id
           :flashing="flashStore.isFlashing(k.id)"
           :loading="loading"
           :flagged="!!keyFlag(k)"
+          :changed="changed?.has(k.id)"
         ><template v-if="$slots.cap" #default><slot name="cap" :key="k" /></template></Keycap>
       </button>
       <div

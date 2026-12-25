@@ -47,4 +47,8 @@ export const keymapZh: Record<keyof typeof keymapVi, string> = {
   'keymap.shows': '{layer} 上的功能',
   'keymap.showsTrans': '穿透',
   'keymap.showsNone': '无',
+  'keymap.showsChanged': '已更改',
+  'keymap.toDefault': '恢复默认',
+  'keymap.toDefaultOf': '恢复默认（{key}）',
+  'keymap.toDefaultTip': '将此层上所选按键恢复为默认。',
 };

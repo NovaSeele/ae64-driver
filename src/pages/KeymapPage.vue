@@ -15,6 +15,7 @@ import { useToast } from '../components/ui/toast';
 import { useDeviceStore } from '../stores/device';
 import { isMkbwUiShown } from '../lib/mkbwUi';
 import { useSelectionStore } from '../stores/selection';
+import { useMacroNamesStore } from '../stores/macroNames';
 import { BULK_CONFIRM_KEYS, LAYER_NAMES, isFnSwitch, needsAssignConfirm, useKeymapStore } from '../stores/keymap';
 import type { DefaultDiff, FactoryKey, KeycodePlan, LayerIndex } from '../stores/keymap';
 import { LAYER_COUNT, keycodeLabel } from '../protocol';
@@ -23,6 +24,7 @@ import { t } from '../i18n/vi';
 const device = useDeviceStore();
 const sel = useSelectionStore();
 const keymap = useKeymapStore();
+const macroNames = useMacroNamesStore();
 const toast = useToast();
 
 // Restore-default: the layer and diff are captured at click time and used for dialog and write alike.
@@ -35,16 +37,37 @@ const confirmAssignOpen = ref(false);
 const pending = ref<{ ids: number[]; code: number; changed: number; factory: FactoryKey[]; epoch: number } | null>(null);
 
 let offProfile: (() => void) | null = null;
+let defaultsTimer: ReturnType<typeof setTimeout> | null = null;
+function cancelDefaultsSchedule(): void {
+  if (defaultsTimer !== null) {
+    clearTimeout(defaultsTimer);
+    defaultsTimer = null;
+  }
+}
 onMounted(() => {
   void keymap.load();
   offProfile = device.onProfileChanged(() => void keymap.load(true));
 });
-onBeforeUnmount(() => offProfile?.());
+onBeforeUnmount(() => {
+  offProfile?.();
+  cancelDefaultsSchedule();
+  keymap.stopDefaults();
+});
 
 const isGeneric = computed(() => device.support === 'generic');
 const showMkbw = computed(() => isMkbwUiShown(device));
 const readOnly = computed(() => !device.canWrite('keymap'));
 const ready = computed(() => !keymap.loading && !keymap.loadError && keymap.loadedProfile === device.activeProfile);
+
+// Read factory defaults in the background one frame after the keymap is shown (and again after a mode/bank change).
+watch(() => [ready.value, keymap.epoch] as const, ([isReady]) => {
+  cancelDefaultsSchedule();
+  if (!isReady || device.support === 'generic') return;
+  defaultsTimer = setTimeout(() => {
+    defaultsTimer = null;
+    if (ready.value) void keymap.loadDefaults();
+  }, 16);
+}, { immediate: true, flush: 'post' });
 
 const blockedCellReasons = computed<string[]>(() => {
   if (!showMkbw.value || !sel.ids.length) return [];
@@ -87,18 +110,48 @@ watch(() => [keymap.epoch, device.activeProfile] as const, () => {
 }, { flush: 'sync' });
 
 const LAYER_LABEL = ['keymap.layerMain', 'keymap.layerFn1', 'keymap.layerFn2', 'keymap.layerFn3'] as const;
-/** Selection bar "Keycap: …" (DESIGN B §3.4): the function on the layer shown; ▽ and — only while some key has them. */
+
+/** Key ids on `layer` whose current code differs from a known factory default. */
+function changedIdsOn(layer: LayerIndex): Set<number> {
+  const out = new Set<number>();
+  if (!ready.value) return out;
+  const cur = keymap.values[layer];
+  const defs = keymap.defaults[layer];
+  if (!cur || !defs) return out;
+  for (const k of device.keys) {
+    const def = defs[k.id];
+    const val = cur[k.id];
+    if (def !== undefined && val !== undefined && val !== def) out.add(k.id);
+  }
+  return out;
+}
+const changedIds = computed<ReadonlySet<number>>(() => changedIdsOn(keymap.activeLayer));
+
+/** Selection bar "Keycap: …" (DESIGN B §3.4): the function on the layer shown; ▽, — and ● only while some key has them. */
 function legendFor(layer: LayerIndex): LegendItem[] | undefined {
   if (!ready.value) return undefined;
   const codes = keymap.values[layer] ?? [];
   const items: LegendItem[] = [{ text: t('keymap.shows', { layer: t(LAYER_LABEL[layer]) }) }];
   if (device.keys.some((k) => codes[k.id] === 0x0001)) items.push({ glyph: '▽', text: t('keymap.showsTrans') });
   if (device.keys.some((k) => codes[k.id] === 0x0000)) items.push({ glyph: '—', text: t('keymap.showsNone') });
+  if (changedIdsOn(layer).size > 0) items.push({ glyph: '●', tone: 'var(--acc)', text: t('keymap.showsChanged') });
   return items;
 }
 const shows = computed(() => legendFor(keymap.activeLayer));
-/** The other layers' legends: switching the layer keeps the bar's row count. */
-const showsAlt = computed(() => ([0, 1, 2, 3] as LayerIndex[]).filter((l) => l !== keymap.activeLayer).map(legendFor).filter((l): l is LegendItem[] => !!l));
+/** Widest possible legends (with ▽, — and ●): 3 alternates + active `shows` = 4 ghosts, always covering Main and Fn layers. */
+const showsAlt = computed<LegendItem[][]>(() => {
+  if (!ready.value) return [];
+  const full = (layer: LayerIndex): LegendItem[] => [
+    { text: t('keymap.shows', { layer: t(LAYER_LABEL[layer]) }) },
+    { glyph: '▽', text: t('keymap.showsTrans') },
+    { glyph: '—', text: t('keymap.showsNone') },
+    { glyph: '●', tone: 'var(--acc)', text: t('keymap.showsChanged') },
+  ];
+  const layers: LayerIndex[] = keymap.activeLayer === 0
+    ? [0, 1, 2]
+    : ([0, 1, 2, 3] as LayerIndex[]).filter((l) => l !== keymap.activeLayer);
+  return layers.map(full);
+});
 const totalRows = computed(() => LAYER_COUNT * device.rows.length);
 
 const layerOptions = computed(() =>
@@ -199,34 +252,35 @@ function doAssign() {
   if (p && p.epoch === keymap.epoch && !readOnly.value && ready.value) assign(p.ids, p.code);
 }
 
-async function checkRestoreDefault() {
-  if (!ready.value || readOnly.value) return;
-  const layer = keymap.activeLayer;
-  const epoch = keymap.epoch;
-  try {
-    const diff = await keymap.computeDefaultDiff(layer);
-    if (keymap.epoch !== epoch || !ready.value || readOnly.value) return;
-    if (diff.diffCount === 0) {
-      const fnKeys = diff.fnBlocked.map((id) => device.keys[id]?.name ?? id).join(', ');
-      toast.show(diff.fnBlocked.length ? t('keymap.restoreDefaultFnSkipped', { n: diff.fnBlocked.length, keys: fnKeys })
-        : diff.skipped ? t('keymap.restoreDefaultSkipped', { n: diff.skipped }) : t('keymap.restoreDefaultNone'), 'info');
-      return;
-    }
-    restoreLayer.value = layer;
-    restoreDiff.value = diff;
-    confirmRestoreOpen.value = true;
-  } catch (err) {
-    if (keymap.epoch !== epoch) return;
-    toast.show(err instanceof Error ? err.message : String(err), 'error');
-  }
+const selectedDefaultDiff = computed<DefaultDiff>(() => keymap.planDefault(keymap.activeLayer, sel.ids));
+const sharedDefaultCode = computed<number | null>(() => {
+  if (!sel.ids.length) return null;
+  const defs = keymap.defaults[keymap.activeLayer];
+  if (!defs) return null;
+  const first = defs[sel.ids[0]];
+  if (first === undefined) return null;
+  return sel.ids.every((id) => defs[id] === first) ? first : null;
+});
+const canResetSelected = computed(() =>
+  ready.value && !readOnly.value && !allSelectedBlocked.value && selectedDefaultDiff.value.diffCount > 0,
+);
+const defaultButtonLabel = computed(() =>
+  sharedDefaultCode.value === null
+    ? t('keymap.toDefault')
+    : t('keymap.toDefaultOf', { key: codeText(sharedDefaultCode.value) }),
+);
+const defaultButtonTitle = computed(() =>
+  sharedDefaultCode.value === null
+    ? t('keymap.toDefaultTip')
+    : `${defaultButtonLabel.value} · ${t('keymap.toDefaultTip')}`,
+);
+
+function fnNames(ids: readonly number[]): string {
+  return ids.map((id) => device.keys[id]?.name ?? id).join(', ');
 }
 
-function doRestoreDefault() {
-  const diff = restoreDiff.value;
-  confirmRestoreOpen.value = false;
-  restoreDiff.value = null;
-  if (!diff || readOnly.value || !ready.value) return;
-  const written = keymap.applyDefault(restoreLayer.value, diff);
+function applyRestoreDiff(layer: LayerIndex, diff: DefaultDiff, noteFnBlocked = false): void {
+  const written = keymap.applyDefault(layer, diff);
   if (!written) {
     toast.show(t('keymap.restoreDefaultNothingWritten'), 'warn');
   } else if (diff.skipped) {
@@ -234,6 +288,58 @@ function doRestoreDefault() {
   } else {
     toast.show(t('keymap.restoreDefaultSuccess', { n: written }), 'success');
   }
+  if (noteFnBlocked && diff.fnBlocked.length) {
+    toast.show(t('keymap.restoreDefaultFnSkipped', { n: diff.fnBlocked.length, keys: fnNames(diff.fnBlocked) }), 'info');
+  }
+}
+
+function finishRestoreDiff(layer: LayerIndex, diff: DefaultDiff, alwaysConfirm: boolean): void {
+  if (diff.diffCount === 0) {
+    toast.show(
+      diff.fnBlocked.length ? t('keymap.restoreDefaultFnSkipped', { n: diff.fnBlocked.length, keys: fnNames(diff.fnBlocked) })
+        : diff.skipped ? t('keymap.restoreDefaultSkipped', { n: diff.skipped })
+          : t('keymap.restoreDefaultNone'),
+      'info',
+    );
+    return;
+  }
+  const factoryKeys: FactoryKey[] = diff.factoryLost.map((id) => ({ layer, id, code: keymap.values[layer]?.[id] ?? 0 }));
+  if (alwaysConfirm || needsAssignConfirm(diff.diffCount, factoryKeys)) {
+    restoreLayer.value = layer;
+    restoreDiff.value = diff;
+    confirmRestoreOpen.value = true;
+    return;
+  }
+  applyRestoreDiff(layer, diff, true);
+}
+
+async function checkRestoreDefault() {
+  if (!ready.value || readOnly.value) return;
+  const layer = keymap.activeLayer;
+  const epoch = keymap.epoch;
+  try {
+    const diff = await keymap.computeDefaultDiff(layer);
+    if (keymap.epoch !== epoch || !ready.value || readOnly.value) return;
+    finishRestoreDiff(layer, diff, true);
+  } catch (err) {
+    if (keymap.epoch !== epoch) return;
+    toast.show(err instanceof Error ? err.message : String(err), 'error');
+  }
+}
+
+function resetSelectedDefault() {
+  if (!canResetSelected.value) return;
+  const layer = keymap.activeLayer;
+  const diff = keymap.planDefault(layer, sel.ids);
+  finishRestoreDiff(layer, diff, false);
+}
+
+function doRestoreDefault() {
+  const diff = restoreDiff.value;
+  confirmRestoreOpen.value = false;
+  restoreDiff.value = null;
+  if (!diff || readOnly.value || !ready.value) return;
+  applyRestoreDiff(restoreLayer.value, diff);
 }
 </script>
 
@@ -266,6 +372,8 @@ function doRestoreDefault() {
         :keys="device.keys"
         :legend="(k) => (keymap.loadError ? '' : keymap.legendFor(k))"
         :sublabel="(k) => keymap.sublabelFor(k)"
+        :changed="changedIds"
+        :status="(k) => (changedIds.has(k.id) ? t('keymap.showsChanged') : undefined)"
         selectable
         :loading="keymap.loading"
       />
@@ -333,12 +441,24 @@ function doRestoreDefault() {
               <Button size="sm" :disabled="readOnly || allSelectedBlocked" :title="t('keymap.emptyHintShort')" @click="onPickKeycode(0x0000)">
                 — {{ t('keymap.quickEmpty') }}
               </Button>
+              <Button
+                size="sm"
+                :icon="IconRotateDot"
+                class="km-quick__default"
+                data-testid="keymap-quick-default"
+                :disabled="!canResetSelected"
+                :title="defaultButtonTitle"
+                @click="resetSelectedDefault"
+              >
+                {{ defaultButtonLabel }}
+              </Button>
               <span class="km-quick__hint">{{ t('keymap.transparentHintShort') }} {{ t('keymap.emptyHintShort') }}</span>
             </div>
             <KeyPicker
               :current="selectedCurrentCode"
               :target="`${keymap.activeLayer}:${sel.ids.join(',')}`"
               :code-disabled-reason="genericCodeReason"
+              :macro-names="macroNames.names"
               @pick="onPickKeycode"
             />
           </fieldset>
@@ -495,6 +615,15 @@ function doRestoreDefault() {
   flex-wrap: wrap;
   gap: var(--s-2);
   margin-bottom: var(--s-3);
+}
+.km-quick__default {
+  max-width: 220px;
+  min-width: 0;
+}
+.km-quick__default :deep(.btn__label) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
 }
 .km-quick__hint {
   color: var(--fg-3);

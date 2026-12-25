@@ -2,10 +2,10 @@
 // Follows the per-key page pattern: load all 4 layers → edit through history + sync (SAVE_GROUP.LAYOUT) → verify by read-back.
 import { defineStore } from 'pinia';
 import { computed, ref, shallowRef, watch } from 'vue';
-import { BaseTransport, KEYCODE_GROUPS, LAYER_COUNT, SAVE_GROUP, keycodeLabel } from '../protocol';
+import { BaseTransport, FAMILY, KEYCODE_GROUPS, LAYER_COUNT, SAVE_GROUP, keycodeLabel } from '../protocol';
 import { LAYER_NAMES } from '../protocol/constants';
 import { BLOCKED_KEYCODES, isWritableKeycode } from '../protocol/safety';
-import { isFnSwitch } from '../protocol/keycodes';
+import { decodeCombo, isFnSwitch, isKnownKeycode } from '../protocol/keycodes';
 import type { Ae64Transport, PhysicalKey } from '../protocol';
 import { t as tr } from '../i18n/vi';
 import { formatMessage, msg } from '../lib/readErrorText';
@@ -91,6 +91,11 @@ export function breaksFnRule(values: LayerValues, layer: number, id: number, cod
   return false;
 }
 
+/** True when the app recognizes a factory default code enough to compare against it. */
+function isJudgeableDefault(code: number): boolean {
+  return isKnownKeycode(code) || decodeCombo(code) !== null;
+}
+
 export const useKeymapStore = defineStore('keymap', () => {
   const device = useDeviceStore();
   const history = useHistoryStore();
@@ -99,6 +104,8 @@ export const useKeymapStore = defineStore('keymap', () => {
   const activeLayer = ref<LayerIndex>(0);
   /** Keycodes by layer index (0..3) and PhysicalKey.id (0..63). */
   const values = shallowRef<Record<number, Record<number, number>>>({ 0: {}, 1: {}, 2: {}, 3: {} });
+  /** Known factory default keycodes by layer (0..3) and key id; missing key = unknown. */
+  const defaults = shallowRef<Record<number, Record<number, number>>>({ 0: {}, 1: {}, 2: {}, 3: {} });
   const loading = ref(false);
   const loadedCount = ref(0);
   const loadError = ref<string | null>(null);
@@ -113,11 +120,34 @@ export const useKeymapStore = defineStore('keymap', () => {
   /** True when `forgetBank()` discarded a loaded or loading keymap so it can be reloaded after the mode change. */
   let wantReload = false;
   let d9Done = false;
+  /** Background defaults cache state (AE64): one attempt per connection & epoch, paused when no page shows it. */
+  const defaultsAttemptedRows = new Set<string>();
+  let defaultsSys: number | null = null;
+  let defaultsDoneEpoch: number | null = null;
+  let defaultsPromise: Promise<void> | null = null;
+  const defaultsRunId = ref(0);
+
+  function clearDefaults(): void {
+    defaultsRunId.value++;
+    defaults.value = { 0: {}, 1: {}, 2: {}, 3: {} };
+    defaultsAttemptedRows.clear();
+    defaultsSys = null;
+    defaultsDoneEpoch = null;
+    defaultsPromise = null;
+  }
+
+  /** Pause an in-flight AE64 background defaults read (e.g. when leaving the Keymap page); keeps rows already read. */
+  function stopDefaults(): void {
+    defaultsRunId.value++;
+    defaultsPromise = null;
+  }
+
   // Another keyboard (or the demo) was connected: nothing cached belongs to it.
   watch(() => device.connection, () => {
     epoch.value++;
     wantReload = false;
     values.value = { 0: {}, 1: {}, 2: {}, 3: {} };
+    clearDefaults();
     fresh.clear();
     loadedProfile.value = null;
     loadPromise = null; // a load of the old keyboard may still be running: a new load() must start fresh
@@ -125,6 +155,9 @@ export const useKeymapStore = defineStore('keymap', () => {
     loadError.value = null;
     d9Done = false;
     seenCodesTick.value++;
+  }, { flush: 'sync' });
+  watch(() => device.connected, (c) => {
+    if (!c) clearDefaults();
   }, { flush: 'sync' });
   // DESIGN v6.47b–c (P3A-1, P3A-4; kills MW3A-22, MW3A-25): after any generic restore leaves its slot, advance
   // load generation, drop any in-flight load, forget cached board keycodes, and mark stale (keep values as shown
@@ -159,6 +192,7 @@ export const useKeymapStore = defineStore('keymap', () => {
     loadedCount.value = 0;
     loadError.value = null;
     values.value = { 0: {}, 1: {}, 2: {}, 3: {} };
+    clearDefaults();
     history.dropOwned('keymap');
   }
 
@@ -280,17 +314,31 @@ export const useKeymapStore = defineStore('keymap', () => {
               }
             }
             if (!device.connected || gen !== device.connection || eg !== epoch.value || device.activeProfile !== profile) return;
+            const nextDefaults: Record<number, Record<number, number>> = { 0: {}, 1: {}, 2: {}, 3: {} };
             for (let layer = 0; layer < LAYER_COUNT; layer++) {
               for (const row of device.rows) {
                 if (!device.connected || gen !== device.connection || eg !== epoch.value || device.activeProfile !== profile) return;
                 try {
-                  await device.withTransport((t) => t.getDefaultKeymapRow(sys, layer, row));
+                  const rowCodes = await device.withTransport((t) => t.getDefaultKeymapRow(sys, layer, row));
+                  if (!device.connected || gen !== device.connection || eg !== epoch.value || device.activeProfile !== profile) return;
+                  const x = ((sys & 15) << 4) | (layer & 15);
+                  const t = device.transport;
+                  if (t instanceof BaseTransport && t.hasAddressFailure([FAMILY.LAYOUT, 0x06, x, row])) continue;
+                  for (const key of device.keys) {
+                    if (key.row === row) {
+                      const defCode = rowCodes[key.col];
+                      if (defCode !== undefined && isJudgeableDefault(defCode)) {
+                        nextDefaults[layer][key.id] = defCode;
+                      }
+                    }
+                  }
                 } catch {
                   // unanswered row adds nothing
                 }
               }
             }
             if (!device.connected || gen !== device.connection || eg !== epoch.value || device.activeProfile !== profile) return;
+            defaults.value = nextDefaults;
             d9Done = true;
             seenCodesTick.value++;
           }
@@ -316,6 +364,169 @@ export const useKeymapStore = defineStore('keymap', () => {
     })();
     loadPromise = mine;
     return mine;
+  }
+
+  function isBusyForDefaults(): boolean {
+    return loading.value || device.exclusiveActive || sync.held || sync.state === 'pending' || sync.state === 'writing';
+  }
+
+  async function waitIdleForDefaults(gen: number, eg: number, runId: number): Promise<boolean> {
+    const alive = () => gen === device.connection && eg === epoch.value && runId === defaultsRunId.value && device.connected;
+    while (alive()) {
+      if (sync.busy()) {
+        await sync.waitCurrentBatch();
+        continue;
+      }
+      if (!isBusyForDefaults()) return true;
+      const ok = await new Promise<boolean>((resolve) => {
+        let stop: (() => void) | null = null;
+        const check = () => {
+          if (!alive()) {
+            stop?.();
+            resolve(false);
+          } else if (!isBusyForDefaults()) {
+            stop?.();
+            resolve(true);
+          }
+        };
+        stop = watch(
+          () => [device.connection, epoch.value, defaultsRunId.value, device.connected, loading.value, device.exclusiveActive, sync.held, sync.state] as const,
+          check,
+          { flush: 'sync' },
+        );
+        check();
+      });
+      if (!ok) return false;
+    }
+    return false;
+  }
+
+  /**
+   * AE64 only: read factory defaults in the background (one row per transport call), yielding while the sync queue
+   * or an exclusive operation is busy. One attempt per connection & mode; unanswered rows or unknown codes stay unknown.
+   */
+  function loadDefaults(): Promise<void> {
+    if (device.support === 'generic') return Promise.resolve();
+    if (!device.connected || !device.keys.length) return Promise.resolve();
+    const gen = device.connection;
+    const eg = epoch.value;
+    if (defaultsDoneEpoch === eg) return Promise.resolve();
+    if (defaultsPromise) return defaultsPromise;
+    const runId = ++defaultsRunId.value;
+    const alive = () => gen === device.connection && eg === epoch.value && runId === defaultsRunId.value && device.connected;
+    let mine: Promise<void> | null = null;
+    mine = (async () => {
+      try {
+        if (defaultsSys === null) {
+          if (!(await waitIdleForDefaults(gen, eg, runId))) return;
+          try {
+            const sys = await device.withTransport((t) => t.getSystemMode());
+            if (!alive()) return;
+            defaultsSys = sys;
+          } catch {
+            if (gen === device.connection && eg === epoch.value && device.connected) {
+              defaultsDoneEpoch = eg;
+            }
+            return;
+          }
+        }
+        const sys = defaultsSys;
+        const rows = device.rows.slice();
+        const keys = device.keys.slice();
+        for (let layer = 0; layer < LAYER_COUNT; layer++) {
+          for (const row of rows) {
+            const rowKey = `${layer}:${row}`;
+            if (defaultsAttemptedRows.has(rowKey)) continue;
+            if (!(await waitIdleForDefaults(gen, eg, runId))) return;
+            let rowCodes: number[];
+            try {
+              rowCodes = await device.withTransport((t) => t.getDefaultKeymapRow(sys, layer, row));
+            } catch {
+              if (gen === device.connection && eg === epoch.value && device.connected) {
+                defaultsAttemptedRows.add(rowKey);
+                continue;
+              }
+              return;
+            }
+            if (!alive()) return;
+            defaultsAttemptedRows.add(rowKey);
+            const layerMap = { ...defaults.value[layer] };
+            let changed = false;
+            for (const key of keys) {
+              if (key.row === row) {
+                const defCode = rowCodes[key.col];
+                if (defCode !== undefined && isJudgeableDefault(defCode)) {
+                  layerMap[key.id] = defCode;
+                  changed = true;
+                }
+              }
+            }
+            if (changed) {
+              defaults.value = { ...defaults.value, [layer]: layerMap };
+            }
+          }
+        }
+        if (alive()) defaultsDoneEpoch = eg;
+      } finally {
+        if (defaultsPromise === mine) defaultsPromise = null;
+      }
+    })();
+    defaultsPromise = mine;
+    return mine;
+  }
+
+  /**
+   * Compute a DefaultDiff for a subset of keys on `layer` from the cached `defaults`, using the same safety and Fn
+   * rules as `computeDefaultDiff`. Only keys in `ids` that differ from a known writable default enter `defaultCodes`.
+   */
+  function planDefault(layer: number, ids: readonly number[]): DefaultDiff {
+    const eg = epoch.value;
+    const defaultCodes: Record<number, number> = {};
+    let diffCount = 0;
+    let skipped = 0;
+    const factoryLost: number[] = [];
+    const fnBlocked: number[] = [];
+    if (loadedProfile.value !== device.activeProfile || layer < 0 || layer >= LAYER_COUNT) {
+      return { diffCount, defaultCodes, skipped, factoryLost, fnBlocked, epoch: eg };
+    }
+    const isGeneric = device.support === 'generic';
+    const layerDefs = defaults.value[layer] ?? {};
+    const layerVals = values.value[layer] ?? {};
+    for (const id of ids) {
+      const defCode = layerDefs[id];
+      if (defCode === undefined) continue;
+      const cur = layerVals[id];
+      if (isGeneric) {
+        if (!keyById(id) || cur === undefined || !fresh.has(token(layer, id))) continue;
+        if (!isKeycodeAllowed(defCode) || isCellReadOnly(layer, id)) {
+          if (cur !== defCode) skipped++;
+          continue;
+        }
+        if (cur !== defCode && breaksFnRule(values.value, layer, id, defCode)) {
+          fnBlocked.push(id);
+          continue;
+        }
+        if (cur !== defCode) {
+          defaultCodes[id] = defCode;
+          diffCount++;
+        }
+        continue;
+      }
+      if (!isWritableKeycode(defCode)) {
+        if (cur !== defCode) skipped++;
+        continue;
+      }
+      if (cur !== defCode && breaksFnRule(values.value, layer, id, defCode)) {
+        fnBlocked.push(id);
+        continue;
+      }
+      if (cur !== defCode) {
+        defaultCodes[id] = defCode;
+        diffCount++;
+        if (cur !== undefined && BLOCKED_KEYCODES.has(cur)) factoryLost.push(id);
+      }
+    }
+    return { diffCount, defaultCodes, skipped, factoryLost, fnBlocked, epoch: eg };
   }
 
   /** Find the keycode inherited from lower layers when this key is Transparent (0x0001). */
@@ -718,8 +929,9 @@ export const useKeymapStore = defineStore('keymap', () => {
   }
 
   return {
-    activeLayer, values, loading, loadedCount, loadError, loadedProfile, epoch,
+    activeLayer, values, defaults, loading, loadedCount, loadError, loadedProfile, epoch,
     factoryKeys, seenCodes, isKeycodeAllowed, keycodeReason, isCellReadOnly, cellReadOnlyReason,
-    load, forgetBank, reloadForgotten, legendFor, sublabelFor, inheritedKeycode, planKeycode, applyKeycode, computeDefaultDiff, applyDefault,
+    load, loadDefaults, stopDefaults, forgetBank, reloadForgotten, legendFor, sublabelFor, inheritedKeycode,
+    planKeycode, applyKeycode, planDefault, computeDefaultDiff, applyDefault,
   };
 });

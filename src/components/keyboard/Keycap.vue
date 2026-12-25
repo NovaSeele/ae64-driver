@@ -44,6 +44,8 @@ const props = defineProps<{
   loading?: boolean;
   /** Dashed warn inset outline (e.g. a key that is not calibrated); drawn together with the selection outline. */
   flagged?: boolean;
+  /** Small top-right corner dot (e.g. a keymap key whose code differs from its factory default). */
+  changed?: boolean;
 }>();
 
 const glowing = computed(() => props.ledStyle === 'glow' && !!props.glow);
@@ -73,6 +75,7 @@ const capStyle = computed(() => {
       <span v-if="fill !== undefined" class="cap__fill" :style="{ transform: `scaleY(${Math.min(1, Math.max(0, fill))})` }" />
       <span v-if="mark !== undefined" class="cap__mark" :style="{ '--mark': Math.min(1, Math.max(0, mark)) }" />
       <span v-if="bar" class="cap__led" :style="{ background: bar, boxShadow: `0 0 10px ${bar}`, height: ledHeight ? `${ledHeight}px` : undefined }" />
+      <span v-if="changed" class="cap__dot" aria-hidden="true" />
       <span v-if="$slots.default" class="cap__extra" :style="bar && ledHeight ? { bottom: `${ledHeight + 6}px` } : undefined"><slot /></span>
       <span class="cap__legend">{{ legend }}</span>
       <span v-if="loading" class="cap__sub cap__sub--skeleton skeleton" />
@@ -210,6 +213,18 @@ const capStyle = computed(() => {
   opacity: 1;
 }
 .cap__extra { position: absolute; right: 5px; bottom: 5px; line-height: 0; pointer-events: none; }
+/* Changed-from-default corner dot: top-right is clear of legend, badges, sublabel, flag outline (4–5.5px) and selection ring. */
+.cap__dot {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--acc);
+  pointer-events: none;
+}
+.cap--sel .cap__dot { background: var(--fg-1); }
 
 /* Glow style (Lighting, DESIGN A §3.1): the LED tints the whole key, strongest at the foot where the LED sits, with a
    coloured edge, a brighter inner bottom edge and a 12px halo. --led is the colour at full brightness and --led-level its
@@ -299,6 +314,7 @@ const capStyle = computed(() => {
   .cap__foot { gap: 1px; }
   .cap__sub, .cap__sub--lines { font-size: 11px; }
   .cap__extra { right: 4px; bottom: 4px; }
+  .cap__dot { top: 4px; right: 5px; width: 4px; height: 4px; }
   .cap__extra :deep(.swatch) { width: 18px; height: 18px; }
 }
 </style>

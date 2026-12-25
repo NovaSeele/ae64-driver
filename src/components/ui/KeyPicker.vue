@@ -1,9 +1,10 @@
 <script setup lang="ts">
 // Keycode picker: group tabs (KEYCODE_GROUPS) + search across all groups + modifier-combo builder.
 // With modifiers selected, picking a standard key emits (mask << 8) | key, as the factory driver does.
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onMounted, ref, useId, watch } from 'vue';
 import { IconSearch } from '@tabler/icons-vue';
 import Tabs from './Tabs.vue';
+import { isSearchEnter, searchKeyEntries } from './keySearch';
 import { COMBO_MODIFIERS, KEYCODE_GROUPS, comboKeycode, decodeCombo, isComboTrigger, keycodeLabel } from '../../protocol';
 import type { KeycodeEntry } from '../../protocol';
 import { t } from '../../i18n/vi';
@@ -14,8 +15,12 @@ const props = defineProps<{
   target?: string | number | null;
   /** Optional per-code disabled reason (W3 generic keycodes; evaluated on effective combo code when modifiers are active). */
   codeDisabledReason?: (code: number) => string | null;
+  /** Optional browser-local macro slot names (0..15) shown under M0..M15 and matched by search. */
+  macroNames?: Record<number, string>;
 }>();
 const emit = defineEmits<{ pick: [code: number] }>();
+
+const uid = useId();
 
 const groupOf = (code: number) => KEYCODE_GROUPS.find((g) => g.codes.some((e) => e.code === code))?.id;
 // An existing combo preselects its modifiers and shows its trigger key.
@@ -54,6 +59,17 @@ watch(() => props.target, () => {
 
 const searching = computed(() => query.value.trim() !== '');
 const tabs = KEYCODE_GROUPS.map((g) => ({ id: g.id, label: g.label }));
+let reselectAfterDialog = false;
+
+function macroNameOf(code: number): string | undefined {
+  if (code < 0xf500 || code >= 0xf510) return undefined;
+  const name = props.macroNames?.[code - 0xf500]?.trim();
+  return name || undefined;
+}
+function longOf(e: KeycodeEntry): string | undefined {
+  return macroNameOf(e.code) ?? e.long;
+}
+
 function selectGroup(id: string) {
   query.value = '';
   group.value = id;
@@ -63,11 +79,15 @@ function onEsc(ev: KeyboardEvent) {
   ev.stopPropagation();
   query.value = '';
 }
+watch(query, () => { reselectAfterDialog = false; });
+
 const entries = computed<KeycodeEntry[]>(() => {
-  const q = query.value.trim().toLowerCase();
-  if (!q) return KEYCODE_GROUPS.find((g) => g.id === group.value)?.codes ?? [];
-  return KEYCODE_GROUPS.flatMap((g) => g.codes).filter((e) =>
-    e.label.toLowerCase().includes(q) || (e.long ?? '').toLowerCase().includes(q) || e.code.toString(16) === q.replace(/^0x/, ''));
+  if (!searching.value) return KEYCODE_GROUPS.find((g) => g.id === group.value)?.codes ?? [];
+  const all = KEYCODE_GROUPS.flatMap((g) => g.codes).map((entry) => {
+    const extra = macroNameOf(entry.code);
+    return extra ? { entry, code: entry.code, label: entry.label, long: entry.long, extra } : { entry, code: entry.code, label: entry.label, long: entry.long };
+  });
+  return searchKeyEntries(all, query.value).map((x) => x.entry);
 });
 const comboPreview = computed(() => {
   const mods = COMBO_MODIFIERS.filter((m) => mask.value & m.bit).map((m) => m.short);
@@ -87,12 +107,40 @@ function disabledReason(e: KeycodeEntry): string | null {
 function disabled(e: KeycodeEntry) {
   return disabledReason(e) !== null;
 }
+/** First enabled search result: outlined and picked on Enter. */
+const enterTarget = computed<KeycodeEntry | null>(() => {
+  if (!searching.value) return null;
+  return entries.value.find((e) => !disabled(e)) ?? null;
+});
 function pick(e: KeycodeEntry) {
   if (disabled(e)) return;
   const code = effectiveCode(e);
   lastPicked = code;
   mask.value = 0; // modifiers apply to one pick only
   emit('pick', code);
+}
+function onSearchKeydown(ev: KeyboardEvent) {
+  if (!isSearchEnter(ev)) return;
+  if (!searching.value || !enterTarget.value) return;
+  ev.preventDefault();
+  pick(enterTarget.value);
+  const input = searchInput.value;
+  if (!input) return;
+  input.focus();
+  input.select();
+  reselectAfterDialog = true;
+}
+function onSearchFocus() {
+  if (!reselectAfterDialog) return;
+  reselectAfterDialog = false;
+  searchInput.value?.select();
+}
+function onSearchBlur(ev: FocusEvent) {
+  // Keep reselect armed only if focus moved to a confirmation dialog; clear otherwise.
+  const next = ev.relatedTarget;
+  if (next instanceof Element && !next.closest('[role="dialog"]')) {
+    reselectAfterDialog = false;
+  }
 }
 const isCurrent = (e: KeycodeEntry) => props.current === e.code || comboOf(props.current)?.trigger === e.code;
 </script>
@@ -105,9 +153,17 @@ const isCurrent = (e: KeycodeEntry) => props.current === e.code || comboOf(props
         ref="searchInput"
         v-model="query"
         type="search"
+        role="combobox"
+        aria-autocomplete="list"
+        :aria-expanded="searching && !!enterTarget"
+        :aria-controls="entries.length ? `${uid}-list` : undefined"
+        :aria-activedescendant="enterTarget ? `${uid}-k-${enterTarget.code}` : undefined"
         :placeholder="t('picker.search')"
         :aria-label="t('picker.search')"
         @keydown.esc="onEsc"
+        @keydown="onSearchKeydown"
+        @focus="onSearchFocus"
+        @blur="onSearchBlur"
       >
     </label>
     <Tabs :model-value="searching ? '' : group" :items="tabs" :label="t('picker.groups')" class="kp__tabs" @update:model-value="selectGroup" />
@@ -131,20 +187,21 @@ const isCurrent = (e: KeycodeEntry) => props.current === e.code || comboOf(props
       <span class="kp__hint">{{ mask ? comboPreview : t('picker.comboHint') }}</span>
     </div>
 
-    <div v-if="entries.length" class="kp__grid">
+    <div v-if="entries.length" :id="`${uid}-list`" class="kp__grid">
       <button
         v-for="e in entries"
+        :id="`${uid}-k-${e.code}`"
         :key="e.code"
         type="button"
         class="kp__key"
-        :class="{ 'kp__key--current': isCurrent(e) }"
+        :class="{ 'kp__key--current': isCurrent(e), 'kp__key--enter': enterTarget?.code === e.code }"
         :disabled="disabled(e)"
         :aria-description="disabledReason(e) ?? undefined"
-        :title="`${e.long ?? e.label} · 0x${e.code.toString(16).padStart(4, '0').toUpperCase()}${disabledReason(e) ? ` — ${disabledReason(e)}` : ''}`"
+        :title="`${longOf(e) ?? e.label} · 0x${e.code.toString(16).padStart(4, '0').toUpperCase()}${disabledReason(e) ? ` — ${disabledReason(e)}` : ''}`"
         @click="pick(e)"
       >
         <span class="kp__label">{{ e.label }}</span>
-        <span v-if="e.long" class="kp__long">{{ e.long }}</span>
+        <span v-if="longOf(e)" class="kp__long">{{ longOf(e) }}</span>
       </button>
     </div>
     <p v-else class="kp__empty">{{ t('picker.noResults') }}</p>
@@ -219,6 +276,7 @@ const isCurrent = (e: KeycodeEntry) => props.current === e.code || comboOf(props
 .kp__key:active:not(:disabled) { transform: translateY(1px); }
 .kp__key:disabled { opacity: 0.3; cursor: not-allowed; }
 .kp__key--current { border-color: var(--acc); background: var(--acc-soft); }
+.kp__key--enter { border-color: var(--acc); box-shadow: var(--focus-ring), inset 0 1px 0 var(--cap-hi), inset 0 -2px 0 var(--cap-shade); }
 .kp__label { font-size: var(--fs-label); font-weight: 500; color: var(--fg-1); }
 .kp__long { font-size: var(--fs-caption); color: var(--fg-3); line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .kp__empty { color: var(--fg-3); padding: var(--s-4) 0; }
