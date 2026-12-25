@@ -466,6 +466,8 @@ describe('the keycap legend of each page (§3.4)', () => {
   it('Keymap: the layer shown; ▽ and — only while some key on that layer has them', async () => {
     const device = await demo();
     const keymap = useKeymapStore();
+    // The factory codes load in the background and would add "● = changed" for the made-up codes below, at any moment.
+    vi.spyOn(device.transport!, 'getDefaultKeymapRow').mockRejectedValue(new Error('no factory codes in this test'));
     w = mount(KeymapPage, { global: { plugins: [router()], stubs: { KeyboardView: true } }, attachTo: document.body });
     await flushPromises();
     await keymap.load();
