@@ -36,7 +36,7 @@ export function searchKeyEntries<T extends SearchableKey>(items: readonly T[], r
   return [...exact, ...prefix, ...rest];
 }
 
-/** True when a keydown event is a plain Enter press and not an IME composition commit. */
+/** True when a keydown event is a plain, non-repeating Enter press and not an IME composition commit. */
 export function isSearchEnter(ev: KeyboardEvent): boolean {
-  return ev.key === 'Enter' && !ev.isComposing && ev.keyCode !== 229;
+  return ev.key === 'Enter' && !ev.repeat && !ev.isComposing && ev.keyCode !== 229;
 }

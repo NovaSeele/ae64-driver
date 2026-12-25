@@ -414,6 +414,8 @@ export const performanceZh: Record<keyof typeof performanceVi, string> = {
   'swl.pageSub': '无需在此连接键盘，即可从厂商网页获取轴体列表。',
   'perf.copy': '复制参数',
   'perf.copyTip': '复制所选按键的模式、触发行程、Rapid Trigger 和死区。',
+  'perf.copyMixed': '正在编辑的按键数值不同。请选择数值相同的按键来复制。',
+  'perf.copyNoKeys': '没有可编辑的按键。',
   'perf.copied': '已复制：{what}',
   'perf.paste': '粘贴到 {n} 个按键',
   'perf.pasteNone': '请选择要粘贴的按键。',

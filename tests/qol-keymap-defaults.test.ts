@@ -307,6 +307,90 @@ describe('7a. Default codes in keymap store', () => {
     expect(keymap.defaults[0][keyByName('Caps').id]).toBe(0x39);
   });
 
+  it('G1: leaving KeymapPage stops the background defaults read; returning resumes the rest', async () => {
+    const mock = await connectAe64();
+    const keymap = useKeymapStore();
+    const origDefRow = MockTransport.prototype.getDefaultKeymapRow;
+    let releaseRow2!: () => void;
+    const row2Gate = new Promise<void>((r) => { releaseRow2 = r; });
+    let hitRow2!: () => void;
+    const row2Reached = new Promise<void>((r) => { hitRow2 = r; });
+    let gated = false;
+    const defSpy = vi.spyOn(mock, 'getDefaultKeymapRow').mockImplementation(async function (this: MockTransport, sys, layer, row) {
+      if (!gated && layer === 0 && row === 2) {
+        gated = true;
+        hitRow2();
+        await row2Gate;
+      }
+      return origDefRow.call(mock, sys, layer, row);
+    });
+
+    const router = makeRouter();
+    await router.push('/keymap');
+    await router.isReady();
+    activeWrapper = mount({ template: '<RouterView />' }, { global: { plugins: [router] }, attachTo: document.body });
+    await flushPromises();
+    await row2Reached;
+
+    const callsBeforeLeave = defSpy.mock.calls.length;
+    expect(callsBeforeLeave).toBe(2);
+
+    // Leave the Keymap page while row 2 is in flight -> onBeforeUnmount stops the background read.
+    await router.push('/');
+    await flushPromises();
+    releaseRow2();
+    await flushPromises();
+    await new Promise((r) => setTimeout(r, 40));
+
+    expect(defSpy.mock.calls.length).toBe(callsBeforeLeave);
+    // Row 1 (already finished before leaving) is preserved; row 2 onward did not write/continue.
+    expect(keymap.defaults[0][keyByName('Esc').id]).toBe(0x29);
+    expect(keymap.defaults[3][keyByName('Esc').id]).toBeUndefined();
+
+    // Returning to KeymapPage resumes and completes the remaining rows.
+    await router.push('/keymap');
+    await flushPromises();
+    await waitDefaultsLoaded();
+    expect(keymap.defaults[3][keyByName('Esc').id]).toBeDefined();
+  });
+
+  it('G2: background defaults read waits while exclusive work runs (K10) and while the sync queue is held (K12)', async () => {
+    const mock = await connectAe64();
+    const device = useDeviceStore();
+    const keymap = useKeymapStore();
+    const sync = useSyncStore();
+    await keymap.load();
+
+    // K10: exclusive work active pauses the background defaults read until released.
+    const defSpy = vi.spyOn(mock, 'getDefaultKeymapRow');
+    const releaseExclusive = device.holdExclusive();
+    const p1 = keymap.loadDefaults();
+    await flushPromises();
+    await new Promise((r) => setTimeout(r, 25));
+    expect(defSpy).not.toHaveBeenCalled();
+
+    releaseExclusive();
+    await p1;
+    expect(defSpy).toHaveBeenCalledTimes(20);
+    expect(keymap.defaults[0][keyByName('Caps').id]).toBe(0x39);
+
+    // K12: sync queue hold pauses the background defaults read until released.
+    keymap.forgetBank();
+    await keymap.load(true);
+    defSpy.mockClear();
+
+    const releaseHold = sync.hold();
+    const p2 = keymap.loadDefaults();
+    await flushPromises();
+    await new Promise((r) => setTimeout(r, 25));
+    expect(defSpy).not.toHaveBeenCalled();
+
+    releaseHold();
+    await p2;
+    expect(defSpy).toHaveBeenCalledTimes(20);
+    expect(keymap.defaults[0][keyByName('Caps').id]).toBe(0x39);
+  });
+
   it('generic board: opening KeymapPage sends no more frames than keymap.load() and keeps non-echoed D9 rows unknown', async () => {
     const device = useDeviceStore();
     await device.connectGenericMock('g60', { latencyMs: 0 });
@@ -652,5 +736,128 @@ describe('7c. Back to default button', () => {
     const msgs = useToast().items.value.map((x) => x.text);
     expect(msgs).toContain(t('keymap.restoreDefaultSuccessSkipped', { n: 1, skipped: 1 }));
     expect(msgs).toContain(t('keymap.restoreDefaultFnSkipped', { n: 1, keys: caps.name }));
+  });
+
+  it('R2: moves focus to KeyPicker search after write only if the button (or dialog return) held it; never steals focus otherwise', async () => {
+    await connectAe64();
+    const keymap = useKeymapStore();
+    const sel = useSelectionStore();
+    const sync = useSyncStore();
+    const w = await mountKeymapPage();
+    await waitDefaultsLoaded();
+
+    const kCaps = keyByName('Caps');
+    const kW = keyByName('W');
+    keymap.activeLayer = 0;
+    keymap.applyKeycode([kCaps.id, kW.id], 0x0005); // B
+    await sync.flush();
+
+    const defaultBtn = () => w.get<HTMLButtonElement>('[data-testid="keymap-quick-default"]').element;
+    const transBtn = () => w.get<HTMLButtonElement>('[data-testid="keymap-quick-transparent"]').element;
+    const searchInput = () => w.get<HTMLInputElement>('.kp__search input').element;
+
+    // 1. Direct click WITH focus on "Về mặc định" -> after write, focus moves to KeyPicker search box.
+    sel.select(kCaps.id);
+    await nextTick();
+    defaultBtn().focus();
+    expect(document.activeElement).toBe(defaultBtn());
+    await w.get('[data-testid="keymap-quick-default"]').trigger('click');
+    await nextTick();
+    expect(defaultBtn().disabled).toBe(true);
+    expect(document.activeElement).toBe(searchInput());
+
+    // 2. Direct click WITHOUT focus on "Về mặc định" (focus is on Transparent button) -> never steals focus.
+    sel.select(kW.id);
+    await nextTick();
+    transBtn().focus();
+    expect(document.activeElement).toBe(transBtn());
+    await w.get('[data-testid="keymap-quick-default"]').trigger('click');
+    await nextTick();
+    expect(defaultBtn().disabled).toBe(true);
+    expect(document.activeElement).toBe(transBtn());
+
+    // 3. Confirmation dialog (> 8 keys) WITH focus on "Về mặc định":
+    //    Cancel keeps focus on button; Confirm moves focus to KeyPicker search box.
+    const ten = PHYSICAL_KEYS.slice(0, 10).map((k) => k.id);
+    keymap.applyKeycode(ten, 0x0005);
+    await sync.flush();
+    sel.selectMany(ten, 'replace');
+    await nextTick();
+
+    defaultBtn().focus();
+    await w.get('[data-testid="keymap-quick-default"]').trigger('click');
+    await flushPromises();
+    const cancelBtn = [...document.body.querySelectorAll('button')].find((b) => b.textContent?.trim() === t('keymap.restoreDefaultCancel'))!;
+    cancelBtn.click();
+    await flushPromises();
+    expect(document.activeElement).toBe(defaultBtn());
+
+    await w.get('[data-testid="keymap-quick-default"]').trigger('click');
+    await flushPromises();
+    const confirmBtn = [...document.body.querySelectorAll('button')].find((b) => b.textContent?.trim() === t('keymap.restoreDefaultConfirm', { n: 10 }))!;
+    confirmBtn.click();
+    await flushPromises();
+    expect(defaultBtn().disabled).toBe(true);
+    expect(document.activeElement).toBe(searchInput());
+
+    // 4. Confirmation dialog WITHOUT focus on "Về mặc định" -> returns focus to original opener, never steals to search.
+    keymap.applyKeycode(ten, 0x0005);
+    await sync.flush();
+    await nextTick();
+    transBtn().focus();
+    await w.get('[data-testid="keymap-quick-default"]').trigger('click');
+    await flushPromises();
+    const confirmBtn2 = [...document.body.querySelectorAll('button')].find((b) => b.textContent?.trim() === t('keymap.restoreDefaultConfirm', { n: 10 }))!;
+    confirmBtn2.click();
+    await flushPromises();
+    expect(document.activeElement).toBe(transBtn());
+
+    // 5. Layer restore button confirmation -> never moves focus to KeyPicker search box.
+    keymap.applyKeycode([kCaps.id], 0x0005);
+    await sync.flush();
+    sel.select(kCaps.id);
+    await nextTick();
+    const layerRestoreBtn = w.get<HTMLButtonElement>('.kaside__restore').element;
+    layerRestoreBtn.focus();
+    await w.get('.kaside__restore').trigger('click');
+    await flushPromises();
+    const confirmLayer = [...document.body.querySelectorAll('button')].find((b) => b.textContent?.trim().startsWith(t('keymap.restoreDefaultConfirm', { n: 1 }).split(' ')[0]))!;
+    confirmLayer.click();
+    await flushPromises();
+    expect(document.activeElement).not.toBe(searchInput());
+    await sync.flush();
+  });
+
+  it('R3: confirmation uses keymap.toDefault for selected keys and keeps keymap.restoreDefaultTitle for layer restore', async () => {
+    await connectAe64();
+    const keymap = useKeymapStore();
+    const sel = useSelectionStore();
+    const sync = useSyncStore();
+    const w = await mountKeymapPage();
+    await waitDefaultsLoaded();
+
+    const ten = PHYSICAL_KEYS.slice(0, 10).map((k) => k.id);
+    keymap.activeLayer = 0;
+    keymap.applyKeycode(ten, 0x0005);
+    await sync.flush();
+    sel.selectMany(ten, 'replace');
+    await nextTick();
+
+    const dlgTitle = () => document.body.querySelector<HTMLElement>('.dlg__title')?.textContent?.trim();
+
+    // Selected-keys button -> title is keymap.toDefault (NOT restoreDefaultTitle).
+    await w.get('[data-testid="keymap-quick-default"]').trigger('click');
+    await flushPromises();
+    expect(dlgTitle()).toBe(t('keymap.toDefault'));
+    expect(dlgTitle()).not.toBe(t('keymap.restoreDefaultTitle'));
+
+    const cancel1 = [...document.body.querySelectorAll('button')].find((b) => b.textContent?.trim() === t('keymap.restoreDefaultCancel'))!;
+    cancel1.click();
+    await flushPromises();
+
+    // Layer restore button -> keeps keymap.restoreDefaultTitle.
+    await w.get('.kaside__restore').trigger('click');
+    await flushPromises();
+    expect(dlgTitle()).toBe(t('keymap.restoreDefaultTitle'));
   });
 });

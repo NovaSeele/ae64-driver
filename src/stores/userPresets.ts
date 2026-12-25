@@ -72,46 +72,70 @@ export function presetsValid(raw: string): boolean {
   return true;
 }
 
-function read(): UserPreset[] {
+function tryRead(): UserPreset[] | null {
+  let raw: string | null;
   try {
-    const parsed: unknown = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '[]');
-    if (!Array.isArray(parsed)) return [];
-    const out: UserPreset[] = [];
-    for (const raw of parsed) {
-      const p = sanitizePreset(raw);
-      if (p && !out.some((o) => o.id === p.id)) out.push(p);
-    }
-    return out.slice(0, USER_PRESET_MAX);
+    if (typeof localStorage === 'undefined') return null;
+    raw = localStorage.getItem(STORAGE_KEY);
+  } catch {
+    return null;
+  }
+  if (raw === null) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
   } catch {
     return [];
   }
+  if (!Array.isArray(parsed)) return [];
+  const out: UserPreset[] = [];
+  for (const item of parsed) {
+    const p = sanitizePreset(item);
+    if (p && !out.some((o) => o.id === p.id)) out.push(p);
+  }
+  return out.slice(0, USER_PRESET_MAX);
 }
 
 export const useUserPresetsStore = defineStore('userPresets', () => {
-  const presets = ref<UserPreset[]>(read());
+  const presets = ref<UserPreset[]>(tryRead() ?? []);
+  let persisted = true;
 
-  function persist(): void {
+  function currentList(): UserPreset[] {
+    if (!persisted) return presets.value;
+    return tryRead() ?? presets.value;
+  }
+
+  function persist(list: UserPreset[]): void {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(presets.value));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+      persisted = true;
     } catch {
+      persisted = false;
       // storage unavailable or full: the presets stay for this session only
     }
   }
 
-  /** Saves the values under a name. Returns the new preset, or null when the name is empty/too long or 6 are saved already. */
+  /** Saves the values under a name. Re-reads storage first so another tab's presets are kept; enforces the 6-preset limit against the re-read list. */
   function add(name: string, values: Omit<UserPreset, 'id' | 'name'>): UserPreset | null {
-    if (presets.value.length >= USER_PRESET_MAX) return null;
     const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
     const p = sanitizePreset({ ...values, id, name });
     if (!p) return null;
-    presets.value = [...presets.value, p];
-    persist();
+    const current = currentList();
+    if (current.length >= USER_PRESET_MAX) {
+      presets.value = current;
+      return null;
+    }
+    const next = [...current, p];
+    presets.value = next;
+    persist(next);
     return p;
   }
 
   function remove(id: string): void {
-    presets.value = presets.value.filter((p) => p.id !== id);
-    persist();
+    const current = currentList();
+    const next = current.filter((p) => p.id !== id);
+    presets.value = next;
+    if (next.length !== current.length) persist(next);
   }
 
   return { presets, add, remove };

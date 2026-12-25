@@ -143,27 +143,35 @@ export function parseOwnGroups(raw: string | null): OwnGroupsData {
   return { v: 1, boards };
 }
 
-/** Reads stored groups from localStorage; never throws. */
-export function readOwnGroups(): OwnGroupsData {
+/** Reads stored groups from localStorage, or null if storage is unavailable or throws. */
+export function tryReadOwnGroups(): OwnGroupsData | null {
   try {
-    return typeof localStorage === 'undefined' ? { v: 1, boards: {} } : parseOwnGroups(localStorage.getItem(OWN_GROUPS_KEY));
+    if (typeof localStorage === 'undefined') return null;
+    return parseOwnGroups(localStorage.getItem(OWN_GROUPS_KEY));
   } catch {
-    return { v: 1, boards: {} };
+    return null;
   }
 }
 
-/** Persists groups to localStorage (omitting empty boards, removing the key when none remain); never throws. */
-export function writeOwnGroups(data: OwnGroupsData): void {
+/** Reads stored groups from localStorage; never throws. */
+export function readOwnGroups(): OwnGroupsData {
+  return tryReadOwnGroups() ?? { v: 1, boards: {} };
+}
+
+/** Persists groups to localStorage (omitting empty boards, removing the key when none remain); returns false if storage refused. */
+export function writeOwnGroups(data: OwnGroupsData): boolean {
   const boards: Record<string, OwnKeyGroup[]> = {};
   for (const [bk, list] of Object.entries(data.boards)) {
     if (isLayoutKey(bk) && list.length) boards[bk] = list;
   }
   try {
-    if (typeof localStorage === 'undefined') return;
+    if (typeof localStorage === 'undefined') return false;
     if (!Object.keys(boards).length) localStorage.removeItem(OWN_GROUPS_KEY);
     else localStorage.setItem(OWN_GROUPS_KEY, JSON.stringify({ v: 1, boards }));
+    return true;
   } catch {
     // storage unavailable or full: groups stay for this session only
+    return false;
   }
 }
 

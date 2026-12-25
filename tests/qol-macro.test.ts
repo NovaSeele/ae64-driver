@@ -16,7 +16,7 @@ import { useMacroNamesStore } from '../src/stores/macroNames';
 import { useDeviceStore } from '../src/stores/device';
 import { useHistoryStore } from '../src/stores/history';
 import { useKeymapStore } from '../src/stores/keymap';
-import { MACRO_DELAY_MAX, useMacroStore } from '../src/stores/macro';
+import { MACRO_DELAY_MAX, keyboardIdentity, useMacroStore } from '../src/stores/macro';
 import { useSyncStore } from '../src/stores/sync';
 import { useToast } from '../src/components/ui/toast';
 import { MockTransport } from '../src/protocol';
@@ -425,6 +425,48 @@ describe('5a. MacroPage inline rename, messages and clear keeps name', () => {
     await nextTick();
     expect(w!.find('.head__row .ibtn').exists()).toBe(false);
   });
+
+  it('G7: rename field closes when saving starts (M8)', async () => {
+    const { names } = await openMacroPage('max');
+    await pageButton(t('macro.add')).trigger('click');
+    await flushPromises();
+
+    await pencilBtn().trigger('click');
+    await flushPromises();
+    await typeRename('Unsaved Name');
+    expect(renameInput().exists()).toBe(true);
+
+    let releaseSave!: () => void;
+    const saveGate = new Promise<void>((r) => { releaseSave = r; });
+    const origSave = macro.save.bind(macro);
+    vi.spyOn(macro, 'save').mockImplementation(async (id, d) => {
+      await saveGate;
+      return origSave(id, d);
+    });
+
+    await pageButton(t('macro.save')).trigger('click');
+    await nextTick();
+    expect(renameInput().exists()).toBe(false);
+    expect(names.names[0]).toBeUndefined();
+
+    releaseSave();
+    await until(() => toasts().includes(t('macro.saved', { n: 0 })));
+    await flushPromises();
+  });
+
+  it('G8: rename field closes when another slot is chosen and does not store the typed name on that slot (M10)', async () => {
+    const { names } = await openMacroPage('max');
+    await pencilBtn().trigger('click');
+    await flushPromises();
+    await typeRename('Only For Zero');
+    expect(renameInput().exists()).toBe(true);
+
+    await w!.find('#macro-tab-1').trigger('click');
+    await flushPromises();
+    expect(renameInput().exists()).toBe(false);
+    expect(names.names[0]).toBeUndefined();
+    expect(names.names[1]).toBeUndefined();
+  });
 });
 
 // ----------------------------------------------------------------- 4. MacroPage 5b: copy to another slot (M)
@@ -571,6 +613,77 @@ describe('5b. MacroPage copy to another slot', () => {
     expect((pageButton(t('macro.delayApply')).element as HTMLButtonElement).disabled).toBe(true);
     expect(delayBar().find<HTMLInputElement>('input').element.disabled).toBe(true);
   });
+
+  it('G4: copying onto a slot with a carried draft removes the carried note there (M2)', async () => {
+    fakeProfilePollInterval();
+    pinia = pinias.freshPinia();
+    const device = useDeviceStore(pinia);
+    await device.connectDemo('max');
+    mock = device.transport as MockTransport;
+    macro = useMacroStore(pinia);
+    macro.carry({
+      keyboard: keyboardIdentity(device.info, device.demo)!,
+      profile: device.activeProfile,
+      current: 2,
+      drafts: [[2, { mode: 0, repeatCount: 1, actions: [{ keycode: 0x04, down: true, delay: 10 }] }]],
+    });
+    router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/macro', component: MacroPage },
+        { path: '/keymap', component: { template: '<i />' } },
+      ],
+    });
+    await router.push('/macro');
+    w = mount({ template: '<RouterView />' }, { global: { plugins: [router, pinia] }, attachTo: document.body });
+    const keymap = useKeymapStore(pinia);
+    await until(() => macro.loaded && !macro.loading && macro.slots.length === 16 && !keymap.loading && keymap.loadedProfile === device.activeProfile);
+    await until(() => w!.find('[data-test="macro-carried"]').exists());
+    expect(w!.find('#macro-tab-2').attributes('aria-selected')).toBe('true');
+    expect(w!.find('[data-test="macro-carried"]').text()).toBe(t('macro.carried'));
+
+    // Copy slot 0 onto carried slot 2 -> slot 2 stays dirty with copied actions, carried note is gone.
+    await w!.find('#macro-tab-0').trigger('click');
+    await flushPromises();
+    await pageButton(t('macro.copyTo')).trigger('click');
+    await flushPromises();
+    const dlg = dialogOf(t('macro.copyTitle', { n: 0 }))!;
+    const select = dlg.querySelector<HTMLSelectElement>('select')!;
+    select.value = '2';
+    select.dispatchEvent(new Event('change'));
+    await flushPromises();
+    bodyButton(t('macro.copyConfirm'))!.click();
+    await flushPromises();
+
+    expect(w!.find('#macro-tab-2').attributes('aria-selected')).toBe('true');
+    expect(w!.find('.badge').text()).toBe(t('macro.dirty'));
+    expect(w!.find('[data-test="macro-carried"]').exists()).toBe(false);
+  });
+
+  it('G5: leaving by route or leave gate while the copy dialog is open does not open a second dialog (M4, M5)', async () => {
+    const { device } = await openMacroPage('max');
+    await pageButton(t('macro.add')).trigger('click');
+    await flushPromises();
+
+    await pageButton(t('macro.copyTo')).trigger('click');
+    await flushPromises();
+    expect(document.body.querySelectorAll('.dlg__panel')).toHaveLength(1);
+    expect(dialogOf(t('macro.copyTitle', { n: 0 }))).toBeTruthy();
+
+    // M4: route leave while copy dialog is open -> blocked, no second (leave) dialog.
+    await router.push('/keymap');
+    await flushPromises();
+    expect(router.currentRoute.value.path).toBe('/macro');
+    expect(document.body.querySelectorAll('.dlg__panel')).toHaveLength(1);
+    expect(dialogOf(t('macro.leaveTitle'))).toBeUndefined();
+
+    // M5: leave gate (user disconnect) while copy dialog is open -> blocked, still connected, no second dialog.
+    await device.disconnect({ user: true });
+    await flushPromises();
+    expect(device.connected).toBe(true);
+    expect(document.body.querySelectorAll('.dlg__panel')).toHaveLength(1);
+    expect(dialogOf(t('macro.leaveTitle'))).toBeUndefined();
+  });
 });
 
 // ----------------------------------------------------------------- 5. MacroPage 5c: one delay for all rows + undo labels
@@ -644,6 +757,39 @@ describe('5c. MacroPage bulk delay and local undo labels', () => {
     expect(delayBar().find<HTMLInputElement>('input').element.disabled).toBe(true);
     await pageButton(t('macro.stop')).trigger('click');
     await flushPromises();
+  });
+
+  it('G6: local undo link goes away after "add action" (M6) and after a recorded key (M7)', async () => {
+    await openMacroPage('max');
+    const applyDelay = async (ms: string) => {
+      const bInput = delayBar().find<HTMLInputElement>('input');
+      bInput.element.value = ms;
+      bInput.element.dispatchEvent(new Event('input'));
+      await bInput.trigger('blur');
+      await pageButton(t('macro.delayApply')).trigger('click');
+      await flushPromises();
+    };
+
+    // M6: addAction clears the local undo link.
+    await applyDelay('55');
+    expect(w!.find('.seqfoot .link').exists()).toBe(true);
+    await pageButton(t('macro.add')).trigger('click');
+    await flushPromises();
+    expect(w!.find('.seqfoot .link').exists()).toBe(false);
+
+    // M7: recording a key clears the local undo link (still gone after stopping recording).
+    await applyDelay('65');
+    expect(w!.find('.seqfoot .link').exists()).toBe(true);
+    const countBefore = w!.findAll('.row').length;
+    await pageButton(t('macro.record')).trigger('click');
+    await flushPromises();
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyA', key: 'a', bubbles: true, cancelable: true }));
+    window.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyA', key: 'a', bubbles: true, cancelable: true }));
+    await flushPromises();
+    await pageButton(t('macro.stop')).trigger('click');
+    await flushPromises();
+    expect(w!.findAll('.row').length).toBeGreaterThan(countBefore);
+    expect(w!.find('.seqfoot .link').exists()).toBe(false);
   });
 });
 

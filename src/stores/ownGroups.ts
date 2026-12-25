@@ -12,6 +12,7 @@ import {
   normalizeGroupName,
   readOwnGroups,
   resolveGroupKeys,
+  tryReadOwnGroups,
   writeOwnGroups,
   type OwnGroupsData,
   type OwnKeyGroup,
@@ -26,6 +27,12 @@ export interface ResolvedOwnGroup extends OwnKeyGroup {
 export const useOwnGroupsStore = defineStore('ownGroups', () => {
   const device = useDeviceStore();
   const data = ref<OwnGroupsData>(readOwnGroups());
+  let persisted = true;
+
+  function currentData(): OwnGroupsData {
+    if (!persisted) return data.value;
+    return tryReadOwnGroups() ?? data.value;
+  }
 
   const layoutKey = computed(() => layoutKeyOf({
     support: device.support,
@@ -52,7 +59,7 @@ export const useOwnGroupsStore = defineStore('ownGroups', () => {
 
   /**
    * Saves the given key ids under `rawName` for the connected keyboard.
-   * Same name (case-insensitive) replaces that entry (even when at the 8-group limit). Returns null on invalid input or full list.
+   * Re-reads storage before writing so another tab's changes are kept; enforces limits and duplicates against the re-read list.
    */
   function save(rawName: string, keyIds: readonly number[]): OwnKeyGroup | null {
     const lk = layoutKey.value;
@@ -63,44 +70,53 @@ export const useOwnGroupsStore = defineStore('ownGroups', () => {
     const coords = device.keys.filter((k) => idSet.has(k.id)).map((k) => keyCoord(k));
     if (!coords.length) return null;
 
-    const list = [...(data.value.boards[lk] ?? [])];
+    const current = currentData();
+    const list = [...(current.boards[lk] ?? [])];
     const nk = groupNameKey(name);
     const existing = list.findIndex((g) => groupNameKey(g.name) === nk);
     const entry: OwnKeyGroup = { name, keys: coords };
     if (existing >= 0) {
       list[existing] = entry;
     } else {
-      if (list.length >= OWN_GROUPS_MAX) return null;
+      if (list.length >= OWN_GROUPS_MAX) {
+        data.value = current;
+        return null;
+      }
       list.push(entry);
     }
 
-    const boards = { ...data.value.boards, [lk]: list };
-    data.value = { v: 1, boards };
-    writeOwnGroups(data.value);
+    const boards = { ...current.boards, [lk]: list };
+    const next: OwnGroupsData = { v: 1, boards };
+    data.value = next;
+    persisted = writeOwnGroups(next);
     return entry;
   }
 
-  /** Removes a saved group by name (case-insensitive) for the connected keyboard. */
+  /** Removes a saved group by name (case-insensitive) for the connected keyboard, preserving other tabs' writes. */
   function remove(name: string): boolean {
     const lk = layoutKey.value;
     if (!lk) return false;
-    const list = data.value.boards[lk];
-    if (!list?.length) return false;
+    const current = currentData();
+    const list = current.boards[lk];
+    if (!list?.length) {
+      data.value = current;
+      return false;
+    }
     const nk = groupNameKey(name);
     const next = list.filter((g) => groupNameKey(g.name) !== nk);
-    if (next.length === list.length) return false;
+    if (next.length === list.length) {
+      data.value = current;
+      return false;
+    }
 
-    const boards = { ...data.value.boards };
+    const boards = { ...current.boards };
     if (next.length) boards[lk] = next;
     else delete boards[lk];
-    data.value = { v: 1, boards };
-    writeOwnGroups(data.value);
+    const updated: OwnGroupsData = { v: 1, boards };
+    data.value = updated;
+    persisted = writeOwnGroups(updated);
     return true;
   }
 
-  function reload(): void {
-    data.value = readOwnGroups();
-  }
-
-  return { layoutKey, groups, resolved, full, findByName, save, remove, reload };
+  return { layoutKey, groups, resolved, full, findByName, save, remove };
 });

@@ -1,9 +1,11 @@
 // QOL §6: own key selection groups in SelectionBar + OwnGroups popover + localStorage persistence + APP_SETTINGS.
 // Selecting, saving, replacing and deleting are UI/browser state only: 0 HID frames are sent.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { createPinia, setActivePinia } from 'pinia';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
-import { defineComponent, h, nextTick } from 'vue';
+import { defineComponent, h, nextTick, ref } from 'vue';
 import { createMemoryHistory, createRouter } from 'vue-router';
 import {
   OWN_GROUPS_KEY,
@@ -25,6 +27,7 @@ import { useKeymapStore } from '../src/stores/keymap';
 import { useSyncStore } from '../src/stores/sync';
 import SelectionBar from '../src/components/keyboard/SelectionBar.vue';
 import KeyboardView from '../src/components/keyboard/KeyboardView.vue';
+import Popover from '../src/components/ui/Popover.vue';
 import KeymapPage from '../src/pages/KeymapPage.vue';
 import type { MockTransport, PhysicalKey } from '../src/protocol';
 import { locale, setLocale } from '../src/i18n/locale';
@@ -227,11 +230,64 @@ describe('useOwnGroupsStore: sharing, isolation, limits and partial boards', () 
     });
     localStorage.setItem(OWN_GROUPS_KEY, raw);
     const own = useOwnGroupsStore();
-    own.reload();
     expect(own.resolved[0].ids).toEqual([16]);
     expect(own.resolved[1].ids).toEqual([]);
     // Storage keeps the full original coords untouched.
     expect(localStorage.getItem(OWN_GROUPS_KEY)).toBe(raw);
+  });
+
+  it('R4: save/remove re-read storage, enforce limits and duplicate names against it, preserve throwing-storage behavior, and omit unused reload()', async () => {
+    const device = await demo('max');
+    const own = useOwnGroupsStore();
+    expect('reload' in own).toBe(false);
+
+    const k0 = keyCoord(device.keys[0]);
+    const k1 = keyCoord(device.keys[1]);
+    const k2 = keyCoord(device.keys[2]);
+
+    // Another tab saves TabB on ae64 and a group on another board -> this tab saves TabA -> all survive.
+    localStorage.setItem(OWN_GROUPS_KEY, JSON.stringify({
+      v: 1,
+      boards: {
+        ae64: [{ name: 'TabB', keys: [k0] }],
+        a1b2c3d4: [{ name: 'OtherBoard', keys: ['1,0'] }],
+      },
+    }));
+    expect(own.save('TabA', [1])).toEqual({ name: 'TabA', keys: [k1] });
+    expect(own.groups.map((g) => g.name)).toEqual(['TabB', 'TabA']);
+    const storedAfterSave = JSON.parse(localStorage.getItem(OWN_GROUPS_KEY)!);
+    expect(storedAfterSave.boards.ae64.map((g: { name: string }) => g.name)).toEqual(['TabB', 'TabA']);
+    expect(storedAfterSave.boards.a1b2c3d4).toEqual([{ name: 'OtherBoard', keys: ['1,0'] }]);
+
+    // Another tab adds TabB2 -> this tab removes TabA -> TabB, TabB2 and OtherBoard survive.
+    storedAfterSave.boards.ae64.push({ name: 'TabB2', keys: [k2] });
+    localStorage.setItem(OWN_GROUPS_KEY, JSON.stringify(storedAfterSave));
+    expect(own.remove('TabA')).toBe(true);
+    expect(own.groups.map((g) => g.name)).toEqual(['TabB', 'TabB2']);
+    const storedAfterRemove = JSON.parse(localStorage.getItem(OWN_GROUPS_KEY)!);
+    expect(storedAfterRemove.boards.ae64.map((g: { name: string }) => g.name)).toEqual(['TabB', 'TabB2']);
+    expect(storedAfterRemove.boards.a1b2c3d4).toEqual([{ name: 'OtherBoard', keys: ['1,0'] }]);
+
+    // Another tab fills storage to 8 groups -> save of new name refuses against re-read list; same name (any case) replaces in place.
+    const eight = Array.from({ length: OWN_GROUPS_MAX }, (_, i) => ({ name: `G${i + 1}`, keys: [keyCoord(device.keys[i])] }));
+    localStorage.setItem(OWN_GROUPS_KEY, JSON.stringify({ v: 1, boards: { ae64: eight } }));
+    expect(own.save('G9', [16])).toBeNull();
+    expect(own.groups).toHaveLength(OWN_GROUPS_MAX);
+    expect(own.save('g2', [16, 29])).toEqual({ name: 'g2', keys: [keyCoord(device.keys[16]), keyCoord(device.keys[29])] });
+    expect(own.groups).toHaveLength(OWN_GROUPS_MAX);
+    expect(own.groups[1].name).toBe('g2');
+
+    // Throwing storage behaves as before: save/remove do not throw and keep in-session entries.
+    setActivePinia(createPinia());
+    await demo('max');
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('blocked'); });
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('QuotaExceededError'); });
+    const offline = useOwnGroupsStore();
+    expect(offline.save('S1', [0])).not.toBeNull();
+    expect(offline.save('S2', [1])).not.toBeNull();
+    expect(offline.groups.map((g) => g.name)).toEqual(['S1', 'S2']);
+    expect(offline.remove('S1')).toBe(true);
+    expect(offline.groups.map((g) => g.name)).toEqual(['S2']);
   });
 });
 
@@ -315,7 +371,6 @@ describe('SelectionBar + OwnGroups popover UI, focus, shortcuts, Esc (M) and 0 H
         ],
       },
     }));
-    useOwnGroupsStore().reload();
 
     // Plain click replaces selection, sets focused anchor to first id, closes popover and focuses anchor.
     sel.selectMany([5]);
@@ -424,7 +479,6 @@ describe('SelectionBar + OwnGroups popover UI, focus, shortcuts, Esc (M) and 0 H
         ],
       },
     }));
-    useOwnGroupsStore().reload();
 
     await ownBtn().trigger('click');
     await nextTick();
@@ -489,6 +543,169 @@ describe('SelectionBar + OwnGroups popover UI, focus, shortcuts, Esc (M) and 0 H
 
     expect(w.find('.km-quick').exists()).toBe(true);
     expect(document.activeElement).toBe(ownBtn.element);
+  });
+
+  it('G9: Ctrl-click on a saved group on KeymapPage keeps focus inside the popover (data-keep-focus on OwnGroups)', async () => {
+    await demo('max');
+    useOwnGroupsStore().save('Move', [16, 29, 30, 31]);
+    const keymap = useKeymapStore();
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: { template: '<i />' } }] });
+    w = mount(KeymapPage, { global: { plugins: [router], stubs: { KeyboardView: true } }, attachTo: document.body });
+    await flushPromises();
+    await keymap.load();
+    await flushPromises();
+
+    // No keys selected yet, so KeyPicker is not mounted until Ctrl-click selects the group.
+    expect(w.find('.kp__search input').exists()).toBe(false);
+    const ownBtn = w.get('[data-group="own"]');
+    await ownBtn.trigger('click');
+    await nextTick();
+    const groupBtn = popButtons()[0];
+    groupBtn.focus();
+    groupBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true }));
+    await flushPromises();
+
+    expect(w.find('.kp__search input').exists()).toBe(true);
+    expect(pop()).not.toBeNull();
+    expect(pop()!.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).toBe(groupBtn);
+  });
+
+  it('G10: the popover closes when another keyboard connects', async () => {
+    const { device, ownBtn } = await mountWithBoard();
+    await ownBtn().trigger('click');
+    await nextTick();
+    expect(pop()).not.toBeNull();
+
+    await device.connectDemo('pro');
+    await flushPromises();
+    expect(pop()).toBeNull();
+    expect(ownBtn().attributes('aria-expanded')).toBe('false');
+  });
+
+  it('R1: Popover re-places when its panel size changes without altering focus/scroll, clamps tall panels, disconnects on close/unmount, and skips missing ResizeObserver', async () => {
+    interface TrackedRo { cb: ResizeObserverCallback; targets: Element[]; disconnected: boolean }
+    const observers: TrackedRo[] = [];
+    vi.stubGlobal('ResizeObserver', class {
+      rec: TrackedRo;
+      constructor(cb: ResizeObserverCallback) {
+        this.rec = { cb, targets: [], disconnected: false };
+        observers.push(this.rec);
+      }
+      observe(el: Element) { this.rec.targets.push(el); }
+      unobserve() {}
+      disconnect() { this.rec.disconnected = true; }
+    });
+
+    const origInnerH = window.innerHeight;
+    const origInnerW = window.innerWidth;
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 900 });
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 });
+    try {
+      const anchor = document.createElement('button');
+      document.body.appendChild(anchor);
+      let rect = { top: 522, bottom: 550, left: 700, right: 800, width: 100, height: 28, x: 700, y: 522, toJSON: () => ({}) };
+      vi.spyOn(anchor, 'getBoundingClientRect').mockImplementation(() => rect as DOMRect);
+
+      const open = ref(false);
+      let panelH = 194;
+      w = mount(defineComponent({
+        setup: () => () => h(Popover, {
+          open: open.value,
+          'onUpdate:open': (v: boolean) => { open.value = v; },
+          anchor,
+          title: 'Groups',
+          width: 300,
+        }, { default: () => h('input', { class: 'test-in' }) }),
+      }), { attachTo: document.body });
+
+      // 1. Opens below the anchor (top = 550 + 6 = 556).
+      open.value = true;
+      await nextTick();
+      await nextTick();
+      const el = pop()!;
+      Object.defineProperty(el, 'offsetHeight', { configurable: true, get: () => panelH });
+      expect(observers).toHaveLength(1);
+      expect(observers[0].targets).toEqual([el]);
+      expect(observers[0].disconnected).toBe(false);
+      // Initial place ran with offsetHeight 0 in jsdom; fire RO with initial height 194.
+      observers[0].cb([], {} as ResizeObserver);
+      await nextTick();
+      expect(el.style.top).toBe('556px');
+
+      // Keep focus and scrollTop stable when panel grows and flips above.
+      const input = el.querySelector<HTMLInputElement>('.test-in')!;
+      input.focus();
+      el.scrollTop = 42;
+      panelH = 435;
+      observers[0].cb([], {} as ResizeObserver);
+      await nextTick();
+      expect(el.style.top).toBe('81px'); // 522 - 6 - 435 = 81 (bottom 516, inside window)
+      expect(document.activeElement).toBe(input);
+      expect(el.scrollTop).toBe(42);
+
+      // 2. Opened above, shrinking panel moves down so no gap remains.
+      rect = { ...rect, top: 650, bottom: 678, y: 650 };
+      panelH = 435;
+      observers[0].cb([], {} as ResizeObserver);
+      await nextTick();
+      expect(el.style.top).toBe('209px'); // 650 - 6 - 435
+      panelH = 276;
+      observers[0].cb([], {} as ResizeObserver);
+      await nextTick();
+      expect(el.style.top).toBe('368px'); // 650 - 6 - 276 (bottom 644, 6px above anchor)
+
+      // 3. Taller than both spaces -> clamped inside window [8, innerHeight - 8 - h].
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 600 });
+      rect = { ...rect, top: 280, bottom: 308, y: 280 };
+      panelH = 400;
+      observers[0].cb([], {} as ResizeObserver);
+      await nextTick();
+      const clampedTop = parseFloat(el.style.top);
+      expect(clampedTop).toBeGreaterThanOrEqual(8);
+      expect(clampedTop + panelH).toBeLessThanOrEqual(600 - 8);
+
+      // CSS keeps max-height and overflow-y: auto so tall content scrolls inside the panel.
+      const popSrc = readFileSync(resolve('src/components/ui/Popover.vue'), 'utf8');
+      expect(popSrc).toMatch(/max-height:\s*calc\(100vh - 16px\)/);
+      expect(popSrc).toMatch(/overflow-y:\s*auto/);
+
+      // 4. Closing disconnects the panel ResizeObserver.
+      open.value = false;
+      await nextTick();
+      expect(observers[0].disconnected).toBe(true);
+
+      // 5. Unmounting while open also disconnects ResizeObserver.
+      open.value = true;
+      await nextTick();
+      await nextTick();
+      expect(observers).toHaveLength(2);
+      expect(observers[1].disconnected).toBe(false);
+      w.unmount();
+      w = null;
+      expect(observers[1].disconnected).toBe(true);
+
+      // 6. Missing ResizeObserver does not throw.
+      vi.stubGlobal('ResizeObserver', undefined);
+      const open2 = ref(true);
+      w = mount(defineComponent({
+        setup: () => () => h(Popover, { open: open2.value, anchor, title: 'NoRO', width: 300 }),
+      }), { attachTo: document.body });
+      await nextTick();
+      await nextTick();
+      expect(pop()).not.toBeNull();
+    } finally {
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: origInnerH });
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: origInnerW });
+    }
+  });
+
+  it('R7: base.css sets transition-duration: 0s !important under prefers-reduced-motion so SelectionBar measures synchronously', () => {
+    const css = readFileSync(resolve('src/styles/base.css'), 'utf8').replace(/\r\n/g, '\n');
+    const match = css.match(/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{([\s\S]*)\}\s*$/);
+    expect(match).not.toBeNull();
+    expect(match![1]).toMatch(/transition-duration:\s*0s\s*!important;/);
+    expect(match![1]).not.toMatch(/transition-duration:\s*0\.01ms/);
   });
 
   it('renders cleanly in vi, en and zh with proper English plurals', async () => {

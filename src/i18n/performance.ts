@@ -413,6 +413,8 @@ export const performanceVi = {
   'swl.pageSub': 'Lấy danh sách switch từ web hãng mà không cần kết nối bàn phím ở đây.',
   'perf.copy': 'Chép thông số',
   'perf.copyTip': 'Chép chế độ, actuation, Rapid Trigger và deadzone của phím đang chọn.',
+  'perf.copyMixed': 'Các phím đang chỉnh có giá trị khác nhau. Chọn các phím cùng giá trị để chép.',
+  'perf.copyNoKeys': 'Không có phím nào chỉnh được.',
   'perf.copied': 'Đã chép: {what}',
   'perf.paste': 'Dán vào {n} phím',
   'perf.pasteNone': 'Chọn phím để dán.',

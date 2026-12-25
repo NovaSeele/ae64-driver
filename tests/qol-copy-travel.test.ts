@@ -166,32 +166,54 @@ describe('travelCopy pure helpers', () => {
 });
 
 describe('QOL-1 §4: Copy travel values', () => {
-  it('(M) mixed scope disables Copy with perf.presetMixed reachable by hover and screen reader; unknown-only scope disables with perf.presetNoKeys', async () => {
+  it('(M) R5: mixed scope disables Copy with perf.copyMixed; unknown-only scope disables Copy and Paste with perf.copyNoKeys; Save preset keeps presetMixed/presetNoKeys', async () => {
     const { perf, sel } = await setup({ select: [W, A], uniform: true });
     expect(copyBtn().disabled).toBe(false);
     expect(copyBtn().title).toBe(t('perf.copyTip'));
+
+    // Copy once so Paste button is visible when we later check unknown-only Paste reason.
+    copyBtn().click();
+    await nextTick();
 
     // Make A differ from W in actuation.
     perf.values = { ...perf.values, [A]: { ...perf.values[A], rtFirstTouch: 0.5, normalPress: 0.5 } };
     await nextTick();
 
     expect(copyBtn().disabled).toBe(true);
-    expect(copyBtn().title).toBe(t('perf.presetMixed'));
-    expect(describedText(copyBtn())).toBe(t('perf.presetMixed'));
+    expect(copyBtn().title).toBe(t('perf.copyMixed'));
+    expect(describedText(copyBtn())).toBe(t('perf.copyMixed'));
+    // Save preset row keeps perf.presetMixed.
+    expect(document.body.querySelector('#perf-save-why')?.textContent).toBe(t('perf.presetMixed'));
+
+    // Check exact R5 texts in vi, en and zh.
+    expect(t('perf.copyMixed')).toBe('Các phím đang chỉnh có giá trị khác nhau. Chọn các phím cùng giá trị để chép.');
+    expect(t('perf.copyNoKeys')).toBe('Không có phím nào chỉnh được.');
+    await setLocale('en');
+    expect(t('perf.copyMixed')).toBe('The keys being edited have different values. Select keys with the same values to copy.');
+    expect(t('perf.copyNoKeys')).toBe('No editable keys.');
+    await setLocale('zh');
+    expect(t('perf.copyMixed')).toBe('正在编辑的按键数值不同。请选择数值相同的按键来复制。');
+    expect(t('perf.copyNoKeys')).toBe('没有可编辑的按键。');
+    await setLocale('vi');
+    await nextTick();
 
     // Also mixed mode (Standard vs RT) disables Copy.
     perf.values = { ...perf.values, [A]: { ...perf.values[W], mode: 0 } };
     await nextTick();
     expect(copyBtn().disabled).toBe(true);
-    expect(copyBtn().title).toBe(t('perf.presetMixed'));
+    expect(copyBtn().title).toBe(t('perf.copyMixed'));
 
-    // Only unknown-mode key selected -> disabled with perf.presetNoKeys.
+    // Only unknown-mode key selected -> Copy and Paste both disabled with perf.copyNoKeys; Save preset keeps perf.presetNoKeys.
     perf.values = { ...perf.values, [S]: { ...perf.values[S], mode: 99 as PerfMode } };
     sel.selectMany([S]);
     await nextTick();
     expect(copyBtn().disabled).toBe(true);
-    expect(copyBtn().title).toBe(t('perf.presetNoKeys'));
-    expect(describedText(copyBtn())).toBe(t('perf.presetNoKeys'));
+    expect(copyBtn().title).toBe(t('perf.copyNoKeys'));
+    expect(describedText(copyBtn())).toBe(t('perf.copyNoKeys'));
+    expect(pasteBtn()!.disabled).toBe(true);
+    expect(pasteBtn()!.title).toBe(t('perf.copyNoKeys'));
+    expect(describedText(pasteBtn()!)).toBe(t('perf.copyNoKeys'));
+    expect(document.body.querySelector('#perf-save-why')?.textContent).toBe(t('perf.presetNoKeys'));
   });
 
   it('(M) copy contains only listed fields; pasting never alters switch triple, range, coefficient or calibration', async () => {
@@ -547,5 +569,78 @@ describe('QOL-1 §4: Copy travel values', () => {
     copyBtn().click();
     await nextTick();
     expect(pasteBtn()!.disabled).toBe(true);
+  });
+
+  it('G3: paste undo label follows language changes (vi -> en -> zh)', async () => {
+    const { perf, sel, history, sync } = await setup({ select: [W], uniform: true });
+    perf.values = {
+      ...perf.values,
+      [W]: { ...perf.values[W], mode: 1, normalPress: 0.7, rtFirstTouch: 0.7, rtPress: 0.15, rtRelease: 0.25 },
+      [A]: { ...perf.values[A], mode: 0, normalPress: 2.0, rtFirstTouch: 2.0 },
+    };
+    await nextTick();
+
+    copyBtn().click();
+    await nextTick();
+    sel.selectMany([A]);
+    await nextTick();
+    pasteBtn()!.click();
+    await sync.flush();
+    await flushPromises();
+
+    expect(history.undoLabel).toContain('Dán thông số');
+    await setLocale('en');
+    await nextTick();
+    expect(history.undoLabel).toContain('Paste values');
+    expect(history.undoLabel).not.toContain('Dán thông số');
+    await setLocale('zh');
+    await nextTick();
+    expect(history.undoLabel).toContain('粘贴参数');
+    expect(history.undoLabel).not.toContain('Dán thông số');
+  });
+});
+
+describe('R4: userPresets re-reads storage before writing and handles throwing storage', () => {
+  const STORAGE_KEY = 'ae64.perf.userPresets';
+  const vals = { mode: 1 as const, continuous: true, actuation: 0.5, rtPress: 0.2, rtRelease: 0.2, deadTop: 0.1, deadBottom: 0.1 };
+  const makePreset = (id: string, name: string) => ({ id, name, ...vals });
+
+  it('preserves another tab\'s add/remove, enforces the 6-preset limit against the re-read list, and keeps session state when storage throws', () => {
+    const store = useUserPresetsStore();
+    expect(store.presets).toEqual([]);
+
+    // Another tab adds TabB while this tab is open; this tab adds TabA -> both survive.
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([makePreset('b1', 'TabB')]));
+    const tabA = store.add('TabA', vals);
+    expect(tabA).not.toBeNull();
+    expect(store.presets.map((p) => p.name)).toEqual(['TabB', 'TabA']);
+    expect((JSON.parse(localStorage.getItem(STORAGE_KEY)!) as { name: string }[]).map((p) => p.name)).toEqual(['TabB', 'TabA']);
+
+    // Another tab adds TabB2; this tab removes TabA -> TabB and TabB2 both survive.
+    const withB2 = [...JSON.parse(localStorage.getItem(STORAGE_KEY)!), makePreset('b2', 'TabB2')];
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(withB2));
+    store.remove(tabA!.id);
+    expect(store.presets.map((p) => p.name)).toEqual(['TabB', 'TabB2']);
+    expect((JSON.parse(localStorage.getItem(STORAGE_KEY)!) as { name: string }[]).map((p) => p.name)).toEqual(['TabB', 'TabB2']);
+
+    // Another tab fills storage to 6 presets -> add() refuses against the re-read list and syncs state.
+    const six = Array.from({ length: 6 }, (_, i) => makePreset(`p${i}`, `P${i}`));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(six));
+    expect(store.add('P7', vals)).toBeNull();
+    expect(store.presets).toHaveLength(6);
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)).toHaveLength(6);
+
+    // Throwing storage behaves as before: add/remove never throw and keep in-session presets.
+    setActivePinia(createPinia());
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('blocked'); });
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('QuotaExceededError'); });
+    const offline = useUserPresetsStore();
+    const s1 = offline.add('S1', vals);
+    const s2 = offline.add('S2', vals);
+    expect(s1).not.toBeNull();
+    expect(s2).not.toBeNull();
+    expect(offline.presets.map((p) => p.name)).toEqual(['S1', 'S2']);
+    offline.remove(s1!.id);
+    expect(offline.presets.map((p) => p.name)).toEqual(['S2']);
   });
 });

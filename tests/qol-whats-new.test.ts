@@ -309,6 +309,41 @@ describe('App.vue + SidebarFooter.vue + WhatsNew.vue integration and (M) guards'
     expect(localStorage.getItem(SEEN_VERSION_KEY)).toBe('0.9.0');
   });
 
+  it('G11: toast waits during a sync hold (W2) and while connecting (W3), then shows once when idle', async () => {
+    // W2: sync.hold() blocks the toast until released.
+    localStorage.setItem(SEEN_VERSION_KEY, '0.8.2');
+    const sync = useSyncStore();
+    const releaseHold = sync.hold();
+    await mountApp({ version: '0.9.0' });
+    expect(useToast().items.value).toHaveLength(0);
+    expect(localStorage.getItem(SEEN_VERSION_KEY)).toBe('0.8.2');
+
+    releaseHold();
+    await flushPromises();
+    expect(useToast().items.value).toHaveLength(1);
+    expect(useToast().items.value[0].text).toBe(tr('news.updated', { version: '0.9.0' }));
+    expect(localStorage.getItem(SEEN_VERSION_KEY)).toBe('0.9.0');
+    unmountApp();
+
+    // W3: device.status === 'connecting' blocks the toast until connecting ends.
+    pinia = createPinia();
+    setActivePinia(pinia);
+    localStorage.setItem(SEEN_VERSION_KEY, '0.8.2');
+    useToast().items.value = [];
+    const device = useDeviceStore();
+    device.status = 'connecting';
+    vi.spyOn(device, 'tryAutoReconnect').mockResolvedValue(false);
+    await mountApp({ version: '0.9.0' });
+    expect(useToast().items.value).toHaveLength(0);
+    expect(localStorage.getItem(SEEN_VERSION_KEY)).toBe('0.8.2');
+
+    device.status = 'idle';
+    await flushPromises();
+    expect(useToast().items.value).toHaveLength(1);
+    expect(useToast().items.value[0].text).toBe(tr('news.updated', { version: '0.9.0' }));
+    expect(localStorage.getItem(SEEN_VERSION_KEY)).toBe('0.9.0');
+  });
+
   it('running version 0.8.2 shows neither toast nor Help section (0.9.0 stays hidden)', async () => {
     localStorage.setItem('ae64.lastDevice', JSON.stringify({ vendorId: 0x1ca6, productId: 0x300d }));
     await mountApp({ version: '0.8.2' });

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // Keymap page: layer tabs Main/Fn1/Fn2/Fn3, RAKKA-style layout, KeyPicker, Fn release guard rule.
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { IconAlertTriangle, IconInfoCircle, IconRefresh, IconRotateDot } from '@tabler/icons-vue';
 import PageLayout from '../components/shell/PageLayout.vue';
 import MkbwPageLine from '../components/shell/MkbwPageLine.vue';
@@ -31,6 +31,10 @@ const toast = useToast();
 const confirmRestoreOpen = ref(false);
 const restoreLayer = ref<LayerIndex>(0);
 const restoreDiff = ref<DefaultDiff | null>(null);
+const restoreForSelected = ref(false);
+let restoreFromBtn = false;
+const defaultBtn = ref<{ $el?: HTMLElement } | null>(null);
+const pickerRef = ref<InstanceType<typeof KeyPicker> | null>(null);
 
 // Assignment that needs confirmation (more than 8 keys, or overwrites factory keys).
 const confirmAssignOpen = ref(false);
@@ -98,6 +102,7 @@ function closeDialogs() {
   confirmAssignOpen.value = false;
   pending.value = null;
   restoreDiff.value = null;
+  restoreFromBtn = false;
 }
 
 watch(readOnly, (ro) => {
@@ -279,7 +284,16 @@ function fnNames(ids: readonly number[]): string {
   return ids.map((id) => device.keys[id]?.name ?? id).join(', ');
 }
 
-function applyRestoreDiff(layer: LayerIndex, diff: DefaultDiff, noteFnBlocked = false): void {
+const defaultBtnEl = () => defaultBtn.value?.$el ?? null;
+
+/** After "Về mặc định" writes and disables itself, move focus to the picker's search only if the button (or dialog return) held it. */
+async function focusSearchAfterDefault(btn: HTMLElement | null): Promise<void> {
+  await nextTick();
+  const at = document.activeElement;
+  if (!at || at === document.body || at === btn) pickerRef.value?.focusSearch();
+}
+
+function applyRestoreDiff(layer: LayerIndex, diff: DefaultDiff, noteFnBlocked = false): number {
   const written = keymap.applyDefault(layer, diff);
   if (!written) {
     toast.show(t('keymap.restoreDefaultNothingWritten'), 'warn');
@@ -291,9 +305,10 @@ function applyRestoreDiff(layer: LayerIndex, diff: DefaultDiff, noteFnBlocked = 
   if (noteFnBlocked && diff.fnBlocked.length) {
     toast.show(t('keymap.restoreDefaultFnSkipped', { n: diff.fnBlocked.length, keys: fnNames(diff.fnBlocked) }), 'info');
   }
+  return written;
 }
 
-function finishRestoreDiff(layer: LayerIndex, diff: DefaultDiff, alwaysConfirm: boolean): void {
+function finishRestoreDiff(layer: LayerIndex, diff: DefaultDiff, alwaysConfirm: boolean, fromBtn = false): void {
   if (diff.diffCount === 0) {
     toast.show(
       diff.fnBlocked.length ? t('keymap.restoreDefaultFnSkipped', { n: diff.fnBlocked.length, keys: fnNames(diff.fnBlocked) })
@@ -307,10 +322,13 @@ function finishRestoreDiff(layer: LayerIndex, diff: DefaultDiff, alwaysConfirm: 
   if (alwaysConfirm || needsAssignConfirm(diff.diffCount, factoryKeys)) {
     restoreLayer.value = layer;
     restoreDiff.value = diff;
+    restoreForSelected.value = !alwaysConfirm;
+    restoreFromBtn = fromBtn;
     confirmRestoreOpen.value = true;
     return;
   }
-  applyRestoreDiff(layer, diff, true);
+  const written = applyRestoreDiff(layer, diff, true);
+  if (written > 0 && fromBtn) void focusSearchAfterDefault(defaultBtnEl());
 }
 
 async function checkRestoreDefault() {
@@ -329,17 +347,22 @@ async function checkRestoreDefault() {
 
 function resetSelectedDefault() {
   if (!canResetSelected.value) return;
+  const btn = defaultBtnEl();
+  const fromBtn = btn !== null && document.activeElement === btn;
   const layer = keymap.activeLayer;
   const diff = keymap.planDefault(layer, sel.ids);
-  finishRestoreDiff(layer, diff, false);
+  finishRestoreDiff(layer, diff, false, fromBtn);
 }
 
 function doRestoreDefault() {
   const diff = restoreDiff.value;
+  const fromBtn = restoreFromBtn;
   confirmRestoreOpen.value = false;
   restoreDiff.value = null;
+  restoreFromBtn = false;
   if (!diff || readOnly.value || !ready.value) return;
-  applyRestoreDiff(restoreLayer.value, diff);
+  const written = applyRestoreDiff(restoreLayer.value, diff);
+  if (written > 0 && fromBtn) void focusSearchAfterDefault(defaultBtnEl());
 }
 </script>
 
@@ -442,6 +465,7 @@ function doRestoreDefault() {
                 — {{ t('keymap.quickEmpty') }}
               </Button>
               <Button
+                ref="defaultBtn"
                 size="sm"
                 :icon="IconRotateDot"
                 class="km-quick__default"
@@ -455,6 +479,7 @@ function doRestoreDefault() {
               <span class="km-quick__hint">{{ t('keymap.transparentHintShort') }} {{ t('keymap.emptyHintShort') }}</span>
             </div>
             <KeyPicker
+              ref="pickerRef"
               :current="selectedCurrentCode"
               :target="`${keymap.activeLayer}:${sel.ids.join(',')}`"
               :code-disabled-reason="genericCodeReason"
@@ -471,7 +496,7 @@ function doRestoreDefault() {
 
     <Dialog
       v-model:open="confirmRestoreOpen"
-      :title="t('keymap.restoreDefaultTitle')"
+      :title="restoreForSelected ? t('keymap.toDefault') : t('keymap.restoreDefaultTitle')"
       :width="440"
     >
       <div v-if="restoreDiff" class="km-dlg-body">

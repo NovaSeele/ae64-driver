@@ -28,7 +28,6 @@ const uid = useId();
 const group = ref(props.groups.find((g) => g.codes.includes(props.current ?? -1))?.id ?? props.groups[0]?.id ?? '');
 const query = ref('');
 const searchInput = ref<HTMLInputElement | null>(null);
-let reselectAfterDialog = false;
 onMounted(() => searchInput.value?.focus());
 const searching = computed(() => query.value.trim() !== '');
 function selectGroup(id: string) {
@@ -40,7 +39,6 @@ function onEsc(ev: KeyboardEvent) {
   ev.stopPropagation();
   query.value = '';
 }
-watch(query, () => { reselectAfterDialog = false; });
 function disabledReasonOf(code: number): string | null {
   if (props.disabledCodes?.includes(code) && props.current !== code) {
     return props.disabledReason ?? '';
@@ -77,18 +75,6 @@ function onSearchKeydown(ev: KeyboardEvent) {
   if (!input) return;
   input.focus();
   input.select();
-  reselectAfterDialog = true;
-}
-function onSearchFocus() {
-  if (!reselectAfterDialog) return;
-  reselectAfterDialog = false;
-  searchInput.value?.select();
-}
-function onSearchBlur(ev: FocusEvent) {
-  const next = ev.relatedTarget;
-  if (next instanceof Element && !next.closest('[role="dialog"]')) {
-    reselectAfterDialog = false;
-  }
 }
 const hex = (c: number) => `0x${c.toString(16).padStart(4, '0').toUpperCase()}`;
 </script>
@@ -110,8 +96,6 @@ const hex = (c: number) => `0x${c.toString(16).padStart(4, '0').toUpperCase()}`;
         :aria-label="t('picker.search')"
         @keydown.esc="onEsc"
         @keydown="onSearchKeydown"
-        @focus="onSearchFocus"
-        @blur="onSearchBlur"
       >
     </label>
     <Tabs :model-value="searching ? '' : group" :items="tabs" :label="t('advanced.pickerTitle')" class="op__tabs" @update:model-value="selectGroup" />

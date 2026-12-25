@@ -59,7 +59,6 @@ watch(() => props.target, () => {
 
 const searching = computed(() => query.value.trim() !== '');
 const tabs = KEYCODE_GROUPS.map((g) => ({ id: g.id, label: g.label }));
-let reselectAfterDialog = false;
 
 function macroNameOf(code: number): string | undefined {
   if (code < 0xf500 || code >= 0xf510) return undefined;
@@ -79,7 +78,6 @@ function onEsc(ev: KeyboardEvent) {
   ev.stopPropagation();
   query.value = '';
 }
-watch(query, () => { reselectAfterDialog = false; });
 
 const entries = computed<KeycodeEntry[]>(() => {
   if (!searching.value) return KEYCODE_GROUPS.find((g) => g.id === group.value)?.codes ?? [];
@@ -128,21 +126,9 @@ function onSearchKeydown(ev: KeyboardEvent) {
   if (!input) return;
   input.focus();
   input.select();
-  reselectAfterDialog = true;
-}
-function onSearchFocus() {
-  if (!reselectAfterDialog) return;
-  reselectAfterDialog = false;
-  searchInput.value?.select();
-}
-function onSearchBlur(ev: FocusEvent) {
-  // Keep reselect armed only if focus moved to a confirmation dialog; clear otherwise.
-  const next = ev.relatedTarget;
-  if (next instanceof Element && !next.closest('[role="dialog"]')) {
-    reselectAfterDialog = false;
-  }
 }
 const isCurrent = (e: KeycodeEntry) => props.current === e.code || comboOf(props.current)?.trigger === e.code;
+defineExpose({ focusSearch: () => searchInput.value?.focus() });
 </script>
 
 <template>
@@ -162,8 +148,6 @@ const isCurrent = (e: KeycodeEntry) => props.current === e.code || comboOf(props
         :aria-label="t('picker.search')"
         @keydown.esc="onEsc"
         @keydown="onSearchKeydown"
-        @focus="onSearchFocus"
-        @blur="onSearchBlur"
       >
     </label>
     <Tabs :model-value="searching ? '' : group" :items="tabs" :label="t('picker.groups')" class="kp__tabs" @update:model-value="selectGroup" />

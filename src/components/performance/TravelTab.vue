@@ -657,8 +657,8 @@ const showFineStep = computed(() =>
   !(isGeneric.value && device.unknown.rtPrecision) && decimals.value === 3 && (!showMkbw.value || device.rtPrecision === 0.001),
 );
 const copyReason = computed<string | null>(() => {
-  if (!recs.value.length) return t('perf.presetNoKeys');
-  return saveValues.value ? null : t('perf.presetMixed');
+  if (!recs.value.length) return t('perf.copyNoKeys');
+  return saveValues.value ? null : t('perf.copyMixed');
 });
 /** Explicitly selected editable keys; never falls back to `ids` ("all keys"). */
 const pasteIds = computed(() => sel.ids.filter((id) => {
@@ -669,7 +669,7 @@ const pasteDisabled = computed(() => ro.value || !sel.selected.size || !pasteIds
 const pasteReason = computed<string | null>(() => {
   if (ro.value) return isGeneric.value ? null : t('perf.readOnly');
   if (!sel.selected.size) return t('perf.pasteNone');
-  if (!pasteIds.value.length) return t('perf.presetNoKeys');
+  if (!pasteIds.value.length) return t('perf.copyNoKeys');
   return null;
 });
 const copiedText = computed<string | null>(() => {

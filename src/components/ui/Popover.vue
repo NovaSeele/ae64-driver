@@ -12,6 +12,12 @@ const panel = ref<HTMLElement | null>(null);
 const pos = ref<{ left: number; top: number }>({ left: 0, top: 0 });
 const MARGIN = 8;
 const GAP = 6;
+let panelRo: ResizeObserver | null = null;
+
+function stopPanelRo() {
+  panelRo?.disconnect();
+  panelRo = null;
+}
 
 function place() {
   const a = props.anchor?.getBoundingClientRect();
@@ -19,9 +25,12 @@ function place() {
   const h = panel.value?.offsetHeight ?? 0;
   const below = a.bottom + GAP;
   const above = a.top - GAP - h;
-  const top = below + h > window.innerHeight - MARGIN && above >= MARGIN ? above : below;
+  const spaceBelow = window.innerHeight - MARGIN - below;
+  const spaceAbove = a.top - GAP - MARGIN;
+  const rawTop = h <= spaceBelow ? below : h <= spaceAbove ? above : spaceAbove > spaceBelow ? above : below;
+  const top = Math.max(MARGIN, Math.min(rawTop, Math.max(MARGIN, window.innerHeight - MARGIN - h)));
   const left = Math.max(MARGIN, Math.min(a.right - props.width, window.innerWidth - props.width - MARGIN));
-  pos.value = { left, top };
+  if (pos.value.left !== left || pos.value.top !== top) pos.value = { left, top };
 }
 
 function close(refocus: boolean) {
@@ -57,6 +66,7 @@ function listen(on: boolean) {
     window.addEventListener('resize', place);
     window.addEventListener('scroll', place, true);
   } else {
+    stopPanelRo();
     document.removeEventListener('pointerdown', onPointerDown, true);
     window.removeEventListener('resize', place);
     window.removeEventListener('scroll', place, true);
@@ -67,8 +77,14 @@ watch(open, async (on) => {
   listen(on);
   if (!on) return;
   await nextTick();
+  if (!open.value || !panel.value) return;
   place();
-  panel.value?.querySelector<HTMLElement>('input, button, [tabindex="0"]')?.focus();
+  if (typeof ResizeObserver !== 'undefined') {
+    stopPanelRo();
+    panelRo = new ResizeObserver(() => place());
+    panelRo.observe(panel.value);
+  }
+  panel.value.querySelector<HTMLElement>('input, button, [tabindex="0"]')?.focus();
 }, { flush: 'post' });
 onBeforeUnmount(() => listen(false));
 </script>
@@ -95,6 +111,8 @@ onBeforeUnmount(() => listen(false));
   position: fixed;
   z-index: 60;
   max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
   padding: var(--s-3);
   background: var(--bg-2);
   border: 1px solid var(--line-2);

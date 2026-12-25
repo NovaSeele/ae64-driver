@@ -43,12 +43,13 @@ async function until(cond: () => boolean, ms = 5000): Promise<void> {
   }
 }
 
-function dispatchEnter(el: HTMLElement, opts: { isComposing?: boolean; keyCode?: number } = {}): KeyboardEvent {
+function dispatchEnter(el: HTMLElement, opts: { isComposing?: boolean; keyCode?: number; repeat?: boolean } = {}): KeyboardEvent {
   const ev = new KeyboardEvent('keydown', {
     key: 'Enter',
     bubbles: true,
     cancelable: true,
     isComposing: opts.isComposing ?? false,
+    repeat: opts.repeat ?? false,
   });
   if (opts.keyCode !== undefined) {
     Object.defineProperty(ev, 'keyCode', { value: opts.keyCode });
@@ -103,9 +104,12 @@ describe('7d. Pure keySearch ordering and IME Enter guard', () => {
     expect(searchKeyEntries(items, 'mua').map((x) => x.code)).toEqual([0xf500]);
   });
 
-  it('isSearchEnter accepts plain Enter and rejects isComposing and keyCode 229', () => {
+  it('isSearchEnter accepts plain Enter and rejects repeat, isComposing and keyCode 229 (R6)', () => {
     const plain = new KeyboardEvent('keydown', { key: 'Enter' });
     expect(isSearchEnter(plain)).toBe(true);
+
+    const repeated = new KeyboardEvent('keydown', { key: 'Enter', repeat: true });
+    expect(isSearchEnter(repeated)).toBe(false);
 
     const composing = new KeyboardEvent('keydown', { key: 'Enter', isComposing: true });
     expect(isSearchEnter(composing)).toBe(false);
@@ -188,6 +192,39 @@ describe('7d & 5a. KeyPicker search Enter, screen-reader active descendant and m
     dispatchEnter(input.element);
     await nextTick();
     expect(activeWrapper.emitted('pick')).toEqual([[0x04]]);
+  });
+
+  it('R6: ignores repeating Enter (ev.repeat) in KeyPicker and on KeymapPage with > 8 keys selected', async () => {
+    activeWrapper = mount(KeyPicker, { attachTo: document.body });
+    const input = activeWrapper.find<HTMLInputElement>('input[type="search"]');
+    await input.setValue('a');
+    dispatchEnter(input.element, { repeat: true });
+    await nextTick();
+    expect(activeWrapper.emitted('pick')).toBeUndefined();
+
+    // On KeymapPage with > 8 keys selected: holding Enter (repeat: true) does not open confirmation.
+    activeWrapper.unmount();
+    activeWrapper = null;
+    const mock = new FastMockTransport({ latencyMs: 0 });
+    const device = useDeviceStore();
+    await device.adoptFromFirmware(mock, true);
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/keymap', component: KeymapPage }] });
+    await router.push('/keymap');
+    await router.isReady();
+
+    activeWrapper = mount(KeymapPage, { global: { plugins: [router] }, attachTo: document.body });
+    const keymap = useKeymapStore();
+    const sel = useSelectionStore();
+    await until(() => !keymap.loading);
+    sel.selectMany(PHYSICAL_KEYS.slice(0, 10).map((k) => k.id), 'replace');
+    await nextTick();
+
+    const search = activeWrapper.find<HTMLInputElement>('input[type="search"]');
+    search.element.focus();
+    await search.setValue('caps');
+    dispatchEnter(search.element, { repeat: true });
+    await flushPromises();
+    expect(document.body.querySelector('.dlg__panel')).toBeNull();
   });
 
   it('confirmation dialog still comes up on Enter; after cancel or confirm, focus and selected text return to search box', async () => {
@@ -326,9 +363,10 @@ describe('7d. OutputPicker search Enter, ordering and IME guard', () => {
     expect(keys[1].classes()).toContain('op__key--enter');
     expect(input.attributes('aria-activedescendant')).toBe(keys[1].attributes('id'));
 
-    // (M) IME Enter ignored
+    // (M) IME Enter and repeating Enter (R6) ignored
     dispatchEnter(input.element, { isComposing: true });
     dispatchEnter(input.element, { keyCode: 229 });
+    dispatchEnter(input.element, { repeat: true });
     await nextTick();
     expect(activeWrapper.emitted('pick')).toBeUndefined();
 
