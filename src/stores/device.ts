@@ -1,5 +1,5 @@
 // Connection, device identity, profiles, physical layout and live layer-0 legends.
-import { defineStore } from 'pinia';
+import { defineStore, getActivePinia } from 'pinia';
 import { computed, markRaw, ref, shallowRef } from 'vue';
 import {
   FAMILY, FIRMWARE_ROWS, GENERIC_ROWS, NoDeviceSelectedError, PHYSICAL_KEYS, TransportTimeoutError, VENDOR_ID,
@@ -1288,6 +1288,12 @@ export const useDeviceStore = defineStore('device', () => {
     keyboardMode.value = null;
   }
 
+  /** Tell the settings store about a read mode only when that store already exists (never instantiate it early). */
+  function adoptSettingsMode(m: number): void {
+    const pinia = getActivePinia();
+    if (pinia && 'settings' in pinia.state.value) useSettingsStore().adoptKeyboardMode(m);
+  }
+
   /**
    * Record a confirmed `02 04 01` answer.
    * Returns true only when it differs from a previously confirmed mode (the caller then calls `followKeyboardMode`).
@@ -1296,6 +1302,7 @@ export const useDeviceStore = defineStore('device', () => {
     modeReads.value = 'yes';
     if (keyboardMode.value === null) {
       keyboardMode.value = m;
+      adoptSettingsMode(m);
       return false;
     }
     return m !== keyboardMode.value;
@@ -1322,11 +1329,11 @@ export const useDeviceStore = defineStore('device', () => {
   async function followKeyboardMode(
     real: number,
     dropped = 0,
-    opts?: { from?: number | null; reload?: boolean },
+    opts?: { from?: number | null; reload?: boolean; message?: string },
   ): Promise<void> {
     if (!transport.value || status.value !== 'connected') return;
     if (opts?.from !== undefined && opts.from !== keyboardMode.value) return;
-    if (real === keyboardMode.value && dropped === 0) return;
+    if (real === keyboardMode.value && dropped === 0 && opts?.message === undefined) return;
     const mine = session;
     modeReads.value = 'yes';
     keyboardMode.value = real;
@@ -1334,12 +1341,14 @@ export const useDeviceStore = defineStore('device', () => {
     const keymap = useKeymapStore();
     keymap.forgetBank();
     useHistoryStore().dropOwned('systemMode');
-    useSettingsStore().adoptKeyboardMode(real);
+    adoptSettingsMode(real);
     const modeName = msg(real === 1 ? 'settings.systemModeMac' : 'settings.systemModeWin');
-    const text = k > 0
-      ? formatMessage(msg('device.keyboardModeDropped', { mode: modeName, k }))
-      : formatMessage(msg('device.keyboardMode', { mode: modeName }));
-    useToast().show(text, 'warn', k > 0 ? 8000 : 4000);
+    const text = opts?.message !== undefined
+      ? opts.message
+      : k > 0
+        ? formatMessage(msg('device.keyboardModeDropped', { mode: modeName, k }))
+        : formatMessage(msg('device.keyboardMode', { mode: modeName }));
+    useToast().show(text, 'warn', opts?.message !== undefined || k > 0 ? 8000 : 4000);
     try {
       await withTransport(async (t) => {
         const map = new Map<number, number[]>();

@@ -10,6 +10,7 @@ import type {
   AdvancedRecord, DeviceInfo, FeatureBitmap, LightingAreas, LightingBase,
   PaletteEntry, Performance, ProtocolVersion, SupportLevel, SwitchKind, TransportIdentity,
 } from '../protocol';
+import { NoEchoError } from '../protocol/client';
 import { encodeLayoutStyleEntry } from '../protocol/codec';
 import type { LayoutStyleEntry } from '../protocol/codec';
 import { t as tr } from '../i18n/vi';
@@ -87,7 +88,7 @@ export interface KeyboardExportReads {
   features?: ExportRead<FeatureBitmap>;
   profileStart?: ExportRead<number>;
   profileCount?: ExportRead<number>;
-  systemMode?: ExportRead<number>;
+  systemMode?: ExportRead<number | null>;
   pollingRates?: ExportRead<number[]>;
   pollingRate?: ExportRead<number>;
   lightingAreas?: ExportRead<LightingAreas>;
@@ -265,6 +266,32 @@ export async function exportKeyboardInfo(opts: { now?: Date } = {}): Promise<Key
       return { hex: raw.length > 0 ? bytesToHex(sanitizeReplyBytes(raw)) : '', value };
     }
 
+    /** M2: a reply without echo at `02 04 01` keeps the raw reply hex with `value: null` and does not stop the report. */
+    async function readSystemModeStep(): Promise<ExportRead<number | null>> {
+      currentCmd = '02 04 01';
+      let armed = false;
+      let rawReply: Uint8Array | null = null;
+      const off = t.onPacketRaw((dir, bytes) => {
+        if (dir === 'out') {
+          armed = bytes.length >= 3 && bytes[0] === 0x02 && bytes[1] === 0x04 && bytes[2] === 0x01;
+        } else if (dir === 'in' && armed) {
+          armed = false;
+          if (bytes.length > 0) rawReply = Uint8Array.from(bytes);
+        }
+      });
+      try {
+        return await step([0x02, 0x04, 0x01], () => t.getSystemMode());
+      } catch (err) {
+        if (err instanceof NoEchoError) {
+          const raw = rawReply ?? Uint8Array.from(err.reply);
+          return { hex: raw.length > 0 ? bytesToHex(sanitizeReplyBytes(raw)) : '', value: null };
+        }
+        throw err;
+      } finally {
+        off();
+      }
+    }
+
     try {
       // #2: 01 02 (serial bytes dropped before storing; never changes boardAllowed)
       const di = await step([0x01, 0x02], () => t.getDeviceInfo());
@@ -277,7 +304,7 @@ export async function exportKeyboardInfo(opts: { now?: Date } = {}): Promise<Key
       // #4: 02 03 01 (start), 02 03 00, 02 04 01, 02 05 00, 02 05 01
       reads.profileStart = await step([0x02, 0x03, 0x01], () => t.getActiveProfile());
       reads.profileCount = await step([0x02, 0x03, 0x00], () => t.getProfileCount());
-      reads.systemMode = await step([0x02, 0x04, 0x01], () => t.getSystemMode());
+      reads.systemMode = await readSystemModeStep();
       reads.pollingRates = await step([0x02, 0x05, 0x00], () => t.getPollingRates());
       reads.pollingRate = await step([0x02, 0x05, 0x01], () => t.getPollingRate());
 
@@ -298,8 +325,8 @@ export async function exportKeyboardInfo(opts: { now?: Date } = {}): Promise<Key
         reads.layoutStyle.push({ row: r, hex: res.hex, entriesHex, entries: res.value, hasPadding });
       }
 
-      // #7: 03 06 (system<<4 | layer) r, current system, layers 0–3, rows of device.rows
-      const sys = reads.systemMode.value;
+      // #7: 03 06 (system<<4 | layer) r, current system (0 when unknown), layers 0–3, rows of device.rows
+      const sys = reads.systemMode.value ?? 0;
       for (let layer = 0; layer < LAYER_COUNT; layer++) {
         for (const r of exportRows) {
           const res = await step(

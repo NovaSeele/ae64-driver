@@ -393,11 +393,18 @@ export const useDiagnosticsStore = defineStore('diagnostics', () => {
     }
   }
 
-  /** The plan against the stores' values (loaded just before). */
-  function planNow(payload: BackupPayload): RestorePlan {
+  /** The plan against the stores' values (loaded just before), or explicit `currentSettings`. */
+  function planNow(
+    payload: BackupPayload,
+    currentSettings: { systemMode: number; rgbSleep: number; shakeOptimization: boolean } = {
+      systemMode: settingsStore.systemMode,
+      rgbSleep: settingsStore.rgbSleep,
+      shakeOptimization: settingsStore.shakeOptimization,
+    },
+  ): RestorePlan {
     return planRestore(
       payload, device.keys, keymapStore.values, perfStore.values,
-      { systemMode: settingsStore.systemMode, rgbSleep: settingsStore.rgbSleep, shakeOptimization: settingsStore.shakeOptimization },
+      currentSettings,
       { intervalRt: supportsIntervalRt(device.version), boardIdHex: device.info?.boardIdHex, rtPrecision: device.rtPrecision },
     );
   }
@@ -552,7 +559,7 @@ export const useDiagnosticsStore = defineStore('diagnostics', () => {
         const fileMode = payload.globalSettings?.systemMode;
         if (fileMode !== undefined && fileMode !== old.systemMode) {
           // B1: plan without keymap first so performance and settings refusals (including bad systemMode) happen with 0 writes.
-          const prePlan = planNow({ ...payload, keymap: undefined as unknown as BackupPayload['keymap'] });
+          const prePlan = planNow({ ...payload, keymap: undefined as unknown as BackupPayload['keymap'] }, old);
           const nextMode = prePlan.settings.systemMode;
           if (nextMode !== undefined) {
             // B2: switch the board's mode first so the keymap is read from and written into the file's bank.
@@ -617,7 +624,7 @@ export const useDiagnosticsStore = defineStore('diagnostics', () => {
               throw await revertMode(new Error(tr('diagnostics.importUnreadable')));
             }
             try {
-              plan = planNow(payload);
+              plan = planNow(payload, old);
             } catch (err) {
               throw await revertMode(err instanceof Error ? err : new Error(String(err)));
             }
@@ -628,14 +635,14 @@ export const useDiagnosticsStore = defineStore('diagnostics', () => {
               throw refusal;
             }
           } else {
-            plan = planNow(payload);
+            plan = planNow(payload, old);
             if (factoryUnconfirmed(plan)) {
               publishFactoryDiff(plan);
               throw new RestoreRefusedError(tr('diagnostics.restoreFactoryUnconfirmed'));
             }
           }
         } else {
-          plan = planNow(payload);
+          plan = planNow(payload, old);
           // Factory keys are written over only when the user confirmed exactly these (the keyboard may have changed since).
           if (factoryUnconfirmed(plan)) {
             publishFactoryDiff(plan);

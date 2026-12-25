@@ -615,12 +615,13 @@ export const useSyncStore = defineStore('sync', () => {
     };
     const modeGuard: {
       read: boolean; error: unknown; errorMsg: StoredMessage | null;
-      real: number | null; moved: number | null; count: number;
+      real: number | null; moved: number | null; count: number; after: number | null; wrote: number;
     } = {
-      read: false, error: null, errorMsg: null, real: null, moved: null, count: 0,
+      read: false, error: null, errorMsg: null, real: null, moved: null, count: 0, after: null, wrote: 0,
     };
     try {
       await device.withTransport(async (t) => {
+        const modeWasKnown = device.keyboardMode !== null;
         const written: Entry[] = [];
         for (const e of entries) {
           if (e.job.profile !== undefined && !guard.read) {
@@ -726,6 +727,25 @@ export const useSyncStore = defineStore('sync', () => {
             // unknown: the idle poll reads it again
           }
         }
+        // M4: the same post-verify check for a system-mode switch during keymap writes (skipped on a profile move or bank-switch job).
+        modeGuard.wrote = written.filter((e) => e.job.keymapMode !== undefined).length;
+        if (
+          modeGuard.wrote > 0
+          && modeGuard.real !== null
+          && modeGuard.moved === null
+          && guard.moved === null
+          && guard.after === null
+          && guard.error === null
+          && !entries.some((e) => e.job.last)
+          && !(modeWasKnown && device.keyboardMode === null)
+        ) {
+          try {
+            const real = await t.getSystemMode();
+            if (real !== modeGuard.real) modeGuard.after = real;
+          } catch {
+            // unknown: the idle check reads it again
+          }
+        }
       }, { exclusive: true });
     } catch (err) {
       // Not connected / transport gone before anything ran: every job is a failed attempt.
@@ -768,6 +788,22 @@ export const useSyncStore = defineStore('sync', () => {
     if (modeGuard.moved !== null && guard.moved === null) {
       await device.followKeyboardMode(modeGuard.moved, modeGuard.count);
       if (gen !== mine) return end(true, tr('sync.lost'));
+    } else if (modeGuard.after !== null && guard.moved === null && guard.after === null) {
+      const modeName = msg(modeGuard.after === 1 ? 'settings.systemModeMac' : 'settings.systemModeWin');
+      const warnText = formatMessage(msg('sync.modeSwitchedWhileSaving', { mode: modeName, k: modeGuard.wrote }));
+      await device.followKeyboardMode(modeGuard.after, 0, { message: warnText });
+      if (gen !== mine) return end(true, tr('sync.lost'));
+      // Keymap jobs of this batch waiting for a retry (read-back read the other keymap, or write failed) are dropped
+      // without a drop toast and never retried into the new mode.
+      const reasonMsg = msg('device.keyboardMode', { mode: modeName });
+      const reason = formatMessage(reasonMsg);
+      for (const e of retry.filter((r) => r.job.keymapMode !== undefined)) {
+        retry.splice(retry.indexOf(e), 1);
+        drop(e, `${formatLabel(e.job)}: ${reason}`, [], reasonMsg);
+      }
+      for (let i = dropped.length - 1; i >= 0; i--) {
+        if (dropped[i].entry.job.keymapMode !== undefined) dropped.splice(i, 1);
+      }
     } else if (modeGuard.real !== null && modeGuard.moved === null && device.keyboardMode === null) {
       device.noteKeyboardMode(modeGuard.real);
     }

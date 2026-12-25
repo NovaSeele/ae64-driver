@@ -98,6 +98,7 @@ const baseEn: Record<keyof typeof base, string> = {
   'sync.otherProfile': 'belongs to another profile, discarded',
   'sync.keyboardChangedProfile': 'the keyboard switched profiles, so the changes were dropped',
   'sync.switchedWhileSaving': 'The keyboard switched to profile {n} while saving. Check the {k|# change|# changes} just saved in profile {n}.',
+  'sync.modeSwitchedWhileSaving': 'The keyboard switched to {mode} mode while saving. Check the {k|# key|# keys} just saved in both modes.',
   'sync.held': 'Restoring a backup: changes will be written when it finishes.',
   'sync.lost': 'connection lost before saving',
   'sync.unexpected': 'The app hit an error while writing and stopped. Some changes may not be saved.',

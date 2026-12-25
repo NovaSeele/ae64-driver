@@ -244,6 +244,68 @@ describe('keyboard info export (DESIGN §13, §16.2)', () => {
     expect(result.payload.pressedCells).toEqual([{ row: 0, col: 0 }, { row: 1, col: 1 }]);
   });
 
+  it('g75 with noEchoOn 02 04 01 (M2): does not stop, keeps raw reply hex and value null, 03 06 uses system 0, same rows as normal; missing 02 04 01 still stops', async () => {
+    vi.useFakeTimers({ toFake: [...FAKE_TIMERS] });
+    const now = new Date(2026, 10, 27, 16, 5);
+    vi.setSystemTime(now);
+
+    // 1. Baseline normal report on g75
+    const deviceNormal = useDeviceStore();
+    await settle(deviceNormal.connectGenericMock('g75', { latencyMs: 0 }));
+    const normal = await settle(exportKeyboardInfo({ now }));
+    await deviceNormal.disconnect({ flush: false });
+
+    // 2. g75 with noEchoOn: '02 04 01' -> completes with same rows, systemMode.value === null, raw hex kept, 03 06 uses system 0
+    setActivePinia(createPinia());
+    const deviceNoEcho = useDeviceStore();
+    await settle(deviceNoEcho.connectGenericMock('g75', { latencyMs: 0, quirks: { noEchoOn: '02 04 01' } }));
+    expect(deviceNoEcho.connected).toBe(true);
+
+    const out = captureOut();
+    const resNoEcho = await settle(exportKeyboardInfo({ now }));
+
+    const expected = expectedExportTags({
+      generic: true,
+      systemMode: 0,
+      rows: deviceNoEcho.rows,
+      keys: deviceNoEcho.keys,
+      areaCount: 2,
+    });
+    expect(out.tags()).toEqual(expected);
+    expect(resNoEcho.payload.stoppedAt).toBeUndefined();
+    expect(resNoEcho.payload.error).toBeUndefined();
+    expect(resNoEcho.payload.reads.systemMode).toBeDefined();
+    expect(resNoEcho.payload.reads.systemMode!.value).toBeNull();
+    expect(resNoEcho.payload.reads.systemMode!.hex.startsWith('02 04 fe ')).toBe(true);
+    expect(resNoEcho.payload.reads.systemMode!.hex.split(' ')).toHaveLength(64);
+
+    // Same rows as normal report; 03 06 rows use system 0 and say so.
+    expect(resNoEcho.payload.reads.defaultKeymap.length).toBe(normal.payload.reads.defaultKeymap.length);
+    expect(resNoEcho.payload.reads.defaultKeymap.every((r) => r.system === 0)).toBe(true);
+    expect(resNoEcho.payload.reads.defaultKeymap).toEqual(normal.payload.reads.defaultKeymap);
+    expect(resNoEcho.payload.reads.layoutStyle).toEqual(normal.payload.reads.layoutStyle);
+    expect(resNoEcho.payload.reads.layer0).toEqual(normal.payload.reads.layer0);
+    expect(resNoEcho.payload.reads.performance).toEqual(normal.payload.reads.performance);
+    expect(resNoEcho.payload.reads.advanced).toEqual(normal.payload.reads.advanced);
+    expect(resNoEcho.payload.reads.lighting).toEqual(normal.payload.reads.lighting);
+    expect(resNoEcho.payload.reads.profileEnd).toEqual(normal.payload.reads.profileEnd);
+    await deviceNoEcho.disconnect({ flush: false });
+
+    // 3. Silent keyboard (timeout on 02 04 01) stops at '02 04 01' as before
+    setActivePinia(createPinia());
+    const deviceSilent = useDeviceStore();
+    await settle(deviceSilent.connectGenericMock('g75', { latencyMs: 0, quirks: { missing: '02 04 01' } }));
+    const resSilent = await settle(exportKeyboardInfo({ now }), 50);
+
+    expect(resSilent.payload.stoppedAt).toBe('02 04 01');
+    expect(resSilent.payload.error).toBeTruthy();
+    expect(resSilent.payload.reads.systemMode).toBeUndefined();
+    expect(resSilent.payload.reads.layoutStyle).toEqual([]);
+    expect(resSilent.payload.reads.defaultKeymap).toEqual([]);
+    expect(resSilent.payload.reads.layer0).toEqual([]);
+    expect(resSilent.payload.reads.performance).toEqual([]);
+  });
+
   it('gmiss: stops at first timeout (02 03 01) with stoppedAt and error, no retries, file still made', async () => {
     vi.useFakeTimers({ toFake: [...FAKE_TIMERS] });
     const device = useDeviceStore();

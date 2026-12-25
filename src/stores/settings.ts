@@ -12,6 +12,7 @@ import type { Ae64Transport, LightingAreas } from '../protocol';
 import { t as tr } from '../i18n/vi';
 import { formatMessage, msg } from '../lib/readErrorText';
 import type { MessageDesc } from '../lib/readErrorText';
+import { useToast } from '../components/ui/toast';
 import { useDeviceStore } from './device';
 import { useHistoryStore } from './history';
 import { useKeymapStore } from './keymap';
@@ -101,6 +102,7 @@ export const useSettingsStore = defineStore('settings', () => {
     if (!sync.hasPending('settings:systemMode')) systemMode.value = m;
     if (loaded.value && !answered.value.systemMode) answered.value = { ...answered.value, systemMode: true };
   }
+  if (device.keyboardMode !== null) adoptKeyboardMode(device.keyboardMode);
 
   async function load(): Promise<void> {
     if (loadPromise) return loadPromise;
@@ -138,7 +140,7 @@ export const useSettingsStore = defineStore('settings', () => {
             if (sys.ok) {
               next.systemMode = true;
               if (device.noteKeyboardMode(sys.value)) modeMoved = sys.value;
-              else adoptKeyboardMode(sys.value);
+              else if (modeFrom !== null) adoptKeyboardMode(sys.value);
             } else {
               device.noteModeReadMiss(sys.err);
             }
@@ -184,7 +186,7 @@ export const useSettingsStore = defineStore('settings', () => {
         await device.withTransport(async (t) => {
           modeFrom = device.keyboardMode;
           sys = await t.getSystemMode();
-          if (device.connection !== conn) return;
+          if (!device.connected || device.connection !== conn) return;
           modeMoved = device.noteKeyboardMode(sys);
           try {
             const rates = await t.getPollingRates();
@@ -199,7 +201,7 @@ export const useSettingsStore = defineStore('settings', () => {
           lightingAreas.value = await t.getLightingAreas();
         });
         if (!device.connected || device.connection !== conn) return;
-        if (!modeMoved) adoptKeyboardMode(sys);
+        if (!modeMoved && modeFrom !== null) adoptKeyboardMode(sys);
         boardValue.set('rgbSleep', rgbSleep.value);
         boardValue.set('shakeOptimization', shakeOptimization.value);
         resetAnswered(true);
@@ -281,10 +283,15 @@ export const useSettingsStore = defineStore('settings', () => {
             throw err;
           }
           if (!stillSame()) return false;
+          device.forgetKeyboardMode();
           device.noteKeyboardMode(got as number);
-          boardValue.set(key, got);
-          if (!sync.hasPending(`settings:${key}`)) state.value = got;
           keymap.forgetBank();
+          // Edits made on the old mode's keymap while the switch was being written never go into the new one; say so.
+          const lost = sync.dropKeymap();
+          if (lost > 0) {
+            const mode = msg(got === 1 ? 'settings.systemModeMac' : 'settings.systemModeWin');
+            useToast().show(formatMessage(msg('device.keyboardModeDropped', { mode, k: lost })), 'warn', 8000);
+          }
           try {
             await device.readLayer0(t);
           } catch {

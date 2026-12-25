@@ -14,6 +14,7 @@ import { routes } from '../src/router';
 import { MockTransport, PHYSICAL_KEYS, SAVE_GROUP, keycodeLabel } from '../src/protocol';
 import type { KeyPos } from '../src/protocol';
 import { isWriteCommand } from '../src/protocol/safety';
+import { useToast } from '../src/components/ui/toast';
 import { useDeviceStore } from '../src/stores/device';
 import { useSettingsStore } from '../src/stores/settings';
 import { useKeymapStore } from '../src/stores/keymap';
@@ -527,7 +528,7 @@ describe.each([true, false])('AE64 system-mode bank handling (keymapBanks=%s)', 
       await waitKeymapReady();
 
       expect(sync.pendingCount()).toBe(0);
-      expect(settings.systemMode).toBe(0); // restored to last confirmed boardValue
+      expect(settings.systemMode).toBe(1); // board switched; recovery keymap.load() read mode 1 and adopted it
       expect(keymap.loadedProfile).toBe(0);
       expect(keymap.values[0][KEY_LWIN.id]).toBe(bankOf(mock, 1)[0][KEY_LWIN.row][KEY_LWIN.col]);
       expect(keymap.loadError).toBeNull();
@@ -570,6 +571,8 @@ describe.each([true, false])('AE64 system-mode bank handling (keymapBanks=%s)', 
       keymap.applyKeycode([KEY_Q.id], 0x0005);
       expect(keymap.values[0][KEY_Q.id]).toBe(0x0005);
     });
+    const told = t('device.keyboardModeDropped', { mode: t('settings.systemModeMac'), k: 1 });
+    expect(useToast().items.value.filter((x) => x.text === told)).toHaveLength(1);
     await waitKeymapReady();
     expect(keymap.values[0][KEY_LWIN.id]).toBe(mac[0][KEY_LWIN.row][KEY_LWIN.col]);
     expect(keymap.values[0][KEY_Q.id]).toBe(mac[0][KEY_Q.row][KEY_Q.col]);

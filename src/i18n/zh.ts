@@ -100,6 +100,7 @@ const baseZh: Record<keyof typeof base, string> = {
   'sync.otherProfile': '属于其他配置，已放弃',
   'sync.keyboardChangedProfile': '键盘已切换配置，更改已放弃',
   'sync.switchedWhileSaving': '保存期间键盘切换到了配置 {n}。请检查配置 {n} 中刚保存的 {k|# 项更改|# 项更改}。',
+  'sync.modeSwitchedWhileSaving': '保存期间键盘切换到了 {mode} 模式。请在两种模式下检查刚保存的 {k} 个按键。',
   'sync.held': '正在恢复备份：更改将在完成后写入。',
   'sync.lost': '保存前连接已断开',
   'sync.unexpected': '应用在写入时遇到错误并已停止。部分更改可能未保存。',

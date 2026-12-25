@@ -102,6 +102,7 @@ export const base = {
   'sync.otherProfile': 'thuộc profile khác, đã bỏ',
   'sync.keyboardChangedProfile': 'bàn phím đã đổi profile nên thay đổi bị bỏ',
   'sync.switchedWhileSaving': 'Bàn phím chuyển sang profile {n} trong lúc lưu. Hãy xem lại {k} thay đổi vừa lưu ở profile {n}.',
+  'sync.modeSwitchedWhileSaving': 'Bàn phím chuyển sang chế độ {mode} trong lúc lưu. Hãy xem lại {k} phím vừa lưu ở cả hai chế độ.',
   'sync.held': 'Đang khôi phục bản sao lưu: thay đổi sẽ được ghi sau khi xong.',
   'sync.lost': 'mất kết nối trước khi lưu',
   'sync.unexpected': 'Ứng dụng gặp lỗi khi ghi nên đã dừng. Một số thay đổi có thể chưa được lưu.',
