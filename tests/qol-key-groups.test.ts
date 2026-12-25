@@ -289,6 +289,18 @@ describe('useOwnGroupsStore: sharing, isolation, limits and partial boards', () 
     expect(offline.remove('S1')).toBe(true);
     expect(offline.groups.map((g) => g.name)).toEqual(['S2']);
   });
+
+  it('R4: full storage that can still be read keeps the groups saved in this session', async () => {
+    await demo('max');
+    const own = useOwnGroupsStore();
+    own.save('Stored', [0]);
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('QuotaExceededError'); });
+    own.save('S1', [1]);
+    own.save('S2', [2]);
+    expect(own.groups.map((g) => g.name)).toEqual(['Stored', 'S1', 'S2']);
+    expect(own.remove('S1')).toBe(true);
+    expect(own.groups.map((g) => g.name)).toEqual(['Stored', 'S2']);
+  });
 });
 
 describe('SelectionBar + OwnGroups popover UI, focus, shortcuts, Esc (M) and 0 HID', () => {

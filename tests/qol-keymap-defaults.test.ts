@@ -776,6 +776,17 @@ describe('7c. Back to default button', () => {
     expect(defaultBtn().disabled).toBe(true);
     expect(document.activeElement).toBe(transBtn());
 
+    // 2b. A click that focused nothing (Safari does not focus a clicked button): the focus stays where it was.
+    keymap.applyKeycode([kW.id], 0x0005);
+    await sync.flush();
+    await nextTick();
+    (document.activeElement as HTMLElement).blur();
+    expect(document.activeElement).toBe(document.body);
+    await w.get('[data-testid="keymap-quick-default"]').trigger('click');
+    await nextTick();
+    expect(defaultBtn().disabled).toBe(true);
+    expect(document.activeElement).toBe(document.body);
+
     // 3. Confirmation dialog (> 8 keys) WITH focus on "Về mặc định":
     //    Cancel keeps focus on button; Confirm moves focus to KeyPicker search box.
     const ten = PHYSICAL_KEYS.slice(0, 10).map((k) => k.id);

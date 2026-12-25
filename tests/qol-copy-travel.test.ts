@@ -643,4 +643,15 @@ describe('R4: userPresets re-reads storage before writing and handles throwing s
     offline.remove(s1!.id);
     expect(offline.presets.map((p) => p.name)).toEqual(['S2']);
   });
+
+  it('full storage that can still be read: presets saved in this session are kept, not replaced by the stored list', () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([makePreset('b1', 'Stored')]));
+    const store = useUserPresetsStore();
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('QuotaExceededError'); });
+    const s1 = store.add('S1', vals);
+    store.add('S2', vals);
+    expect(store.presets.map((p) => p.name)).toEqual(['Stored', 'S1', 'S2']);
+    store.remove(s1!.id);
+    expect(store.presets.map((p) => p.name)).toEqual(['Stored', 'S2']);
+  });
 });
