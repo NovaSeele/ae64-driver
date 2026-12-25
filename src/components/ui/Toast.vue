@@ -96,7 +96,7 @@ const ICONS = { info: IconInfoCircle, success: IconCircleCheck, warn: IconAlertT
 .toast--success .toast__icon { color: var(--ok); }
 .toast--warn .toast__icon { color: var(--warn); }
 .toast--error .toast__icon { color: var(--danger); }
-.toast__text { font-size: var(--fs-body); color: var(--fg-1); }
+.toast__text { min-width: 0; overflow-wrap: anywhere; font-size: var(--fs-body); color: var(--fg-1); }
 .toast__text--clip { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .toast__act {
   flex: none;

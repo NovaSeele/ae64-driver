@@ -7,6 +7,7 @@ import { ACCENT_VARS_KEY, isAccentHex } from '../accentCache';
 import { liftOldWallVeil, WALLPAPER_KEY, WALLPAPER_REV_KEY, wallpaperPrefsValid } from './wallpaperPrefs';
 import { isLocale } from '../i18n/locale';
 import { presetsValid } from '../stores/userPresets';
+import { BOARD_PRESETS_KEY, boardPresetsValid } from '../lib/boardPreset';
 import { asPerfTab } from '../router';
 import { FX_VIEW_KEY, isFxView } from '../components/lighting/fxView';
 import { recentValid } from '../components/ui/recentColors';
@@ -51,6 +52,7 @@ export const APP_SETTINGS: readonly AppSetting[] = [
   { key: WALLPAPER_KEY, group: 'wallpaper', valid: wallpaperPrefsValid },
   { key: 'ae64.locale', group: 'locale', valid: isLocale },
   { key: 'ae64.perf.userPresets', group: 'presets', valid: presetsValid },
+  { key: BOARD_PRESETS_KEY, group: 'presets', valid: boardPresetsValid },
   { key: MACRO_NAMES_KEY, group: 'presets', valid: macroNamesValid },
   { key: OWN_GROUPS_KEY, group: 'presets', valid: ownGroupsValid },
   { key: 'ae64.perfTab', group: 'tabs', valid: (r) => asPerfTab(r) !== null },

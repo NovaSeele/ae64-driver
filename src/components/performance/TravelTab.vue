@@ -23,6 +23,7 @@ import TravelEditor from './TravelEditor.vue';
 import TravelCopyBar from './TravelCopyBar.vue';
 import StdCycleCard from './StdCycleCard.vue';
 import ProPresetsDialog from './ProPresetsDialog.vue';
+import BoardPresetsCard from './BoardPresetsCard.vue';
 import InfoTip from '../ui/InfoTip.vue';
 import Card from '../ui/Card.vue';
 import Button from '../ui/Button.vue';
@@ -49,7 +50,7 @@ import { useTravelClipboardStore } from '../../stores/travelClipboard';
 import type { TravelCopySource } from '../../stores/travelClipboard';
 import { travelPatch } from '../../data/travelCopy';
 import { releasePoint, settingsFrom } from '../../stores/live';
-import { isRtMode, supportsIntervalRt } from '../../protocol';
+import { isAe64, isRtMode, supportsIntervalRt } from '../../protocol';
 import type { Performance, PerfMode, PhysicalKey } from '../../protocol';
 import { revealAboveToast, useToast } from '../ui/toast';
 import { t } from '../../i18n/vi';
@@ -59,6 +60,8 @@ import { PTAB_TOOLS } from './tabTools';
 import { actBadge, actBadgeIcon, actBadgeTitle, actFill, actSublabel, actuationLegend, capDecimals, fmtMm, uncalFlagFor } from '../../data/keycapActuation';
 import { isLayer0Ready, planProPreset } from '../../data/proPresets';
 import type { ProPreset } from '../../data/proPresets';
+import { boardLayoutOf, buildBoardPreset, matchBoardPreset } from '../../lib/boardPreset';
+import type { BoardPreset } from '../../lib/boardPreset';
 
 type Metric = 'actuation' | 'rt' | 'deadzone';
 
@@ -572,6 +575,55 @@ function applyUserPreset(p: UserPreset) {
   const interval = supportsIntervalRt(device.version);
   const n = perf.apply(ids.value, (cur) => travelPatch(p, cur, interval), p.name);
   presetApplied(p.name, n);
+}
+
+// ----- whole-keyboard presets (QOL-2 §5): one perf.apply with a per-key map, independent of selection
+const boardLayout = computed(() => boardLayoutOf(device.support, device.transport ? isAe64(device.transport.identity) : false));
+const allEditableCount = computed(() => device.keys.filter((k) => {
+  const p = perf.values[k.id];
+  return !!p && isKnownMode(p.mode);
+}).length);
+const boardApplyBusy = computed(() => (
+  !device.connected
+  || perf.loading
+  || perf.loadedProfile !== device.activeProfile
+  || (isGeneric.value && device.unknown.rtPrecision)
+));
+function buildCurrentBoardPreset() {
+  return buildBoardPreset({
+    layout: boardLayout.value,
+    keys: device.keys,
+    values: perf.values,
+    layer0: device.layer0,
+    layer0Unread: device.layer0Unread,
+  });
+}
+function applyBoardPreset(preset: BoardPreset) {
+  if (ro.value || boardApplyBusy.value) return;
+  const match = matchBoardPreset(preset, {
+    layout: boardLayout.value,
+    keys: device.keys,
+    layer0: device.layer0,
+    layer0Unread: device.layer0Unread,
+  });
+  if (!match.ready) return;
+  const interval = supportsIntervalRt(device.version);
+  const byRec = new Map<Performance, Partial<PerfEdit>>();
+  const targetIds: number[] = [];
+  for (const { id, set } of match.matched) {
+    const rec = perf.values[id];
+    if (!rec || !isKnownMode(rec.mode)) continue;
+    byRec.set(rec, travelPatch(set, rec, interval));
+    targetIds.push(id);
+  }
+  const n = targetIds.length ? perf.apply(targetIds, (cur) => byRec.get(cur) ?? {}, preset.name) : 0;
+  const parts: string[] = [];
+  if (targetIds.length) parts.push(t('bp.applied', { name: preset.name, n: targetIds.length }));
+  if (match.unmatched) parts.push(t('bp.noMatch', { n: match.unmatched }));
+  const text = parts.join(' ');
+  if (!text) return;
+  if (n) showUndoToast(text);
+  else toast.show(text, targetIds.length ? 'success' : 'info');
 }
 const modeLabel = (m: 0 | 1) => (m === 0 ? t('perf.modeStandard') : t('perf.modeRt'));
 const userPresetTitle = (p: UserPreset) => t('perf.presetUserTitle', { mode: modeLabel(p.mode), act: fmt(p.actuation) });
@@ -1112,7 +1164,7 @@ const modeOptions = computed(() => [
         </template>
         </div>
       </div>
-      <div class="saved" :style="{ '--cols': cols.length || 1 }">
+      <div class="saved" :data-cols="cols.length || 1" :style="{ '--cols': cols.length || 1 }">
         <Card class="saved__card" :title="t('perf.presetsOwn')" :subtitle="t('perf.presetsOwnSub', { n: userPresets.presets.length, max: USER_PRESET_MAX })">
           <div class="presets">
             <p v-if="!userPresets.presets.length" class="hint">{{ t('perf.presetsEmpty') }}</p>
@@ -1133,6 +1185,18 @@ const modeOptions = computed(() => [
             <p v-if="saveBlocked" id="perf-save-why" class="hint">{{ saveBlocked }}</p>
           </div>
         </Card>
+        <BoardPresetsCard
+          class="saved__board"
+          :ro="ro"
+          :is-generic="isGeneric"
+          :board-layout="boardLayout"
+          :layer0-ready="layer0Ready"
+          :decimals="decimals"
+          :apply-busy="boardApplyBusy"
+          :editable-count="allEditableCount"
+          :build-current="buildCurrentBoardPreset"
+          @apply="applyBoardPreset"
+        />
       </div>
       </div>
 
@@ -1213,8 +1277,10 @@ const modeOptions = computed(() => [
 .kept--empty { margin-top: calc(-1 * var(--s-4)); }
 :root[data-wall] .kept--empty { margin-top: -18px; }
 .kept__text { flex: 1 1 auto; min-width: 0; margin: 0; }
-.saved { display: grid; grid-template-columns: repeat(var(--cols, 3), minmax(0, 1fr)); gap: var(--s-4); }
-.saved__card { grid-column: var(--cols, 3); }
+.saved { display: grid; grid-template-columns: repeat(var(--cols, 3), minmax(0, 1fr)); gap: var(--s-4); align-items: start; }
+.saved__card { grid-column: 1; }
+.saved[data-cols='3'] .saved__board { grid-column: 2 / 4; }
+.saved[data-cols='2'] .saved__board { grid-column: 2; }
 .pcol { display: flex; flex-direction: column; gap: var(--s-4); min-width: 0; }
 /* The grower of a column takes its spare height (Mode and RT split it); each puts it in a named region, never a blank tail. */
 .pcol > .grow { flex: 1 1 auto; }
