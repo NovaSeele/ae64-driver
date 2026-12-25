@@ -14,7 +14,7 @@ export const firmwareVi = {
   'fw.dev.modeBoot': 'Chế độ cập nhật',
   'fw.dev.copy': 'Sao chép thông tin',
   'fw.note.title': 'Trước khi cập nhật',
-  'fw.note.backup': 'Sao lưu cấu hình 4 profile ở trang Chẩn đoán.',
+  'fw.note.backup': 'Sao lưu cấu hình 4 profile ở trang Profile.',
   'fw.note.backupLink': 'Mở Sao lưu & Khôi phục',
   'fw.note.calib': 'Sau khi cập nhật, cần hiệu chuẩn lại mọi phím.',
   'fw.note.cable': 'Không rút cáp và không cho máy ngủ trong lúc ghi (khoảng 20 giây).',

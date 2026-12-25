@@ -17,6 +17,7 @@ import { mkbwEn } from './en/mkbw';
 import { proPresetsEn } from './en/proPresets';
 import { moveEn } from './en/move';
 import { kbiEn } from './en/kbi';
+import { boardBackupEn } from './en/boardBackup';
 
 const baseEn: Record<keyof typeof base, string> = {
   'app.name': 'EverDriver',
@@ -395,4 +396,5 @@ export const en = {
   ...proPresetsEn,
   ...moveEn,
   ...kbiEn,
+  ...boardBackupEn,
 } as const;

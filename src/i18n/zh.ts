@@ -19,6 +19,7 @@ import { mkbwZh } from './zh/mkbw';
 import { moveZh } from './zh/move';
 import { proPresetsZh } from './zh/proPresets';
 import { kbiZh } from './zh/kbi';
+import { boardBackupZh } from './zh/boardBackup';
 
 const baseZh: Record<keyof typeof base, string> = {
   'app.name': 'EverDriver',
@@ -397,4 +398,5 @@ export const zh: Record<MessageKey, string> = {
   ...moveZh,
   ...proPresetsZh,
   ...kbiZh,
+  ...boardBackupZh,
 };

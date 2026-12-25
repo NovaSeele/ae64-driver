@@ -211,7 +211,7 @@ function closeAnyway(): void {
             <li>
               <IconDatabaseExport :size="16" stroke-width="1.5" aria-hidden="true" />
               <span>{{ t('fw.note.backup') }}
-                <RouterLink v-if="!fw.active" :to="{ path: '/diagnostics', query: { focus: 'backup' } }">{{ t('fw.note.backupLink') }} →</RouterLink>
+                <RouterLink v-if="!fw.active" :to="{ path: '/profiles', query: { focus: 'backup' } }">{{ t('fw.note.backupLink') }} →</RouterLink>
               </span>
             </li>
             <li><IconTarget :size="16" stroke-width="1.5" aria-hidden="true" /><span>{{ t('fw.note.calib') }}</span></li>

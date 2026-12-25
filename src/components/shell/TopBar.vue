@@ -5,6 +5,7 @@ import { IconAlertTriangle, IconArrowBackUp, IconArrowForwardUp, IconCircleCheck
 import IconButton from '../ui/IconButton.vue';
 import Tooltip from '../ui/Tooltip.vue';
 import { useCalibrationStore } from '../../stores/calibration';
+import { getActiveBoardOps } from '../../stores/boardOps';
 import { useDeviceStore } from '../../stores/device';
 import { useFirmwareStore } from '../../stores/firmware';
 import { useHistoryStore } from '../../stores/history';
@@ -40,6 +41,7 @@ const showRight = computed(() => {
 });
 const calibration = useCalibrationStore();
 const calibrating = computed(() => calibration.phase !== 'idle' || device.calibrationLocked());
+const boardOpsBusy = computed(() => (getActiveBoardOps()?.phase ?? 'idle') !== 'idle');
 const firmware = useFirmwareStore();
 /** A firmware session or rescue mode (DESIGN FW §3.4): the pill says so (warn colours), undo / redo are off. */
 const fwPill = computed(() => (firmware.active ? t(firmware.rescue ? 'fw.pillRescue' : 'fw.pill') : null));
@@ -73,6 +75,7 @@ const stopPill = computed(() => {
 const histBlock = computed(() => {
   if (fwPill.value) return fwPill.value;
   if (calibrating.value) return t('history.disabledCalibrating');
+  if (boardOpsBusy.value) return t('bk.busy');
   if (mkbw.value && (mkbw.value.boardStop !== null || mkbw.value.sessionStop !== null)) return t('mkbw.history.locked');
   if (mkbw.value?.restoreRunning) return t('mkbw.restore.running');
   if (history.suspended) return t('history.disabledDraft');
@@ -146,13 +149,13 @@ const withCut = (text: string, tip: string) => (cut.value ? [text, tip].filter(B
         <IconButton
           :icon="IconArrowBackUp"
           :label="undoLabel"
-          :disabled="!history.canUndo || calibrating || firmware.active"
+          :disabled="!history.canUndo || calibrating || firmware.active || boardOpsBusy"
           @click="history.undo()"
         />
         <IconButton
           :icon="IconArrowForwardUp"
           :label="redoLabel"
-          :disabled="!history.canRedo || calibrating || firmware.active"
+          :disabled="!history.canRedo || calibrating || firmware.active || boardOpsBusy"
           @click="history.redo()"
         />
       </div>

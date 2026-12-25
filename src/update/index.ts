@@ -344,7 +344,7 @@ export const useUpdateStore = defineStore('update', () => {
       return;
     }
 
-    // Yield one macrotask so any job waking from the same flush (e.g. applyRestore before sync.hold(), switchProfile before exclusive) claims its lock first.
+    // Yield one macrotask so any job waking from the same flush (e.g. boardOps.run before sync.hold(), switchProfile before exclusive) claims its lock first.
     await new Promise<void>((r) => setTimeout(r, 0));
 
     // One synchronous block: every check, then holds, then state 'installing' and install() with no await between them.

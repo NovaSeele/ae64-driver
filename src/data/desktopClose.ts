@@ -15,8 +15,13 @@ export const desktopShell = {
 /** Fired on window by the shell when it refused a close. */
 export const CLOSE_BLOCKED_EVENT = 'ae64:close-blocked';
 
-export function holdWindowClose(on: boolean): void {
-  void desktopShell.get()?.invoke('hold_close', { on }).catch(() => undefined);
+/** Who holds the window now. A session and a backup / restore run hold it apart: the end of one does not release the other. */
+const holders = new Set<string>();
+
+export function holdWindowClose(on: boolean, who = 'session'): void {
+  if (on) holders.add(who);
+  else holders.delete(who);
+  void desktopShell.get()?.invoke('hold_close', { on: holders.size > 0 }).catch(() => undefined);
 }
 
 export function forceWindowClose(): void {
@@ -31,7 +36,7 @@ export function forceWindowClose(): void {
 export function installDesktopCloseGuard(isActive: () => boolean): () => void {
   if (typeof window === 'undefined' || !desktopShell.get()) return () => undefined;
   holdWindowClose(isActive());
-  const onBlocked = (): void => { if (!isActive()) forceWindowClose(); };
+  const onBlocked = (): void => { if (!isActive() && holders.size === 0) forceWindowClose(); };
   window.addEventListener(CLOSE_BLOCKED_EVENT, onBlocked);
   return () => window.removeEventListener(CLOSE_BLOCKED_EVENT, onBlocked);
 }

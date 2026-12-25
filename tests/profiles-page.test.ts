@@ -129,7 +129,7 @@ describe('Profiles: cards (DESIGN G §3.3, §4)', () => {
     expect(on.findAll('dd').map((d) => d.text())).toEqual(['1.0 mm', '64/64 phím']);
     expect(on.find('.pfc__meta').text()).toBe('Số liệu trực tiếp');
     expect(on.find('.pfc__live').text()).toBe('Đang dùng');
-    expect(on.find('.pfc__foot button').exists()).toBe(false);
+    expect(on.findAll('.pfc__foot button').map((b) => b.text())).toEqual([t('cp.button')]);
     for (const i of [1, 2, 3]) {
       expect(cards(w)[i].attributes('aria-current')).toBeUndefined();
       expect(cards(w)[i].find('.pfc__none').text()).toBe('Chưa mở trong phiên này');

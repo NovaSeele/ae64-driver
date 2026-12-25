@@ -34,10 +34,11 @@ const props = withDefaults(defineProps<{
   calibrating: boolean;
   canSwitch?: boolean;
   canRename: boolean;
+  canCopy?: boolean;
   renameNote?: string | null;
   editing: boolean;
-}>(), { canSwitch: true, renameNote: null });
-const emit = defineEmits<{ use: []; edit: []; close: [] }>();
+}>(), { canSwitch: true, canCopy: false, renameNote: null });
+const emit = defineEmits<{ use: []; edit: []; close: []; copy: [] }>();
 
 const device = useDeviceStore();
 const decimals = computed(() => capDecimals(device.rtPrecision));
@@ -207,19 +208,33 @@ function onKey(e: KeyboardEvent) {
         <Button variant="ghost" size="sm" :disabled="saving" @click="cancel">{{ t('pf.cancel') }}</Button>
         <Button variant="primary" size="sm" :loading="saving" :disabled="!canSave" @click="save">{{ t('pf.save') }}</Button>
       </div>
-      <p v-else-if="active" class="pfc__live">{{ t('pf.active') }}</p>
-      <Button
-        v-else
-        variant="secondary"
-        size="sm"
-        block
-        :loading="switching"
-        :disabled="busy || !canSwitch"
-        :aria-describedby="`pf-name-${index}`"
-        @click="emit('use')"
-      >
-        {{ t('pf.use') }}
-      </Button>
+      <template v-else>
+        <p v-if="active" class="pfc__live">{{ t('pf.active') }}</p>
+        <Button
+          v-else
+          variant="secondary"
+          size="sm"
+          block
+          :loading="switching"
+          :disabled="busy || !canSwitch"
+          :aria-describedby="`pf-name-${index}`"
+          @click="emit('use')"
+        >
+          {{ t('pf.use') }}
+        </Button>
+        <Button
+          v-if="canCopy"
+          variant="ghost"
+          size="sm"
+          block
+          :disabled="busy"
+          :aria-describedby="`pf-name-${index}`"
+          data-test="copy-profile"
+          @click="emit('copy')"
+        >
+          {{ t('cp.button') }}
+        </Button>
+      </template>
     </div>
   </article>
 </template>
@@ -251,8 +266,8 @@ function onKey(e: KeyboardEvent) {
 .pfc__bad { color: var(--danger); }
 .pfc__noneSub { margin: 0; font-size: var(--fs-caption); line-height: 16px; color: var(--fg-3); }
 
-/* footer: the action on the other three, a status line in the same 28 px on the active one */
-.pfc__foot { margin-top: auto; display: flex; }
+/* footer: the action on the other three, a status line in the same 28 px on the active one, plus optional "Copy to…" */
+.pfc__foot { margin-top: auto; display: flex; flex-direction: column; gap: var(--s-2); }
 .pfc__foot > .btn { width: 100%; }
 .pfc__live { display: flex; align-items: center; gap: 6px; width: 100%; height: 28px; margin: 0; font-size: var(--fs-label); font-weight: 600; color: var(--acc); }
 .pfc__live::before { content: ''; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--acc); box-shadow: 0 0 0 3px color-mix(in srgb, var(--acc) 22%, transparent); }

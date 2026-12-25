@@ -1,10 +1,10 @@
 <script setup lang="ts">
-// Diagnostics page: device identity, protocol version, feature bitmap, transport latency stats, packet log, backup/restore JSON.
+// Diagnostics page: device identity, protocol version, feature bitmap, transport latency stats, packet log.
 // Note: per safety guidelines, NO raw write console is provided.
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
-import { useRoute, useRouter } from 'vue-router';
+import { computed, onBeforeUnmount, ref, shallowRef } from 'vue';
+import { RouterLink } from 'vue-router';
 import {
-  IconCopy, IconCheck, IconDownload, IconExternalLink, IconUpload, IconPlayerPause, IconPlayerPlay,
+  IconArrowRight, IconCopy, IconCheck, IconDownload, IconExternalLink, IconPlayerPause, IconPlayerPlay,
 } from '@tabler/icons-vue';
 import PageLayout from '../components/shell/PageLayout.vue';
 import Card from '../components/ui/Card.vue';
@@ -15,33 +15,13 @@ import CopyInfo from '../components/settings/CopyInfo.vue';
 import { useToast } from '../components/ui/toast';
 import { pollKind, useDeviceStore } from '../stores/device';
 import { formatBuildTime, useDiagnosticsStore } from '../stores/diagnostics';
-import type { ImportDiff, RestoreKey } from '../stores/diagnostics';
 import { GITHUB_KEYBOARD_INFO_ISSUE_URL, downloadKeyboardExport } from '../data/keyboardExport';
-import { LAYER_NAMES } from '../stores/keymap';
-import { keycodeLabel } from '../protocol';
 import { locksAvailable } from '../protocol/tabLock';
 import type { PacketLogEntry } from '../protocol';
 import { t } from '../i18n/vi';
 
 const device = useDeviceStore();
 const diag = useDiagnosticsStore();
-
-// Settings' "Back up the keyboard configuration on the Diagnostics page" link (DESIGN H §3.3): ?focus=backup brings the
-// Backup card to the top of the scroller, focuses its title, then drops the query (hash history: no #anchor).
-const route = useRoute();
-const router = useRouter();
-onMounted(async () => {
-  if (route.query.focus !== 'backup') return;
-  await nextTick();
-  const title = document.getElementById('diag-backup-title');
-  if (title) {
-    const reduce = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    title.closest('.card')?.scrollIntoView?.({ block: 'start', behavior: reduce ? 'auto' : 'smooth' });
-    title.focus({ preventScroll: true });
-  }
-  const { focus: _focus, ...query } = route.query;
-  void router.replace({ query });
-});
 const toast = useToast();
 // The store records packets for the whole connection; watching makes `packetSeq` tick while this page is open.
 onBeforeUnmount(device.watchPackets());
@@ -58,22 +38,6 @@ function togglePause() {
   paused.value = !paused.value;
 }
 
-const importDialogOpen = ref(false);
-const activeDiff = ref<ImportDiff | null>(null);
-/** U-07: the user confirmed overwriting the factory keys the dialog lists ("Apply" stays off until then). */
-const factoryOk = ref(false);
-/** One key as the Keymap page names it: layer · key: code. */
-function keyItem(k: RestoreKey): string {
-  const label = keycodeLabel(k.code).label;
-  const hex = `0x${k.code.toString(16).padStart(4, '0').toUpperCase()}`;
-  return t('keymap.factoryItem', {
-    layer: LAYER_NAMES[k.layer], key: device.keys[k.id]?.name ?? String(k.id), code: label === hex ? hex : `${label} (${hex})`,
-  });
-}
-const factoryKeys = computed(() => (activeDiff.value?.factory ?? []).map((f) => keyItem({ ...f, code: f.factory })));
-const unrestorableKeys = computed(() => (activeDiff.value?.unrestorable ?? []).map(keyItem));
-const fileInput = ref<HTMLInputElement | null>(null);
-
 const filterOptions = computed(() => [
   { value: 'all', label: t('diagnostics.filterAll') },
   { value: 'in', label: t('diagnostics.filterIn') },
@@ -86,7 +50,6 @@ const stats = computed(() => {
   void device.statsTick;
   return { lastLatencyMs: 0, avgLatencyMs: 0, requests: 0, timeouts: 0, ...device.transport?.stats };
 });
-const readOnly = computed(() => !device.boardAllowed);
 const isGeneric = computed(() => device.support === 'generic');
 const canExportInfo = computed(() => (
   device.connected && (device.support === 'ae64' || device.support === 'ae64-unlisted' || device.support === 'generic')
@@ -175,95 +138,6 @@ async function copyLog() {
     toast.show(t('diagnostics.copyFailed'), 'error');
   }
 }
-
-// Backup & Restore
-async function exportBackup() {
-  try {
-    const payload = await diag.generateBackup();
-    const jsonStr = JSON.stringify(payload, null, 2);
-    const blob = new Blob([jsonStr], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `everdriver-backup-${payload.profileName.toLowerCase().replace(/\s+/g, '-')}-${dateStr}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    toast.show(t('diagnostics.exportSuccess'), 'success');
-  } catch (err) {
-    toast.show(err instanceof Error ? err.message : String(err), 'error');
-  }
-}
-
-function triggerImport() {
-  fileInput.value?.click();
-}
-
-async function onFileSelected(e: Event) {
-  const files = (e.target as HTMLInputElement).files;
-  if (!files || !files[0]) return;
-  const file = files[0];
-  try {
-    const text = await file.text();
-    const diff = await diag.parseAndDiffBackup(text);
-    // W-08: a file the restore would refuse is refused now, with the reason (nothing written).
-    if (diff.refused) {
-      toast.show(diff.refused, 'error');
-      return;
-    }
-    if (diff.keymapDiffCount + diff.perfDiffCount + diff.settingsDiffCount === 0) {
-      if (diff.unrestorable.length) toast.show(t('diagnostics.importUnrestorableOnly', { n: diff.unrestorable.length }), 'warn');
-      else toast.show(t('diagnostics.importNoChanges'), 'info');
-      return;
-    }
-    activeDiff.value = diff;
-    factoryOk.value = false;
-    importDialogOpen.value = true;
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    const [code, a, b] = msg.split(':');
-    if (code === 'invalid_json') toast.show(t('diagnostics.importInvalidJson'), 'error');
-    else if (code === 'invalid_schema') toast.show(t('diagnostics.importInvalidSchema'), 'error');
-    else if (code === 'invalid_board') toast.show(t('diagnostics.importInvalidBoard', { board: a || '?' }), 'error');
-    else if (code === 'invalid_board_mismatch') toast.show(t('diagnostics.importWrongBoard', { board: a || '?', current: b || '?' }), 'error');
-    else toast.show(msg, 'error');
-  } finally {
-    if (fileInput.value) fileInput.value.value = '';
-  }
-}
-
-// The shown diff was computed against the previous profile.
-watch(() => device.activeProfile, () => {
-  if (diag.isRestoring) return;
-  importDialogOpen.value = false;
-  activeDiff.value = null;
-});
-
-// Mode-changing restore may replace `importDiff` with the target bank's real factory list: update the open dialog and clear confirmation.
-watch(() => diag.importDiff, (next) => {
-  if (!next || !importDialogOpen.value) return;
-  activeDiff.value = next;
-  factoryOk.value = false;
-}, { flush: 'sync' });
-
-// No closing (Esc / backdrop / X) while the restore is writing.
-function onImportOpen(v: boolean) {
-  if (!v && diag.isRestoring) return;
-  importDialogOpen.value = v;
-}
-
-async function doRestore() {
-  if (!activeDiff.value || readOnly.value) return;
-  try {
-    if (activeDiff.value.factory.length && !factoryOk.value) return;
-    const { skipped } = await diag.applyRestore(activeDiff.value, { factoryOk: factoryOk.value });
-    importDialogOpen.value = false;
-    toast.show(t('diagnostics.importSuccess'), 'success');
-    if (skipped > 0) toast.show(t('diagnostics.importSkipped', { n: skipped }), 'warn');
-  } catch (err) {
-    toast.show(err instanceof Error ? err.message : String(err), 'error');
-  }
-}
 </script>
 
 <template>
@@ -279,7 +153,6 @@ async function doRestore() {
             variant="secondary"
             :icon="IconDownload"
             :loading="diag.isExportingInfo"
-            :disabled="diag.isExporting || diag.isRestoring"
             data-test="export-keyboard-info"
             @click="exportKeyboardInfoFile"
           >
@@ -420,97 +293,13 @@ async function doRestore() {
         </div>
       </Card>
 
-      <!-- 5. Backup & Restore (JSON) — AE64 only (DESIGN MKB §9.2) -->
-      <Card v-if="!isGeneric" :subtitle="t('diagnostics.backupDesc')" data-test="diag-backup-card">
-        <template #title><span id="diag-backup-title" tabindex="-1">{{ t('diagnostics.backupTitle') }}</span></template>
-        <div class="diag-backup-actions">
-          <Button
-            variant="primary"
-            :loading="diag.isExporting"
-            :disabled="diag.isRestoring || diag.isExportingInfo"
-            @click="exportBackup"
-          >
-            <IconDownload :size="16" />
-            {{ diag.isExporting ? t('diagnostics.exporting') : t('diagnostics.exportButton') }}
-          </Button>
-          <Button
-            variant="secondary"
-            :disabled="diag.isRestoring || diag.isExporting || diag.isExportingInfo || readOnly"
-            @click="triggerImport"
-          >
-            <IconUpload :size="16" />
-            {{ t('diagnostics.importButton') }}
-          </Button>
-          <p v-if="readOnly" class="diag-warn">{{ t('diagnostics.importReadOnly') }}</p>
-          <input
-            ref="fileInput"
-            type="file"
-            accept=".json"
-            style="display: none"
-            @change="onFileSelected"
-          >
-        </div>
+      <!-- 5. Backup & Restore moved to Profile page (QOL-2 step 3 §4) -->
+      <Card v-if="!isGeneric" data-test="diag-backup-moved">
+        <RouterLink class="diag-moved" :to="{ path: '/profiles', query: { focus: 'backup' } }">
+          {{ t('bk.movedLink') }}<IconArrowRight :size="15" stroke-width="1.75" aria-hidden="true" />
+        </RouterLink>
       </Card>
     </div>
-
-    <!-- Import Diff Confirmation Dialog -->
-    <Dialog
-      :open="importDialogOpen"
-      @update:open="onImportOpen"
-      :title="t('diagnostics.importTitle')"
-      :width="480"
-    >
-      <div v-if="activeDiff" class="diag-diff-body">
-        <div class="diag-diff-meta">
-          <span class="micro">{{ t('settings.boardId') }}: 0x{{ activeDiff.payload.boardIdHex.toUpperCase() }}</span>
-          <span class="micro num">{{ new Date(activeDiff.payload.timestamp).toLocaleString() }}</span>
-        </div>
-        <p class="diag-diff-overwrite">
-          {{ activeDiff.payload.profileName
-            ? t('diagnostics.importOverwriteFrom', { from: activeDiff.payload.profileName, current: device.activeProfileName })
-            : t('diagnostics.importOverwrite', { current: device.activeProfileName }) }}
-        </p>
-        <div class="diag-diff-list">
-          <div class="diag-diff-item">
-            {{ t('diagnostics.importDiffKeymap', { n: activeDiff.keymapDiffCount }) }}
-          </div>
-          <div class="diag-diff-item">
-            {{ t('diagnostics.importDiffPerf', { n: activeDiff.perfDiffCount }) }}
-          </div>
-          <div class="diag-diff-item">
-            {{ t('diagnostics.importDiffSettings', { n: activeDiff.settingsDiffCount }) }}
-          </div>
-        </div>
-        <p class="diag-diff-scope" data-test="restore-scope">{{ t('diagnostics.importScope') }}</p>
-        <div v-if="unrestorableKeys.length" class="diag-diff-keys" data-test="restore-unrestorable">
-          <p>{{ t('diagnostics.importUnrestorable', { n: unrestorableKeys.length }) }}</p>
-          <ul><li v-for="k in unrestorableKeys" :key="k" class="num">{{ k }}</li></ul>
-        </div>
-        <div v-if="factoryKeys.length" class="diag-diff-keys diag-diff-keys--warn" data-test="restore-factory">
-          <p>{{ t('keymap.assignFactory', { n: factoryKeys.length, keys: factoryKeys.join(', ') }) }}</p>
-          <label class="diag-diff-confirm">
-            <input v-model="factoryOk" type="checkbox" :disabled="diag.isRestoring" />
-            <span>{{ t('diagnostics.importFactoryConfirm') }}</span>
-          </label>
-        </div>
-        <div class="diag-diff-notice">
-          {{ t('diagnostics.importUnsupportedNotice') }}
-        </div>
-        <div class="diag-diff-actions">
-          <Button variant="ghost" :disabled="diag.isRestoring" @click="importDialogOpen = false">
-            {{ t('diagnostics.importCancel') }}
-          </Button>
-          <Button
-            variant="danger"
-            :loading="diag.isRestoring"
-            :disabled="readOnly || (activeDiff.factory.length > 0 && !factoryOk)"
-            @click="doRestore"
-          >
-            {{ diag.isRestoring ? t('diagnostics.importRestoring') : t('diagnostics.importConfirm') }}
-          </Button>
-        </div>
-      </div>
-    </Dialog>
 
     <!-- Export Keyboard Info Saved Dialog (DESIGN MKB §13) -->
     <Dialog
@@ -600,11 +389,6 @@ async function doRestore() {
   color: var(--warn);
   font-size: var(--fs-label);
   flex-basis: 100%;
-}
-.diag-diff-overwrite {
-  color: var(--warn);
-  font-size: var(--fs-body);
-  margin: 0;
 }
 .diag-feat-badge__dot {
   width: 6px;
@@ -716,65 +500,24 @@ async function doRestore() {
   padding: var(--s-4);
   font-size: var(--fs-label);
 }
-.diag-backup-actions {
-  display: flex;
-  gap: var(--s-3);
-  flex-wrap: wrap;
-}
-.diag-diff-body {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s-4);
-}
-.diag-diff-meta {
-  display: flex;
-  justify-content: space-between;
-  padding-bottom: var(--s-2);
-  border-bottom: 1px solid var(--line-1);
-  color: var(--fg-3);
-}
-.diag-diff-list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s-2);
-  font-size: var(--fs-body);
-  color: var(--fg-1);
-}
-.diag-diff-scope {
-  margin: 0;
+.diag-moved {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  color: var(--acc);
   font-size: var(--fs-label);
-  color: var(--fg-2);
-  line-height: 1.4;
+  font-weight: 500;
+  text-decoration: none;
+  border-radius: 4px;
 }
-.diag-diff-keys {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s-1);
-  font-size: var(--fs-label);
-  color: var(--fg-2);
-  line-height: 1.4;
+.diag-moved:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
-.diag-diff-keys p { margin: 0; }
-.diag-diff-keys ul { margin: 0; padding-left: 18px; }
-.diag-diff-keys--warn { color: var(--warn); }
-.diag-diff-confirm {
-  display: flex;
-  gap: var(--s-2);
-  align-items: flex-start;
-  color: var(--fg-1);
-  cursor: pointer;
-}
-.diag-diff-confirm input { margin-top: 2px; accent-color: var(--accent); }
-.diag-diff-notice {
-  font-size: var(--fs-label);
-  color: var(--fg-3);
-  line-height: 1.4;
-}
-.diag-diff-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: var(--s-2);
-  margin-top: var(--s-2);
+.diag-moved:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
 }
 .diag-export-notice {
   margin: 0;

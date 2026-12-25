@@ -1,19 +1,16 @@
 // AE64 system-mode keymap bank handling (Parts 0, A, B):
 // - MockTransport `keymapBanks` option (one shared bank vs separate Windows/macOS banks per profile).
 // - Sync queue ordering (`last: true`), bank forgetting, undo filtering, layer-0/keymap reload, stale plans & dialogs.
-// - Backup restore (`applyRestore`) switching mode before planning/writing keymap, rollback on failure, and factory-key refresh.
+//   (Backup restore across banks is covered in tests/qol2-ops.test.ts, tests/qol2-run.test.ts, tests/qol2-page-results.test.ts.)
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { createMemoryHistory, createRouter } from 'vue-router';
 import KeymapPage from '../src/pages/KeymapPage.vue';
 import MacroPage from '../src/pages/MacroPage.vue';
-import DiagnosticsPage from '../src/pages/DiagnosticsPage.vue';
 import KeyPicker from '../src/components/ui/KeyPicker.vue';
 import { routes } from '../src/router';
 import { MockTransport, PHYSICAL_KEYS, SAVE_GROUP, keycodeLabel } from '../src/protocol';
-import type { KeyPos } from '../src/protocol';
-import { isWriteCommand } from '../src/protocol/safety';
 import { useToast } from '../src/components/ui/toast';
 import { useDeviceStore } from '../src/stores/device';
 import { useSettingsStore } from '../src/stores/settings';
@@ -21,7 +18,6 @@ import { useKeymapStore } from '../src/stores/keymap';
 import { useLightingStore } from '../src/stores/lighting';
 import { useSyncStore, SYNC_DEBOUNCE_MS } from '../src/stores/sync';
 import { useHistoryStore } from '../src/stores/history';
-import { RestoreRefusedError, useDiagnosticsStore } from '../src/stores/diagnostics';
 import { useSelectionStore } from '../src/stores/selection';
 import { setLocale } from '../src/i18n/locale';
 import { t } from '../src/i18n/vi';
@@ -52,7 +48,6 @@ function keyByPos(row: number, col: number) {
 const KEY_ESC = PHYSICAL_KEYS[0];
 const KEY_Q = keyByName('Q');
 const KEY_W = keyByName('W');
-const KEY_TAB = keyByName('Tab');
 const KEY_1 = keyByPos(1, 1);       // Fn1: F1 (Win) vs Bright - (Mac)
 const KEY_LWIN = keyByPos(5, 1);    // Main: LWin 0xe3 (Win) vs LAlt 0xe2 (Mac)
 const KEY_LALT = keyByPos(5, 2);    // Main: LAlt 0xe2 (Win) vs LWin 0xe3 (Mac)
@@ -71,14 +66,6 @@ function captureOut(mock: MockTransport): string[] {
   const out: string[] = [];
   mock.onPacketRaw((dir, bytes) => {
     if (dir === 'out' && !isProfilePoll(bytes)) out.push(hexPrefix(bytes, 4));
-  });
-  return out;
-}
-
-function captureWrites(mock: MockTransport): string[] {
-  const out: string[] = [];
-  mock.onPacketRaw((dir, bytes) => {
-    if (dir === 'out' && isWriteCommand([...bytes])) out.push(hexPrefix(bytes, 3));
   });
   return out;
 }
@@ -603,25 +590,6 @@ describe.each([true, false])('AE64 system-mode bank handling (keymapBanks=%s)', 
     expect(device.layer0[KEY_LWIN.id]).toBe(bankOf(mock, 1)[0][KEY_LWIN.row][KEY_LWIN.col]);
   });
 
-  it('a refused restore says so when the old mode cannot be put back', async () => {
-    const mock = await connectBoard(keymapBanks);
-    const diag = useDiagnosticsStore();
-    await mock.setSystemMode(1);
-    const payload = await diag.generateBackup();
-    payload.keymap[0][KEY_ESC.id] = 0xf204; // unassignable: refused after the mode was switched
-    await mock.setSystemMode(0);
-    const diff = await diag.parseAndDiffBackup(JSON.stringify(payload));
-    const real = MockTransport.prototype.setSystemMode;
-    vi.spyOn(mock, 'setSystemMode').mockImplementation(async (m: number) => {
-      if (m === 0) throw new Error('usb');
-      await real.call(mock, m);
-    });
-    const err = await diag.applyRestore(diff).then(() => null, (e: Error) => e);
-    expect(err).not.toBeInstanceOf(RestoreRefusedError);
-    expect(err!.message).toMatch(/Device settings could not be restored.*Unplug the keyboard/s);
-    expect(useSettingsStore().systemMode).toBe(1); // shows what the board has
-  });
-
   it('layer 0 read failing after a good mode write clears layer0 and still lets mode succeed', async () => {
     const mock = await connectBoard(keymapBanks);
     const device = useDeviceStore();
@@ -862,349 +830,5 @@ describe.each([true, false])('AE64 system-mode bank handling (keymapBanks=%s)', 
     await waitKeymapReady();
     await flushPromises();
     expect(activeWrapper.text()).toContain('Fn1:Q');
-  });
-
-  it('restore with another mode writes keymap into the file bank only and leaves the other bank untouched', async () => {
-    const mock = await connectBoard(keymapBanks);
-    const device = useDeviceStore();
-    const diag = useDiagnosticsStore();
-    const keymap = useKeymapStore();
-    const settings = useSettingsStore();
-
-    // Generate a backup from mode 1 (with custom keymap edits on Main and Fn1)
-    await mock.setSystemMode(1);
-    const macBackup = await diag.generateBackup();
-    macBackup.keymap[0][KEY_Q.id] = 0x0005; // 'B'
-    macBackup.keymap[1][KEY_1.id] = 0x003e; // F5
-    macBackup.globalSettings.systemMode = 1;
-    macBackup.globalSettings.rgbSleep = 15;
-
-    // Board starts in mode 0
-    await mock.setSystemMode(0);
-    await settings.load();
-    await keymap.load(true);
-    const winBefore = snapshotBank(mock, 0);
-
-    const diff = await diag.parseAndDiffBackup(JSON.stringify(macBackup));
-    const writes = captureWrites(mock);
-    await diag.applyRestore(diff);
-
-    // Mode written exactly once, before 03 04 keymap writes
-    const modeWrites = writes.filter((w) => w === '02 04 02');
-    expect(modeWrites).toHaveLength(1);
-    expect(writes.indexOf('02 04 02')).toBeLessThan(writes.indexOf('03 04 00'));
-
-    expect(await mock.getSystemMode()).toBe(1);
-    expect(await mock.getRgbSleep()).toBe(15);
-    expect(bankOf(mock, 1)[0][KEY_Q.row][KEY_Q.col]).toBe(0x0005);
-    expect(bankOf(mock, 1)[1][KEY_1.row][KEY_1.col]).toBe(0x003e);
-    if (keymapBanks) {
-      expect(bankOf(mock, 0)).toEqual(winBefore);
-    }
-    expect(settings.systemMode).toBe(1);
-    expect(keymap.values[0][KEY_Q.id]).toBe(0x0005);
-    expect(device.layer0[KEY_Q.id]).toBe(0x0005);
-  });
-
-  it('restore with another mode rolls back mode and banks on plan refusal, load error, read-back error, write failure, and profile move', async () => {
-    const makeMode1Backup = async (mock: MockTransport) => {
-      const diag = useDiagnosticsStore();
-      await mock.setSystemMode(1);
-      const payload = await diag.generateBackup();
-      payload.keymap[0][KEY_Q.id] = 0x0005;
-      payload.keymap[0][KEY_W.id] = 0x0006;
-      payload.performance[KEY_Q.id].normalPress = 1.5;
-      payload.globalSettings.systemMode = 1;
-      await mock.setSystemMode(0);
-      return payload;
-    };
-
-    // (a) Refusal by perf/settings plan (B1): 0 writes
-    {
-      const mock = await connectBoard(keymapBanks);
-      const diag = useDiagnosticsStore();
-      const payload = await makeMode1Backup(mock);
-      payload.performance[KEY_Q.id].normalPress = 0; // below min
-      const diff = await diag.parseAndDiffBackup(JSON.stringify(payload));
-      const writes = captureWrites(mock);
-      await expect(diag.applyRestore(diff)).rejects.toThrow(RestoreRefusedError);
-      expect(writes).toEqual([]);
-      expect(await mock.getSystemMode()).toBe(0);
-    }
-
-    // (b) Refusal by keymap plan (B3): mode switched then put back (and read back), banks unchanged
-    {
-      setActivePinia(createPinia());
-      const mock = await connectBoard(keymapBanks);
-      const diag = useDiagnosticsStore();
-      const payload = await makeMode1Backup(mock);
-      payload.keymap[0][KEY_ESC.id] = 0xf204; // unassignable
-      const winBefore = snapshotBank(mock, 0);
-      const macBefore = snapshotBank(mock, 1);
-      const diff = await diag.parseAndDiffBackup(JSON.stringify(payload));
-      await expect(diag.applyRestore(diff)).rejects.toThrow(RestoreRefusedError);
-      expect(await mock.getSystemMode()).toBe(0);
-      expect(bankOf(mock, 0)).toEqual(winBefore);
-      expect(bankOf(mock, 1)).toEqual(macBefore);
-    }
-
-    // (c) Failing mode read-back in B2: puts mode 0 back, 0 keymap/perf writes
-    {
-      setActivePinia(createPinia());
-      const mock = await connectBoard(keymapBanks);
-      const diag = useDiagnosticsStore();
-      const payload = await makeMode1Backup(mock);
-      const winBefore = snapshotBank(mock, 0);
-      const macBefore = snapshotBank(mock, 1);
-      const diff = await diag.parseAndDiffBackup(JSON.stringify(payload));
-      const origGetMode = MockTransport.prototype.getSystemMode;
-      let calls = 0;
-      vi.spyOn(mock, 'getSystemMode').mockImplementation(async function (this: MockTransport) {
-        calls++;
-        // Call 1 is keymapStore.load(true), call 2 is settingsStore.load() before B2; call 3 is B2 read-back -> mismatch!
-        if (calls === 3) return 0;
-        return origGetMode.call(mock);
-      });
-      const writes = captureWrites(mock);
-      await expect(diag.applyRestore(diff)).rejects.toThrow(t('diagnostics.secSettings'));
-      expect(writes.filter((w) => w.startsWith('03 04') || w.startsWith('04 02'))).toEqual([]);
-      expect(await mock.getSystemMode()).toBe(0);
-      expect(bankOf(mock, 0)).toEqual(winBefore);
-      expect(bankOf(mock, 1)).toEqual(macBefore);
-    }
-
-    // (d) Failing keymap write in B5: keymap put back in mode 1 bank, THEN mode put back to 0
-    {
-      setActivePinia(createPinia());
-      const mock = await connectBoard(keymapBanks);
-      const diag = useDiagnosticsStore();
-      const payload = await makeMode1Backup(mock);
-      const winBefore = snapshotBank(mock, 0);
-      const macBefore = snapshotBank(mock, 1);
-      const diff = await diag.parseAndDiffBackup(JSON.stringify(payload));
-      const origSetKey = MockTransport.prototype.setKeycode;
-      let n = 0;
-      vi.spyOn(mock, 'setKeycode').mockImplementation(async function (this: MockTransport, pos: KeyPos, code: number, layer: number) {
-        if (++n === 2) throw new Error('keymap bus error');
-        return origSetKey.call(mock, pos, code, layer);
-      });
-      const writes = captureWrites(mock);
-      await expect(diag.applyRestore(diff)).rejects.toThrow(
-        t('diagnostics.restoreFailedBack', { section: t('diagnostics.secKeymap'), msg: 'keymap bus error' }),
-      );
-      expect(writes.at(-1)).toBe('02 04 02'); // mode put-back is last
-      expect(await mock.getSystemMode()).toBe(0);
-      expect(bankOf(mock, 0)).toEqual(winBefore);
-      expect(bankOf(mock, 1)).toEqual(macBefore);
-    }
-
-    // (e) Failing performance write in B5 after keymap succeeded: keymap reported restored (in mode 1), mode back to 0
-    {
-      setActivePinia(createPinia());
-      const mock = await connectBoard(keymapBanks);
-      const diag = useDiagnosticsStore();
-      const payload = await makeMode1Backup(mock);
-      const winBefore = snapshotBank(mock, 0);
-      const perfBefore = (await mock.getPerformance(KEY_Q)).normalPress;
-      const diff = await diag.parseAndDiffBackup(JSON.stringify(payload));
-      vi.spyOn(mock, 'setPerformance').mockRejectedValueOnce(new Error('perf bus error'));
-      await expect(diag.applyRestore(diff)).rejects.toThrow(
-        `${t('diagnostics.restoreDoneList', { list: t('diagnostics.secKeymap') })} `
-        + t('diagnostics.restoreFailedBack', { section: t('diagnostics.secPerformance'), msg: 'perf bus error' }),
-      );
-      expect(await mock.getSystemMode()).toBe(0);
-      expect((await mock.getPerformance(KEY_Q)).normalPress).toBeCloseTo(perfBefore, 3);
-      expect(bankOf(mock, 1)[0][KEY_Q.row][KEY_Q.col]).toBe(0x0005); // restored section
-      if (keymapBanks) expect(bankOf(mock, 0)).toEqual(winBefore);
-    }
-
-    // (f) Profile moved before B2 AND between B2 and B5 main session -> mode ends 0, banks untouched
-    {
-      setActivePinia(createPinia());
-      const mock = await connectBoard(keymapBanks);
-      const device = useDeviceStore();
-      const diag = useDiagnosticsStore();
-      const payload = await makeMode1Backup(mock);
-      const winBefore = snapshotBank(mock, 0);
-      const macBefore = snapshotBank(mock, 1);
-      const diff = await diag.parseAndDiffBackup(JSON.stringify(payload));
-
-      // Move on the board right after B2 switches mode (before B5 main session checks getActiveProfile)
-      const origGetProfile = MockTransport.prototype.getActiveProfile;
-      let profileReads = 0;
-      vi.spyOn(mock, 'getActiveProfile').mockImplementation(async function (this: MockTransport) {
-        profileReads++;
-        if (profileReads === 2) {
-          await mock.setActiveProfile(2);
-          return 2;
-        }
-        return origGetProfile.call(mock);
-      });
-      await expect(diag.applyRestore(diff)).rejects.toThrow(t('diagnostics.restoreProfileChanged', { n: 3 }));
-      expect(await mock.getSystemMode()).toBe(0);
-      expect(bankOf(mock, 0, 0)).toEqual(winBefore);
-      expect(bankOf(mock, 1, 0)).toEqual(macBefore);
-      expect(device.activeProfile).toBe(2);
-    }
-
-    // (g) Putting the old mode back fails in B5 -> reports restoreFailedUnsaved wording
-    {
-      setActivePinia(createPinia());
-      const mock = await connectBoard(keymapBanks);
-      const diag = useDiagnosticsStore();
-      const payload = await makeMode1Backup(mock);
-      const diff = await diag.parseAndDiffBackup(JSON.stringify(payload));
-      const origSetMode = MockTransport.prototype.setSystemMode;
-      let modeCalls = 0;
-      vi.spyOn(mock, 'setSystemMode').mockImplementation(async function (this: MockTransport, m) {
-        modeCalls++;
-        if (modeCalls === 2) throw new Error('mode rollback lost');
-        return origSetMode.call(mock, m);
-      });
-      vi.spyOn(mock, 'setKeycode').mockRejectedValueOnce(new Error('keymap write lost'));
-      await expect(diag.applyRestore(diff)).rejects.toThrow(
-        t('diagnostics.restoreFailedUnsaved', { section: t('diagnostics.secKeymap'), msg: 'keymap write lost' }),
-      );
-    }
-    // (h) B3 fresh keymap load failure puts mode back to 0 and rejects with importUnreadable
-    {
-      setActivePinia(createPinia());
-      const mock = await connectBoard(keymapBanks);
-      const diag = useDiagnosticsStore();
-      const payload = await makeMode1Backup(mock);
-      const diff = await diag.parseAndDiffBackup(JSON.stringify(payload));
-      const origGetRow = MockTransport.prototype.getKeymapRow;
-      let rowCalls = 0;
-      vi.spyOn(mock, 'getKeymapRow').mockImplementation(async function (this: MockTransport, l, r) {
-        rowCalls++;
-        // First 20 rows are initial keymapStore.load(true); row 21 is B3's fresh load in mode 1.
-        if (rowCalls === 21) throw new Error('bank1 unreadable');
-        return origGetRow.call(mock, l, r);
-      });
-      await expect(diag.applyRestore(diff)).rejects.toThrow(t('diagnostics.importUnreadable'));
-      expect(await mock.getSystemMode()).toBe(0);
-    }
-  });
-
-  it('restore with another mode refreshes factory keys in DiagnosticsPage dialog (clears checkbox) so confirm & retry succeeds', async () => {
-    const mock = await connectBoard(keymapBanks);
-    const diag = useDiagnosticsStore();
-
-    // Mode 0 has a factory key on Fn1:Q (user checks box for it); mode 1 has a DIFFERENT factory key on Fn2:Tab.
-    await mock.setSystemMode(1);
-    const payload = await diag.generateBackup();
-    payload.keymap[1][KEY_Q.id] = 0x0005;
-    payload.keymap[2][KEY_TAB.id] = 0x0004;
-    payload.globalSettings.systemMode = 1;
-    await mock.setSystemMode(0);
-
-    bankOf(mock, 0)[1][KEY_Q.row][KEY_Q.col] = 0xf20a; // factory key in mode 0
-    if (keymapBanks) {
-      bankOf(mock, 1)[2][KEY_TAB.row][KEY_TAB.col] = 0xf200; // different factory key in mode 1 bank
-    }
-    // Load the board's current mode-0 bank into the app before opening the file (generateBackup cached mode 1).
-    await useKeymapStore().load(true);
-
-    const router = createRouter({ history: createMemoryHistory(), routes });
-    await router.push('/diagnostics');
-    activeWrapper = mount(DiagnosticsPage, { global: { plugins: [router] }, attachTo: document.body });
-    await flushPromises();
-
-    const input = activeWrapper.find<HTMLInputElement>('input[type="file"]').element;
-    const file = new File([JSON.stringify(payload)], 'mac.json', { type: 'application/json' });
-    Object.defineProperty(input, 'files', { value: [file], configurable: true });
-    input.dispatchEvent(new Event('change'));
-    await vi.waitFor(() => expect(document.body.querySelector('.dlg__panel')).not.toBeNull());
-
-    const panel = () => document.body.querySelector<HTMLElement>('.dlg__panel')!;
-    const applyBtn = () => [...panel().querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === t('diagnostics.importConfirm'))!;
-
-    // Initially the dialog shows mode 0's factory key (Fn1 · Q); user ticks the box to confirm it.
-    const warnBefore = panel().querySelector('[data-test="restore-factory"]')!;
-    expect(warnBefore).not.toBeNull();
-    expect(warnBefore.textContent).toContain('Fn1 · Q');
-    const boxBefore = warnBefore.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
-    expect(boxBefore.checked).toBe(false);
-    expect(applyBtn().disabled).toBe(true);
-    boxBefore.click();
-    await flushPromises();
-    expect(boxBefore.checked).toBe(true);
-    expect(applyBtn().disabled).toBe(false);
-
-    if (!keymapBanks) {
-      // Single shared bank: simulate a different factory key appearing before Apply so B4 triggers the same refresh path.
-      bankOf(mock, 1)[2][KEY_TAB.row][KEY_TAB.col] = 0xf200;
-    }
-
-    // 1st click: B3 discovers 0xF200 on Tab in mode 1 bank, reverts mode to 0, updates dialog with checkbox OFF again!
-    applyBtn().click();
-    await vi.waitFor(() => expect(diag.isRestoring).toBe(false));
-    await flushPromises();
-
-    expect(await mock.getSystemMode()).toBe(0);
-    expect(panel()).not.toBeNull();
-    const warn = panel().querySelector('[data-test="restore-factory"]')!;
-    expect(warn).not.toBeNull();
-    expect(warn.textContent).toContain('Fn2 · Tab');
-    expect(warn.textContent).toContain('0xF200');
-    if (keymapBanks) expect(warn.textContent).not.toContain('Fn1 · Q');
-    const box = warn.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
-    expect(box.checked).toBe(false);
-    expect(applyBtn().disabled).toBe(true);
-
-    // Confirm the updated list and retry in the same dialog -> succeeds!
-    box.click();
-    await flushPromises();
-    expect(applyBtn().disabled).toBe(false);
-    applyBtn().click();
-    await vi.waitFor(() => expect(diag.isRestoring).toBe(false));
-    await flushPromises();
-
-    expect(document.body.querySelector('.dlg__panel')).toBeNull();
-    expect(await mock.getSystemMode()).toBe(1);
-    expect(bankOf(mock, 1)[2][KEY_TAB.row][KEY_TAB.col]).toBe(0x0004);
-  });
-
-  it('restore with the same mode sends the exact unchanged frame sequence (no 02 04 02)', async () => {
-    const mock = await connectBoard(keymapBanks);
-    const diag = useDiagnosticsStore();
-
-    const payload = await diag.generateBackup();
-    payload.keymap[0][KEY_Q.id] = 0x0005;
-    payload.performance[KEY_Q.id].normalPress = 1.5;
-    payload.globalSettings.rgbSleep = 10;
-    // systemMode matches the board's current mode (0)
-    expect(payload.globalSettings.systemMode).toBe(0);
-
-    const diff = await diag.parseAndDiffBackup(JSON.stringify(payload));
-    const frames = captureOut(mock);
-    await diag.applyRestore(diff);
-
-    // Expected frame prefixes in exact order:
-    // 1. Pre-plan reloads: keymap (20× 03 01) + perf (64× 04 01) + settings (7 reads)
-    // 2. Main session: 02 03 01 (profile check), 03 04 (Q), 02 02 04 (layout commit),
-    //    04 01 (Q fresh perf), 04 02 (Q perf), 02 02 02 (perf commit), 02 0d 00 (rgbSleep)
-    // 3. Post-restore reloads: Promise.all([keymap 20× 03 01, perf 64× 04 01, settings 7 reads, layer0 5× 03 01])
-    const keymap20 = [0, 1, 2, 3].flatMap((l) => [1, 2, 3, 4, 5].map((r) => `03 01 0${l} 0${r}`));
-    const perf64 = PHYSICAL_KEYS.map((k) => `04 01 0${k.row} ${k.col.toString(16).padStart(2, '0')}`);
-    const settings7 = ['02 04 01 00', '02 05 00 00', '02 05 01 00', '02 0d 01 00', '02 10 01 00', '02 0e 00 00', '02 08 00 00'];
-    const qRowCol = `0${KEY_Q.row} ${KEY_Q.col.toString(16).padStart(2, '0')}`;
-    const mainSession = [
-      '02 03 01 00',
-      `03 04 00 ${KEY_Q.row.toString(16).padStart(2, '0')}`,
-      `02 02 0${SAVE_GROUP.LAYOUT} 00`,
-      `04 01 ${qRowCol}`,
-      `04 02 ${qRowCol}`,
-      `02 02 0${SAVE_GROUP.PERFORMANCE} 00`,
-      '02 0d 00 0a',
-    ];
-    const preAndMain = [...keymap20, ...perf64, ...settings7, ...mainSession];
-    // Notice: isProfilePoll drops `02 03 01` and `02 04 01` in captureOut, so filter both from expected too.
-    const expectedPrefix = preAndMain.filter((f) => !f.startsWith('02 03 01') && !f.startsWith('02 04 01'));
-    expect(frames.slice(0, expectedPrefix.length)).toEqual(expectedPrefix);
-    // Zero 02 04 02 mode writes anywhere in the entire restore
-    expect(frames.some((f) => f.startsWith('02 04 02'))).toBe(false);
-    // Post-restore reload count matches exactly (20 keymap + 64 perf + 6 non-poll settings + 5 layer0 = 95 frames)
-    expect(frames.length - expectedPrefix.length).toBe(95);
   });
 });

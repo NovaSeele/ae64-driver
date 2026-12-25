@@ -138,18 +138,20 @@ function trap(e: KeyboardEvent) {
   backdrop-filter: blur(3px);
 }
 .dlg__panel {
+  display: flex;
+  flex-direction: column;
   max-width: calc(100vw - 48px);
   max-height: calc(100vh - 64px);
-  overflow: auto;
+  overflow: hidden;
   background: var(--bg-2);
   border: 1px solid var(--line-2);
   border-radius: var(--r-panel);
   box-shadow: var(--shadow-case);
 }
-.dlg__head { display: flex; align-items: center; justify-content: space-between; padding: 18px 20px 0; }
+.dlg__head { flex: none; display: flex; align-items: center; justify-content: space-between; padding: 18px 20px 0; }
 .dlg__title { font-size: var(--fs-section); }
-.dlg__body { padding: 16px 20px 20px; color: var(--fg-2); }
-.dlg__foot { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--s-2); padding: 0 20px 20px; }
+.dlg__body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 16px 20px; color: var(--fg-2); }
+.dlg__foot { flex: none; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--s-2); padding: 12px 20px 20px; }
 .dlg-enter-active, .dlg-leave-active { transition: opacity var(--t-med) var(--ease); }
 .dlg-enter-active .dlg__panel, .dlg-leave-active .dlg__panel { transition: transform var(--t-med) var(--ease); }
 .dlg-enter-from, .dlg-leave-to { opacity: 0; }

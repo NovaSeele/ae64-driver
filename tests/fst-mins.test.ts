@@ -11,13 +11,13 @@ import { useDeviceStore } from '../src/stores/device';
 import { useSelectionStore } from '../src/stores/selection';
 import { LIMITS, perfMinMm, usePerformanceStore } from '../src/stores/performance';
 import { presetsValid, sanitizePreset, useUserPresetsStore } from '../src/stores/userPresets';
-import { RestoreRefusedError, useDiagnosticsStore } from '../src/stores/diagnostics';
+import { useBoardOpsStore } from '../src/stores/boardOps';
+import { planBoard, type Selection } from '../src/lib/boardPlan';
+import { liveSource } from '../src/lib/boardSummary';
 import { useSyncStore } from '../src/stores/sync';
 import { actBadgeTitle, actSublabel, capDecimals } from '../src/data/keycapActuation';
-import { diagnosticsVi } from '../src/i18n/diagnostics';
-import { diagnosticsEn } from '../src/i18n/en/diagnostics';
-import { t } from '../src/i18n/vi';
 import { setLocale } from '../src/i18n/locale';
+import { t } from '../src/i18n/vi';
 import { fastShortTimers } from './helpers/fastShortTimers';
 
 const keyByName = (name: string) => PHYSICAL_KEYS.find((k) => k.name === name)!;
@@ -274,82 +274,112 @@ describe('FST test 18: presets and import (N6)', () => {
 });
 
 describe('FST test 19: profile restore floor (M4(d), N7 both halves)', () => {
-  it('has exact diagnostics.vBelowMin strings in vi and en', () => {
-    expect(diagnosticsVi['diagnostics.vBelowMin']).toBe(
-      'giá trị hành trình {field} = {value} ở phím {key} nhỏ hơn mức thấp nhất bàn phím này nhận ({min} mm)',
-    );
-    expect(diagnosticsEn['diagnostics.vBelowMin']).toBe(
-      'travel value {field} = {value} at key {key} is below the lowest value this keyboard takes ({min} mm)',
-    );
-  });
-
-  it('Max demo: accepts rtPress 0.001, refuses 0.0004 with vBelowMin, refuses normalPress 0.0004 in both modes, accepts unchanged Standard RT=0', async () => {
+  it('Max demo: accepts rtPress 0.001, leaves 0.0004 alone in both modes with 0 writes, accepts unchanged Standard RT=0', async () => {
     const device = useDeviceStore();
     await device.connectDemo('max');
     const mock = device.transport as MockTransport;
     // Seed W as Standard with RT fields = 0 (as a board never put in RT might report)
     await seedBoardKey(mock, W, { mode: 0, normalPress: 2.0, normalRelease: 2.0, rtFirstTouch: 0, rtPress: 0, rtRelease: 0 });
-    const diag = useDiagnosticsStore();
-    const base = await diag.generateBackup();
+    const ops = useBoardOpsStore();
+    const perf = usePerformanceStore();
+    await perf.load();
+    const read = await ops.read();
+    expect(read.code).toBe('done');
+    if (read.code !== 'done') return;
+    const base = liveSource(read.board);
+    const select: Selection = { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false };
 
     // 1) File with rtPress 0.001 on Q -> accepted and written
     const ok001 = structuredClone(base);
-    ok001.performance[Q.id] = { ...ok001.performance[Q.id], mode: 1, normalPress: 0.001, normalRelease: 0.001, rtFirstTouch: 0.001, rtPress: 0.001, rtRelease: 0.001 };
-    const diff001 = await diag.parseAndDiffBackup(JSON.stringify(ok001));
-    expect(diff001.refused).toBeNull();
-    expect(diff001.perfDiffCount).toBe(1);
-    await diag.applyRestore(diff001);
-    expect(usePerformanceStore().values[Q.id]).toMatchObject({ rtFirstTouch: 0.001, rtPress: 0.001, rtRelease: 0.001 });
+    ok001.profiles[0].travel![Q.id] = {
+      ...ok001.profiles[0].travel![Q.id],
+      mode: 1, normalPress: 0.001, normalRelease: 0.001, rtFirstTouch: 0.001, rtPress: 0.001, rtRelease: 0.001,
+    };
+    const planOk001 = planBoard(ok001, read.board, select, read.ctx);
+    expect(planOk001.ok).toBe(true);
+    if (!planOk001.ok) return;
+    const r1 = await ops.run(ok001, select, planOk001.plan, 'restore');
+    expect(r1).toMatchObject({ code: 'done', wrote: true });
+    expect(perf.values[Q.id]).toMatchObject({ rtFirstTouch: 0.001, rtPress: 0.001, rtRelease: 0.001 });
 
-    // 2) File with rtPress 0.0004 on Q -> refused with vBelowMin (kills N7 half 1)
-    const badRt = structuredClone(base);
-    badRt.performance[Q.id] = { ...badRt.performance[Q.id], mode: 1, rtPress: 0.0004 };
-    const diffBadRt = await diag.parseAndDiffBackup(JSON.stringify(badRt));
-    const expectedRtMsg = t('diagnostics.vRefused', { msg: t('diagnostics.vBelowMin', { field: 'rtPress', value: '0.0004', key: Q.name, min: '0.001' }) });
-    expect(diffBadRt.refused).toBe(expectedRtMsg);
-    await expect(diag.applyRestore(diffBadRt)).rejects.toThrow(RestoreRefusedError);
+    // 2) File with rtPress 0.0004 on Q -> left alone (travel_below_min), 0 writes (kills N7 half 1)
+    const readAfter1 = await ops.read();
+    expect(readAfter1.code).toBe('done');
+    if (readAfter1.code !== 'done') return;
+    const badRt = liveSource(readAfter1.board);
+    badRt.profiles[0].travel![Q.id] = { ...badRt.profiles[0].travel![Q.id], mode: 1, rtPress: 0.0004 };
+    const planBadRt = planBoard(badRt, readAfter1.board, select, readAfter1.ctx);
+    expect(planBadRt.ok).toBe(true);
+    if (!planBadRt.ok) return;
+    expect(planBadRt.plan.left).toContainEqual(expect.objectContaining({
+      section: 'advanced', profile: 0, kind: 'travel', id: Q.id, reason: 'travel_below_min', detail: 'rtPress',
+    }));
+    expect(await ops.run(badRt, select, planBadRt.plan, 'restore')).toMatchObject({
+      code: 'done', wrote: false,
+    });
 
-    // 3) normalPress 0.0004 refused in both RT (mode 1) and Standard (mode 0)
+    // 3) normalPress 0.0004 left alone (travel_below_min) in both RT (mode 1) and Standard (mode 0)
     for (const mode of [0, 1] as const) {
-      const badNorm = structuredClone(base);
-      badNorm.performance[Q.id] = { ...badNorm.performance[Q.id], mode, normalPress: 0.0004 };
-      const d = await diag.parseAndDiffBackup(JSON.stringify(badNorm));
-      const expected = t('diagnostics.vRefused', { msg: t('diagnostics.vBelowMin', { field: 'normalPress', value: '0.0004', key: Q.name, min: '0.001' }) });
-      expect(d.refused, `mode ${mode}`).toBe(expected);
+      const badNorm = liveSource(readAfter1.board);
+      badNorm.profiles[0].travel![Q.id] = { ...badNorm.profiles[0].travel![Q.id], mode, normalPress: 0.0004 };
+      const p = planBoard(badNorm, readAfter1.board, select, readAfter1.ctx);
+      expect(p.ok, `mode ${mode}`).toBe(true);
+      if (!p.ok) return;
+      expect(p.plan.left, `mode ${mode}`).toContainEqual(expect.objectContaining({
+        section: 'advanced', profile: 0, kind: 'travel', id: Q.id, reason: 'travel_below_min', detail: 'normalPress',
+      }));
     }
 
     // 4) Standard key W whose file RT fields are 0 and equal to the keyboard's is accepted when normalPress changes
-    const stdZero = structuredClone(base);
-    stdZero.performance[W.id] = { ...stdZero.performance[W.id], mode: 0, normalPress: 1.5, normalRelease: 1.5, rtFirstTouch: 0, rtPress: 0, rtRelease: 0 };
-    const diffStd = await diag.parseAndDiffBackup(JSON.stringify(stdZero));
-    expect(diffStd.refused).toBeNull();
-    await diag.applyRestore(diffStd);
-    expect(usePerformanceStore().values[W.id]).toMatchObject({ mode: 0, normalPress: 1.5, rtPress: 0, rtRelease: 0 });
+    const stdZero = liveSource(readAfter1.board);
+    stdZero.profiles[0].travel![W.id] = {
+      ...stdZero.profiles[0].travel![W.id],
+      mode: 0, normalPress: 1.5, normalRelease: 1.5, rtFirstTouch: 0, rtPress: 0, rtRelease: 0,
+    };
+    const planStdZero = planBoard(stdZero, readAfter1.board, select, readAfter1.ctx);
+    expect(planStdZero.ok).toBe(true);
+    if (!planStdZero.ok) return;
+    const r4 = await ops.run(stdZero, select, planStdZero.plan, 'restore');
+    expect(r4).toMatchObject({ code: 'done', wrote: true });
+    expect(perf.values[W.id]).toMatchObject({ mode: 0, normalPress: 1.5, rtPress: 0, rtRelease: 0 });
   });
 
-  it('Pro demo (rtPrecision 0.01): refuses changed rtPress 0.005 with vBelowMin, accepts unchanged rtPress 0.005 (N7 both halves)', async () => {
+  it('Pro demo (rtPrecision 0.01): leaves changed rtPress 0.005 alone, accepts unchanged rtPress 0.005 (N7 both halves)', async () => {
     const device = useDeviceStore();
     await device.connectDemo('pro');
     device.rtPrecision = 0.01;
     const mock = device.transport as MockTransport;
+    vi.spyOn(mock, 'getRtPrecision').mockResolvedValue(0.01);
     // Key W already holds off-grid 0.005 on the board
     await seedBoardKey(mock, W, { mode: 1, rtPress: 0.005, rtRelease: 0.005 });
-    const diag = useDiagnosticsStore();
-    const base = await diag.generateBackup();
+    const ops = useBoardOpsStore();
+    const perf = usePerformanceStore();
+    await perf.load();
+    const read = await ops.read();
+    expect(read.code).toBe('done');
+    if (read.code !== 'done') return;
+    expect(read.ctx.rtPrecision).toBe(0.01);
+    const select: Selection = { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false };
 
-    // Changed value 0.005 on Q (keyboard holds 0.8) -> refused with min = 0.01 (kills N3 + N7 half 1)
-    const badPro = structuredClone(base);
-    badPro.performance[Q.id] = { ...badPro.performance[Q.id], mode: 1, rtPress: 0.005 };
-    const diffBad = await diag.parseAndDiffBackup(JSON.stringify(badPro));
-    const expected = t('diagnostics.vRefused', { msg: t('diagnostics.vBelowMin', { field: 'rtPress', value: '0.005', key: Q.name, min: '0.01' }) });
-    expect(diffBad.refused).toBe(expected);
+    // Changed value 0.005 on Q (keyboard holds 0.8) -> left alone with min = 0.01 (kills N3 + N7 half 1)
+    const badPro = liveSource(read.board);
+    badPro.profiles[0].travel![Q.id] = { ...badPro.profiles[0].travel![Q.id], mode: 1, rtPress: 0.005 };
+    const planBad = planBoard(badPro, read.board, select, read.ctx);
+    expect(planBad.ok).toBe(true);
+    if (!planBad.ok) return;
+    expect(planBad.plan.left).toContainEqual(expect.objectContaining({
+      section: 'advanced', profile: 0, kind: 'travel', id: Q.id, reason: 'travel_below_min', detail: 'rtPress',
+    }));
+    expect(await ops.run(badPro, select, planBad.plan, 'restore')).toMatchObject({ code: 'done', wrote: false });
 
     // Unchanged value 0.005 on W (keyboard already holds 0.005; only deadzone changes) -> accepted (kills N7 half 2)
-    const unchangedPro = structuredClone(base);
-    unchangedPro.performance[W.id] = { ...unchangedPro.performance[W.id], pressDeadStroke: 0.2 };
-    const diffOk = await diag.parseAndDiffBackup(JSON.stringify(unchangedPro));
-    expect(diffOk.refused).toBeNull();
-    await diag.applyRestore(diffOk);
-    expect(usePerformanceStore().values[W.id]).toMatchObject({ rtPress: 0.005, pressDeadStroke: 0.2 });
+    const unchangedPro = liveSource(read.board);
+    unchangedPro.profiles[0].travel![W.id] = { ...unchangedPro.profiles[0].travel![W.id], pressDeadStroke: 0.2 };
+    const planUnchanged = planBoard(unchangedPro, read.board, select, read.ctx);
+    expect(planUnchanged.ok).toBe(true);
+    if (!planUnchanged.ok) return;
+    const rOk = await ops.run(unchangedPro, select, planUnchanged.plan, 'restore');
+    expect(rOk).toMatchObject({ code: 'done', wrote: true });
+    expect(perf.values[W.id]).toMatchObject({ rtPress: 0.005, pressDeadStroke: 0.2 });
   });
 });

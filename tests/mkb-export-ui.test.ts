@@ -162,8 +162,7 @@ describe('DiagnosticsPage (DESIGN §9.2, §13)', () => {
     await settle(device.connectGenericMock('g75', { latencyMs: 0 }));
 
     const w = await mountDiagnostics();
-    expect(w.find('[data-test="diag-backup-card"]').exists()).toBe(false);
-    expect(document.getElementById('diag-backup-title')).toBeNull();
+    expect(w.find('[data-test="diag-backup-moved"]').exists()).toBe(false);
     expect(w.find('[data-test="diag-support"]').text()).toContain('generic');
 
     const exportBtn = w.find('[data-test="export-keyboard-info"]');
@@ -204,7 +203,7 @@ describe('DiagnosticsPage (DESIGN §9.2, §13)', () => {
     expect(notice!.textContent?.toLowerCase()).toContain('public');
   });
 
-  it('AE64 (max): keeps AE64 backup card visible, shows support=ae64, and Export button runs export', async () => {
+  it('AE64 (max): shows backup-moved link to Profile page, shows support=ae64, and Export button runs export', async () => {
     vi.useFakeTimers({ toFake: [...FAKE_TIMERS] });
     vi.setSystemTime(new Date(2026, 10, 27, 14, 25));
 
@@ -212,8 +211,10 @@ describe('DiagnosticsPage (DESIGN §9.2, §13)', () => {
     await settle(device.connectDemo('max'));
 
     const w = await mountDiagnostics();
-    expect(w.find('[data-test="diag-backup-card"]').exists()).toBe(true);
-    expect(document.getElementById('diag-backup-title')).not.toBeNull();
+    const moved = w.find('[data-test="diag-backup-moved"] a');
+    expect(moved.exists()).toBe(true);
+    expect(moved.text()).toContain(t('bk.movedLink'));
+    expect(moved.attributes('href')).toBe('/profiles?focus=backup');
     expect(w.find('[data-test="diag-support"]').text()).toContain('ae64');
 
     const exportBtn = w.find('[data-test="export-keyboard-info"]');

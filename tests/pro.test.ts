@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import { MockTransport, createMockTransport, modelName, modelOf } from '../src/protocol';
 import { useDeviceStore } from '../src/stores/device';
-import { useDiagnosticsStore } from '../src/stores/diagnostics';
+import { useBoardOpsStore } from '../src/stores/boardOps';
+import { buildBackup, parseBackup } from '../src/lib/boardBackup';
 import { useHistoryStore } from '../src/stores/history';
 import { useLightingStore } from '../src/stores/lighting';
 import { useLiveStore } from '../src/stores/live';
@@ -324,15 +325,26 @@ describe('backups across models', () => {
   it('a Max backup is refused on the Pro seed and a Pro backup on the Max seed', async () => {
     // Writing one model's records to the other could damage it: the real import path must refuse.
     const device = useDeviceStore();
-    const diag = useDiagnosticsStore();
+    const ops = useBoardOpsStore();
     await device.connectDemo('max');
-    const maxBackup = JSON.stringify(await diag.generateBackup());
+    const maxRead = await ops.read();
+    expect(maxRead.code).toBe('done');
+    if (maxRead.code !== 'done') return;
+    const maxBackup = JSON.stringify(buildBackup(maxRead.board, new Date()));
+
     await device.connectDemo('pro');
-    await expect(diag.parseAndDiffBackup(maxBackup)).rejects.toThrow('invalid_board_mismatch:0030000D:0030000A');
-    const proBackup = JSON.stringify(await diag.generateBackup());
+    const proRead = await ops.read();
+    expect(proRead.code).toBe('done');
+    if (proRead.code !== 'done') return;
+    expect(parseBackup(maxBackup, proRead.ctx)).toMatchObject({ ok: false, code: 'boardMismatch', fileBoard: '0030000d' });
+    const proBackup = JSON.stringify(buildBackup(proRead.board, new Date()));
     expect(JSON.parse(proBackup).boardIdHex).toBe('0030000a');
+
     await device.connectDemo('max');
-    await expect(diag.parseAndDiffBackup(proBackup)).rejects.toThrow('invalid_board_mismatch:0030000A:0030000D');
+    const maxRead2 = await ops.read();
+    expect(maxRead2.code).toBe('done');
+    if (maxRead2.code !== 'done') return;
+    expect(parseBackup(proBackup, maxRead2.ctx)).toMatchObject({ ok: false, code: 'boardMismatch', fileBoard: '0030000a' });
   }, 30000);
 });
 

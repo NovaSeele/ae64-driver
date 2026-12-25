@@ -176,7 +176,7 @@ async function run(kind: 'import' | 'reset'): Promise<void> {
           <li v-for="k in ON_KEYBOARD" :key="k">{{ t(k) }}</li>
         </ul>
         <div class="dl__foot">
-          <RouterLink class="dl__link" :to="{ path: '/diagnostics', query: { focus: 'backup' } }">
+          <RouterLink class="dl__link" :to="{ path: '/profiles', query: { focus: 'backup' } }">
             {{ t('data.keyboardBackup') }}<IconArrowRight :size="15" stroke-width="1.75" aria-hidden="true" />
           </RouterLink>
         </div>

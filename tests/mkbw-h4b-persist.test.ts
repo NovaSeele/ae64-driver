@@ -10,8 +10,8 @@ import { devQuirksFromSearch } from '../src/protocol/mockGeneric';
 import type { GenericMockName, GenericMockOptions, KeyPos, Performance } from '../src/protocol';
 import { mkbwVi } from '../src/i18n/mkbw';
 import { mkbwEn } from '../src/i18n/en/mkbw';
-import { diagnosticsVi } from '../src/i18n/diagnostics';
-import { diagnosticsEn } from '../src/i18n/en/diagnostics';
+import { boardBackupVi } from '../src/i18n/boardBackup';
+import { boardBackupEn } from '../src/i18n/en/boardBackup';
 import { setLocale } from '../src/i18n/locale';
 import { useToast } from '../src/components/ui/toast';
 import { useDeviceStore } from '../src/stores/device';
@@ -219,20 +219,6 @@ describe('v6.48i (d): exact texts for the 5 changed keys and forbidden-promise s
     expect(mkbwEn['mkbw.stop.stepUnplug']).toBe(
       'Unplug the keyboard and plug it back in.',
     );
-
-    expect(diagnosticsVi['diagnostics.restoreFailedMayReturn']).toBe(
-      'Không khôi phục được phần {section} ({msg}). Hãy rút cáp, cắm lại rồi kiểm tra phần này.',
-    );
-    expect(diagnosticsEn['diagnostics.restoreFailedMayReturn']).toBe(
-      '{section} could not be restored ({msg}). Unplug the keyboard, plug it back in, then check this section.',
-    );
-
-    expect(diagnosticsVi['diagnostics.restoreFailedUnsaved']).toBe(
-      'Không khôi phục được phần {section} ({msg}). Hãy rút cáp, cắm lại rồi kiểm tra phần này.',
-    );
-    expect(diagnosticsEn['diagnostics.restoreFailedUnsaved']).toBe(
-      '{section} could not be restored ({msg}). Unplug the keyboard, plug it back in, then check this section.',
-    );
   });
 
   it('pins mkbw.stop.stepAtOnce in vi and en (kills MJ-1 / ML-4)', () => {
@@ -240,7 +226,7 @@ describe('v6.48i (d): exact texts for the 5 changed keys and forbidden-promise s
     expect(mkbwEn['mkbw.stop.stepAtOnce']).toBe('Use Restore to put “{what}” back to its old value.');
   });
 
-  it('scans all mkbw.* and diagnostics.restoreFailed* strings (vi and en) for any drop-on-unplug promise', () => {
+  it('scans all mkbw.* and bk.* strings (vi and en) for any drop-on-unplug promise', () => {
     // v6.48j J3: no text says what a replug does to a value, in either direction ("không hoàn tác" / "does not undo" added).
     const forbidden = /sẽ mất|thường mất|bỏ các giá trị chưa lưu|cho tới khi bạn rút|are dropped|drop any unsaved|usually gone|until you unplug|come back with the file|không hoàn tác|does not undo/i;
     const allowed: Record<string, string> = {
@@ -251,14 +237,14 @@ describe('v6.48i (d): exact texts for the 5 changed keys and forbidden-promise s
     const dicts: Array<[string, Record<string, string>]> = [
       ['vi:mkbw', mkbwVi],
       ['en:mkbw', mkbwEn],
-      ['vi:diagnostics', diagnosticsVi],
-      ['en:diagnostics', diagnosticsEn],
+      ['vi:boardBackup', boardBackupVi],
+      ['en:boardBackup', boardBackupEn],
     ];
 
     const violations: string[] = [];
     for (const [label, dict] of dicts) {
       for (const [key, value] of Object.entries(dict)) {
-        if (!key.startsWith('mkbw.') && !key.startsWith('diagnostics.restoreFailed')) continue;
+        if (!key.startsWith('mkbw.') && !key.startsWith('bk.')) continue;
         if (key in allowed) continue;
         if (forbidden.test(value)) {
           violations.push(`${label} ${key}: ${value}`);

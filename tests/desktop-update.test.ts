@@ -1081,7 +1081,7 @@ describe('5 & 6 safety checks: every busy reason, drafts, and races (desktop and
     vi.spyOn(sync, 'flush').mockImplementation(() => {
       flushCount++;
       if (flushCount === 2) {
-        // Shared flush promise: runDesktopInstall awaits it first, and a competing job (e.g. applyRestore)
+        // Shared flush promise: runDesktopInstall awaits it first, and a competing job (e.g. boardOps.run)
         // wakes one microtask later and takes sync.hold().
         const shared = Promise.resolve();
         queueMicrotask(() => {

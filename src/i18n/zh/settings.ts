@@ -110,7 +110,7 @@ export const settingsZh: Record<keyof typeof settingsVi, string> = {
   'data.c.typing': '打字测试：选项、结果与最佳成绩',
   'data.c.switches': '你的自定义轴体及其命名的按键',
   'data.autoBackup': 'AE64 以外键盘的自动备份不包含在设置文件中。',
-  'data.keyboardBackup': '在「诊断」页备份键盘配置',
+  'data.keyboardBackup': '在「配置」页备份键盘配置',
   'appcfg.export': '导出文件',
   'appcfg.import': '导入文件…',
   'appcfg.reset': '重置…',

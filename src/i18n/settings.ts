@@ -108,7 +108,7 @@ export const settingsVi = {
   'data.c.typing': 'Bài gõ tốc độ: tuỳ chọn, kết quả và kỷ lục',
   'data.c.switches': 'Switch riêng bạn tạo, và switch riêng gán cho phím',
   'data.autoBackup': 'Bản sao lưu tự động của bàn phím khác AE64 không nằm trong file cài đặt.',
-  'data.keyboardBackup': 'Sao lưu cấu hình phím ở trang Chẩn đoán',
+  'data.keyboardBackup': 'Sao lưu cấu hình phím ở trang Profile',
   'appcfg.export': 'Xuất file',
   'appcfg.import': 'Nhập file…',
   'appcfg.reset': 'Đặt lại…',

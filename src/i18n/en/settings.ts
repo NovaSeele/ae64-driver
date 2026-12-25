@@ -110,7 +110,7 @@ export const settingsEn: Record<keyof typeof settingsVi, string> = {
   'data.c.typing': 'Typing test: options, results and best scores',
   'data.c.switches': 'Your custom switches, and which keys they are named on',
   'data.autoBackup': 'Automatic backups of keyboards other than the AE64 are not in the settings file.',
-  'data.keyboardBackup': 'Back up the keyboard configuration on the Diagnostics page',
+  'data.keyboardBackup': 'Back up the keyboard configuration on the Profile page',
   'appcfg.export': 'Export file',
   'appcfg.import': 'Import file…',
   'appcfg.reset': 'Reset…',

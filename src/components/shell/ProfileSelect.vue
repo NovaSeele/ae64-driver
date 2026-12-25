@@ -5,6 +5,7 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { IconChevronDown, IconPencil } from '@tabler/icons-vue';
 import { useCalibrationStore } from '../../stores/calibration';
+import { getActiveBoardOps } from '../../stores/boardOps';
 import { useDeviceStore } from '../../stores/device';
 import { useFirmwareStore } from '../../stores/firmware';
 import { useMkbwStore } from '../../stores/mkbw';
@@ -24,12 +25,13 @@ const firmware = useFirmwareStore();
 const toast = useToast();
 const route = useRoute();
 const calibrating = computed(() => calibration.phase !== 'idle' || device.calibrationLocked());
+const boardOpsBusy = computed(() => (getActiveBoardOps()?.phase ?? 'idle') !== 'idle');
 const sync = useSyncStore();
 /** Another exclusive job (backup, restore, a gamepad write, …) talks to the keyboard; the write queue's own batch does not count (it ends in a moment, and a switch waits for it). */
-const jobBusy = computed(() => device.exclusiveActive && sync.state !== 'writing');
+const jobBusy = computed(() => (device.exclusiveActive && sync.state !== 'writing') || boardOpsBusy.value);
 /** Other profiles look off (as while calibrating); a click still reaches switchProfile, whose refusal says why. */
 const locked = computed(() => calibrating.value || jobBusy.value);
-const lockedTip = computed(() => (calibrating.value ? t('device.calibrating') : t('device.busy')));
+const lockedTip = computed(() => (calibrating.value ? t('device.calibrating') : boardOpsBusy.value ? t('bk.busy') : t('device.busy')));
 const isGeneric = computed(() => device.support === 'generic');
 const showMkbw = computed(() => isMkbwUiShown(device));
 const mkbw = computed(() => (showMkbw.value ? useMkbwStore() : null));
@@ -42,7 +44,7 @@ function canRenameOf(i: number): boolean {
 }
 const anyNameWritable = computed(() => device.profileNames.some((_, i) => canRenameOf(i)));
 const canOpen = computed(() =>
-  !firmware.active && (!isGeneric.value || (!profilesUnknown.value && (canSwitch.value || anyNameWritable.value))),
+  !firmware.active && !boardOpsBusy.value && (!isGeneric.value || (!profilesUnknown.value && (canSwitch.value || anyNameWritable.value))),
 );
 const rowOff = (i: number) => (locked.value || !canSwitch.value) && i !== device.activeProfile;
 const active = computed(() => device.activeProfile);
@@ -240,7 +242,7 @@ function onRowDblclick(i: number) {
 }
 
 async function choose(i: number) {
-  if (calibrating.value || editing.value !== null || busy.value !== null) return;
+  if (calibrating.value || boardOpsBusy.value || editing.value !== null || busy.value !== null) return;
   busy.value = i;
   try {
     await device.switchProfile(i);
@@ -252,8 +254,8 @@ async function choose(i: number) {
 }
 
 async function startRename(i: number) {
-  // Pencil, double-click and F2 all land here: no rename (a write) while calibrating (DESIGN G §3.9).
-  if (calibrating.value) return;
+  // Pencil, double-click and F2 all land here: no rename (a write) while calibrating or running a board op (DESIGN G §3.9).
+  if (calibrating.value || boardOpsBusy.value) return;
   if (!canRenameOf(i)) return;
   editing.value = i;
   draft.value = device.profileNames[i] ?? '';

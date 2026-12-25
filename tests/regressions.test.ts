@@ -9,8 +9,9 @@ import { useHistoryStore } from '../src/stores/history';
 import { useKeymapStore } from '../src/stores/keymap';
 import { usePerformanceStore } from '../src/stores/performance';
 import { useCalibrationStore } from '../src/stores/calibration';
-import { useDiagnosticsStore } from '../src/stores/diagnostics';
-import { t as tr } from '../src/i18n/vi';
+import { useBoardOpsStore } from '../src/stores/boardOps';
+import { planBoard, type Selection } from '../src/lib/boardPlan';
+import { liveSource } from '../src/lib/boardSummary';
 import { fastShortTimers } from './helpers/fastShortTimers';
 
 const ESC = PHYSICAL_KEYS.find((k) => k.name === 'Esc')!;
@@ -288,28 +289,44 @@ describe('device housekeeping', () => {
   });
 });
 
-describe('backup restore never stops half-way on a value the keyboard would refuse', () => {
-  it('rejects a distance beyond the key travel, and mode 2 on firmware without it, before writing anything', async () => {
+describe('backup restore never writes a travel value the keyboard would refuse', () => {
+  it('leaves a distance beyond the key travel, and mode 2 on firmware without it, alone without writing them', async () => {
     const mock = await connectMock();
     const device = useDeviceStore();
-    const diag = useDiagnosticsStore();
-    const setKeycode = vi.spyOn(mock, 'setKeycode');
+    const ops = useBoardOpsStore();
+    const read = await ops.read();
+    expect(read.code).toBe('done');
+    if (read.code !== 'done') return;
+
+    const select: Selection = { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false };
     const setPerformance = vi.spyOn(mock, 'setPerformance');
 
-    const tooDeep = await diag.generateBackup();
-    tooDeep.keymap[0][Q.id] = 0x0004; // a keymap change that would be written first
-    tooDeep.performance[W.id] = { ...tooDeep.performance[W.id], normalPress: 3.8 }; // W travels 3.31 mm
-    await expect(diag.applyRestore(await diag.parseAndDiffBackup(JSON.stringify(tooDeep)))).rejects.toThrow(/key travel/);
+    const tooDeep = liveSource(read.board);
+    tooDeep.profiles[0].travel![W.id] = { ...tooDeep.profiles[0].travel![W.id], normalPress: 3.8 }; // W travels 3.31 mm
+    const p1 = planBoard(tooDeep, read.board, select, read.ctx);
+    expect(p1.ok).toBe(true);
+    if (!p1.ok) return;
+    expect(p1.plan.left.some((x) => x.kind === 'travel' && x.id === W.id && x.reason === 'bad_travel_distance')).toBe(true);
+    expect(await ops.run(tooDeep, select, p1.plan, 'restore')).toMatchObject({
+      code: 'done', wrote: false,
+    });
 
     device.version = { main: 1, sub: 2, hardware: 0, software: 0 };
-    const mode2 = await diag.generateBackup();
-    mode2.keymap[0][Q.id] = 0x0004;
-    mode2.performance[W.id] = { ...mode2.performance[W.id], mode: 2 };
-    await expect(diag.applyRestore(await diag.parseAndDiffBackup(JSON.stringify(mode2)))).rejects.toThrow(
-      tr('diagnostics.vMode2', { key: W.name }),
-    );
+    vi.spyOn(mock, 'getProtocolVersion').mockResolvedValue({ main: 1, sub: 2, hardware: 0, software: 0 });
+    const readOld = await ops.read();
+    expect(readOld.code).toBe('done');
+    if (readOld.code !== 'done') return;
+    expect(readOld.ctx.intervalRt).toBe(false);
+    const mode2 = liveSource(readOld.board);
+    mode2.profiles[0].travel![W.id] = { ...mode2.profiles[0].travel![W.id], mode: 2 };
+    const p2 = planBoard(mode2, readOld.board, select, readOld.ctx);
+    expect(p2.ok).toBe(true);
+    if (!p2.ok) return;
+    expect(p2.plan.left.some((x) => x.kind === 'travel' && x.id === W.id && x.reason === 'mode2_unsupported')).toBe(true);
+    expect(await ops.run(mode2, select, p2.plan, 'restore')).toMatchObject({
+      code: 'done', wrote: false,
+    });
 
-    expect(setKeycode).not.toHaveBeenCalled();
     expect(setPerformance).not.toHaveBeenCalled();
   }, 15000);
 });
@@ -334,34 +351,54 @@ describe('per-keyboard caches', () => {
 });
 
 describe('restore baseline (X1, X2)', () => {
-  it('X1: restore after a profile switch on the Diagnostics page compares against the new profile', async () => {
+  it('X1: restore after a profile switch compares against the new profile read fresh from hardware', async () => {
     await connectMock();
     const device = useDeviceStore();
     const keymap = useKeymapStore();
-    const diag = useDiagnosticsStore();
+    const ops = useBoardOpsStore();
     await keymap.load(); // the Keymap page was open on profile 0 earlier
     const code0 = keymap.values[0][Q.id];
-    const payload = await diag.generateBackup();
-    await device.switchProfile(1); // nothing reloads the keymap store while Diagnostics is open
+    const read = await ops.read();
+    expect(read.code).toBe('done');
+    if (read.code !== 'done') return;
+    const source = liveSource(read.board);
+
+    await device.switchProfile(1);
     const other = code0 === 0x0004 ? 0x0005 : 0x0004;
     await device.withTransport(async (t) => { await t.setKeycode(Q, other, 0); await t.commit(SAVE_GROUP.LAYOUT); });
     expect(keymap.loadedProfile).toBe(0);
-    await diag.applyRestore({ payload } as never);
+    const sel: Selection = { kind: 'restore', targets: [{ from: 0, to: 1, name: false }], macros: false, settings: false };
+    const planned = planBoard(source, read.board, sel, read.ctx);
+    expect(planned.ok).toBe(true);
+    if (!planned.ok) return;
+    const res = await ops.run(source, sel, planned.plan, 'restore');
+    expect(res).toMatchObject({ code: 'done', wrote: true });
     expect(await device.withTransport((t) => t.getKeycode(Q, 0))).toBe(code0);
   }, 15000);
 
   it('X2: a failed performance read aborts the restore before anything is written', async () => {
     const mock = await connectMock();
     const device = useDeviceStore();
-    const diag = useDiagnosticsStore();
-    const payload = await diag.generateBackup();
-    const before = payload.performance[Q.id].normalPress;
-    payload.performance[Q.id].normalPress = Math.round((before > 2 ? before - 0.5 : before + 0.5) * 100) / 100;
-    payload.keymap[0][Q.id] = payload.keymap[0][Q.id] === 0x0004 ? 0x0005 : 0x0004;
+    const ops = useBoardOpsStore();
+    const read = await ops.read();
+    expect(read.code).toBe('done');
+    if (read.code !== 'done') return;
+    const source = liveSource(read.board);
+    const before = source.profiles[0].travel![Q.id].normalPress;
+    source.profiles[0].travel![Q.id] = {
+      ...source.profiles[0].travel![Q.id],
+      normalPress: Math.round((before > 2 ? before - 0.5 : before + 0.5) * 100) / 100,
+    };
+    source.profiles[0].keymap![0][Q.id] = source.profiles[0].keymap![0][Q.id] === 0x0004 ? 0x0005 : 0x0004;
+    const sel: Selection = { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false };
+    const planned = planBoard(source, read.board, sel, read.ctx);
+    expect(planned.ok).toBe(true);
+    if (!planned.ok) return;
     const setKeycode = vi.spyOn(mock, 'setKeycode');
     const setPerformance = vi.spyOn(mock, 'setPerformance');
     vi.spyOn(mock, 'getPerformance').mockRejectedValueOnce(new Error('usb hiccup'));
-    await expect(diag.applyRestore({ payload } as never)).rejects.toThrow(tr('diagnostics.importUnreadable'));
+    const res = await ops.run(source, sel, planned.plan, 'restore');
+    expect(res).toMatchObject({ code: 'notStarted', reason: 'readError' });
     expect(setKeycode).not.toHaveBeenCalled();
     expect(setPerformance).not.toHaveBeenCalled();
     expect((await device.withTransport((t) => t.getPerformance(Q))).normalPress).toBeCloseTo(before, 3);

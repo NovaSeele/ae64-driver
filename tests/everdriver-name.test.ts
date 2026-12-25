@@ -18,11 +18,12 @@ import { GITHUB_KEYBOARD_INFO_ISSUE_URL } from '../src/data/keyboardExport';
 import { FIRMWARE_LOCK, deviceLockName } from '../src/protocol/tabLock';
 import { CONFIG_USAGE, CONFIG_USAGE_PAGE, PRODUCT_ID_MAX, VENDOR_ID, type Ae64Transport } from '../src/protocol';
 import { useDeviceStore } from '../src/stores/device';
-import { useDiagnosticsStore } from '../src/stores/diagnostics';
+import { useBoardOpsStore } from '../src/stores/boardOps';
+import { parseBackup } from '../src/lib/boardBackup';
 import { useToast } from '../src/components/ui/toast';
 import DeviceCard from '../src/components/shell/DeviceCard.vue';
 import DataLocation from '../src/components/settings/DataLocation.vue';
-import DiagnosticsPage from '../src/pages/DiagnosticsPage.vue';
+import ProfilesPage from '../src/pages/ProfilesPage.vue';
 import { createPiniaTracker, fakeProfilePollInterval } from './helpers/stopProfilePoll';
 
 // Backups read hundreds of packets; answer on the next microtask like tests/diagnostics.test.ts.
@@ -150,11 +151,11 @@ describe('EVD A.3: new export file names and old settings file compatibility', (
     expect(JSON.parse(exp.json).app).toBe('ae64-control');
   });
 
-  it('names Diagnostics backup files everdriver-backup-…json and still reads an old backup', async () => {
+  it('names Profile backup files everdriver-backup-…json and still reads an old v1 backup', async () => {
     const device = useDeviceStore();
     await device.connectDemo('max');
     const router = createRouter({ history: createMemoryHistory(), routes });
-    await router.push('/diagnostics');
+    await router.push('/profiles');
     await router.isReady();
 
     URL.createObjectURL = vitest.fn(() => 'blob:test');
@@ -164,20 +165,24 @@ describe('EVD A.3: new export file names and old settings file compatibility', (
       downloadedName = this.download;
     });
 
-    wrapper = mount(DiagnosticsPage, { global: { plugins: [router] }, attachTo: document.body });
+    wrapper = mount(ProfilesPage, { global: { plugins: [router] }, attachTo: document.body });
     await flushPromises();
 
-    const exportBtn = wrapper.findAll('button').find((b) => b.text().includes(t('diagnostics.exportButton')))!;
+    const exportBtn = wrapper.get('[data-test="bk-download"]');
     await exportBtn.trigger('click');
     await vitest.waitFor(() => expect(downloadedName).not.toBe(''), { timeout: 10_000 });
-    expect(downloadedName).toMatch(/^everdriver-backup-.+-\d{8}\.json$/);
+    expect(downloadedName).toMatch(/^everdriver-backup-\d{8}\.json$/);
 
-    // A backup saved by an older build (old filename, same JSON schema) still parses and diffs cleanly.
-    const diag = useDiagnosticsStore();
-    const payload = await diag.generateBackup();
-    const diff = await diag.parseAndDiffBackup(JSON.stringify(payload));
-    expect(diff.refused).toBeNull();
-    expect(diff.payload.boardIdHex).toBe(payload.boardIdHex);
+    // A real v1 backup saved by an older build (appName: 'ae64max', schemaVersion: 1) still parses cleanly.
+    const ops = useBoardOpsStore();
+    expect(ops.lastRead).not.toBeNull();
+    const v1Json = readFileSync(resolve('tests/fixtures/v1-backup-max.json'), 'utf8');
+    const parsed = parseBackup(v1Json, ops.lastRead!.ctx);
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.version).toBe(1);
+      expect(parsed.source.boardIdHex).toBe(device.info!.boardIdHex);
+    }
   });
 
   it('still imports an old settings file (app: "ae64-control", name ae64-control-settings-…)', async () => {

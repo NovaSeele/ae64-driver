@@ -16,7 +16,7 @@ export const firmwareEn: Record<keyof typeof firmwareVi, string> = {
   'fw.dev.modeBoot': 'Update mode',
   'fw.dev.copy': 'Copy info',
   'fw.note.title': 'Before you update',
-  'fw.note.backup': 'Back up the configuration of all 4 profiles on the Diagnostics page.',
+  'fw.note.backup': 'Back up the configuration of all 4 profiles on the Profile page.',
   'fw.note.backupLink': 'Open Backup & Restore',
   'fw.note.calib': 'After the update, every key needs calibrating again.',
   'fw.note.cable': 'Do not unplug the cable or let the computer sleep while writing (about 20 seconds).',

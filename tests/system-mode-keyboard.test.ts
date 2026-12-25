@@ -7,7 +7,6 @@ import { createPinia, setActivePinia } from 'pinia';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { createMemoryHistory, createRouter } from 'vue-router';
 import KeymapPage from '../src/pages/KeymapPage.vue';
-import DiagnosticsPage from '../src/pages/DiagnosticsPage.vue';
 import KeyPicker from '../src/components/ui/KeyPicker.vue';
 import { routes } from '../src/router';
 import { MockTransport, PHYSICAL_KEYS, SAVE_GROUP, TransportTimeoutError } from '../src/protocol';
@@ -21,7 +20,6 @@ import { useSettingsStore } from '../src/stores/settings';
 import { useLightingStore } from '../src/stores/lighting';
 import { useHistoryStore } from '../src/stores/history';
 import { ReportedError, useSyncStore, type SyncJob } from '../src/stores/sync';
-import { RestoreRefusedError, useDiagnosticsStore } from '../src/stores/diagnostics';
 import { useSelectionStore } from '../src/stores/selection';
 import { useMkbwStore } from '../src/stores/mkbw';
 import { useToast } from '../src/components/ui/toast';
@@ -56,11 +54,8 @@ const hexPrefix = (bytes: ArrayLike<number>, n = 3) =>
 const keyByName = (name: string) => PHYSICAL_KEYS.find((k) => k.name === name)!;
 const keyByPos = (row: number, col: number) => PHYSICAL_KEYS.find((k) => k.row === row && k.col === col)!;
 
-const KEY_ESC = PHYSICAL_KEYS[0];
 const KEY_Q = keyByName('Q');
 const KEY_W = keyByName('W');
-const KEY_E = keyByName('E');
-const KEY_TAB = keyByName('Tab');
 const KEY_LWIN = keyByPos(5, 1); // Main: LWin 0xe3 (Win) vs LAlt 0xe2 (Mac)
 
 function clearToasts(): void {
@@ -602,179 +597,6 @@ describe.each([true, false])('AE64 keyboard-initiated mode switch (keymapBanks=%
     expect(keymap.values[0][KEY_LWIN.id]).toBe(0xe3);
   });
 
-  it('(M) §2.4 Backup: mode changed mid-backup rejects with diagnostics.backupModeChanged and returns no payload', async () => {
-    const mock = await connectAe64(keymapBanks);
-    const diag = useDiagnosticsStore();
-
-    const origMacro = MockTransport.prototype.getMacroMeta;
-    vi.spyOn(mock, 'getMacroMeta').mockImplementation(async (slot: number) => {
-      if (slot === 0) mock.handle([0x02, 0x04, 0x02, 0x01]);
-      return origMacro.call(mock, slot);
-    });
-
-    await expect(diag.generateBackup()).rejects.toThrow(t('diagnostics.backupModeChanged'));
-    expect(diag.isExporting).toBe(false);
-  });
-
-  it('(M) §2.5 Restore: mode changed before main session writes nothing (and skips redundant 02 04 02 when already in old mode), errors restoreModeChanged, and follows', async () => {
-    // Case 1: Same-mode restore (0 -> 0), board flips to 1 right before main session -> 0 writes, follows 1, 1 toast.
-    {
-      const mock = await connectAe64(keymapBanks);
-      const device = useDeviceStore();
-      const diag = useDiagnosticsStore();
-      const settings = useSettingsStore();
-      const toast = useToast();
-
-      const payload = await diag.generateBackup();
-      payload.keymap[0][KEY_Q.id] = 0x0005;
-      const diff = await diag.parseAndDiffBackup(JSON.stringify(payload));
-      const winBefore = snapshotBank(mock, 0);
-      const macBefore = snapshotBank(mock, 1);
-
-      const origGetProfile = MockTransport.prototype.getActiveProfile;
-      vi.spyOn(mock, 'getActiveProfile').mockImplementationOnce(async () => {
-        mock.handle([0x02, 0x04, 0x02, 0x01]);
-        return origGetProfile.call(mock);
-      });
-      clearToasts();
-      const writes = captureWrites(mock);
-      await expect(diag.applyRestore(diff)).rejects.toThrow(
-        t('diagnostics.restoreModeChanged', { mode: t('settings.systemModeMac') }),
-      );
-      expect(writes).toEqual([]);
-      expect(bankOf(mock, 0)).toEqual(winBefore);
-      expect(bankOf(mock, 1)).toEqual(macBefore);
-      expect(device.keyboardMode).toBe(1);
-      expect(settings.systemMode).toBe(1);
-      expect(toast.items.value).toHaveLength(1);
-    }
-
-    // Case 2: Mode-changing restore (0 -> 1), board switches back to old mode (0) after B2/B3 before main session ->
-    // 0 further writes (no redundant 02 04 02 00), rejects restoreModeChanged(Windows), follows 0 with 1 toast.
-    {
-      setActivePinia(createPinia());
-      const mock = await connectAe64(keymapBanks);
-      const device = useDeviceStore();
-      const diag = useDiagnosticsStore();
-      const settings = useSettingsStore();
-      const toast = useToast();
-
-      await mock.setSystemMode(1);
-      const payload = await diag.generateBackup();
-      payload.keymap[0][KEY_Q.id] = 0x0005;
-      await mock.setSystemMode(0);
-      const diff = await diag.parseAndDiffBackup(JSON.stringify(payload));
-      const winBefore = snapshotBank(mock, 0);
-      const macBefore = snapshotBank(mock, 1);
-
-      const origGetProfile = MockTransport.prototype.getActiveProfile;
-      let profileReads = 0;
-      let writesAfterB2: string[] = [];
-      vi.spyOn(mock, 'getActiveProfile').mockImplementation(async () => {
-        profileReads++;
-        if (profileReads === 2) {
-          writesAfterB2 = captureWrites(mock);
-          mock.handle([0x02, 0x04, 0x02, 0x00]);
-        }
-        return origGetProfile.call(mock);
-      });
-      clearToasts();
-      await expect(diag.applyRestore(diff)).rejects.toThrow(
-        t('diagnostics.restoreModeChanged', { mode: t('settings.systemModeWin') }),
-      );
-      expect(writesAfterB2).toEqual([]); // already in old mode 0: 0 further writes!
-      expect(bankOf(mock, 0)).toEqual(winBefore);
-      expect(bankOf(mock, 1)).toEqual(macBefore);
-      expect(device.keyboardMode).toBe(0);
-      expect(settings.systemMode).toBe(0);
-      expect(toast.items.value).toHaveLength(1);
-    }
-
-    // Case 3: Pre-plan loadedMode mismatch -> importUnreadable with 0 writes.
-    {
-      setActivePinia(createPinia());
-      const mock = await connectAe64(keymapBanks);
-      const diag = useDiagnosticsStore();
-      const keymap = useKeymapStore();
-      const payload = await diag.generateBackup();
-      payload.keymap[0][KEY_Q.id] = 0x0005;
-      const diff = await diag.parseAndDiffBackup(JSON.stringify(payload));
-      const origLoad = keymap.load;
-      vi.spyOn(keymap, 'load').mockImplementationOnce(async (force?: boolean) => {
-        await origLoad(force);
-        keymap.loadedMode = 1;
-      });
-      const writes = captureWrites(mock);
-      await expect(diag.applyRestore(diff)).rejects.toThrow(t('diagnostics.importUnreadable'));
-      expect(writes).toEqual([]);
-    }
-  });
-
-  it('(M) §3: same-mode restore updates importDiff.factory & open DiagnosticsPage dialog (clears checkbox) when factory keys changed', async () => {
-    const mock = await connectAe64(keymapBanks);
-    const diag = useDiagnosticsStore();
-    const toast = useToast();
-
-    const payload = await diag.generateBackup();
-    payload.keymap[0][KEY_Q.id] = 0x0005;
-    payload.keymap[0][KEY_E.id] = 0x0008;
-
-    const router = createRouter({ history: createMemoryHistory(), routes });
-    await router.push('/diagnostics');
-    await router.isReady();
-    const wrapper = mount(DiagnosticsPage, { global: { plugins: [router] }, attachTo: document.body });
-    activeWrappers.push(wrapper);
-    await flushPromises();
-
-    // Open import dialog via file input while key E is a normal key (factory list is empty!).
-    const file = new File([JSON.stringify(payload)], 'backup.json', { type: 'application/json' });
-    Object.defineProperty(file, 'text', { value: () => Promise.resolve(JSON.stringify(payload)) });
-    const input = wrapper.find('input[type="file"]');
-    Object.defineProperty(input.element, 'files', { value: [file], configurable: true });
-    await input.trigger('change');
-    await vi.waitFor(() => {
-      expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
-    });
-    expect(diag.importDiff?.factory).toEqual([]);
-    expect(document.body.querySelector('[data-test="restore-factory"]')).toBeNull();
-
-    // Before user clicks Apply, key E on the keyboard (SAME mode 0) changes to a factory code 0xF200!
-    bankOf(mock, 0)[0][KEY_E.row][KEY_E.col] = 0xf200;
-
-    const writes = captureWrites(mock);
-    clearToasts();
-    const applyBtn = () => {
-      const buttons = [...document.body.querySelectorAll<HTMLButtonElement>('.diag-diff-actions button')];
-      return buttons[buttons.length - 1];
-    };
-    applyBtn().click();
-    await vi.waitFor(() => {
-      expect(toast.items.value.some((x) => x.text === t('diagnostics.restoreFactoryUnconfirmed'))).toBe(true);
-    });
-    await flushPromises();
-
-    // 0 writes; importDiff.factory now lists key E; open dialog shows key E with checkbox UNCHECKED and Apply DISABLED!
-    expect(writes).toEqual([]);
-    expect(diag.importDiff?.factory.map((f) => f.id)).toEqual([KEY_E.id]);
-    const factoryBox = document.body.querySelector('[data-test="restore-factory"]');
-    expect(factoryBox).not.toBeNull();
-    expect(factoryBox!.textContent).toContain(KEY_E.name);
-    const checkbox = factoryBox!.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
-    expect(checkbox.checked).toBe(false);
-    expect(applyBtn().disabled).toBe(true);
-
-    // Tick checkbox -> Apply enables -> retry succeeds!
-    checkbox.click();
-    await flushPromises();
-    expect(applyBtn().disabled).toBe(false);
-    applyBtn().click();
-    await vi.waitFor(() => {
-      expect(document.body.querySelector('[role="dialog"]')).toBeNull();
-    });
-    expect(await mock.getKeycode(KEY_Q, 0)).toBe(0x0005);
-    expect(await mock.getKeycode(KEY_E, 0)).toBe(0x0008);
-  });
-
   it('(M) §2.2: without a loaded keymap the keycaps still follow the new mode, and the keymap is not read', async () => {
     const mock = await connectAe64(keymapBanks);
     const device = useDeviceStore();
@@ -1064,15 +886,6 @@ describe('pollKind and isProfilePoll cover both 02 03 01 and 02 04 01', () => {
 describe('§4 exact i18n texts in vi, en, and zh', () => {
   it('matches every text in the brief table verbatim across vi, en, and zh', async () => {
     await setLocale('vi');
-    expect(t('diagnostics.restoreFactoryUnconfirmed')).toBe(
-      'Chưa khôi phục: danh sách phím nhà máy sẽ bị ghi đè đã thay đổi. Xem lại rồi xác nhận.',
-    );
-    expect(t('diagnostics.backupModeChanged')).toBe(
-      'Bàn phím đã đổi chế độ Windows/macOS trong lúc sao lưu. Hãy thử lại.',
-    );
-    expect(t('diagnostics.restoreModeChanged', { mode: t('settings.systemModeMac') })).toBe(
-      `Chưa khôi phục vì bàn phím đã chuyển sang chế độ ${t('settings.systemModeMac')}.`,
-    );
     expect(t('device.keyboardMode', { mode: t('settings.systemModeWin') })).toBe(
       `Bàn phím đã tự chuyển sang chế độ ${t('settings.systemModeWin')}.`,
     );
@@ -1081,15 +894,6 @@ describe('§4 exact i18n texts in vi, en, and zh', () => {
     );
 
     await setLocale('en');
-    expect(t('diagnostics.restoreFactoryUnconfirmed')).toBe(
-      'Not restored: the list of factory keys to overwrite has changed. Check it, then confirm.',
-    );
-    expect(t('diagnostics.backupModeChanged')).toBe(
-      'The keyboard switched its Windows/macOS mode during the backup. Try again.',
-    );
-    expect(t('diagnostics.restoreModeChanged', { mode: t('settings.systemModeMac') })).toBe(
-      'Not restored: the keyboard switched to macOS mode.',
-    );
     expect(t('device.keyboardMode', { mode: t('settings.systemModeWin') })).toBe(
       'The keyboard switched to Windows mode by itself.',
     );
@@ -1101,15 +905,6 @@ describe('§4 exact i18n texts in vi, en, and zh', () => {
     );
 
     expect(await setLocale('zh')).toBe('ok');
-    expect(t('diagnostics.restoreFactoryUnconfirmed')).toBe(
-      '未恢复：将被覆盖的出厂键列表已变化。请检查后确认。',
-    );
-    expect(t('diagnostics.backupModeChanged')).toBe(
-      '备份期间键盘切换了 Windows/macOS 模式。请重试。',
-    );
-    expect(t('diagnostics.restoreModeChanged', { mode: t('settings.systemModeMac') })).toBe(
-      `未恢复：键盘已切换到 ${t('settings.systemModeMac')} 模式。`,
-    );
     expect(t('device.keyboardMode', { mode: t('settings.systemModeWin') })).toBe(
       `键盘已自行切换到 ${t('settings.systemModeWin')} 模式。`,
     );
@@ -1148,32 +943,6 @@ describe('§5 b25bb8f fault-injection gap tests', () => {
     expect(writes2).toEqual([]);
     expect(await mock2.getKeycode(KEY_Q, 0)).toBe(0x0006);
     void mock1;
-  });
-
-  it('gap 2: revertMode when board echoes 02 04 02 00 but keeps mode 1 rejects with restoreFailedUnsaved (kills replacing read-back with back=true)', async () => {
-    const mock = await connectAe64(true);
-    const diag = useDiagnosticsStore();
-
-    // Create a mode-1 backup that will be refused in B3 (unassignable keycode 0xF204) after B2 switched to mode 1.
-    await mock.setSystemMode(1);
-    const payload = await diag.generateBackup();
-    payload.keymap[0][KEY_ESC.id] = 0xf204;
-    await mock.setSystemMode(0);
-    const diff = await diag.parseAndDiffBackup(JSON.stringify(payload));
-
-    // In revertMode, board echoes 02 04 02 00 without error, yet keeps systemMode = 1!
-    const origSetMode = MockTransport.prototype.setSystemMode;
-    vi.spyOn(mock, 'setSystemMode').mockImplementation(async (m: number) => {
-      if (m === 0) return; // echo OK, but do NOT switch the mock's mode back from 1 to 0!
-      await origSetMode.call(mock, m);
-    });
-
-    const err = await diag.applyRestore(diff).then(() => null, (e: Error) => e);
-    expect(err).not.toBeNull();
-    expect(err).not.toBeInstanceOf(RestoreRefusedError);
-    expect(err!.message).toContain(t('diagnostics.secSettings'));
-    expect(err!.message).toMatch(/Unplug the keyboard/);
-    expect(await mock.getSystemMode()).toBe(1);
   });
 
   it('gap 3: keymap edit queued while batch 1 (before last:true mode change) is writing lands in old bank BEFORE 02 04 02 (kills removing drainNormalQueued)', async () => {
@@ -1224,31 +993,6 @@ describe('§5 b25bb8f fault-injection gap tests', () => {
     expect(bankOf(mock, 0)[0][KEY_Q.row][KEY_Q.col]).toBe(0x0005);
     expect(bankOf(mock, 0)[0][KEY_W.row][KEY_W.col]).toBe(0x0006);
     expect(bankOf(mock, 1)).toEqual(macBefore);
-  });
-
-  it('gap 4: profile moved on keyboard before restore B2 mode write -> 0 writes (no 02 04 02) and follows moved profile (kills removing B2 profile check)', async () => {
-    const mock = await connectAe64(true);
-    const device = useDeviceStore();
-    const diag = useDiagnosticsStore();
-
-    await mock.setSystemMode(1);
-    const payload = await diag.generateBackup();
-    payload.keymap[0][KEY_Q.id] = 0x0005;
-    await mock.setSystemMode(0);
-    const diff = await diag.parseAndDiffBackup(JSON.stringify(payload));
-
-    // Switch keyboard profile 0 -> 1 right before B2's getActiveProfile() check!
-    const origGetProfile = MockTransport.prototype.getActiveProfile;
-    vi.spyOn(mock, 'getActiveProfile').mockImplementationOnce(async () => {
-      mock.handle([0x02, 0x03, 0x02, 1]);
-      return origGetProfile.call(mock);
-    });
-
-    const writes = captureWrites(mock);
-    await expect(diag.applyRestore(diff)).rejects.toThrow(t('diagnostics.restoreProfileChanged', { n: 2 }));
-    expect(writes).toEqual([]); // 0 writes — 02 04 02 was NEVER sent!
-    expect(await mock.getSystemMode()).toBe(0);
-    expect(device.activeProfile).toBe(1);
   });
 });
 
@@ -1792,37 +1536,6 @@ describe('G1–G15: review fault-injection gap coverage', () => {
     expect(toast.items.value).toEqual([]);
   });
 
-  it('G5* (R2): restore refuses post-switch B3 plan when loadedMode !== nextMode, reverts mode, writes 0 keycodes', async () => {
-    const mock = await connectAe64(true);
-    const diag = useDiagnosticsStore();
-    const keymap = useKeymapStore();
-
-    await mock.setSystemMode(1);
-    const payload = await diag.generateBackup();
-    payload.keymap[0][KEY_Q.id] = 0x0005;
-    await mock.setSystemMode(0);
-    const diff = await diag.parseAndDiffBackup(JSON.stringify(payload));
-
-    const winBefore = snapshotBank(mock, 0);
-    const macBefore = snapshotBank(mock, 1);
-
-    const origLoad = keymap.load;
-    let loadCalls = 0;
-    vi.spyOn(keymap, 'load').mockImplementation(async (force?: boolean) => {
-      loadCalls++;
-      await origLoad(force);
-      // 1st call is pre-plan (mode 0); 2nd call is B3 after mode switched to 1 -> simulate stale loadedMode 0.
-      if (loadCalls === 2) keymap.loadedMode = 0;
-    });
-
-    const writes = captureWrites(mock);
-    await expect(diag.applyRestore(diff)).rejects.toThrow(t('diagnostics.importUnreadable'));
-    expect(writes.filter((w) => w.startsWith('03 04'))).toEqual([]);
-    expect(await mock.getSystemMode()).toBe(0);
-    expect(bankOf(mock, 0)).toEqual(winBefore);
-    expect(bankOf(mock, 1)).toEqual(macBefore);
-  });
-
   it('G6* (D6): non-timeout/non-noEcho error on first generic 02 04 01 leaves modeReads "unknown" and next read still asks', async () => {
     const mock = createGenericMock('g60', { latencyMs: 0, keymapBanks: true });
     // Fail the connect-time facts read's 02 04 01 with a non-timeout/non-noEcho error so modeReads stays 'unknown'
@@ -2148,149 +1861,6 @@ describe('G1–G15: review fault-injection gap coverage', () => {
       expect(sent).toEqual([]);
       expect(settings.loaded).toBe(true);
       expect(settings.answered.systemMode).toBe(false);
-    }
-  });
-
-  it('G14* (R4, R5, R7, R8): restore follows mode change that stopped it (R4), not a mode it put back itself (R5), and shows new factory list + key count after switch (R7, R8)', async () => {
-    // R4: restore stopped by mode change calls followKeyboardMode before finally reloads (still followed even if reloads fail).
-    {
-      const mock = await connectAe64(true);
-      const device = useDeviceStore();
-      const diag = useDiagnosticsStore();
-      const keymap = useKeymapStore();
-      const settings = useSettingsStore();
-      const toast = useToast();
-
-      const payload = await diag.generateBackup();
-      payload.keymap[0][KEY_Q.id] = 0x0005;
-      const diff = await diag.parseAndDiffBackup(JSON.stringify(payload));
-
-      const origGetProfile = MockTransport.prototype.getActiveProfile;
-      vi.spyOn(mock, 'getActiveProfile').mockImplementationOnce(async () => {
-        mock.handle([0x02, 0x04, 0x02, 0x01]);
-        return origGetProfile.call(mock);
-      });
-      const origLoad = keymap.load;
-      let loadCalls = 0;
-      let modeAtFinallyLoad: number | null = null;
-      vi.spyOn(keymap, 'load').mockImplementation(async (force?: boolean) => {
-        loadCalls++;
-        if (loadCalls === 1) return origLoad(force);
-        // 2nd call is finally's reload: followKeyboardMode must ALREADY have moved keyboardMode to 1.
-        modeAtFinallyLoad = device.keyboardMode;
-        throw new Error('reload failed');
-      });
-      const origSettingsLoad = settings.load;
-      let settingsCalls = 0;
-      vi.spyOn(settings, 'load').mockImplementation(async () => {
-        settingsCalls++;
-        if (settingsCalls === 1) return origSettingsLoad();
-        throw new Error('settings reload failed');
-      });
-
-      clearToasts();
-      await expect(diag.applyRestore(diff)).rejects.toThrow(
-        t('diagnostics.restoreModeChanged', { mode: t('settings.systemModeMac') }),
-      );
-      expect(modeAtFinallyLoad).toBe(1);
-      expect(device.keyboardMode).toBe(1);
-      expect(settings.systemMode).toBe(1);
-      expect(toast.items.value).toHaveLength(1);
-      expect(toast.items.value[0].text).toBe(t('device.keyboardMode', { mode: t('settings.systemModeMac') }));
-      await device.disconnect({ flush: false });
-    }
-
-    // R5: mode-changing restore (0 -> 1) sees unexpected mode 2 in main session, puts board back to 0 itself -> does NOT follow 2!
-    {
-      setActivePinia(createPinia());
-      clearToasts();
-      const mock = await connectAe64(true);
-      const device = useDeviceStore();
-      const diag = useDiagnosticsStore();
-      const settings = useSettingsStore();
-      const toast = useToast();
-
-      await mock.setSystemMode(1);
-      const payload = await diag.generateBackup();
-      payload.keymap[0][KEY_Q.id] = 0x0005;
-      await mock.setSystemMode(0);
-      const diff = await diag.parseAndDiffBackup(JSON.stringify(payload));
-
-      const origGetProfile = MockTransport.prototype.getActiveProfile;
-      let profileCalls = 0;
-      vi.spyOn(mock, 'getActiveProfile').mockImplementation(async () => {
-        profileCalls++;
-        if (profileCalls === 2) mock.handle([0x02, 0x04, 0x02, 0x02]); // mode 2: neither expected 1 nor old 0
-        return origGetProfile.call(mock);
-      });
-      const followSpy = vi.spyOn(device, 'followKeyboardMode');
-      clearToasts();
-      await expect(diag.applyRestore(diff)).rejects.toThrow(
-        t('diagnostics.restoreModeChanged', { mode: t('settings.systemModeWin') }),
-      );
-      expect(followSpy).not.toHaveBeenCalled();
-      expect(await mock.getSystemMode()).toBe(0);
-      expect(device.keyboardMode).toBe(0);
-      expect(settings.systemMode).toBe(0);
-      expect(toast.items.value).toEqual([]);
-      await device.disconnect({ flush: false });
-    }
-
-    // R7, R8: refusal after mode switch updates importDiff.factory, keymapDiffCount, settingsDiffCount and the open dialog.
-    {
-      setActivePinia(createPinia());
-      clearToasts();
-      const mock = await connectAe64(true);
-      const diag = useDiagnosticsStore();
-
-      await mock.setSystemMode(1);
-      const payload = await diag.generateBackup();
-      payload.keymap[1][KEY_Q.id] = 0x0005;
-      payload.keymap[2][KEY_TAB.id] = 0x0004;
-      payload.globalSettings.systemMode = 1;
-      await mock.setSystemMode(0);
-
-      bankOf(mock, 0)[1][KEY_Q.row][KEY_Q.col] = 0xf20a; // factory key in mode 0
-      bankOf(mock, 1)[2][KEY_TAB.row][KEY_TAB.col] = 0xf200; // different factory key in mode 1
-      await useKeymapStore().load(true);
-
-      const router = createRouter({ history: createMemoryHistory(), routes });
-      await router.push('/diagnostics');
-      await router.isReady();
-      const wrapper = mount(DiagnosticsPage, { global: { plugins: [router] }, attachTo: document.body });
-      activeWrappers.push(wrapper);
-      await flushPromises();
-
-      const file = new File([JSON.stringify(payload)], 'mac.json', { type: 'application/json' });
-      Object.defineProperty(file, 'text', { value: () => Promise.resolve(JSON.stringify(payload)) });
-      const input = wrapper.find<HTMLInputElement>('input[type="file"]').element;
-      Object.defineProperty(input, 'files', { value: [file], configurable: true });
-      input.dispatchEvent(new Event('change'));
-      await vi.waitFor(() => expect(document.body.querySelector('.dlg__panel')).not.toBeNull());
-
-      // Against mode 0 bank, Win/Mac differences inflate keymapDiffCount well past 2.
-      expect(diag.importDiff!.keymapDiffCount).toBeGreaterThan(2);
-      const panel = () => document.body.querySelector<HTMLElement>('.dlg__panel')!;
-      const applyBtn = () => [...panel().querySelectorAll<HTMLButtonElement>('button')]
-        .find((b) => b.textContent?.trim() === t('diagnostics.importConfirm'))!;
-
-      panel().querySelector<HTMLInputElement>('[data-test="restore-factory"] input[type="checkbox"]')!.click();
-      await flushPromises();
-      applyBtn().click();
-      await vi.waitFor(() => expect(diag.isRestoring).toBe(false));
-      await flushPromises();
-
-      // After B3 refusal in mode 1 bank: exact target key count (2), settings count (1 = systemMode), new factory list.
-      expect(diag.importDiff!.keymapDiffCount).toBe(2);
-      expect(diag.importDiff!.settingsDiffCount).toBe(1);
-      expect(diag.importDiff!.factory).toEqual([{ layer: 2, id: KEY_TAB.id, code: 0x0004, factory: 0xf200 }]);
-      expect(panel().textContent).toContain(t('diagnostics.importDiffKeymap', { n: 2 }));
-      expect(panel().textContent).toContain(t('diagnostics.importDiffSettings', { n: 1 }));
-      const warn = panel().querySelector('[data-test="restore-factory"]')!;
-      expect(warn.textContent).toContain('Fn2 · Tab');
-      expect(warn.textContent).toContain('0xF200');
-      expect(warn.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked).toBe(false);
-      expect(applyBtn().disabled).toBe(true);
     }
   });
 

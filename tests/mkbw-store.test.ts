@@ -27,7 +27,7 @@ import { t as tr } from '../src/i18n/vi';
 import ToastHost from '../src/components/ui/Toast.vue';
 import { useToast } from '../src/components/ui/toast';
 import { useDeviceStore } from '../src/stores/device';
-import { useDiagnosticsStore } from '../src/stores/diagnostics';
+import { useBoardOpsStore } from '../src/stores/boardOps';
 import { useHistoryStore } from '../src/stores/history';
 import { useKeymapStore } from '../src/stores/keymap';
 import {
@@ -2262,8 +2262,8 @@ describe('RG6 v6.19 (S2F-6): No write frame outside a job', () => {
     expect((await mock.getPerformance({ row: 1, col: 0 })).normalPress).toBe(1.5);
   });
 
-  it('case 3: Diagnostics restore called on the store on g60 with writes on sends 0 write frames', async () => {
-    const diag = useDiagnosticsStore();
+  it('case 3: AE64 boardOps read/run called on the store on g60 with writes on returns refused(generic) and sends 0 write frames', async () => {
+    const ops = useBoardOpsStore();
     const keymapStore = useKeymapStore();
     const perfStore = usePerformanceStore();
     const settingsStore = useSettingsStore();
@@ -2284,86 +2284,22 @@ describe('RG6 v6.19 (S2F-6): No write frame outside a job', () => {
       vi.useRealTimers();
     }
 
-    const k0 = device.keys[0];
-    const baseKeymap: Record<number, Record<number, number>> = {
-      0: { ...keymapStore.values[0] },
-      1: { ...keymapStore.values[1] },
-      2: { ...keymapStore.values[2] },
-      3: { ...keymapStore.values[3] },
-    };
-    const basePerf: Record<number, Performance> = {};
-    for (const key of device.keys) basePerf[key.id] = { ...perfStore.values[key.id] };
-    const baseSettings = {
-      systemMode: settingsStore.systemMode,
-      pollingRate: settingsStore.pollingRate,
-      rgbSleep: settingsStore.rgbSleep,
-      shakeOptimization: settingsStore.shakeOptimization,
-    };
-
-    const makeBackup = (overrides: {
-      keymapCode?: number;
-      perfPress?: number;
-      rgbSleep?: number;
-    }) => ({
-      schemaVersion: 1 as const,
-      appName: 'ae64max' as const,
-      boardIdHex: device.info!.boardIdHex,
-      timestamp: new Date().toISOString(),
-      profileIndex: device.activeProfile,
-      profileName: 'Profile 1',
-      globalSettings: {
-        ...baseSettings,
-        ...(overrides.rgbSleep !== undefined ? { rgbSleep: overrides.rgbSleep } : {}),
+    const baseSleep = settingsStore.rgbSleep;
+    const start = mock.frameLog.length;
+    expect(await ops.read()).toEqual({ code: 'refused', reason: 'generic' });
+    expect(await ops.run(
+      {
+        boardIdHex: device.info!.boardIdHex,
+        profiles: [{ index: 0, name: 'Profile 1' }],
+        settings: { rgbSleep: baseSleep === 15 ? 20 : 15 },
       },
-      keymap: {
-        ...baseKeymap,
-        0: {
-          ...baseKeymap[0],
-          ...(overrides.keymapCode !== undefined ? { [k0.id]: overrides.keymapCode } : {}),
-        },
-      },
-      performance: {
-        ...basePerf,
-        ...(overrides.perfPress !== undefined
-          ? { [k0.id]: { ...basePerf[k0.id], normalPress: overrides.perfPress, normalRelease: overrides.perfPress } }
-          : {}),
-      },
-      lighting: { areas: [] },
-      advanced: [],
-      macros: [],
-    });
+      { kind: 'restore', targets: [{ from: 0, to: 0, name: true }], macros: false, settings: true },
+      { mode: null, macros: [], profiles: [], settings: {}, left: [] },
+      'restore',
+    )).toEqual({ code: 'refused', reason: 'generic' });
+    expect(mock.frameLog.slice(start)).toHaveLength(0);
 
-    const nextCode = baseKeymap[0][k0.id] === 0x05 ? 0x06 : 0x05;
-    const nextSleep = baseSettings.rgbSleep === 15 ? 20 : 15;
-
-    // 1. Keymap + perf + rgbSleep diff; 2. Perf-only diff; 3. rgbSleep-only diff (at-once)
-    vi.useFakeTimers();
-    try {
-      const start1 = mock.frameLog.length;
-      await expect(advanceUntilSettled(diag.applyRestore({
-        payload: makeBackup({ keymapCode: nextCode, perfPress: 1.5, rgbSleep: nextSleep }),
-        keymapDiffCount: 1, perfDiffCount: 1, settingsDiffCount: 1, unrestorable: [], factory: [], refused: null,
-      }), { stepMs: 1 })).rejects.toThrow(tr('mkbw.contract.refused'));
-      expect(mock.frameLog.slice(start1).filter((e) => isWriteCommand(e.req))).toHaveLength(0);
-
-      const start2 = mock.frameLog.length;
-      await expect(advanceUntilSettled(diag.applyRestore({
-        payload: makeBackup({ perfPress: 1.5 }),
-        keymapDiffCount: 0, perfDiffCount: 1, settingsDiffCount: 0, unrestorable: [], factory: [], refused: null,
-      }), { stepMs: 1 })).rejects.toThrow(tr('mkbw.contract.refused'));
-      expect(mock.frameLog.slice(start2).filter((e) => isWriteCommand(e.req))).toHaveLength(0);
-
-      const start3 = mock.frameLog.length;
-      await expect(advanceUntilSettled(diag.applyRestore({
-        payload: makeBackup({ rgbSleep: nextSleep }),
-        keymapDiffCount: 0, perfDiffCount: 0, settingsDiffCount: 1, unrestorable: [], factory: [], refused: null,
-      }), { stepMs: 1 })).rejects.toThrow(tr('mkbw.contract.refused'));
-      expect(mock.frameLog.slice(start3).filter((e) => isWriteCommand(e.req))).toHaveLength(0);
-    } finally {
-      vi.useRealTimers();
-    }
-
-    expect(await mock.getRgbSleep()).toBe(baseSettings.rgbSleep);
+    expect(await mock.getRgbSleep()).toBe(baseSleep);
     expect(mkbw.boardStop).toBeNull();
     expect(mkbw.sessionStop).toBeNull();
     expect(mkbw.journal).toHaveLength(0);

@@ -83,7 +83,7 @@ export interface BoardOpsRunOptions {
   homeMode?: number;
 }
 
-const READ_TOTAL_STEPS = PROFILE_SLOTS + 2;
+const READ_TOTAL_STEPS = PROFILE_SLOTS * 4 + 2;
 
 export function planHasWrites(plan: BoardPlan): boolean {
   if (plan.macros.length > 0) return true;
@@ -156,9 +156,11 @@ export const useBoardOpsStore = defineStore('boardOps', () => {
 
   const phase = ref<BoardOpsPhase>('idle');
   const progress = shallowRef<At | null>(null);
+  const step = ref(0);
   const total = ref(0);
   const lastRead = shallowRef<BoardOpsSnapshot | null>(null);
   const needDownloadBoard = shallowRef<LiveBoard | null>(null);
+  const keptCopyVersion = ref(0);
 
   const downloadedFingerprints = new Set<string>();
   let running = false;
@@ -174,6 +176,7 @@ export const useBoardOpsStore = defineStore('boardOps', () => {
     running = false;
     phase.value = 'idle';
     progress.value = null;
+    step.value = 0;
     total.value = 0;
     cleanup?.();
   }
@@ -358,6 +361,7 @@ export const useBoardOpsStore = defineStore('boardOps', () => {
     activeToken = token;
     phase.value = 'reading';
     progress.value = null;
+    step.value = 0;
     total.value = READ_TOTAL_STEPS;
 
     let releaseHold: (() => void) | null = null;
@@ -425,7 +429,10 @@ export const useBoardOpsStore = defineStore('boardOps', () => {
     return withBoardSession<BoardOpsReadResult>(async (t, mineConn, token, info) => {
       const res = await readBoard(t, {
         progress: (at) => {
-          if (activeToken === token) progress.value = at;
+          if (activeToken === token) {
+            progress.value = at;
+            step.value++;
+          }
         },
         modeNote: (m) => {
           if (mineConn === device.connection) device.noteKeyboardMode(m);
@@ -485,7 +492,10 @@ export const useBoardOpsStore = defineStore('boardOps', () => {
     return withBoardSession<BoardOpsRunResult>(async (t, mineConn, token, info) => {
       const initialMode = device.keyboardMode;
       const setProgress = (at: At) => {
-        if (activeToken === token) progress.value = at;
+        if (activeToken === token) {
+          progress.value = at;
+          step.value++;
+        }
       };
       const onModeNote = (m: number) => {
         if (mineConn === device.connection) device.noteKeyboardMode(m);
@@ -542,9 +552,11 @@ export const useBoardOpsStore = defineStore('boardOps', () => {
         return { code: 'done', done: [], current: board1, active: home, wrote: false };
       }
 
-      const added1 = newFactoryKeys(next1, shown);
-      if (added1.length > 0) {
-        return { code: 'review', plan: next1, newFactory: added1, board: board1, ctx };
+      if (next1.mode === null) {
+        const added1 = newFactoryKeys(next1, shown);
+        if (added1.length > 0) {
+          return { code: 'review', plan: next1, newFactory: added1, board: board1, ctx };
+        }
       }
 
       // Step 2: kept copy of the state just read, or already downloaded in this session.
@@ -552,6 +564,7 @@ export const useBoardOpsStore = defineStore('boardOps', () => {
       const keptBefore = keptCopyRaw();
       const copy1 = buildKeptCopy(board1, what, oldMode);
       const saved1 = writeKeptCopy(copy1);
+      if (saved1) keptCopyVersion.value++;
       if (!saved1 && !downloadedFingerprints.has(fp1)) {
         if (mineConn === device.connection) needDownloadBoard.value = board1;
         return { code: 'needDownload', board: board1, fingerprint: fp1, homeMode: oldMode };
@@ -572,6 +585,7 @@ export const useBoardOpsStore = defineStore('boardOps', () => {
           info.finalMode = rev.ok ? oldMode : await t.getSystemMode().catch(() => null);
           if (!rev.ok) info.leftMode = oldMode;
           putKeptCopyRaw(keptBefore); // nothing was written: the copy from before the last write stays the kept one
+          keptCopyVersion.value++;
           return { ok: rev.ok, lost: false };
         };
 
@@ -641,6 +655,7 @@ export const useBoardOpsStore = defineStore('boardOps', () => {
         const fp2 = boardFingerprint(board2);
         const copy2 = buildKeptCopy(board2, what, oldMode);
         const saved2 = writeKeptCopy(copy2);
+        if (saved2) keptCopyVersion.value++;
         if (!saved2 && !downloadedFingerprints.has(fp2)) {
           const rev = await revertToOldMode();
           if (rev.lost) return { code: 'lost' };
@@ -659,6 +674,7 @@ export const useBoardOpsStore = defineStore('boardOps', () => {
       // Step 4: runPlan.
       if (activeToken === token) {
         phase.value = 'writing';
+        step.value = 0;
         total.value = countPlanSections(activePlan);
       }
       if (mineConn === device.connection) needDownloadBoard.value = null;
@@ -801,16 +817,31 @@ export const useBoardOpsStore = defineStore('boardOps', () => {
     };
   }
 
+  function notifyKeptCopyChanged(): void {
+    keptCopyVersion.value++;
+  }
+
   return {
     phase,
     progress,
+    step,
     total,
     lastRead,
     needDownloadBoard,
+    keptCopyVersion,
     read,
     plan,
     run,
     download,
     keptCopy,
+    approxContext: fallbackContext,
+    notifyKeptCopyChanged,
   };
 });
+
+/** Lazy reactive accessor: returns the boardOps store only if already instantiated in the active Pinia. */
+export function getActiveBoardOps(): ReturnType<typeof useBoardOpsStore> | null {
+  const pinia = getActivePinia();
+  if (!(pinia && 'boardOps' in pinia.state.value)) return null;
+  return useBoardOpsStore();
+}

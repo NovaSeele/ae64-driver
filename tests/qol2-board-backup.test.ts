@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import {
@@ -8,8 +10,6 @@ import {
   decodeProfileName,
 } from '../src/protocol/codec';
 import type { AdvancedRecord, Ae64Transport, LedRecord, MacroAction, Performance } from '../src/protocol';
-import { useDeviceStore } from '../src/stores/device';
-import { useDiagnosticsStore } from '../src/stores/diagnostics';
 import {
   BACKUP_MAX_BYTES, backupFileName, buildBackup, parseBackup,
 } from '../src/lib/boardBackup';
@@ -542,32 +542,44 @@ describe('boardBackup', () => {
     expect(seenAdvModes.size).toBe(256);
   }, 15000);
 
-  it('parses a version 1 file produced by diagnostics.generateBackup and partial v1 files', async () => {
-    const device = useDeviceStore();
-    await device.connectDemo();
-    const diag = useDiagnosticsStore();
-    const v1 = await diag.generateBackup();
+  it('parses real version 1 files produced by the old diagnostics.generateBackup (Max and Pro) and partial v1 files', async () => {
+    const maxRaw = readFileSync(resolve('tests/fixtures/v1-backup-max.json'), 'utf8');
+    const proRaw = readFileSync(resolve('tests/fixtures/v1-backup-pro.json'), 'utf8');
+    const v1Max = JSON.parse(maxRaw);
+    const v1Pro = JSON.parse(proRaw);
 
     const { ctx } = await readMockBoard('max');
-    const res = parseBackup(JSON.stringify(v1), ctx);
+    const res = parseBackup(maxRaw, ctx);
     expect(res.ok).toBe(true);
     if (!res.ok) return;
     expect(res.version).toBe(1);
-    expect(res.at).toBe(v1.timestamp);
+    expect(res.at).toBe(v1Max.timestamp);
     expect(res.source.boardIdHex).toBe('0030000d');
     expect(res.source.profiles).toHaveLength(1);
-    expect(res.source.profiles[0].index).toBe(v1.profileIndex);
-    expect(res.source.profiles[0].name).toBe(v1.profileName);
+    expect(res.source.profiles[0].index).toBe(v1Max.profileIndex);
+    expect(res.source.profiles[0].name).toBe(v1Max.profileName);
     expect(res.source.settings).toEqual({
-      systemMode: v1.globalSettings.systemMode,
-      rgbSleep: v1.globalSettings.rgbSleep,
-      shakeOptimization: v1.globalSettings.shakeOptimization,
+      systemMode: v1Max.globalSettings.systemMode,
+      rgbSleep: v1Max.globalSettings.rgbSleep,
+      shakeOptimization: v1Max.globalSettings.shakeOptimization,
     });
     expect(Object.keys(res.source.settings!)).not.toContain('pollingRate');
     expect(Object.keys(res.source.profiles[0].travel![0]).sort()).toEqual([...TRAVEL_FIELDS].sort());
     expect(res.source.profiles[0].lighting).toHaveLength(2);
     expect(Object.keys(res.source.profiles[0].advanced!)).toHaveLength(PHYSICAL_KEYS.length);
     expect(res.source.macros).toHaveLength(MACRO_SLOTS);
+
+    // Real Pro v1 fixture parses on Pro context and refuses on Max context.
+    expect(parseBackup(proRaw, ctx)).toMatchObject({ ok: false, code: 'boardMismatch', fileBoard: '0030000a' });
+    const { ctx: proCtx } = await readMockBoard('pro');
+    const proRes = parseBackup(proRaw, proCtx);
+    expect(proRes.ok).toBe(true);
+    if (!proRes.ok) return;
+    expect(proRes.version).toBe(1);
+    expect(proRes.source.boardIdHex).toBe('0030000a');
+    expect(proRes.source.profiles[0].index).toBe(v1Pro.profileIndex);
+    expect(proRes.source.profiles[0].name).toBe(v1Pro.profileName);
+    expect(proRes.source.macros).toHaveLength(MACRO_SLOTS);
 
     // Minimal v1 file with all optional parts absent.
     const minimal = {

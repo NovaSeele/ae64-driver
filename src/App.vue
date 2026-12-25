@@ -21,6 +21,9 @@ import { startWhatsNew, writeSeenVersion } from './data/whatsNew';
 import { takeMoveDone } from './move/moveDone';
 import { openWhatsNew } from './shell/helpDialog';
 import { useDeviceStore } from './stores/device';
+import { getActiveBoardOps } from './stores/boardOps';
+import { PROFILE_SLOTS } from './lib/boardState';
+import { PART_KEYS } from './lib/boardSummary';
 import { useGamepadStore } from './stores/gamepad';
 import { useHistoryStore } from './stores/history';
 import { useSettingsStore } from './stores/settings';
@@ -48,6 +51,15 @@ const route = useRoute();
 const showRoute = computed(() => device.connected || keepPage.value || route.path === '/switch-list');
 const router = useRouter();
 const update = useUpdateStore();
+const activeBoardOps = computed(() => getActiveBoardOps());
+const boardOpsRunning = computed(() => (activeBoardOps.value?.phase ?? 'idle') !== 'idle');
+const showShellBoardProgress = computed(() => boardOpsRunning.value && route.path !== '/profiles');
+const shellBoardProgressText = computed(() => {
+  const at = activeBoardOps.value?.progress ?? null;
+  if (!at) return t('bk.moving');
+  if (at.profile === null) return t(at.section === 'macros' ? 'bk.macros' : 'bk.settings');
+  return t('bk.progress', { n: at.profile + 1, total: PROFILE_SLOTS, part: t(PART_KEYS[at.section]) });
+});
 // A keyboard found in its bootloader (at connect, or after a lost write) opens the firmware page in rescue mode.
 watch(() => firmware.rescue, (on) => {
   if (on) void router.push({ path: '/firmware', query: { rescue: '1' } });
@@ -174,7 +186,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="shell" :class="{ 'shell--collapsed': collapsed, 'shell--generic': device.support === 'generic' }" :inert="update.state === 'installing' || undefined">
+  <div class="shell" :class="{ 'shell--collapsed': collapsed, 'shell--generic': device.support === 'generic' }" :inert="update.state === 'installing' || boardOpsRunning || undefined">
     <Sidebar v-model:compact="collapsed" />
     <main class="main">
       <Wallpaper />
@@ -202,6 +214,15 @@ onBeforeUnmount(() => {
     <SwitchListConfirmDialog />
     <ToastHost />
     <InstallOverlay :open="update.state === 'installing'" />
+    <Teleport to="body">
+      <div v-if="showShellBoardProgress" class="bk-shell" role="status" aria-live="polite" data-test="board-ops-banner">
+        <IconLoader2 class="main__spin" :size="18" stroke-width="1.6" aria-hidden="true" />
+        <div class="bk-shell__text">
+          <span class="bk-shell__step num">{{ shellBoardProgressText }}</span>
+          <span class="bk-shell__sub">{{ t('bk.moving') }}</span>
+        </div>
+      </div>
+    </Teleport>
   </div>
 </template>
 
@@ -259,4 +280,35 @@ onBeforeUnmount(() => {
 }
 .main__spin { color: var(--acc); animation: main-spin 0.9s linear infinite; }
 @keyframes main-spin { to { transform: rotate(360deg); } }
+.bk-shell {
+  position: fixed;
+  left: 50%;
+  bottom: 20px;
+  transform: translateX(-50%);
+  z-index: 150;
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  max-width: min(520px, calc(100vw - 32px));
+  padding: 12px 16px;
+  border-radius: var(--r-card);
+  background: var(--bg-2);
+  border: 1px solid var(--acc);
+  box-shadow: var(--shadow-case);
+  color: var(--fg-1);
+}
+.bk-shell__text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.bk-shell__step {
+  font-size: var(--fs-label);
+  font-weight: 600;
+}
+.bk-shell__sub {
+  font-size: var(--fs-caption);
+  color: var(--fg-3);
+}
 </style>

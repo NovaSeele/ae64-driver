@@ -3,7 +3,8 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import type { MockTransport } from '../src/protocol';
 import { useDeviceStore } from '../src/stores/device';
-import { useDiagnosticsStore } from '../src/stores/diagnostics';
+import { useBoardFlowStore } from '../src/stores/boardFlow';
+import { useBoardOpsStore } from '../src/stores/boardOps';
 import { useFlashStore } from '../src/stores/flash';
 import { useMacroStore } from '../src/stores/macro';
 
@@ -37,16 +38,19 @@ describe('state reset when the keyboard changes', () => {
     expect(macro.loaded).toBe(true);
   }, 20000);
 
-  it('an import diff computed on one keyboard is gone after switching to another', async () => {
-    // Without the connection watch in the diagnostics store, a Max diff stays restorable on the Pro.
+  it('a board read and open restore dialog from one keyboard are gone after switching to another', async () => {
+    // Without the connection watches in boardOps/boardFlow, a Max read/dialog stays open on the Pro.
     const device = useDeviceStore();
     await device.connectDemo('max');
-    const diag = useDiagnosticsStore();
-    await diag.parseAndDiffBackup(JSON.stringify({ schemaVersion: 1, boardIdHex: device.info!.boardIdHex }));
-    expect(diag.importDiff).not.toBeNull();
+    const ops = useBoardOpsStore();
+    const flow = useBoardFlowStore();
+    await flow.startCopy(0);
+    expect(ops.lastRead).not.toBeNull();
+    expect(flow.dialogOpen).toBe(true);
 
     await device.connectDemo('pro');
-    expect(diag.importDiff).toBeNull();
+    expect(ops.lastRead).toBeNull();
+    expect(flow.dialogOpen).toBe(false);
   }, 20000);
 
   it('flashed keys and their timers do not survive a keyboard change', async () => {

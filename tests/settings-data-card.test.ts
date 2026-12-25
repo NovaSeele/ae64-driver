@@ -7,7 +7,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { createMemoryHistory, createRouter, type Router } from 'vue-router';
 import { routes } from '../src/router';
 import SettingsPage from '../src/pages/SettingsPage.vue';
-import DiagnosticsPage from '../src/pages/DiagnosticsPage.vue';
+import ProfilesPage from '../src/pages/ProfilesPage.vue';
 import { MockTransport } from '../src/protocol';
 import { pageReload } from '../src/data/appSettings';
 import { APPCFG_DONE_KEY } from '../src/data/appcfgDone';
@@ -111,7 +111,7 @@ describe('the card', () => {
     expect(c.findAll('.dl__list li').map((li) => li.text())).toEqual(
       ['theme', 'accent', 'wallpaper', 'locale', 'presets', 'tabs', 'toggles', 'colors', 'sidebar', 'demo', 'typing', 'switches'].map((g) => t(`data.c.${g}` as never)),
     );
-    expect(k.get('a.dl__link').attributes('href')).toBe('/diagnostics?focus=backup');
+    expect(k.get('a.dl__link').attributes('href')).toBe('/profiles?focus=backup');
     expect(c.get('.dl__note').text()).toBe(t('appcfg.note'));
     // Tab order in the card: link → Export → Import → Reset → the Firmware page switch (labs row, DESIGN FW §3.8)
     const focusables = [...p.card().element.querySelectorAll<HTMLElement>('a[href], button')].map((e) => e.getAttribute('aria-label') ?? e.textContent!.trim());
@@ -519,29 +519,43 @@ describe('§3.7: profile names in Settings, read only', () => {
   });
 });
 
-describe('the Diagnostics link (§3.3)', () => {
-  async function diag(query: Record<string, string>) {
+describe('the Profile backup link (§3.3) and old Diagnostics ?focus=backup redirect', () => {
+  async function openProfiles(path: '/profiles' | '/diagnostics', query: Record<string, string>) {
     const device = useDeviceStore();
     await device.connectDemo('max');
     const router: Router = createRouter({ history: createMemoryHistory(), routes });
-    await router.push({ path: '/diagnostics', query });
+    await router.push({ path, query });
+    await router.isReady();
     const scroll = vi.fn();
     Element.prototype.scrollIntoView = scroll;
-    wrapper = mount(DiagnosticsPage, { global: { plugins: [router] }, attachTo: document.body });
+    wrapper = mount(ProfilesPage, { global: { plugins: [router] }, attachTo: document.body });
     await settle();
     return { router, scroll };
   }
 
   it('?focus=backup: the Backup card scrolls to the top, its title has the focus, the query is gone', async () => {
-    const { router, scroll } = await diag({ focus: 'backup', keep: '1' });
-    const title = document.getElementById('diag-backup-title')!;
-    expect(title.textContent).toBe(t('diagnostics.backupTitle'));
+    const { router, scroll } = await openProfiles('/profiles', { focus: 'backup', keep: '1' });
+    const card = document.querySelector<HTMLElement>('[data-test="backup-section"]')!;
+    const title = card.querySelector<HTMLElement>('.card__title')!;
+    expect(title.textContent).toBe(t('bk.title'));
     expect(title.getAttribute('tabindex')).toBe('-1');
     expect(document.activeElement).toBe(title);
     expect(scroll).toHaveBeenCalledTimes(1);
-    expect(scroll.mock.contexts[0]).toBe(title.closest('.card'));
+    expect(scroll.mock.contexts[0]).toBe(card);
     expect(scroll.mock.calls[0][0]).toMatchObject({ block: 'start' });
+    expect(router.currentRoute.value.path).toBe('/profiles');
     expect(router.currentRoute.value.query).toEqual({ keep: '1' });
+  });
+
+  it('old /diagnostics?focus=backup redirects to /profiles, focuses the Backup card, and keeps other query params', async () => {
+    const { router, scroll } = await openProfiles('/diagnostics', { focus: 'backup', keep: '1' });
+    const card = document.querySelector<HTMLElement>('[data-test="backup-section"]')!;
+    const title = card.querySelector<HTMLElement>('.card__title')!;
+    expect(router.currentRoute.value.path).toBe('/profiles');
+    expect(router.currentRoute.value.query).toEqual({ keep: '1' });
+    expect(document.activeElement).toBe(title);
+    expect(scroll).toHaveBeenCalledTimes(1);
+    expect(scroll.mock.contexts[0]).toBe(card);
   });
 
   it.each([[true, 'auto'], [false, 'smooth']] as const)('H-TEST-7: reduced motion %s → the scroll is %s', async (reduce, behavior) => {
@@ -552,7 +566,7 @@ describe('the Diagnostics link (§3.3)', () => {
       addEventListener: () => undefined, removeEventListener: () => undefined, addListener: () => undefined, removeListener: () => undefined, dispatchEvent: () => false,
     })) as unknown as typeof window.matchMedia;
     try {
-      const { scroll } = await diag({ focus: 'backup' });
+      const { scroll } = await openProfiles('/profiles', { focus: 'backup' });
       expect(window.matchMedia).toHaveBeenCalledWith('(prefers-reduced-motion: reduce)');
       expect(scroll).toHaveBeenCalledTimes(1);
       expect(scroll.mock.calls[0][0]).toEqual({ block: 'start', behavior });
@@ -563,8 +577,9 @@ describe('the Diagnostics link (§3.3)', () => {
   });
 
   it('without the query nothing moves', async () => {
-    const { scroll } = await diag({});
+    const { scroll } = await openProfiles('/profiles', {});
+    const title = document.querySelector<HTMLElement>('[data-test="backup-section"] .card__title');
     expect(scroll).not.toHaveBeenCalled();
-    expect(document.activeElement).not.toBe(document.getElementById('diag-backup-title'));
+    expect(document.activeElement).not.toBe(title);
   });
 });

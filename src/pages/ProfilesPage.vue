@@ -3,16 +3,21 @@
 // compare of two profiles opened this session. The keyboard only lets the app read the active profile, so another profile's
 // figures are the snapshot taken when the app left it (performance store, §3.7). Viewing, picking A/B, filtering and
 // scrolling send nothing; the only writes are "Use this profile" (switchProfile) and "Save" (renameProfile), as in the sidebar.
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
-import { IconLock } from '@tabler/icons-vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { RouterLink, useRoute, useRouter } from 'vue-router';
+import { IconArrowRight, IconLock } from '@tabler/icons-vue';
 import PageLayout from '../components/shell/PageLayout.vue';
 import MkbwPageLine from '../components/shell/MkbwPageLine.vue';
 import Card from '../components/ui/Card.vue';
+import BackupSection from '../components/profiles/BackupSection.vue';
+import BoardChangeDialog from '../components/profiles/BoardChangeDialog.vue';
 import ProfileCard from '../components/profiles/ProfileCard.vue';
 import ProfileCompare from '../components/profiles/ProfileCompare.vue';
 import type { CompareProfile } from '../components/profiles/ProfileCompare.vue';
 import { useToast } from '../components/ui/toast';
-import { isMkbwUiShown } from '../lib/mkbwUi';
+import { SETTINGS_MKBW_ROUTE, isMkbwUiShown } from '../lib/mkbwUi';
+import { useBoardFlowStore } from '../stores/boardFlow';
+import { useBoardOpsStore } from '../stores/boardOps';
 import { useCalibrationStore } from '../stores/calibration';
 import { useDeviceStore } from '../stores/device';
 import { useMkbwStore } from '../stores/mkbw';
@@ -24,8 +29,15 @@ import { t } from '../i18n/vi';
 const device = useDeviceStore();
 const perf = usePerformanceStore();
 const calibration = useCalibrationStore();
+const ops = useBoardOpsStore();
+const flow = useBoardFlowStore();
 const toast = useToast();
+// ProfilesPage may be mounted without a router in isolated tests.
+const route = useRoute() as ReturnType<typeof useRoute> | undefined;
+const router = useRouter() as ReturnType<typeof useRouter> | undefined;
+const focusQuery = computed(() => route?.query?.focus);
 const isGeneric = computed(() => device.support === 'generic');
+const canCopy = computed(() => device.support === 'ae64' && device.boardAllowed);
 const showMkbw = computed(() => isMkbwUiShown(device));
 const mkbw = computed(() => (showMkbw.value ? useMkbwStore() : null));
 const profilesUnknown = computed(() => isGeneric.value && device.unknown.profiles);
@@ -45,11 +57,32 @@ function renameNoteOf(i: number): string | null {
   return m.checkJobRow('profileName', [{ target: `profileName:${i}`, before: null }]);
 }
 
+// Settings / Firmware / old Diagnostics ?focus=backup links bring the Backup card into view, focus its heading, and drop the query.
+async function focusBackupIfRequested(): Promise<void> {
+  if (focusQuery.value !== 'backup') return;
+  await nextTick();
+  const card = document.querySelector<HTMLElement>('[data-test="backup-section"]');
+  const title = card?.querySelector<HTMLElement>('.card__title') ?? card;
+  if (title) {
+    if (!title.hasAttribute('tabindex')) title.setAttribute('tabindex', '-1');
+    const reduce = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    card?.scrollIntoView?.({ block: 'start', behavior: reduce ? 'auto' : 'smooth' });
+    title.focus({ preventScroll: true });
+  }
+  if (router && route) {
+    const { focus: _focus, ...query } = route.query;
+    void router.replace({ query });
+  }
+}
+
+watch(focusQuery, () => { void focusBackupIfRequested(); });
+
 // ----- data (§3.2): the active profile is read once (cached); a switch from anywhere reads the new one
 let offProfile: (() => void) | undefined;
 onMounted(() => {
   offProfile = device.onProfileChanged(() => void perf.load(true));
   void perf.load();
+  void focusBackupIfRequested();
 });
 onBeforeUnmount(() => offProfile?.());
 
@@ -78,9 +111,11 @@ const profiles = computed<CompareProfile[]>(() => names.value.map((name, i) => (
 /** Same rule as the sidebar's ProfileSelect: no other write while the keyboard calibrates. */
 const calibrating = computed(() => calibration.phase !== 'idle' || device.calibrationLocked());
 const switching = ref<number | null>(null);
-/** No switch (≈ 70 commands) queued behind a 64-key read, nothing during calibration or another switch. */
-const busy = computed(() => calibrating.value || switching.value !== null || perf.loading);
+const boardBusy = computed(() => ops.phase !== 'idle' || flow.isWorking);
+/** No switch (≈ 70 commands) queued behind a 64-key read, nothing during calibration, backup/restore or another switch. */
+const busy = computed(() => calibrating.value || switching.value !== null || perf.loading || boardBusy.value);
 const editing = ref<number | null>(null);
+watch(boardBusy, (b) => { if (b) editing.value = null; });
 
 async function use(i: number) {
   if (!canSwitch.value || busy.value || i === device.activeProfile) return;
@@ -131,15 +166,26 @@ async function use(i: number) {
               :calibrating="calibrating"
               :can-switch="canSwitch"
               :can-rename="canRenameOf(p.index)"
+              :can-copy="canCopy"
               :rename-note="renameNoteOf(p.index)"
               :editing="editing === p.index"
               @use="use(p.index)"
               @edit="editing = p.index"
               @close="editing = null"
+              @copy="flow.startCopy(p.index)"
             />
           </li>
         </ul>
       </section>
+
+      <BackupSection />
+
+      <Card v-if="showMkbw" data-test="pf-generic-backup">
+        <RouterLink class="pf__moved" :to="SETTINGS_MKBW_ROUTE">
+          <span>{{ t('mkbw.card.title') }} · {{ t('page.settings') }}</span>
+          <IconArrowRight :size="15" stroke-width="1.75" aria-hidden="true" />
+        </RouterLink>
+      </Card>
 
       <section v-if="!profilesUnknown" class="cmp" aria-labelledby="cmp-title">
         <div class="pf__head">
@@ -150,6 +196,7 @@ async function use(i: number) {
         <p class="cmp__note">{{ t('cmp.rtNote') }} {{ t('cmp.notCompared') }}</p>
       </section>
     </div>
+    <BoardChangeDialog />
   </PageLayout>
 </template>
 
@@ -177,4 +224,7 @@ async function use(i: number) {
 /* G2. Compare: drawn like Card, not the Card component (its title is an h3; this one is an h2 beside G1's). */
 .cmp { display: flex; flex-direction: column; gap: var(--s-4); min-width: 0; padding: var(--s-5); background: var(--panel); border: 1px solid var(--line-1); border-radius: var(--r-card); }
 .cmp__note { margin: 0; font-size: var(--fs-caption); color: var(--fg-3); }
+.pf__moved { display: inline-flex; align-items: center; gap: 6px; width: fit-content; color: var(--acc); font-size: var(--fs-label); font-weight: 500; text-decoration: none; border-radius: 4px; }
+.pf__moved:hover { text-decoration: underline; text-underline-offset: 3px; }
+.pf__moved:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 </style>

@@ -606,11 +606,12 @@ describe('B2: mode change (1-bank & 2-bank), kept copy restore, newFactoryKeys, 
       expect(mock.snapshotBoard('ram').profiles[0].keymap[0][q.id]).toBe(r.board.profiles[0].keymap[0][q.id]);
     }
 
-    // 2. Other bank (2-bank keyboard): factory key exists only in macOS bank (1)
+    // 2. Other bank (2-bank keyboard): bank 0 has factory key on Q, bank 1 has DIFFERENT factory key on Esc
     {
       makePinia();
       localStorage.clear();
       const { mock, ops } = await connectMock({ keymapBanks: true, mode: 0 });
+      mock.injectKeycode(0, 1, q, 0xf20a, 0);
       mock.injectKeycode(0, 2, esc, 0xf200, 1);
       mock.syncFlash();
 
@@ -620,8 +621,8 @@ describe('B2: mode change (1-bank & 2-bank), kept copy restore, newFactoryKeys, 
 
       const macFile = toSource(r.board);
       macFile.settings!.systemMode = 1;
+      macFile.profiles[0].keymap![1][q.id] = 0x0005;
       macFile.profiles[0].keymap![2][esc.id] = 0x0004;
-      macFile.profiles[0].keymap![0][q.id] = 0x0005;
       const sel: Selection = { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false };
       const pl = ops.plan(macFile, sel);
       expect(pl.ok).toBe(true);
@@ -636,6 +637,13 @@ describe('B2: mode change (1-bank & 2-bank), kept copy restore, newFactoryKeys, 
       // Old mode (0) MUST be restored and confirmed, with 0 data writes!
       expect(mock.hardwareMode).toBe(0);
       expect(mock.outLog.filter((f) => isDataWriteFrame(f) && frameNameOf(f) !== 'setSystemMode')).toEqual([]);
+
+      // Confirming with the refreshed bank-1 plan must NOT bounce back to review on bank 0's Q factory key!
+      const out2 = await ops.run(macFile, sel, out.plan, 'restore');
+      expect(out2.code).toBe('done');
+      expect(mock.hardwareMode).toBe(1);
+      expect(mock.snapshotBoard('ram', 1).profiles[0].keymap[2][esc.id]).toBe(0x0004);
+      expect(mock.snapshotBoard('ram', 0).profiles[0].keymap[1][q.id]).toBe(0xf20a);
     }
   });
 
@@ -671,11 +679,13 @@ describe('B2: mode change (1-bank & 2-bank), kept copy restore, newFactoryKeys, 
       expect(mock.hardwareMode).toBe(0);
     }
 
-    // Case B: profile 0 keymap finishes, THEN profile 0 lighting fails -> new mode 1 STAYS!
+    // Case B: profile 0 keymap finishes, THEN profile 0 lighting fails -> new mode 1 STAYS, history cleared!
     {
       makePinia();
       localStorage.clear();
       const { mock, ops } = await connectMock({ keymapBanks: true, mode: 0 });
+      const history = useHistoryStore();
+      history.push({ label: 'before partial stop', undo: () => {}, redo: () => {} });
       const r = await ops.read();
       expect(r.code).toBe('done');
       if (r.code !== 'done') return;
@@ -695,6 +705,7 @@ describe('B2: mode change (1-bank & 2-bank), kept copy restore, newFactoryKeys, 
       const out = await ops.run(macFile, sel, pl.plan, 'restore');
       expect(out.code).toBe('stopped');
       if (out.code !== 'stopped') return;
+      expect(history.canUndo).toBe(false);
       expect(out.outcome.done).toContainEqual({ section: 'keymap', profile: 0 });
       expect(out.modeReverted).toBe(false);
       expect(mock.hardwareMode).toBe(1);
@@ -947,11 +958,15 @@ describe('B2: disconnect in the middle, new session isolation, Compare snapshots
       expect(ops.phase).toBe('idle');
     }
 
-    // 3. Step-1 plan refusal (macros_unavailable when both macro reads fail) & Step-3 modeSwitchFailed -> 0 data writes
+    // 3. Step-1 plan refusal (board_mismatch) releases hold & history suspension, & Step-3 modeSwitchFailed -> 0 data writes
     {
       makePinia();
       localStorage.clear();
       const { mock, ops } = await connectMock({ keymapBanks: true, mode: 0 });
+      const sync = useSyncStore();
+      const history = useHistoryStore();
+      let undone = false;
+      history.push({ label: 'keep on plan refusal', undo: () => { undone = true; }, redo: () => {} });
       const r = await ops.read();
       expect(r.code).toBe('done');
       if (r.code !== 'done') return;
@@ -971,6 +986,11 @@ describe('B2: disconnect in the middle, new session isolation, Compare snapshots
         throw new Error(`expected plan refusal, got ${JSON.stringify(refusedOut)}`);
       }
       expect(mock.outLog.filter((f) => isDataWriteFrame(f))).toEqual([]);
+      expect(sync.held).toBe(false);
+      expect(ops.phase).toBe('idle');
+      expect(history.canUndo).toBe(true);
+      history.undo();
+      expect(undone).toBe(true);
 
       // Step-3 modeSwitchFailed: drop both setSystemMode attempts while connected -> notStarted(modeSwitchFailed)
       const q = keyByName('Q');

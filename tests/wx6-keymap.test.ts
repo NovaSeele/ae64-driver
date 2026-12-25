@@ -11,11 +11,14 @@ import { MockTransport } from '../src/protocol';
 import { isWriteCommand } from '../src/protocol/safety';
 import { useDeviceStore } from '../src/stores/device';
 import { breaksFnRule, isFnSwitch, useKeymapStore } from '../src/stores/keymap';
-import { useDiagnosticsStore } from '../src/stores/diagnostics';
+import { planBoard, type Selection } from '../src/lib/boardPlan';
+import { liveSource } from '../src/lib/boardSummary';
+import { useBoardOpsStore } from '../src/stores/boardOps';
 import { useSelectionStore } from '../src/stores/selection';
 import { useSyncStore } from '../src/stores/sync';
 import { locale } from '../src/i18n/locale';
 import { t } from '../src/i18n/vi';
+import { BoardRunMock } from './helpers/boardRunMock';
 
 vi.setConfig({ testTimeout: 30000 });
 const FN1 = 0xf101;
@@ -205,36 +208,69 @@ describe('WX6 U-08: Restore default layer', () => {
 });
 
 describe('WX6 U-08: backup restore', () => {
-  it('a file that would put "A" above an Fn switch is refused at validation, naming the key; nothing is written', async () => {
+  it('a file that would put "A" above an Fn switch leaves that key alone (fn_rule) and writes nothing', async () => {
     const device = useDeviceStore();
-    await device.connectDemo('max');
-    const mock = device.transport as MockTransport;
-    const diag = useDiagnosticsStore();
-    const payload = await diag.generateBackup();
+    const mock = new BoardRunMock({ seed: 'max' });
+    await device.adoptFromFirmware(mock, true, 'max');
+    const ops = useBoardOpsStore();
+    const read = await ops.read();
+    expect(read.code).toBe('done');
+    if (read.code !== 'done') return;
+
     const caps = device.keys.find((k) => k.name === 'Caps')!;
-    payload.keymap[0][caps.id] = FN1;
-    payload.keymap[1][caps.id] = A;
-    payload.keymap[2][caps.id] = TRANS;
-    payload.keymap[3][caps.id] = TRANS;
+    const source = liveSource(read.board);
+    source.profiles[0].keymap![0][caps.id] = FN1;
+    source.profiles[0].keymap![1][caps.id] = A;
+    source.profiles[0].keymap![2][caps.id] = TRANS;
+    source.profiles[0].keymap![3][caps.id] = TRANS;
+
+    const select: Selection = { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false };
+    const planned = planBoard(source, read.board, select, read.ctx);
+    expect(planned.ok).toBe(true);
+    if (!planned.ok) return;
+    expect(planned.plan.left.some((item) => item.kind === 'keymap' && item.id === caps.id && item.reason === 'fn_rule')).toBe(true);
+    expect(planned.plan.profiles[0]?.keymap ?? []).toEqual([]);
+
     const writes = writesOf(mock);
-    const diff = await diag.parseAndDiffBackup(JSON.stringify(payload));
-    expect(diff.refused).toBe(t('diagnostics.vRefused', { msg: t('diagnostics.vFnRule', { keys: 'Caps' }) }));
-    await expect(diag.applyRestore(diff)).rejects.toThrow();
-    expect(writes).toEqual([]);
+    const res = await ops.run(source, select, planned.plan, 'restore');
+    expect(res).toMatchObject({ code: 'done', wrote: false });
+    // Read-phase profile stepping (02 03 02) is allowed; zero keymap/data/commit writes may be sent.
+    expect(writes.filter((f) => f !== '02 03 02')).toEqual([]);
     expect(isFnSwitch(await mock.getKeycode(caps, 0))).toBe(false);
   });
 
   it('a file this app wrote (the rule kept) restores', async () => {
-    const { device, mock, keymap, fnKey } = await withFnOnMain();
-    const diag = useDiagnosticsStore();
-    const payload = await diag.generateBackup();
+    const device = useDeviceStore();
+    const mock = new BoardRunMock({ seed: 'max' });
+    await device.adoptFromFirmware(mock, true, 'max');
+    const keymap = useKeymapStore();
+    await keymap.load();
+    const fnKey = device.keys.find((k) => k.name === 'Caps')!;
+    keymap.activeLayer = 0;
+    keymap.applyKeycode([fnKey.id], FN1);
+    await useSyncStore().flush();
+    expect(keymap.values[1][fnKey.id]).toBe(TRANS);
+
+    const ops = useBoardOpsStore();
+    const read = await ops.read();
+    expect(read.code).toBe('done');
+    if (read.code !== 'done') return;
+    const source = liveSource(read.board);
+
     keymap.activeLayer = 0;
     keymap.applyKeycode([fnKey.id], A); // the Fn switch moved away; the file puts it back with Transparent above
     await useSyncStore().flush();
-    const diff = await diag.parseAndDiffBackup(JSON.stringify(payload));
-    expect(diff.refused).toBeNull();
-    await diag.applyRestore(diff);
+
+    const readAfter = await ops.read();
+    expect(readAfter.code).toBe('done');
+    if (readAfter.code !== 'done') return;
+    const select: Selection = { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false };
+    const planned = planBoard(source, readAfter.board, select, readAfter.ctx);
+    expect(planned.ok).toBe(true);
+    if (!planned.ok) return;
+
+    const res = await ops.run(source, select, planned.plan, 'restore');
+    expect(res).toMatchObject({ code: 'done', wrote: true });
     expect(await mock.getKeycode(fnKey, 0)).toBe(FN1);
-    void device;
   });
 });

@@ -235,12 +235,6 @@ describe('FST test 24: i18n keys of DESIGN §10.4 and perf.kept English plurals'
     expect(enDict['perf.kept']).toBe('{field}: the keyboard stored {got} mm instead of {wanted} mm on {n|# key|# keys}.');
     expect(viDict['perf.keptHide']).toBe('Ẩn thông báo');
     expect(enDict['perf.keptHide']).toBe('Hide this note');
-    expect(viDict['diagnostics.vBelowMin']).toBe(
-      'giá trị hành trình {field} = {value} ở phím {key} nhỏ hơn mức thấp nhất bàn phím này nhận ({min} mm)',
-    );
-    expect(enDict['diagnostics.vBelowMin']).toBe(
-      'travel value {field} = {value} at key {key} is below the lowest value this keyboard takes ({min} mm)',
-    );
 
     setLocale('en');
     expect(t('perf.kept', { field: 'Press sensitivity', got: '0.01', wanted: '0.001', n: 1 })).toBe(

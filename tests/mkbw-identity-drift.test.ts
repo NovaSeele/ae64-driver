@@ -34,7 +34,6 @@ import { setLocale } from '../src/i18n/locale';
 import { t as tr } from '../src/i18n/vi';
 import { useToast } from '../src/components/ui/toast';
 import { useDeviceStore } from '../src/stores/device';
-import { useDiagnosticsStore } from '../src/stores/diagnostics';
 import { useFirmwareStore } from '../src/stores/firmware';
 import { useSyncStore } from '../src/stores/sync';
 import { exportKeyboardInfo } from '../src/data/keyboardExport';
@@ -192,16 +191,15 @@ describe('GenericIdentityChangedError handler in device.ts (KS3b–KS3g, S2B-3)'
     expect(await device.withTransport((t) => t.getActiveProfile())).toBe(0);
   });
 
-  it('withTransport (Diagnostics / direct read) closes ONCE when catch and finally both see the mark, on board drift, protocol drift, and runMode 255 without rescue or 08 frame', async () => {
+  it('withTransport (exclusive / direct read) closes ONCE when catch and finally both see the mark, on board drift, protocol drift, and runMode 255 without rescue or 08 frame', async () => {
     const device = useDeviceStore();
-    const diag = useDiagnosticsStore();
     const fw = useFirmwareStore();
     await device.connectGenericMock('g60', { latencyMs: 0, quirks: { secondBoard: '00f00099' } });
     const mock1 = device.transport as GenericMockTransport;
     const close1 = vi.spyOn(mock1, 'close');
     clearToasts();
 
-    await expect(diag.generateBackup()).rejects.toThrow(GenericIdentityChangedError);
+    await expect(device.withTransport((t) => t.getDeviceInfo(), { exclusive: true })).rejects.toThrow(GenericIdentityChangedError);
     expect(close1).toHaveBeenCalledTimes(1);
     expect(device.status).toBe('error');
     expect(device.error).toBe(tr('error.protocolUnknown', { name: 'Mock 60' }));

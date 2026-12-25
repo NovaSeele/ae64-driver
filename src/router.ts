@@ -92,7 +92,13 @@ export const routes: RouteRecordRaw[] = [
   { path: '/gamepad', component: () => import('./pages/GamepadPage.vue'), meta: { title: 'page.gamepad' } },
   { path: '/macro', component: () => import('./pages/MacroPage.vue'), meta: { title: 'page.macro' } },
   { path: '/settings', component: () => import('./pages/SettingsPage.vue'), meta: { title: 'page.settings' } },
-  { path: '/diagnostics', component: () => import('./pages/DiagnosticsPage.vue'), meta: { title: 'page.diagnostics' } },
+  {
+    path: '/diagnostics',
+    // Old bookmarks/links to ?focus=backup land on the Profile page's Backup section (QOL-2 step 3 §4).
+    beforeEnter: (to) => (to.query.focus === 'backup' ? { path: '/profiles', query: to.query } : undefined),
+    component: () => import('./pages/DiagnosticsPage.vue'),
+    meta: { title: 'page.diagnostics' },
+  },
   // Behind the labs switch (installFirmwareGuard); its own chunk, never loaded while the switch is off.
   { path: '/firmware', component: () => import('./pages/FirmwarePage.vue'), meta: { title: 'page.firmware' } },
   // Standalone switch-list helper page (not in sidebar; works without a connected keyboard).

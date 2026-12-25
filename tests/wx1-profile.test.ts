@@ -158,27 +158,6 @@ describe('W-01: the keyboard switches profile by itself, then the queue writes',
     expect(adv.byKey.get(g.id)).toBeUndefined(); // the optimistic row was taken back
   });
 
-  it('backup restore: refused before the first write when the keyboard switched, then the app follows', async () => {
-    const { device, t } = await boot();
-    const diag = useDiagnosticsStore();
-    const backup = await diag.generateBackup();
-    const k = device.keys[2];
-    backup.keymap[0][k.id] = 0x1d; // "Z": a change the restore would write
-    const diff = await diag.parseAndDiffBackup(JSON.stringify(backup));
-    await t.setActiveProfile(3);
-    const codeBefore = await t.getKeycode(k, 0);
-    const setKey = vi.spyOn(t, 'setKeycode');
-    const setPerf = vi.spyOn(t, 'setPerformance');
-    const commit = vi.spyOn(t, 'commit');
-    // WX1-TEST-10 (G1): the exact text, without the "<section> failed:" prefix of a failed write.
-    expect(await diag.applyRestore(diff).then(() => 'ok', (e: Error) => e.message)).toBe(tr('diagnostics.restoreProfileChanged', { n: 4 }));
-    expect(setKey).not.toHaveBeenCalled();
-    expect(setPerf).not.toHaveBeenCalled();
-    expect(commit).not.toHaveBeenCalled();
-    expect(await t.getKeycode(k, 0)).toBe(codeBefore);
-    expect(device.activeProfile).toBe(3);
-  });
-
   it('jobs without a profile still run in a batch whose profile jobs were dropped', async () => {
     const { device, t, sync } = await boot();
     const perf = usePerformanceStore();
@@ -390,17 +369,24 @@ describe('W-02: a batch in flight when the keyboard is lost', () => {
 });
 
 describe('W-09: a profile switch while an exclusive job runs', () => {
-  it('DG3 turned round: refused during a backup, which holds one profile', async () => {
-    const { device } = await boot();
+  it('DG3 turned round: refused during a named exclusive export job with device.busyWith', async () => {
+    const { device, t } = await boot();
     const diag = useDiagnosticsStore();
-    const pending = diag.generateBackup();
-    await sleep(30);
-    await expect(device.switchProfile(1)).rejects.toThrow(tr('device.busyWith', { what: tr('diagnostics.whatBackup') }));
-    const backup = await pending;
-    const modes = device.keys.map((k) => backup.performance[k.id].mode);
-    expect(backup.profileIndex).toBe(0);
-    expect(modes.filter((m) => m === 1)).toHaveLength(64); // demo profile 0: every key RT
-    expect(backup.advanced.some((r) => r.type === 'SOCD')).toBe(false); // profile 1's SOCD on A / D
+    let entered!: () => void;
+    let releaseGate!: () => void;
+    const gateEntered = new Promise<void>((r) => { entered = r; });
+    const gate = new Promise<void>((r) => { releaseGate = r; });
+    const orig = t.getLightingAreas.bind(t);
+    vi.spyOn(t, 'getLightingAreas').mockImplementationOnce(async () => {
+      entered();
+      await gate;
+      return orig();
+    });
+    const pending = diag.exportKeyboardInfo();
+    await gateEntered;
+    await expect(device.switchProfile(1)).rejects.toThrow(tr('device.busyWith', { what: tr('mkb.export.what') }));
+    releaseGate();
+    await pending;
     expect(device.activeProfile).toBe(0);
   });
 
@@ -414,15 +400,6 @@ describe('W-09: a profile switch while an exclusive job runs', () => {
     }
     await device.switchProfile(1);
     expect(device.activeProfile).toBe(1);
-  });
-
-  it('a backup fails when the keyboard switched while it was read', async () => {
-    const { t } = await boot();
-    const diag = useDiagnosticsStore();
-    const pending = diag.generateBackup().then(() => 'ok', (e: unknown) => String(e));
-    await sleep(30);
-    await t.setActiveProfile(1);
-    expect(await pending).toContain(tr('diagnostics.backupProfileChanged'));
   });
 });
 
@@ -777,9 +754,9 @@ describe('WX1 fix: the poll, the switch and the busy text', () => {
     release();
   });
 
-  it('WX1-TEST-9 (D3): after a backup, an unnamed job\'s refusal is the generic text', async () => {
+  it('WX1-TEST-9 (D3): after a named exclusive export, an unnamed job\'s refusal is the generic text', async () => {
     const { device } = await boot();
-    await useDiagnosticsStore().generateBackup();
+    await useDiagnosticsStore().exportKeyboardInfo();
     const release = device.holdExclusive();
     try {
       expect(await device.switchProfile(1).then(() => 'ok', (e: Error) => e.message)).toBe(tr('device.busy'));
@@ -788,11 +765,22 @@ describe('WX1 fix: the poll, the switch and the busy text', () => {
     }
   });
 
-  it('WX1-TEST-9 (D4): after a reset mid-backup, an unnamed job\'s refusal is the generic text', async () => {
+  it('WX1-TEST-9 (D4): after a reset mid-export, an unnamed job\'s refusal is the generic text', async () => {
     const { device, t } = await boot();
-    const pending = useDiagnosticsStore().generateBackup().catch(() => undefined);
-    await sleep(30);
+    let entered!: () => void;
+    let releaseGate!: () => void;
+    const gateEntered = new Promise<void>((r) => { entered = r; });
+    const gate = new Promise<void>((r) => { releaseGate = r; });
+    const orig = t.getLightingAreas.bind(t);
+    vi.spyOn(t, 'getLightingAreas').mockImplementationOnce(async () => {
+      entered();
+      await gate;
+      return orig();
+    });
+    const pending = useDiagnosticsStore().exportKeyboardInfo().catch(() => undefined);
+    await gateEntered;
     t.unplug();
+    releaseGate();
     await pending;
     await device.connectDemo('max');
     const release = device.holdExclusive();

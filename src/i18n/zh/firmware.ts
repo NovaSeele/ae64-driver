@@ -16,7 +16,7 @@ export const firmwareZh: Record<keyof typeof firmwareVi, string> = {
   'fw.dev.modeBoot': '更新模式',
   'fw.dev.copy': '复制信息',
   'fw.note.title': '更新前须知',
-  'fw.note.backup': '在「诊断」页备份全部 4 个配置。',
+  'fw.note.backup': '在「配置」页备份全部 4 个配置。',
   'fw.note.backupLink': '打开备份与恢复',
   'fw.note.calib': '更新后，每个按键都需要重新校准。',
   'fw.note.cable': '写入过程中（约 20 秒）请勿拔出数据线或让电脑休眠。',
