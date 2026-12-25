@@ -13,14 +13,18 @@ import { startWallpaper } from './data/wallpaperState';
 import ToastHost from './components/ui/Toast.vue';
 import Button from './components/ui/Button.vue';
 import { useUpdateStore } from './update';
+import { keyboardBusyKind } from './update/busy';
 import { useRoute, useRouter } from 'vue-router';
 import { createSafePad, toastSafeTarget, useToast } from './components/ui/toast';
 import { takeAppcfgDone } from './data/appcfgDone';
+import { startWhatsNew, writeSeenVersion } from './data/whatsNew';
 import { takeMoveDone } from './move/moveDone';
+import { openWhatsNew } from './shell/helpDialog';
 import { useDeviceStore } from './stores/device';
 import { useGamepadStore } from './stores/gamepad';
 import { useHistoryStore } from './stores/history';
 import { useSettingsStore } from './stores/settings';
+import { useSyncStore } from './stores/sync';
 import { useFirmwareStore } from './stores/firmware';
 import { useSwitchListStore } from './stores/switchList';
 import { useSwitchFetchStore } from './stores/switchFetch';
@@ -30,6 +34,7 @@ const SIDEBAR_KEY = 'ae64.sidebarCollapsed';
 const device = useDeviceStore();
 const history = useHistoryStore();
 const settings = useSettingsStore();
+const sync = useSyncStore();
 // The keyboard restarts its USB interface after a polling-rate change: keep the page and say so.
 const usbRestarting = computed(() => settings.pollingState === 'applying' || settings.pollingState === 'reconnecting');
 // Showing / hiding the Xbox controller re-enumerates the keyboard: the Gamepad page stays (busy) until it is back.
@@ -92,9 +97,24 @@ function pageToTop(): void {
   if (scroller.value) scroller.value.scrollTop = 0;
 }
 
+// What's new toast waits while a write, calibration, firmware session, auto-reconnect or startup dialog is active (QOL §9).
+const newsBlocked = computed(
+  () => keyboardBusyKind() !== null
+    || sync.state === 'writing'
+    || sync.state === 'pending'
+    || sync.held
+    || device.status === 'connecting'
+    || firmware.rescue
+    || switchList.pendingConfirm !== null
+    || update.state === 'installing',
+);
+
 let removeShortcuts: (() => void) | null = null;
 let removeDropGuard: (() => void) | null = null;
+let stopNewsWatch: (() => void) | null = null;
 onMounted(() => {
+  // Read seenVersion and lastDevice before tryAutoReconnect() can write ae64.lastDevice (QOL §9).
+  const pendingNews = startWhatsNew(update.currentVersion);
   switchList.start();
   // A file dropped outside a drop zone must not open in this tab (it would end the keyboard session).
   removeDropGuard = installDropGuard();
@@ -122,10 +142,30 @@ onMounted(() => {
   } else {
     void device.tryAutoReconnect();
   }
+  if (pendingNews) {
+    let shown = false;
+    const showOnce = (blocked: boolean): void => {
+      if (shown || blocked) return;
+      shown = true;
+      stopNewsWatch?.();
+      stopNewsWatch = null;
+      writeSeenVersion(pendingNews.version);
+      useToast().show(
+        t('news.updated', { version: pendingNews.version }),
+        'info',
+        8000,
+        { label: t('news.open'), run: () => openWhatsNew() },
+      );
+    };
+    if (!newsBlocked.value) showOnce(false);
+    else stopNewsWatch = watch(newsBlocked, showOnce);
+  }
   // The wallpaper (DESIGN J §5.7): read from IndexedDB after the first page is painted, never before.
   void startWallpaper();
 });
 onBeforeUnmount(() => {
+  stopNewsWatch?.();
+  stopNewsWatch = null;
   removeShortcuts?.();
   removeDropGuard?.();
   pad.stop();

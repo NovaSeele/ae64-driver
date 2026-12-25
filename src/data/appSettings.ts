@@ -25,6 +25,7 @@ import {
 import { AXIS_BACKUP_KEY } from './axisBackup';
 import { MACRO_NAMES_KEY, macroNamesValid } from './macroNames';
 import { OWN_GROUPS_KEY, ownGroupsValid } from './ownGroups';
+import { SEEN_VERSION_KEY } from './whatsNew';
 import { t } from '../i18n/vi';
 
 /** The "Stored on this computer" list, in this order. A new key joins a group (or J adds one). */
@@ -81,10 +82,11 @@ export const APP_SETTINGS: readonly AppSetting[] = [
  * localStorage, never exported, imported or reset: which keyboard this browser connected last (auto-reconnect), the keyboard
  * this app put into calibration with no stop answered yet (W-12: the next connection stops it; a reset must not forget it),
  * the swapped-switch recalibration list (DESIGN CSW §13: kept on reset, never exported), the pre-update switch backup
- * (OFU v1.10 addendum §1: describes one physical keyboard at one moment, never leaves this browser), and the one-time data-move
- * flag (EVD C.3: kept on reset so a reset never brings old-address settings back).
+ * (OFU v1.10 addendum §1: describes one physical keyboard at one moment, never leaves this browser), the one-time data-move
+ * flag (EVD C.3: kept on reset so a reset never brings old-address settings back), and the last-seen release version
+ * (QOL §9: kept on reset so a reset does not replay "What's new").
  */
-export const NOT_EXPORTED = ['ae64.lastDevice', 'ae64.calibrating', SWITCH_RECAL_KEY, AXIS_BACKUP_KEY, MOVED_KEY] as const;
+export const NOT_EXPORTED = ['ae64.lastDevice', 'ae64.calibrating', SWITCH_RECAL_KEY, AXIS_BACKUP_KEY, MOVED_KEY, SEEN_VERSION_KEY] as const;
 /**
  * localStorage caches derived from a key of the table (DESIGN J §3.8): never exported (not in APP_SETTINGS), refused in an
  * imported file (an unknown key), removed by an import (with the keys it writes) and by a reset.

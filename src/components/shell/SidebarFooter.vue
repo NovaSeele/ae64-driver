@@ -1,18 +1,29 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { IconLayoutSidebarLeftCollapse, IconLayoutSidebarLeftExpand, IconRefresh } from '@tabler/icons-vue';
 import Dialog from '../ui/Dialog.vue';
 import Button from '../ui/Button.vue';
 import Segmented from '../ui/Segmented.vue';
+import WhatsNew from './WhatsNew.vue';
 import { useToast } from '../ui/toast';
 import { t } from '../../i18n/vi';
 import { isLocale, locale, setLocale, type Locale } from '../../i18n/locale';
 import { DESKTOP, useUpdateStore } from '../../update';
+import { helpWhatsNewSeq } from '../../shell/helpDialog';
 
 const compact = defineModel<boolean>('compact', { default: false });
 const update = useUpdateStore();
 const desktop = DESKTOP;
 const help = ref(false);
+const whatsNewRef = ref<InstanceType<typeof WhatsNew> | null>(null);
+
+watch(helpWhatsNewSeq, async () => {
+  help.value = true;
+  // Wait for Dialog's own open watcher (1 tick) to render and run initial focus, then move to What's new.
+  await nextTick();
+  await nextTick();
+  if (help.value) whatsNewRef.value?.focus();
+});
 
 const currentLocale = computed({
   get: () => locale.value,
@@ -237,6 +248,8 @@ function formatUpdateDate(iso: string): string {
           <dt><kbd>Ctrl</kbd>+<kbd>Z</kbd> · <kbd>Ctrl</kbd>+<kbd>Y</kbd></dt><dd>{{ t('help.shortcutUndo') }}</dd>
           <dt><kbd>Esc</kbd></dt><dd>{{ t('help.shortcutSelect') }}</dd>
         </dl>
+
+        <WhatsNew ref="whatsNewRef" :version="update.currentVersion" />
       </div>
     </Dialog>
 
