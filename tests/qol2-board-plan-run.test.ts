@@ -21,6 +21,7 @@ import type { BoardPlan, Section } from '../src/lib/boardPlan';
  */
 class RunMock extends MockTransport {
   readonly resetTravelOnAdvanced: boolean;
+  readonly mutateSwitchOnAdvanced?: { axisV2Id?: number; axisRangeMax?: number; axisCoefficient?: number; calibrate?: number };
   readonly protocolBytes?: readonly [number, number, number, number];
   readonly rtPrecisionUm?: number;
   readonly outLog: number[][] = [];
@@ -29,11 +30,13 @@ class RunMock extends MockTransport {
     seed?: 'max' | 'pro';
     keymapBanks?: boolean;
     resetTravelOnAdvanced?: boolean;
+    mutateSwitchOnAdvanced?: { axisV2Id?: number; axisRangeMax?: number; axisCoefficient?: number; calibrate?: number };
     protocolBytes?: readonly [number, number, number, number];
     rtPrecisionUm?: number;
   } = {}) {
     super({ seed: opts.seed, keymapBanks: opts.keymapBanks, latencyMs: 0 });
     this.resetTravelOnAdvanced = Boolean(opts.resetTravelOnAdvanced);
+    this.mutateSwitchOnAdvanced = opts.mutateSwitchOnAdvanced;
     this.protocolBytes = opts.protocolBytes;
     this.rtPrecisionUm = opts.rtPrecisionUm;
     this.onPacketRaw((dir, bytes) => {
@@ -54,26 +57,40 @@ class RunMock extends MockTransport {
       return Promise.resolve(out);
     }
     const reply = this.handle(req);
-    if (this.resetTravelOnAdvanced && req[0] === FAMILY.ADVANCED && req[1] === 0x02) {
-      // Simulate firmware resetting the key's travel to standard 2.0 mm and toggling its `axis` byte.
+    if ((this.resetTravelOnAdvanced || this.mutateSwitchOnAdvanced) && req[0] === FAMILY.ADVANCED && req[1] === 0x02) {
       const row = req[2];
       const col = req[3];
-      const cur = this.handle([FAMILY.PERFORMANCE, 0x01, row, col]);
-      const nextAxis = (cur[19] + 1) & 0xff;
-      const resetReq = [
-        FAMILY.PERFORMANCE, 0x02, row, col,
-        0,                  // mode 0 (Standard)
-        0xd0, 0x07,         // normalPress 2.000 mm
-        0xd0, 0x07,         // normalRelease 2.000 mm
-        0xe8, 0x03,         // rtFirstTouch 1.000 mm
-        0xf4, 0x01,         // rtPress 0.500 mm
-        0xf4, 0x01,         // rtRelease 0.500 mm
-        0x64, 0x00,         // pressDeadStroke 0.100 mm
-        0x64, 0x00,         // releaseDeadStroke 0.100 mm
-        nextAxis,           // firmware-owned axis byte changes
-        cur[20], cur[21], cur[22], cur[23], cur[24], cur[25], cur[26],
-      ];
-      this.handle(resetReq);
+      if (this.resetTravelOnAdvanced) {
+        // Simulate firmware resetting the key's travel to standard 2.0 mm and toggling its `axis` byte.
+        const cur = this.handle([FAMILY.PERFORMANCE, 0x01, row, col]);
+        const nextAxis = (cur[19] + 1) & 0xff;
+        const resetReq = [
+          FAMILY.PERFORMANCE, 0x02, row, col,
+          0,                  // mode 0 (Standard)
+          0xd0, 0x07,         // normalPress 2.000 mm
+          0xd0, 0x07,         // normalRelease 2.000 mm
+          0xe8, 0x03,         // rtFirstTouch 1.000 mm
+          0xf4, 0x01,         // rtPress 0.500 mm
+          0xf4, 0x01,         // rtRelease 0.500 mm
+          0x64, 0x00,         // pressDeadStroke 0.100 mm
+          0x64, 0x00,         // releaseDeadStroke 0.100 mm
+          nextAxis,           // firmware-owned axis byte changes
+          cur[20], cur[21], cur[22], cur[23], cur[24], cur[25], cur[26],
+        ];
+        this.handle(resetReq);
+      }
+      if (this.mutateSwitchOnAdvanced) {
+        const axMap = (this as unknown as {
+          axis: Map<string, { calibrate: number; axisV2Id: number; axisRangeMax: number; axisCoefficient: number }>;
+        }).axis;
+        const ax = axMap.get(`${row}:${col}`);
+        if (ax) {
+          if (this.mutateSwitchOnAdvanced.calibrate !== undefined) ax.calibrate = this.mutateSwitchOnAdvanced.calibrate;
+          if (this.mutateSwitchOnAdvanced.axisV2Id !== undefined) ax.axisV2Id = this.mutateSwitchOnAdvanced.axisV2Id;
+          if (this.mutateSwitchOnAdvanced.axisRangeMax !== undefined) ax.axisRangeMax = this.mutateSwitchOnAdvanced.axisRangeMax;
+          if (this.mutateSwitchOnAdvanced.axisCoefficient !== undefined) ax.axisCoefficient = this.mutateSwitchOnAdvanced.axisCoefficient;
+        }
+      }
     }
     return Promise.resolve(reply);
   }
@@ -150,7 +167,9 @@ function toSource(board: LiveBoard): BoardSource {
   return {
     boardIdHex: board.boardIdHex,
     settings: { ...board.settings },
-    macros: board.macros.map((m) => ({ meta: { ...m.meta }, actions: m.actions.map((a) => ({ ...a })) })),
+    ...(board.macros !== null
+      ? { macros: board.macros.map((m) => ({ meta: { ...m.meta }, actions: m.actions.map((a) => ({ ...a })) })) }
+      : {}),
     profiles: board.profiles.map((p): SourceProfile => {
       const travel: Record<number, Travel> = {};
       for (const [idStr, perf] of Object.entries(p.travel)) {
@@ -174,7 +193,7 @@ function toSource(board: LiveBoard): BoardSource {
  * Executes a BoardPlan against a real MockTransport using the exact write order of CODE-BRIEF-QOL2 §2.5:
  * mode -> macros -> per profile (keymap, advanced -> fresh travel read -> travelWrites, lighting, name) -> settings.
  */
-async function executePlan(t: RunMock, plan: BoardPlan, ctx: BoardContext, before?: LiveBoard): Promise<void> {
+async function executePlan(t: RunMock, plan: BoardPlan, ctx: BoardContext, before: LiveBoard): Promise<void> {
   const startProfile = await t.getActiveProfile();
 
   if (plan.mode !== null) {
@@ -224,7 +243,7 @@ async function executePlan(t: RunMock, plan: BoardPlan, ctx: BoardContext, befor
           const id = Number(idStr);
           fresh[id] = await t.getPerformance(ctx.keys[id]);
         }
-        const tw = travelWrites(p.travel, fresh, ctx, before?.profiles[p.index]?.travel);
+        const tw = travelWrites(p.travel, fresh, ctx, before.profiles[p.index].travel);
         expect(tw.ok, `travelWrites failed for profile ${p.index}`).toBe(true);
         if (tw.ok && tw.writes.length > 0) {
           for (const w of tw.writes) await t.setPerformance(ctx.keys[w.id], w.next);
@@ -375,7 +394,7 @@ describe('boardPlan run against MockTransport', () => {
     expect(plannedFrames.length).toBeGreaterThan(0);
     for (const f of plannedFrames) expect(() => checkFrame(f.frame)).not.toThrow();
 
-    await executePlan(mock, res.plan, ctx);
+    await executePlan(mock, res.plan, ctx, mutated);
     assertWriteLogSafe(mock.outLog);
 
     const { board: restored } = await readFullBoard(mock);
@@ -431,7 +450,7 @@ describe('boardPlan run against MockTransport', () => {
     expect(res.plan.profiles.map((p) => p.index)).toEqual([2]);
     expect(res.plan.profiles[0].name).toBeNull();
 
-    await executePlan(mock, res.plan, ctx);
+    await executePlan(mock, res.plan, ctx, before);
     assertWriteLogSafe(mock.outLog);
 
     const { board: after } = await readFullBoard(mock);
@@ -489,7 +508,7 @@ describe('boardPlan run against MockTransport', () => {
     expect(p2.plan.mode).toBeNull();
     expect(p2.plan.profiles[0].keymap).toEqual([{ layer: 0, id: q.id, code: 0x0005, was: 0x0007 }]);
 
-    await executePlan(mock, p2.plan, ctx);
+    await executePlan(mock, p2.plan, ctx, reReadInMac);
     assertWriteLogSafe(mock.outLog);
 
     const { board: finalBoard } = await readFullBoard(mock);
@@ -539,7 +558,7 @@ describe('boardPlan run against MockTransport', () => {
     expect(res.plan.profiles[0].travelChanged).toEqual([]);
     expect(res.plan.profiles[0].travel[w.id]).toBeDefined();
 
-    await executePlan(mock, res.plan, ctx);
+    await executePlan(mock, res.plan, ctx, before);
     assertWriteLogSafe(mock.outLog);
 
     const { board: after } = await readFullBoard(mock);
@@ -598,7 +617,7 @@ describe('boardPlan run against MockTransport', () => {
       expect(diffSection(sec, prof, before, damaged, ctx).length, `${sec}:${String(prof)} should differ before put-back`).toBeGreaterThan(0);
       const { plan, cannot } = planPutBack(sec, prof, before, damaged, ctx);
       expect(cannot, `cannot for ${sec}:${String(prof)}`).toEqual([]);
-      await executePlan(mock, plan, ctx);
+      await executePlan(mock, plan, ctx, before);
     }
     assertWriteLogSafe(mock.outLog);
 
@@ -648,11 +667,13 @@ describe('boardPlan run against MockTransport', () => {
     expect(res.ok).toBe(true);
     if (!res.ok) return;
     expect(res.plan.profiles[0].factory).toEqual([{ layer: 2, id: esc.id, code: 0x0004, factory: 0xf200 }]);
-    expect(res.plan.profiles[0].unrestorable).toEqual([{ layer: 2, id: q.id, code: 0xf20a }]);
-    expect(res.plan.profiles[0].advancedLeft).toEqual([w.id]);
-    expect(res.plan.profiles[0].travelLeft).toEqual([tab.id]);
+    expect(res.plan.left).toEqual([
+      { section: 'keymap', profile: 0, kind: 'keymap', layer: 2, id: q.id, reason: 'factory_code' },
+      { section: 'advanced', profile: 0, kind: 'advanced', id: w.id, reason: 'read_only' },
+      { section: 'advanced', profile: 0, kind: 'travel', id: tab.id, reason: 'unknown_travel_mode' },
+    ]);
 
-    await executePlan(mock, res.plan, ctx);
+    await executePlan(mock, res.plan, ctx, before);
     assertWriteLogSafe(mock.outLog);
 
     const { board: after } = await readFullBoard(mock);
@@ -667,7 +688,7 @@ describe('boardPlan run against MockTransport', () => {
     // Put-back of keymap restores Q, and lists Fn2·Esc (0xf200) in `cannot` without trying to write 0xf200!
     const pb = planPutBack('keymap', 0, before, after, ctx);
     expect(pb.cannot).toEqual([{ section: 'keymap', profile: 0, kind: 'keymap', layer: 2, id: esc.id, reason: 'factory' }]);
-    await executePlan(mock, pb.plan, ctx);
+    await executePlan(mock, pb.plan, ctx, before);
     assertWriteLogSafe(mock.outLog);
 
     const { board: afterPb } = await readFullBoard(mock);
@@ -682,26 +703,25 @@ describe('boardPlan run against MockTransport', () => {
     await mock.getProtocolVersion();
     await mock.getDeviceInfo();
     const { board: winBefore, ctx } = await readFullBoard(mock);
-    const q = keyByName('Q');
     const source = toSource(winBefore);
     source.settings!.systemMode = 1;
-    // Key Q on layer 0 in macOS bank will become Fn1, while Fn1·Q on macOS bank is non-Transparent (0xf301) -> fn_rule refusal!
-    source.profiles[0].keymap![0][q.id] = 0xf101;
-    // In Windows bank, set Fn1·Q to Transparent in source so we can test refusal after switching, OR keep source Fn1·Q = 0xf301.
-    source.profiles[0].keymap![1][q.id] = 0xf301;
+    // Exceed macro memory on the second plan so it refuses after switching mode.
+    const actions500: MacroAction[] = Array.from({ length: 500 }, (_, i) => ({ down: i % 2 === 0, delay: 10, keycode: 0x04 }));
+    source.macros![0] = { meta: { id: 0, valid: true, actionCount: 500, repeatCount: 1, mode: 0 }, actions: actions500 };
+    source.macros![1] = { meta: { id: 1, valid: true, actionCount: 500, repeatCount: 1, mode: 0 }, actions: actions500 };
 
-    // Step 1: mode is switched to 1, re-read, second plan refuses (fn_rule).
+    // Step 1: mode is switched to 1, re-read, second plan refuses (macro_space).
     mock.outLog.length = 0;
     await mock.setSystemMode(1);
     const { board: inMac } = await readFullBoard(mock);
-    const secondPlan = planBoard(source, inMac, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, ctx);
+    const secondPlan = planBoard(source, inMac, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: true, settings: false }, ctx);
     expect(secondPlan.ok).toBe(false);
 
     // Step 2: put mode back to 0 using planPutBack('keymap', null, winBefore, inMac, ctx).
     const pb = planPutBack('keymap', null, winBefore, inMac, ctx);
     expect(pb.cannot).toEqual([]);
     expect(pb.plan.mode).toEqual({ from: 1, to: 0 });
-    await executePlan(mock, pb.plan, ctx);
+    await executePlan(mock, pb.plan, ctx, winBefore);
     assertWriteLogSafe(mock.outLog);
 
     const { board: rolledBack } = await readFullBoard(mock);
@@ -759,7 +779,7 @@ describe('boardPlan run against MockTransport', () => {
     const expectedFrames = framesOf(res.plan, now, ctx).map((f) => pad64(f.frame));
 
     mock.outLog.length = 0;
-    await executePlan(mock, res.plan, ctx);
+    await executePlan(mock, res.plan, ctx, now);
     assertWriteLogSafe(mock.outLog);
 
     // Filter out read frames, profile switches (02 03 02), and commits (02 02): remaining write frames must equal framesOf byte-for-byte!
@@ -877,13 +897,13 @@ describe('boardPlan run against MockTransport', () => {
             if (!res.ok) continue;
 
             if (tc === 'rtZero') {
-              // R1a: un-restorable present travel -> left alone in advancedLeft, 0 writes, travel preserved!
               expect(res.plan.profiles[0].advanced, `${tc}/${tr}/${op}`).toEqual([]);
-              expect(res.plan.profiles[0].advancedLeft, `${tc}/${tr}/${op}`).toEqual([q.id]);
+              expect(res.plan.left, `${tc}/${tr}/${op}`).toEqual([
+                { section: 'advanced', profile: targetSlot, kind: 'advanced', id: q.id, reason: 'travel_not_writable' },
+              ]);
             } else {
-              // R1c: belowMin and mode2Old ARE restorable with `before` -> advanced op runs, travel restored after reset!
               expect(res.plan.profiles[0].advanced.length, `${tc}/${tr}/${op}`).toBeGreaterThan(0);
-              expect(res.plan.profiles[0].advancedLeft, `${tc}/${tr}/${op}`).toEqual([]);
+              expect(res.plan.left, `${tc}/${tr}/${op}`).toEqual([]);
             }
 
             await executePlan(mock, res.plan, ctx, before);
@@ -940,9 +960,17 @@ describe('boardPlan run against MockTransport', () => {
       const { board: before, ctx } = await readFullBoard(mock);
       mock.outLog.length = 0;
 
-      // Copy 0 (rtZero) -> 2 (valid): refused, nothing written.
-      const refused = planBoard(toSource(before), before, { kind: 'copy', targets: [{ from: 0, to: 2, name: false }], macros: false, settings: false }, ctx);
-      expect(refused.ok).toBe(false);
+      // Copy 0 (rtZero) -> 2 (valid): leaves Q's travel and DKS-clear alone instead of refusing; Q stays intact.
+      const leftRes = planBoard(toSource(before), before, { kind: 'copy', targets: [{ from: 0, to: 2, name: false }], macros: false, settings: false }, ctx);
+      expect(leftRes.ok).toBe(true);
+      if (leftRes.ok) {
+        expect(leftRes.plan.profiles[0].advanced).toEqual([]);
+        expect(leftRes.plan.profiles[0].travel[q.id]).toBeUndefined();
+        expect(leftRes.plan.left).toEqual([
+          { section: 'advanced', profile: 2, kind: 'advanced', id: q.id, reason: 'travel_not_writable' },
+          expect.objectContaining({ section: 'advanced', profile: 2, kind: 'travel', id: q.id }),
+        ]);
+      }
 
       // Copy 2 (valid 1.5 mm + DKS) -> 0 (rtZero): succeeds, target ends at wanted travel (1.5 mm) + DKS.
       const okRes = planBoard(toSource(before), before, { kind: 'copy', targets: [{ from: 2, to: 0, name: false }], macros: false, settings: false }, ctx);
@@ -955,6 +983,109 @@ describe('boardPlan run against MockTransport', () => {
         expect(after.profiles[0].travel[q.id].mode).toBe(0);
         expect(after.profiles[0].travel[q.id].normalPress).toBe(1.5);
         expect(after.profiles[0].advanced[q.id].type).toBe('DKS');
+      }
+      await mock.close();
+    }
+  });
+
+  it('repairs half-written SOCD and RS pairs on MockTransport after unplug without touching MT pairs', async () => {
+    const a = keyByName('A');
+    const d = keyByName('D');
+    for (const pairType of ['SOCD', 'RS'] as const) {
+      const modeByte = pairType === 'SOCD' ? 6 : 7;
+      for (const keptHasPair of [false, true]) {
+        const mock = new RunMock({ seed: 'max', resetTravelOnAdvanced: true });
+        await mock.getProtocolVersion();
+        await mock.getDeviceInfo();
+        await mock.setActiveProfile(0);
+        if (keptHasPair) {
+          if (pairType === 'SOCD') await mock.setSocdPair({ first: a, second: d, keycodes: [0x04, 0x07], delay: 5, mode: 1 });
+          else await mock.setRappySnappyPair({ first: a, second: d, keycodes: [0x04, 0x07], delay: 5 });
+        }
+        const { board: kept, ctx } = await readFullBoard(mock);
+        const source = toSource(kept);
+
+        // Leave only half A -> D on the keyboard, D empty (simulating unplug between the two frames).
+        await mock.setActiveProfile(0);
+        await mock.clearAdvanced(d);
+        const halfFrame = pairType === 'SOCD'
+          ? [FAMILY.ADVANCED, 0x02, a.row, a.col, modeByte, d.row, d.col, 0x04, 0x00, 0x07, 0x00, 5, 0, 1]
+          : [FAMILY.ADVANCED, 0x02, a.row, a.col, modeByte, d.row, d.col, 0x04, 0x00, 0x07, 0x00, 5, 0];
+        mock.handle(halfFrame);
+
+        const { board: damaged } = await readFullBoard(mock);
+        mock.outLog.length = 0;
+
+        const res = planBoard(source, damaged, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, ctx);
+        expect(res.ok, `${pairType} keptHasPair=${keptHasPair}`).toBe(true);
+        if (!res.ok) continue;
+        expect(res.plan.left).toEqual([]);
+        if (keptHasPair) {
+          expect(res.plan.profiles[0].advanced).toHaveLength(1);
+          expect(res.plan.profiles[0].advanced[0].type).toBe('set');
+        } else {
+          expect(res.plan.profiles[0].advanced).toEqual([{ type: 'clear', id: a.id }]);
+        }
+
+        await executePlan(mock, res.plan, ctx, damaged);
+        assertWriteLogSafe(mock.outLog);
+        const { board: after } = await readFullBoard(mock);
+        assertAllSectionsEqual(kept, after, ctx);
+        await mock.close();
+      }
+    }
+  });
+
+  it('restores switch fields mutated during an advanced write on MockTransport and reports changed calibrate', async () => {
+    const w = keyByName('W');
+    const mutations: { label: string; patch: { axisV2Id?: number; axisRangeMax?: number; axisCoefficient?: number; calibrate?: number }; writable: boolean }[] = [
+      { label: 'axisV2Id', patch: { axisV2Id: 18560 }, writable: true },
+      { label: 'axisRangeMax', patch: { axisRangeMax: 3000 }, writable: true },
+      { label: 'axisCoefficient', patch: { axisCoefficient: 18000 }, writable: true },
+      { label: 'calibrate', patch: { calibrate: 0 }, writable: false },
+    ];
+
+    for (const { label, patch, writable } of mutations) {
+      const mock = new RunMock({ seed: 'max', resetTravelOnAdvanced: false, mutateSwitchOnAdvanced: patch });
+      await mock.getProtocolVersion();
+      await mock.getDeviceInfo();
+      const { board: before, ctx } = await readFullBoard(mock);
+      const source = toSource(before);
+      source.profiles[0].advanced![w.id] = { mode: 1, row: w.row, col: w.col, type: 'DKS', keycodes: [0x04, 0, 0, 0], travels: [0x01, 0, 0, 0], deadzones: [1.0, 2.5] };
+      mock.outLog.length = 0;
+
+      const res = planBoard(source, before, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, ctx);
+      expect(res.ok, label).toBe(true);
+      if (!res.ok) continue;
+
+      await executePlan(mock, res.plan, ctx, before);
+      assertWriteLogSafe(mock.outLog);
+
+      const { board: after } = await readFullBoard(mock);
+      const exp = expectedAfter(before, res.plan, ctx);
+      if (writable) {
+        // travelWrites put the switch triple back even though travel values had not changed.
+        expect(after.profiles[0].travel[w.id].axisV2Id, label).toBe(before.profiles[0].travel[w.id].axisV2Id);
+        expect(after.profiles[0].travel[w.id].axisRangeMax, label).toBe(before.profiles[0].travel[w.id].axisRangeMax);
+        expect(after.profiles[0].travel[w.id].axisCoefficient, label).toBe(before.profiles[0].travel[w.id].axisCoefficient);
+        if (label === 'axisV2Id') {
+          // Changing axisV2Id drops calibrate to 0 on AE64 firmware; diffSection catches that side effect as kind 'sensor'.
+          expect(after.profiles[0].travel[w.id].calibrate).toBe(0);
+          expect(diffSection('advanced', 0, exp, after, ctx), label).toEqual([
+            { section: 'advanced', profile: 0, kind: 'sensor', id: w.id },
+          ]);
+        } else {
+          expect(diffSection('advanced', 0, exp, after, ctx), label).toEqual([]);
+        }
+      } else {
+        // calibrate cannot be written: diffSection catches it as kind 'sensor', and planPutBack reports it in cannot.
+        expect(diffSection('advanced', 0, exp, after, ctx), label).toEqual([
+          { section: 'advanced', profile: 0, kind: 'sensor', id: w.id },
+        ]);
+        const pb = planPutBack('advanced', 0, before, after, ctx);
+        expect(pb.cannot, label).toEqual([
+          { section: 'advanced', profile: 0, kind: 'sensor', id: w.id, reason: 'calibrate' },
+        ]);
       }
       await mock.close();
     }

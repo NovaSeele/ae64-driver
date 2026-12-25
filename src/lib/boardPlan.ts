@@ -3,7 +3,7 @@
 
 import {
   ALLOWED_BOARDS, FAMILY, KEYCODE_GROUPS, LAYER_COUNT, LED_RECORDS_PER_PACKET, MACRO_SLOTS, PALETTE_SIZE,
-  REPORT_LENGTH, decodeCombo, isRtMode, mmToUm, umToMm,
+  REPORT_LENGTH, SOCD_PAIR_MODES, decodeCombo, isRtMode, mmToUm, umToMm,
 } from '../protocol';
 import type {
   AdvancedRecord, LedRecord, LightingBase, MacroAction, MacroMeta, PaletteEntry, PerfMode, Performance, PhysicalKey,
@@ -41,18 +41,16 @@ export interface BoardPlan {
   macros: MacroOp[];
   profiles: ProfilePlan[];
   settings: { rgbSleep?: number; shakeOptimization?: boolean };
+  left: Difference[];
 }
 
 export interface ProfilePlan {
   index: number;
   keymap: { layer: number; id: number; code: number; was: number }[];
   factory: { layer: number; id: number; code: number; factory: number }[];
-  unrestorable: { layer: number; id: number; code: number }[];
   advanced: AdvancedOp[];
-  advancedLeft: number[];
   travel: Record<number, Travel>;
   travelChanged: number[];
-  travelLeft: number[];
   lighting: LightingOp[];
   name: string | null;
 }
@@ -64,11 +62,42 @@ export type LightingOp =
   | { type: 'leds'; area: number; page: number; leds: LedRecord[] };
 export type MacroOp = { id: number; meta: MacroMeta; actions: MacroAction[] };
 
-/** One difference reported by `diffSection`, or one unwritable item reported in `planPutBack().cannot`. */
+/** Reason an item in `BoardPlan.left` was left as-is on the keyboard instead of written. */
+export type LeftReason =
+  | 'factory_code'
+  | 'bad_keycode'
+  | 'unassignable_keycode'
+  | 'unwritable_keycode'
+  | 'fn_rule'
+  | 'read_only'
+  | 'half_pair'
+  | 'unknown_travel_mode'
+  | 'travel_not_writable'
+  | 'invalid_advanced'
+  | 'bad_travel_mode'
+  | 'mode2_unsupported'
+  | 'bad_travel_distance'
+  | 'travel_below_min'
+  | 'travel_guard'
+  | 'bad_lighting_base'
+  | 'bad_palette'
+  | 'bad_led_record'
+  | 'bad_macro_mode'
+  | 'bad_macro_repeat'
+  | 'bad_macro_action'
+  | 'invalid_macro'
+  | 'name_control_char'
+  | 'name_too_long'
+  | 'bad_name'
+  | 'bad_rgb_sleep'
+  | 'bad_shake_optimization'
+  | 'frame_refused';
+
+/** One item left alone in `BoardPlan.left`, one difference from `diffSection`, or one unwritable item in `planPutBack().cannot`. */
 export interface Difference {
   section: Section;
   profile: number | null;
-  kind: 'keymap' | 'systemMode' | 'advanced' | 'travel' | 'lightBase' | 'palette' | 'leds' | 'lighting' | 'macro' | 'name' | 'rgbSleep' | 'shakeOptimization';
+  kind: 'keymap' | 'systemMode' | 'advanced' | 'travel' | 'sensor' | 'lightBase' | 'palette' | 'leds' | 'lighting' | 'macro' | 'name' | 'rgbSleep' | 'shakeOptimization';
   id?: number;
   layer?: number;
   area?: number;
@@ -113,6 +142,8 @@ const ALLOWED_PLAN_PREFIXES: readonly (readonly number[])[] = [
 
 // ------------------------------------------------------------------ Primitives & cloning
 
+const isPlainObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v);
 const isIntIn = (v: unknown, lo: number, hi: number): v is number =>
   typeof v === 'number' && Number.isInteger(v) && v >= lo && v <= hi;
 
@@ -125,19 +156,16 @@ function emptyProfilePlan(index: number): ProfilePlan {
     index,
     keymap: [],
     factory: [],
-    unrestorable: [],
     advanced: [],
-    advancedLeft: [],
     travel: {},
     travelChanged: [],
-    travelLeft: [],
     lighting: [],
     name: null,
   };
 }
 
 function emptyBoardPlan(): BoardPlan {
-  return { mode: null, macros: [], profiles: [], settings: {} };
+  return { mode: null, macros: [], profiles: [], settings: {}, left: [] };
 }
 
 function profileHasWrites(p: ProfilePlan): boolean {
@@ -236,12 +264,24 @@ function cloneLiveBoard(b: LiveBoard): LiveBoard {
   return {
     boardIdHex: b.boardIdHex,
     settings: { ...b.settings },
-    macros: b.macros.map(cloneMacro),
+    macros: b.macros === null ? null : b.macros.map(cloneMacro),
     profiles: b.profiles.map(cloneLiveProfile),
   };
 }
 
-function mergeTravel(base: Performance, travel: Travel): Performance {
+function sameSwitchTriple(a: Performance, b: Performance): boolean {
+  return a.axisV2Id === b.axisV2Id
+    && a.axisRangeMax === b.axisRangeMax
+    && a.axisCoefficient === b.axisCoefficient;
+}
+
+/** Sensor/switch comparison excluding `axis` (which the firmware itself may change on advanced writes). */
+function sameSensorNonAxis(a: Performance, b: Performance): boolean {
+  return a.calibrate === b.calibrate && sameSwitchTriple(a, b);
+}
+
+/** Wanted travel + `before`'s three switch fields + `fresh`'s `axis` and `calibrate`. */
+function mergeTravelWithSwitch(fresh: Performance, before: Performance, travel: Travel): Performance {
   return {
     mode: travel.mode as PerfMode,
     normalPress: travel.normalPress,
@@ -251,20 +291,12 @@ function mergeTravel(base: Performance, travel: Travel): Performance {
     rtRelease: travel.rtRelease,
     pressDeadStroke: travel.pressDeadStroke,
     releaseDeadStroke: travel.releaseDeadStroke,
-    axis: base.axis,
-    calibrate: base.calibrate,
-    axisV2Id: base.axisV2Id,
-    axisRangeMax: base.axisRangeMax,
-    axisCoefficient: base.axisCoefficient,
+    axis: fresh.axis,
+    calibrate: fresh.calibrate,
+    axisV2Id: before.axisV2Id,
+    axisRangeMax: before.axisRangeMax,
+    axisCoefficient: before.axisCoefficient,
   };
-}
-
-function sameSensorFields(a: Performance, b: Performance): boolean {
-  return a.axis === b.axis
-    && a.calibrate === b.calibrate
-    && a.axisV2Id === b.axisV2Id
-    && a.axisRangeMax === b.axisRangeMax
-    && a.axisCoefficient === b.axisCoefficient;
 }
 
 // ------------------------------------------------------------------ Equality helpers
@@ -398,7 +430,17 @@ function findProfile<T extends { index: number }>(list: readonly T[], index: num
 }
 
 function findMacro(board: LiveBoard, id: number): MacroState | undefined {
+  if (board.macros === null) return undefined;
   return board.macros.find((m) => m?.meta?.id === id) ?? board.macros[id];
+}
+
+function sortMacroOps(ops: MacroOp[], now: LiveBoard): void {
+  const deltaOf = (op: MacroOp): number => {
+    const cur = findMacro(now, op.id);
+    const nowLen = cur && !isMacroEmpty(cur) ? cur.actions.length : 0;
+    return op.actions.length - nowLen;
+  };
+  ops.sort((a, b) => deltaOf(a) - deltaOf(b) || a.id - b.id);
 }
 
 function findArea(areas: readonly AreaState[], area: number): AreaState | undefined {
@@ -440,15 +482,17 @@ function isCompleteNow(now: LiveBoard, ctx: BoardContext): boolean {
   if (!now.settings || !isIntIn(now.settings.systemMode, 0, 0xff) || !isIntIn(now.settings.rgbSleep, 0, 0xffff) || typeof now.settings.shakeOptimization !== 'boolean') {
     return false;
   }
-  if (!Array.isArray(now.macros) || now.macros.length < MACRO_SLOTS) return false;
-  const seenMacroIds = new Set<number>();
-  for (let i = 0; i < MACRO_SLOTS; i++) {
-    const m = findMacro(now, i);
-    if (!m || !m.meta || m.meta.id !== i || seenMacroIds.has(i)) return false;
-    if (typeof m.meta.valid !== 'boolean' || !Array.isArray(m.actions)) return false;
-    if (!isIntIn(m.meta.actionCount, 0, 0xffff) || !isIntIn(m.meta.repeatCount, 0, 0xffff) || !isByte(m.meta.mode)) return false;
-    if (m.meta.valid && m.actions.length !== m.meta.actionCount) return false;
-    seenMacroIds.add(i);
+  if (now.macros !== null) {
+    if (!Array.isArray(now.macros) || now.macros.length < MACRO_SLOTS) return false;
+    const seenMacroIds = new Set<number>();
+    for (let i = 0; i < MACRO_SLOTS; i++) {
+      const m = findMacro(now, i);
+      if (!m || !m.meta || m.meta.id !== i || seenMacroIds.has(i)) return false;
+      if (typeof m.meta.valid !== 'boolean' || !Array.isArray(m.actions)) return false;
+      if (!isIntIn(m.meta.actionCount, 0, 0xffff) || !isIntIn(m.meta.repeatCount, 0, 0xffff) || !isByte(m.meta.mode)) return false;
+      if (m.meta.valid && m.actions.length !== m.meta.actionCount) return false;
+      seenMacroIds.add(i);
+    }
   }
   if (!Array.isArray(now.profiles) || now.profiles.length !== PROFILE_SLOTS) return false;
   const seenProfiles = new Set<number>();
@@ -482,13 +526,33 @@ function isCompleteNow(now: LiveBoard, ctx: BoardContext): boolean {
 }
 
 function hasKeymapEntries(keymap: SourceProfile['keymap'], keys: readonly PhysicalKey[]): boolean {
-  if (!keymap) return false;
+  if (!isPlainObject(keymap)) return false;
   for (let layer = 0; layer < LAYER_COUNT; layer++) {
     const layerMap = keymap[layer];
-    if (!layerMap) continue;
+    if (!isPlainObject(layerMap)) continue;
     for (const k of keys) if (layerMap[k.id] !== undefined) return true;
   }
   return false;
+}
+
+function isAdvancedRecordShape(r: unknown): r is AdvancedRecord {
+  if (!isPlainObject(r)) return false;
+  if (typeof r.type !== 'string' || !isByte(r.mode) || !isByte(r.row) || !isByte(r.col)) return false;
+  switch (r.type) {
+    case 'NONE': return true;
+    case 'DKS': return Array.isArray(r.keycodes) && r.keycodes.length === 4
+      && Array.isArray(r.travels) && r.travels.length === 4
+      && Array.isArray(r.deadzones) && r.deadzones.length === 2;
+    case 'MPT': return Array.isArray(r.keycodes) && r.keycodes.length === 3
+      && Array.isArray(r.depths) && r.depths.length === 3;
+    case 'MT':
+    case 'END':
+    case 'SOCD':
+    case 'RS': return Array.isArray(r.keycodes) && r.keycodes.length === 2;
+    case 'TGL': return typeof r.keycode === 'number';
+    case 'UNKNOWN': return Array.isArray(r.raw);
+    default: return false;
+  }
 }
 
 // ------------------------------------------------------------------ Advanced-key grouping & analysis
@@ -513,6 +577,12 @@ function reproducesRecord(orig: AdvancedRecord, repro: AdvancedRecord): boolean 
   return advancedRecordEqual(orig, repro);
 }
 
+const KNOWN_SOCD_MODES: ReadonlySet<number> = new Set(SOCD_PAIR_MODES.flat());
+/** A pair record of a kind this app writes. A SOCD mode it does not know was never a half-written pair of its own. */
+function isOwnPairRecord(r: AdvancedRecord | undefined): boolean {
+  return r?.type === 'RS' || (r?.type === 'SOCD' && KNOWN_SOCD_MODES.has(r.socdMode));
+}
+
 function analyzeAdvancedSide(records: Record<number, AdvancedRecord>, keys: readonly PhysicalKey[]): AdvancedSideAnalysis {
   const writable: WritableAssignment[] = [];
   const writableByKey = new Map<number, WritableAssignment>();
@@ -534,10 +604,9 @@ function analyzeAdvancedSide(records: Record<number, AdvancedRecord>, keys: read
   for (const a of list) {
     for (const id of a.keys) covered.add(id);
     if (a.type === 'READONLY') {
-      const isPairType = a.record.type === 'SOCD' || a.record.type === 'RS';
       for (const id of a.keys) {
         readOnly.add(id);
-        if (isPairType) halfPairOnly.add(id);
+        if (isOwnPairRecord(records[id])) halfPairOnly.add(id);
       }
       continue;
     }
@@ -562,10 +631,9 @@ function analyzeAdvancedSide(records: Record<number, AdvancedRecord>, keys: read
       writable.push(a);
       for (const id of a.keys) writableByKey.set(id, a);
     } else {
-      const isPairType = a.type === 'SOCD' || a.type === 'RS';
       for (const id of a.keys) {
         readOnly.add(id);
-        if (isPairType) halfPairOnly.add(id);
+        if (isOwnPairRecord(records[id])) halfPairOnly.add(id);
       }
     }
   }
@@ -682,6 +750,33 @@ function buildGroupOps(
   return { clears, sets };
 }
 
+/**
+ * True when any key in `group` is blocked by a read-only record: any read-only record on the target side
+ * (including a source half/asymmetric pair), or any non-pair read-only record (MT/TGL/END/UNKNOWN) on the
+ * keyboard. A half-written SOCD/RS pair on the keyboard alone is writable so unplug recovery can clear/repair it.
+ */
+function isGroupBlockedByReadOnly(
+  group: readonly number[],
+  targetSide: AdvancedSideAnalysis,
+  curSide: AdvancedSideAnalysis,
+): boolean {
+  return group.some(
+    (id) => targetSide.readOnly.has(id) || (curSide.readOnly.has(id) && !curSide.halfPairOnly.has(id)),
+  );
+}
+
+function advancedReadOnlyReason(
+  group: readonly number[],
+  targetSide: AdvancedSideAnalysis,
+  curSide: AdvancedSideAnalysis,
+): 'read_only' | 'half_pair' {
+  const hasTrueReadOnly = group.some(
+    (id) => (targetSide.readOnly.has(id) && !targetSide.halfPairOnly.has(id))
+      || (curSide.readOnly.has(id) && !curSide.halfPairOnly.has(id)),
+  );
+  return hasTrueReadOnly ? 'read_only' : 'half_pair';
+}
+
 function sortAdvancedOps(clears: number[], sets: WritableAssignment[]): AdvancedOp[] {
   clears.sort((a, b) => a - b);
   sets.sort((a, b) => a.keys[0] - b.keys[0] || (a.keys[1] ?? -1) - (b.keys[1] ?? -1));
@@ -720,31 +815,32 @@ function differingResetRecord(cur: Performance, wanted: Travel): Performance {
   };
 }
 
+interface TravelFailure { code: LeftReason; detail?: string }
+
 function validateTravelWrite(
-  id: number,
   key: PhysicalKey,
   wanted: Travel,
-  cur: Performance,
+  fresh: Performance,
+  before: Performance,
   ctx: BoardContext,
-  profile: number | null,
-  refusals: Refusal[],
-  before?: Performance,
-): Performance | null {
+): { ok: true; next: Performance } | { ok: false; failures: TravelFailure[] } {
+  const failures: TravelFailure[] = [];
   if (!isKnownMode(wanted.mode)) {
-    refusals.push({ section: 'advanced', profile, code: 'bad_travel_mode', ids: [id] });
-    return null;
+    failures.push({ code: 'bad_travel_mode' });
+    return { ok: false, failures };
   }
-  if (wanted.mode === 2 && !ctx.intervalRt && cur.mode !== 2 && before?.mode !== 2) {
-    refusals.push({ section: 'advanced', profile, code: 'mode2_unsupported', ids: [id] });
-    return null;
+  if (wanted.mode === 2 && !ctx.intervalRt && fresh.mode !== 2 && before.mode !== 2) {
+    failures.push({ code: 'mode2_unsupported' });
+    return { ok: false, failures };
   }
-  const max = rangeMm(cur);
+  const tripleChanged = !sameSwitchTriple(fresh, before);
+  const max = rangeMm(before);
   let fieldBad = false;
   for (const f of DIST_FIELDS) {
     const v = wanted[f];
-    const keptFromBefore = before !== undefined && isFiniteNum(v) && mmToUm(v) === mmToUm(before[f]);
+    const keptFromBefore = !tripleChanged && isFiniteNum(v) && mmToUm(v) === mmToUm(before[f]);
     if (!isFiniteNum(v) || v < 0 || (!keptFromBefore && v > max + TRAVEL_TOLERANCE)) {
-      refusals.push({ section: 'advanced', profile, code: 'bad_travel_distance', ids: [id], detail: f });
+      failures.push({ code: 'bad_travel_distance', detail: f });
       fieldBad = true;
     }
   }
@@ -755,32 +851,32 @@ function validateTravelWrite(
   for (const f of minFields) {
     const v = wanted[f];
     if (!isFiniteNum(v)) continue;
-    if (mmToUm(v) === mmToUm(cur[f])) continue;
-    if (before !== undefined && mmToUm(v) === mmToUm(before[f])) continue;
+    if (mmToUm(v) === mmToUm(fresh[f])) continue;
+    if (mmToUm(v) === mmToUm(before[f])) continue;
     if (v < min - 1e-9) {
-      refusals.push({ section: 'advanced', profile, code: 'travel_below_min', ids: [id], detail: f });
+      failures.push({ code: 'travel_below_min', detail: f });
       fieldBad = true;
     }
   }
-  if (fieldBad) return null;
+  if (fieldBad) return { ok: false, failures };
 
-  const merged = mergeTravel(cur, wanted);
-  if (!sameSensorFields(cur, merged)) {
-    refusals.push({ section: 'advanced', profile, code: 'sensor_changed', ids: [id] });
-    return null;
+  const merged = mergeTravelWithSwitch(fresh, before, wanted);
+  if (merged.axis !== fresh.axis || merged.calibrate !== fresh.calibrate || !sameSwitchTriple(merged, before)) {
+    failures.push({ code: 'travel_guard', detail: 'sensor fields would change' });
+    return { ok: false, failures };
   }
-  const seen = before ? [before, cur] : [cur];
+  const seen = fresh === before ? [fresh] : [before, fresh];
   const guardWhy = checkPerformanceWrite(merged, seen, { intervalRt: ctx.intervalRt, boardIdHex: ctx.boardIdHex });
   if (guardWhy) {
-    refusals.push({ section: 'advanced', profile, code: 'travel_guard', ids: [id], detail: guardWhy });
-    return null;
+    failures.push({ code: 'travel_guard', detail: guardWhy });
+    return { ok: false, failures };
   }
   const frameRes = tryBuildFrame(() => restoreFrames.performance(key, merged));
   if (!frameRes.ok) {
-    refusals.push({ section: 'advanced', profile, code: 'frame_refused', ids: [id], detail: frameRes.reason });
-    return null;
+    failures.push({ code: 'frame_refused', detail: frameRes.reason });
+    return { ok: false, failures };
   }
-  return merged;
+  return { ok: true, next: merged };
 }
 
 // ------------------------------------------------------------------ planBoard
@@ -861,7 +957,13 @@ export function planBoard(source: BoardSource, now: LiveBoard, sel: Selection, c
   // 1. System mode (with keymap, not settings)
   const restoresKeymap = sel.kind === 'restore'
     && targets.some((t) => hasKeymapEntries(sourceProfilesByIndex.get(t.from)?.keymap, keys));
-  if (restoresKeymap && source.settings?.systemMode !== undefined) {
+  const settingsStructBad = (restoresKeymap || sel.settings)
+    && source.settings !== undefined
+    && !isPlainObject(source.settings);
+  if (settingsStructBad) {
+    refusals.push({ section: 'settings', profile: null, code: 'bad_settings' });
+  }
+  if (!settingsStructBad && restoresKeymap && source.settings?.systemMode !== undefined) {
     const srcMode = source.settings.systemMode;
     if (srcMode !== now.settings.systemMode) {
       if (srcMode !== 0 && srcMode !== 1) {
@@ -879,7 +981,11 @@ export function planBoard(source: BoardSource, now: LiveBoard, sel: Selection, c
 
   // 2. Macros
   if (sel.macros && source.macros !== undefined) {
-    planMacros(source.macros, now, ctx, plan, refusals);
+    if (now.macros === null) {
+      refusals.push({ section: 'macros', profile: null, code: 'macros_unavailable' });
+    } else {
+      planMacros(source.macros, now, ctx, plan, refusals);
+    }
   }
 
   // 3. Target profiles
@@ -888,29 +994,34 @@ export function planBoard(source: BoardSource, now: LiveBoard, sel: Selection, c
     const nowProf = findProfile(now.profiles, t.to)!;
     const profPlan = emptyProfilePlan(t.to);
 
-    // 3a. Keymap
-    const afterLayer0 = planKeymap(srcProf, nowProf, keys, t.to, profPlan, refusals);
+    // 3a. Keymap (with Fn-rule fixpoint)
+    const afterLayer0 = planKeymap(srcProf, nowProf, keys, t.to, profPlan, plan.left, refusals);
 
-    // 3b. Advanced keys
-    const { touchedIds: touchedAdvIds, refusedTravelIds } = planAdvanced(srcProf, nowProf, afterLayer0, keys, ctx, t.to, profPlan, refusals);
+    // 3b. Travel structure check (shared by advanced R1a and plain travel)
+    const travelStructOk = checkTravelStructure(srcProf.travel, keys, t.to, refusals);
 
-    // 3c. Travel
-    planTravel(srcProf, nowProf, touchedAdvIds, refusedTravelIds, keys, ctx, t.to, profPlan, refusals);
+    // 3c. Advanced keys (using settled afterLayer0 and travel writability)
+    const touchedAdvIds = planAdvanced(srcProf, nowProf, afterLayer0, travelStructOk, keys, ctx, t.to, profPlan, plan.left, refusals);
 
-    // 3d. Lighting
-    planLighting(srcProf, nowProf, ctx, t.to, profPlan, refusals);
+    // 3d. Travel
+    if (travelStructOk) {
+      planTravel(srcProf, nowProf, touchedAdvIds, keys, ctx, t.to, profPlan, plan.left);
+    }
 
-    // 3e. Name
+    // 3e. Lighting
+    planLighting(srcProf, nowProf, ctx, t.to, profPlan, plan.left, refusals);
+
+    // 3f. Name
     if (t.name) {
-      planName(srcProf, nowProf, t.to, profPlan, refusals);
+      planName(srcProf, nowProf, t.to, profPlan, plan.left, refusals);
     }
 
     plan.profiles.push(profPlan);
   }
 
   // 4. Settings (rgbSleep and shakeOptimization only)
-  if (sel.settings && source.settings !== undefined) {
-    planSettings(source.settings, now, plan, refusals);
+  if (!settingsStructBad && sel.settings && source.settings !== undefined) {
+    planSettings(source.settings, now, plan);
   }
 
   if (refusals.length > 0) return { ok: false, refusals };
@@ -929,32 +1040,44 @@ function planMacros(
     return;
   }
   const byId = new Map<number, MacroState>();
+  let structBad = false;
   for (const m of srcMacros) {
-    if (!m || !m.meta || !isIntIn(m.meta.id, 0, MACRO_SLOTS - 1) || !Array.isArray(m.actions)) {
+    if (
+      !isPlainObject(m)
+      || !isPlainObject(m.meta)
+      || !isIntIn(m.meta.id, 0, MACRO_SLOTS - 1)
+      || typeof m.meta.valid !== 'boolean'
+      || !Array.isArray(m.actions)
+      || m.actions.some((a) => !isPlainObject(a))
+    ) {
       refusals.push({ section: 'macros', profile: null, code: 'bad_macro_slot' });
+      structBad = true;
       continue;
     }
-    if (byId.has(m.meta.id)) {
-      refusals.push({ section: 'macros', profile: null, code: 'duplicate_macro_id', ids: [m.meta.id] });
+    const slot = m as unknown as MacroState;
+    if (byId.has(slot.meta.id)) {
+      refusals.push({ section: 'macros', profile: null, code: 'duplicate_macro_id', ids: [slot.meta.id] });
+      structBad = true;
       continue;
     }
-    byId.set(m.meta.id, m);
+    byId.set(slot.meta.id, slot);
   }
+  if (structBad) return;
 
   const limit = actionLimit(ctx.macroSpace);
+  const nowCounts = new Array<number>(MACRO_SLOTS).fill(0);
   const finalCounts = new Array<number>(MACRO_SLOTS).fill(0);
 
   for (let id = 0; id < MACRO_SLOTS; id++) {
     const cur = findMacro(now, id)!;
+    const curCount = isMacroEmpty(cur) ? 0 : cur.actions.length;
+    nowCounts[id] = curCount;
+    finalCounts[id] = curCount;
+
     const src = byId.get(id);
-    if (!src) {
-      finalCounts[id] = isMacroEmpty(cur) ? 0 : cur.actions.length;
-      continue;
-    }
-    if (macroMatchesCurrent(src, cur)) {
-      finalCounts[id] = isMacroEmpty(cur) ? 0 : cur.actions.length;
-      continue;
-    }
+    if (!src) continue;
+    if (macroMatchesCurrent(src, cur)) continue;
+
     if (isMacroEmpty(src)) {
       // Source empty, keyboard non-empty: clear data (valid true, 0 actions).
       const mode = MACRO_MODES.includes(cur.meta.mode as MacroMode) ? cur.meta.mode : 0;
@@ -967,7 +1090,7 @@ function planMacros(
       };
       const frameRes = tryBuildFrame(() => encodeMacroMeta(meta));
       if (!frameRes.ok) {
-        refusals.push({ section: 'macros', profile: null, code: 'frame_refused', ids: [id], detail: frameRes.reason });
+        plan.left.push({ section: 'macros', profile: null, kind: 'macro', id, reason: 'frame_refused', detail: frameRes.reason });
       } else {
         plan.macros.push({ id, meta, actions: [] });
         finalCounts[id] = 0;
@@ -977,57 +1100,65 @@ function planMacros(
 
     // Source non-empty, differs from keyboard.
     if (!MACRO_MODES.includes(src.meta.mode as MacroMode)) {
-      refusals.push({ section: 'macros', profile: null, code: 'bad_macro_mode', ids: [id] });
+      plan.left.push({ section: 'macros', profile: null, kind: 'macro', id, reason: 'bad_macro_mode' });
       continue;
     }
     const mode = src.meta.mode as MacroMode;
     if (!isIntIn(src.meta.repeatCount, 0, 0xffff)) {
-      refusals.push({ section: 'macros', profile: null, code: 'bad_macro_repeat', ids: [id] });
+      plan.left.push({ section: 'macros', profile: null, kind: 'macro', id, reason: 'bad_macro_repeat' });
       continue;
     }
-    if (src.actions.some((a) => !a || typeof a.down !== 'boolean' || !isFiniteNum(a.delay) || !isFiniteNum(a.keycode))) {
-      refusals.push({ section: 'macros', profile: null, code: 'bad_macro_action', ids: [id] });
+    if (src.actions.some((a) => typeof a.down !== 'boolean' || !isFiniteNum(a.delay) || !isFiniteNum(a.keycode))) {
+      plan.left.push({ section: 'macros', profile: null, kind: 'macro', id, reason: 'bad_macro_action' });
       continue;
     }
     const repeatCount = storedRepeat({ mode, repeatCount: src.meta.repeatCount });
     const actions = src.actions.map((a) => ({ down: a.down, delay: a.delay, keycode: a.keycode }));
     if (validateDraft({ valid: true, mode, repeatCount, actions }, limit) !== null) {
-      refusals.push({ section: 'macros', profile: null, code: 'invalid_macro', ids: [id] });
+      plan.left.push({ section: 'macros', profile: null, kind: 'macro', id, reason: 'invalid_macro' });
       continue;
     }
     const meta: MacroMeta = { id, valid: true, actionCount: actions.length, repeatCount, mode };
     const metaRes = tryBuildFrame(() => encodeMacroMeta(meta));
     if (!metaRes.ok) {
-      refusals.push({ section: 'macros', profile: null, code: 'frame_refused', ids: [id], detail: metaRes.reason });
+      plan.left.push({ section: 'macros', profile: null, kind: 'macro', id, reason: 'frame_refused', detail: metaRes.reason });
       continue;
     }
     let pagesOk = true;
+    let pageWhy: string | undefined;
     try {
       for (const pageFrame of encodeMacroPages(id, actions)) {
         const why = checkPlanFrame(pageFrame);
         if (why !== null) {
-          refusals.push({ section: 'macros', profile: null, code: 'frame_refused', ids: [id], detail: why });
           pagesOk = false;
+          pageWhy = why;
           break;
         }
       }
     } catch {
-      refusals.push({ section: 'macros', profile: null, code: 'frame_refused', ids: [id] });
       pagesOk = false;
+      pageWhy = 'encode failed';
     }
-    if (!pagesOk) continue;
+    if (!pagesOk) {
+      plan.left.push({ section: 'macros', profile: null, kind: 'macro', id, reason: 'frame_refused', ...(pageWhy ? { detail: pageWhy } : {}) });
+      continue;
+    }
 
     plan.macros.push({ id, meta, actions });
     finalCounts[id] = actions.length;
   }
 
-  // Total capacity across all 16 slots as they will be, checked only when something is written.
+  sortMacroOps(plan.macros, now);
+
+  // Total memory across all 16 slots as they will be (including missing and left-alone slots),
+  // refused only when total after exceeds both capacity and the keyboard's current total.
   if (plan.macros.length > 0) {
     const slotCount = Math.max(1, Math.min(MACRO_SLOTS, ctx.macroSpace.count || MACRO_SLOTS));
     const capacity = ctx.macroSpace.capacity || DEFAULT_MACRO_CAPACITY;
-    const totalActions = finalCounts.reduce((acc, n) => acc + n, 0);
-    if (slotCount + totalActions > capacity) {
-      refusals.push({ section: 'macros', profile: null, code: 'macro_capacity' });
+    const totalNow = slotCount + nowCounts.reduce((acc, n) => acc + n, 0);
+    const totalAfter = slotCount + finalCounts.reduce((acc, n) => acc + n, 0);
+    if (totalAfter > capacity && totalAfter > totalNow) {
+      refusals.push({ section: 'macros', profile: null, code: 'macro_space' });
     }
   }
 }
@@ -1038,77 +1169,152 @@ function planKeymap(
   keys: readonly PhysicalKey[],
   profile: number,
   profPlan: ProfilePlan,
+  left: Difference[],
   refusals: Refusal[],
 ): Record<number, number> {
   const afterKeymap: Record<number, Record<number, number>> = {};
   for (let l = 0; l < LAYER_COUNT; l++) afterKeymap[l] = { ...nowProf.keymap[l] };
-  if (!srcProf.keymap) return afterKeymap[0];
+  if (srcProf.keymap === undefined) return afterKeymap[0];
+  if (!isPlainObject(srcProf.keymap)) {
+    refusals.push({ section: 'keymap', profile, code: 'bad_keymap' });
+    return afterKeymap[0];
+  }
+
+  let pending: { layer: number; id: number; code: number; was: number }[] = [];
+  const keymapLeft: Difference[] = [];
 
   for (let layer = 0; layer < LAYER_COUNT; layer++) {
     const srcLayer = srcProf.keymap[layer];
-    if (!srcLayer) continue;
+    if (srcLayer === undefined) continue;
+    if (!isPlainObject(srcLayer)) {
+      refusals.push({ section: 'keymap', profile, code: 'bad_keymap', layer });
+      continue;
+    }
     for (const k of keys) {
       const code = srcLayer[k.id];
       if (code === undefined) continue;
       const cur = nowProf.keymap[layer][k.id];
       if (cur === code) continue;
       if (!isIntIn(code, 0, 0xffff)) {
-        refusals.push({ section: 'keymap', profile, code: 'bad_keycode', layer, ids: [k.id] });
+        keymapLeft.push({ section: 'keymap', profile, kind: 'keymap', layer, id: k.id, reason: 'bad_keycode' });
         continue;
       }
       if (BLOCKED_KEYCODES.has(code)) {
-        profPlan.unrestorable.push({ layer, id: k.id, code });
+        keymapLeft.push({ section: 'keymap', profile, kind: 'keymap', layer, id: k.id, reason: 'factory_code' });
         continue;
       }
       if (!ASSIGNABLE_KEYCODES.has(code) && decodeCombo(code) === null) {
-        refusals.push({ section: 'keymap', profile, code: 'unassignable_keycode', layer, ids: [k.id] });
+        keymapLeft.push({ section: 'keymap', profile, kind: 'keymap', layer, id: k.id, reason: 'unassignable_keycode' });
         continue;
       }
       if (!isWritableKeycode(code)) {
-        refusals.push({ section: 'keymap', profile, code: 'unwritable_keycode', layer, ids: [k.id] });
+        keymapLeft.push({ section: 'keymap', profile, kind: 'keymap', layer, id: k.id, reason: 'unwritable_keycode' });
         continue;
       }
       const frameRes = tryBuildFrame(() => restoreFrames.keycode(k, code, layer));
       if (!frameRes.ok) {
-        refusals.push({ section: 'keymap', profile, code: 'frame_refused', layer, ids: [k.id], detail: frameRes.reason });
+        keymapLeft.push({ section: 'keymap', profile, kind: 'keymap', layer, id: k.id, reason: 'frame_refused', detail: frameRes.reason });
         continue;
       }
-      profPlan.keymap.push({ layer, id: k.id, code, was: cur });
-      if (BLOCKED_KEYCODES.has(cur)) profPlan.factory.push({ layer, id: k.id, code, factory: cur });
+      pending.push({ layer, id: k.id, code, was: cur });
       afterKeymap[layer][k.id] = code;
     }
   }
 
-  // Fn release rule on the keymap as it will be afterwards (checked for written keys).
-  const fnBroken = [...new Set(
-    profPlan.keymap
-      .filter((entry) => breaksFnRule(afterKeymap, entry.layer, entry.id, entry.code))
-      .map((entry) => entry.id),
-  )].sort((a, b) => a - b);
-  if (fnBroken.length > 0) {
-    refusals.push({ section: 'keymap', profile, code: 'fn_rule', ids: fnBroken });
+  // Fn-rule fixpoint: every key whose pending write violates breaksFnRule is moved to `left` on ALL layers
+  // and restored to `nowProf.keymap` in `afterKeymap`. Monotone (only moves write -> left), so finite.
+  let changed = true;
+  while (changed) {
+    changed = false;
+    const fnBrokenIds = new Set<number>();
+    for (const entry of pending) {
+      if (breaksFnRule(afterKeymap, entry.layer, entry.id, entry.code)) {
+        fnBrokenIds.add(entry.id);
+      }
+    }
+    if (fnBrokenIds.size > 0) {
+      changed = true;
+      const nextPending: typeof pending = [];
+      for (const entry of pending) {
+        if (fnBrokenIds.has(entry.id)) {
+          keymapLeft.push({ section: 'keymap', profile, kind: 'keymap', layer: entry.layer, id: entry.id, reason: 'fn_rule' });
+          afterKeymap[entry.layer][entry.id] = nowProf.keymap[entry.layer][entry.id];
+        } else {
+          nextPending.push(entry);
+        }
+      }
+      pending = nextPending;
+    }
   }
 
+  for (const entry of pending) {
+    profPlan.keymap.push(entry);
+    if (BLOCKED_KEYCODES.has(entry.was)) {
+      profPlan.factory.push({ layer: entry.layer, id: entry.id, code: entry.code, factory: entry.was });
+    }
+  }
+  keymapLeft.sort((a, b) => (a.layer ?? 0) - (b.layer ?? 0) || (a.id ?? 0) - (b.id ?? 0));
+  left.push(...keymapLeft);
+
   return afterKeymap[0];
+}
+
+function checkTravelStructure(
+  srcTravel: SourceProfile['travel'],
+  keys: readonly PhysicalKey[],
+  profile: number,
+  refusals: Refusal[],
+): boolean {
+  if (srcTravel === undefined) return true;
+  if (!isPlainObject(srcTravel)) {
+    refusals.push({ section: 'advanced', profile, code: 'bad_travel' });
+    return false;
+  }
+  let ok = true;
+  for (const k of keys) {
+    const t = srcTravel[k.id];
+    if (t !== undefined && !isPlainObject(t)) {
+      refusals.push({ section: 'advanced', profile, code: 'bad_travel', ids: [k.id] });
+      ok = false;
+    }
+  }
+  return ok;
 }
 
 function planAdvanced(
   srcProf: SourceProfile,
   nowProf: LiveProfile,
   afterLayer0: Record<number, number>,
+  travelStructOk: boolean,
   keys: readonly PhysicalKey[],
   ctx: BoardContext,
   profile: number,
   profPlan: ProfilePlan,
+  left: Difference[],
   refusals: Refusal[],
-): { touchedIds: Set<number>; refusedTravelIds: Set<number> } {
+): Set<number> {
   const touchedIds = new Set<number>();
-  const refusedTravelIds = new Set<number>();
-  if (!srcProf.advanced) return { touchedIds, refusedTravelIds };
+  if (srcProf.advanced === undefined) return touchedIds;
+  if (!isPlainObject(srcProf.advanced)) {
+    refusals.push({ section: 'advanced', profile, code: 'bad_advanced' });
+    return touchedIds;
+  }
 
   // Fill any key missing in the source with the keyboard's present record so missing parts yield nothing.
   const srcRecs: Record<number, AdvancedRecord> = {};
-  for (const k of keys) srcRecs[k.id] = srcProf.advanced[k.id] ?? nowProf.advanced[k.id];
+  let advStructBad = false;
+  for (const k of keys) {
+    const r = srcProf.advanced[k.id];
+    if (r === undefined) {
+      srcRecs[k.id] = nowProf.advanced[k.id];
+    } else if (!isAdvancedRecordShape(r)) {
+      refusals.push({ section: 'advanced', profile, code: 'bad_advanced', ids: [k.id] });
+      advStructBad = true;
+    } else {
+      srcRecs[k.id] = r;
+    }
+  }
+  if (advStructBad || !travelStructOk) return touchedIds;
 
   const srcSide = analyzeAdvancedSide(srcRecs, ctx.keys);
   const nowSide = analyzeAdvancedSide(nowProf.advanced, ctx.keys);
@@ -1116,15 +1322,19 @@ function planAdvanced(
 
   const clears: number[] = [];
   const sets: WritableAssignment[] = [];
-  const leftIds = new Set<number>();
+  const advLeft: Difference[] = [];
+  const leaveGroup = (diffIds: readonly number[], reason: LeftReason, detail?: string) => {
+    for (const id of diffIds) {
+      advLeft.push({ section: 'advanced', profile, kind: 'advanced', id, reason, ...(detail ? { detail } : {}) });
+    }
+  };
 
   for (const group of groups) {
-    const equal = group.every((id) => advancedEqual(srcRecs[id], nowProf.advanced[id]));
-    if (equal) continue;
+    const diffIds = group.filter((id) => !advancedEqual(srcRecs[id], nowProf.advanced[id]));
+    if (diffIds.length === 0) continue;
 
-    const hasReadOnly = group.some((id) => srcSide.readOnly.has(id) || nowSide.readOnly.has(id));
-    if (hasReadOnly) {
-      for (const id of group) leftIds.add(id);
+    if (isGroupBlockedByReadOnly(group, srcSide, nowSide)) {
+      leaveGroup(diffIds, advancedReadOnlyReason(group, srcSide, nowSide));
       continue;
     }
 
@@ -1133,73 +1343,75 @@ function planAdvanced(
 
     const hasUnknownTravel = group.some((id) => !isKnownMode(nowProf.travel[id].mode));
     if (hasUnknownTravel) {
-      for (const id of group) leftIds.add(id);
+      leaveGroup(diffIds, 'unknown_travel_mode');
+      continue;
+    }
+
+    let invalidReason: LeftReason | null = null;
+    let invalidDetail: string | undefined;
+    for (const a of ops.sets) {
+      const mptMax = a.type === 'MPT' ? mptLimit(nowProf.travel[a.keys[0]]) : undefined;
+      if (validateAssignment(a, { firmware: ctx.firmware, layer0: (id) => afterLayer0[id], mptMax }) !== null) {
+        invalidReason = 'invalid_advanced';
+        break;
+      }
+    }
+    if (invalidReason !== null) {
+      leaveGroup(diffIds, invalidReason);
+      continue;
+    }
+
+    for (const id of ops.clears) {
+      const frameRes = tryBuildFrame(() => encodeClearAdvanced(ctx.keys[id]));
+      if (!frameRes.ok) {
+        invalidReason = 'frame_refused';
+        invalidDetail = frameRes.reason;
+        break;
+      }
+    }
+    if (invalidReason === null) {
+      for (const a of ops.sets) {
+        try {
+          for (const frame of encodeAdvancedOpFrames({ type: 'set', assignment: a }, ctx.keys)) {
+            const why = checkPlanFrame(frame);
+            if (why !== null) {
+              invalidReason = 'frame_refused';
+              invalidDetail = why;
+              break;
+            }
+          }
+        } catch {
+          invalidReason = 'frame_refused';
+          invalidDetail = 'encode failed';
+        }
+        if (invalidReason !== null) break;
+      }
+    }
+    if (invalidReason !== null) {
+      leaveGroup(diffIds, invalidReason, invalidDetail);
       continue;
     }
 
     // R1a: an advanced write resets travel on the keyboard; prove before the first write that every
     // touched key's wanted travel can be written onto a differing reset record.
     const opTouched = [...new Set([...ops.clears, ...ops.sets.flatMap((a) => a.keys)])].sort((a, b) => a - b);
-    let sourceTravelFailed = false;
-    let presentTravelFailed = false;
+    let travelFailed = false;
     for (const id of opTouched) {
       const cur = nowProf.travel[id];
       const srcT = srcProf.travel?.[id];
-      if (srcT !== undefined && (!srcT || typeof srcT !== 'object')) {
-        refusals.push({ section: 'advanced', profile, code: 'bad_travel', ids: [id] });
-        refusedTravelIds.add(id);
-        sourceTravelFailed = true;
-        continue;
-      }
       const differs = srcT !== undefined && !travelEqual(cur, srcT);
       const wanted = differs ? cloneTravel(srcT!) : cloneTravel(cur);
-      const tmpRefusals: Refusal[] = [];
       const reset = differingResetRecord(cur, wanted);
-      if (!validateTravelWrite(id, ctx.keys[id], wanted, reset, ctx, profile, tmpRefusals, cur)) {
-        if (differs) {
-          refusals.push(...tmpRefusals);
-          refusedTravelIds.add(id);
-          sourceTravelFailed = true;
-        } else {
-          presentTravelFailed = true;
-        }
+      const check = validateTravelWrite(ctx.keys[id], wanted, reset, cur, ctx);
+      if (!check.ok) {
+        travelFailed = true;
+        break;
       }
     }
-    if (presentTravelFailed && !sourceTravelFailed) {
-      for (const id of group) leftIds.add(id);
+    if (travelFailed) {
+      leaveGroup(diffIds, 'travel_not_writable');
       continue;
     }
-
-    let groupOk = !sourceTravelFailed;
-    for (const id of ops.clears) {
-      const frameRes = tryBuildFrame(() => encodeClearAdvanced(ctx.keys[id]));
-      if (!frameRes.ok) {
-        refusals.push({ section: 'advanced', profile, code: 'frame_refused', ids: [id], detail: frameRes.reason });
-        groupOk = false;
-      }
-    }
-    for (const a of ops.sets) {
-      const mptMax = a.type === 'MPT' ? mptLimit(nowProf.travel[a.keys[0]]) : undefined;
-      if (validateAssignment(a, { firmware: ctx.firmware, layer0: (id) => afterLayer0[id], mptMax }) !== null) {
-        refusals.push({ section: 'advanced', profile, code: 'invalid_advanced', ids: [...a.keys] });
-        groupOk = false;
-        continue;
-      }
-      try {
-        for (const frame of encodeAdvancedOpFrames({ type: 'set', assignment: a }, ctx.keys)) {
-          const why = checkPlanFrame(frame);
-          if (why !== null) {
-            refusals.push({ section: 'advanced', profile, code: 'frame_refused', ids: [...a.keys], detail: why });
-            groupOk = false;
-            break;
-          }
-        }
-      } catch {
-        refusals.push({ section: 'advanced', profile, code: 'frame_refused', ids: [...a.keys] });
-        groupOk = false;
-      }
-    }
-    if (!groupOk) continue;
 
     for (const id of ops.clears) {
       clears.push(id);
@@ -1212,46 +1424,54 @@ function planAdvanced(
   }
 
   profPlan.advanced = sortAdvancedOps(clears, sets);
-  profPlan.advancedLeft = [...leftIds].sort((a, b) => a - b);
-  return { touchedIds, refusedTravelIds };
+  advLeft.sort((a, b) => (a.id ?? 0) - (b.id ?? 0));
+  left.push(...advLeft);
+  return touchedIds;
 }
 
 function planTravel(
   srcProf: SourceProfile,
   nowProf: LiveProfile,
   touchedAdvIds: ReadonlySet<number>,
-  refusedTravelIds: ReadonlySet<number>,
   keys: readonly PhysicalKey[],
   ctx: BoardContext,
   profile: number,
   profPlan: ProfilePlan,
-  refusals: Refusal[],
+  left: Difference[],
 ): void {
   for (const k of keys) {
-    if (refusedTravelIds.has(k.id)) continue;
     const cur = nowProf.travel[k.id];
     const src = srcProf.travel?.[k.id];
     const touched = touchedAdvIds.has(k.id);
-    if (src !== undefined && (!src || typeof src !== 'object')) {
-      refusals.push({ section: 'advanced', profile, code: 'bad_travel', ids: [k.id] });
-      continue;
-    }
     const differs = src !== undefined && !travelEqual(cur, src);
 
     if (!differs && !touched) continue;
 
-    if (differs && !isKnownMode(cur.mode)) {
-      profPlan.travelLeft.push(k.id);
+    if (!touched) {
+      if (!isKnownMode(cur.mode)) {
+        left.push({ section: 'advanced', profile, kind: 'travel', id: k.id, reason: 'unknown_travel_mode' });
+        continue;
+      }
+      const wanted = cloneTravel(src!);
+      const check = validateTravelWrite(k, wanted, cur, cur, ctx);
+      if (!check.ok) {
+        const first = check.failures[0];
+        left.push({
+          section: 'advanced',
+          profile,
+          kind: 'travel',
+          id: k.id,
+          reason: first.code,
+          ...(first.detail ? { detail: first.detail } : {}),
+        });
+        continue;
+      }
+      profPlan.travel[k.id] = wanted;
+      profPlan.travelChanged.push(k.id);
       continue;
     }
 
-    const wanted = differs ? cloneTravel(src!) : cloneTravel(cur);
-    if (!touched) {
-      const merged = validateTravelWrite(k.id, k, wanted, cur, ctx, profile, refusals);
-      if (!merged) continue;
-    }
-
-    profPlan.travel[k.id] = wanted;
+    profPlan.travel[k.id] = differs ? cloneTravel(src!) : cloneTravel(cur);
     if (differs) profPlan.travelChanged.push(k.id);
   }
 }
@@ -1262,9 +1482,10 @@ function planLighting(
   ctx: BoardContext,
   profile: number,
   profPlan: ProfilePlan,
+  left: Difference[],
   refusals: Refusal[],
 ): void {
-  if (!srcProf.lighting) return;
+  if (srcProf.lighting === undefined) return;
   if (!Array.isArray(srcProf.lighting)) {
     refusals.push({ section: 'lighting', profile, code: 'bad_lighting' });
     return;
@@ -1272,7 +1493,7 @@ function planLighting(
 
   const byArea = new Map<number, AreaState>();
   for (const entry of srcProf.lighting) {
-    if (!entry || (entry.area !== 0 && entry.area !== 1)) {
+    if (!isPlainObject(entry) || (entry.area !== 0 && entry.area !== 1)) {
       refusals.push({ section: 'lighting', profile, code: 'bad_lighting_area' });
       continue;
     }
@@ -1294,7 +1515,7 @@ function planLighting(
     if (srcArea.base !== undefined) {
       const sb = srcArea.base;
       const cb = curArea.base;
-      if (!sb || typeof sb !== 'object') {
+      if (!isPlainObject(sb)) {
         refusals.push({ section: 'lighting', profile, code: 'bad_lighting_base', detail: `area:${area}` });
       } else if (!lightBaseEqual(cb, sb)) {
         let baseOk = true;
@@ -1312,7 +1533,7 @@ function planLighting(
         if (!openModeOk) baseOk = false;
 
         if (!baseOk) {
-          refusals.push({ section: 'lighting', profile, code: 'bad_lighting_base', detail: `area:${area}` });
+          left.push({ section: 'lighting', profile, kind: 'lightBase', area, reason: 'bad_lighting_base' });
         } else {
           const nextBase: LightingBase = {
             area,
@@ -1326,7 +1547,7 @@ function planLighting(
           };
           const frameRes = tryBuildFrame(() => encodeLightingBase(nextBase));
           if (!frameRes.ok) {
-            refusals.push({ section: 'lighting', profile, code: 'frame_refused', detail: frameRes.reason });
+            left.push({ section: 'lighting', profile, kind: 'lightBase', area, reason: 'frame_refused', detail: frameRes.reason });
           } else {
             profPlan.lighting.push({ type: 'base', area, base: nextBase });
           }
@@ -1336,17 +1557,17 @@ function planLighting(
 
     // Palette
     if (srcArea.palette !== undefined) {
-      if (!Array.isArray(srcArea.palette) || srcArea.palette.length !== PALETTE_SIZE) {
+      if (!Array.isArray(srcArea.palette) || srcArea.palette.length !== PALETTE_SIZE || srcArea.palette.some((e) => !isPlainObject(e))) {
         refusals.push({ section: 'lighting', profile, code: 'bad_palette', detail: `area:${area}` });
-      } else if (!srcArea.palette.every((e) => Boolean(e && typeof e === 'object')) || !paletteEqual(curArea.palette, srcArea.palette)) {
-        const bytesOk = srcArea.palette.every((e) => e && isByte(e.r) && isByte(e.g) && isByte(e.b) && isByte(e.hue));
+      } else if (!paletteEqual(curArea.palette, srcArea.palette)) {
+        const bytesOk = srcArea.palette.every((e) => isByte(e.r) && isByte(e.g) && isByte(e.b) && isByte(e.hue));
         if (!bytesOk) {
-          refusals.push({ section: 'lighting', profile, code: 'bad_palette', detail: `area:${area}` });
+          left.push({ section: 'lighting', profile, kind: 'palette', area, reason: 'bad_palette' });
         } else {
           const pal = srcArea.palette.map((e) => ({ r: e.r, g: e.g, b: e.b, hue: e.hue }));
           const frameRes = tryBuildFrame(() => encodePalette(area, pal));
           if (!frameRes.ok) {
-            refusals.push({ section: 'lighting', profile, code: 'frame_refused', detail: frameRes.reason });
+            left.push({ section: 'lighting', profile, kind: 'palette', area, reason: 'frame_refused', detail: frameRes.reason });
           } else {
             profPlan.lighting.push({ type: 'palette', area, palette: pal });
           }
@@ -1358,22 +1579,24 @@ function planLighting(
     if (srcArea.leds !== undefined) {
       if (!Array.isArray(srcArea.leds) || srcArea.leds.length !== areaInfo.leds) {
         refusals.push({ section: 'lighting', profile, code: 'bad_led_count', detail: `area:${area}` });
+      } else if (srcArea.leds.some((r) => !isPlainObject(r))) {
+        refusals.push({ section: 'lighting', profile, code: 'bad_led_record', detail: `area:${area}` });
       } else {
         for (let page = 0; page * LED_RECORDS_PER_PACKET < areaInfo.leds; page++) {
           const start = page * LED_RECORDS_PER_PACKET;
           const end = Math.min(areaInfo.leds, start + LED_RECORDS_PER_PACKET);
           const srcSlice = srcArea.leds.slice(start, end);
           const curSlice = curArea.leds.slice(start, end);
-          if (srcSlice.every((r) => Boolean(r && typeof r === 'object')) && ledPageEqual(curSlice, srcSlice)) continue;
-          const pageOk = srcSlice.every((r) => r && typeof r.custom === 'boolean' && isByte(r.r) && isByte(r.g) && isByte(r.b));
+          if (ledPageEqual(curSlice, srcSlice)) continue;
+          const pageOk = srcSlice.every((r) => typeof r.custom === 'boolean' && isByte(r.r) && isByte(r.g) && isByte(r.b));
           if (!pageOk) {
-            refusals.push({ section: 'lighting', profile, code: 'bad_led_record', detail: `area:${area}:page:${page}` });
+            left.push({ section: 'lighting', profile, kind: 'leds', area, page, reason: 'bad_led_record' });
             continue;
           }
           const leds = srcSlice.map((r) => ({ r: r.r, g: r.g, b: r.b, custom: r.custom }));
           const frameRes = tryBuildFrame(() => encodeLedPageFrame(area, page, leds));
           if (!frameRes.ok) {
-            refusals.push({ section: 'lighting', profile, code: 'frame_refused', detail: frameRes.reason });
+            left.push({ section: 'lighting', profile, kind: 'leds', area, page, reason: 'frame_refused', detail: frameRes.reason });
           } else {
             profPlan.lighting.push({ type: 'leds', area, page, leds });
           }
@@ -1388,6 +1611,7 @@ function planName(
   nowProf: LiveProfile,
   profile: number,
   profPlan: ProfilePlan,
+  left: Difference[],
   refusals: Refusal[],
 ): void {
   if (typeof srcProf.name !== 'string') {
@@ -1396,20 +1620,20 @@ function planName(
   }
   if (srcProf.name === '' || srcProf.name === nowProf.name) return;
   if (CONTROL_CHAR_RE.test(srcProf.name)) {
-    refusals.push({ section: 'name', profile, code: 'name_control_char' });
+    left.push({ section: 'name', profile, kind: 'name', reason: 'name_control_char' });
     return;
   }
   if (UTF8_ENCODER.encode(srcProf.name).length > PROFILE_NAME_MAX_BYTES) {
-    refusals.push({ section: 'name', profile, code: 'name_too_long' });
+    left.push({ section: 'name', profile, kind: 'name', reason: 'name_too_long' });
     return;
   }
   if (storedProfileName(srcProf.name) !== srcProf.name) {
-    refusals.push({ section: 'name', profile, code: 'bad_name' });
+    left.push({ section: 'name', profile, kind: 'name', reason: 'bad_name' });
     return;
   }
   const frameRes = tryBuildFrame(() => encodeProfileNameFrame(profile, srcProf.name));
   if (!frameRes.ok) {
-    refusals.push({ section: 'name', profile, code: 'frame_refused', detail: frameRes.reason });
+    left.push({ section: 'name', profile, kind: 'name', reason: 'frame_refused', detail: frameRes.reason });
     return;
   }
   profPlan.name = srcProf.name;
@@ -1419,15 +1643,14 @@ function planSettings(
   src: NonNullable<BoardSource['settings']>,
   now: LiveBoard,
   plan: BoardPlan,
-  refusals: Refusal[],
 ): void {
   if (src.rgbSleep !== undefined && src.rgbSleep !== now.settings.rgbSleep) {
     if (!isIntIn(src.rgbSleep, 0, 0xffff)) {
-      refusals.push({ section: 'settings', profile: null, code: 'bad_rgb_sleep' });
+      plan.left.push({ section: 'settings', profile: null, kind: 'rgbSleep', reason: 'bad_rgb_sleep' });
     } else {
       const frameRes = tryBuildFrame(() => restoreFrames.rgbSleep(src.rgbSleep!));
       if (!frameRes.ok) {
-        refusals.push({ section: 'settings', profile: null, code: 'frame_refused', detail: frameRes.reason });
+        plan.left.push({ section: 'settings', profile: null, kind: 'rgbSleep', reason: 'frame_refused', detail: frameRes.reason });
       } else {
         plan.settings.rgbSleep = src.rgbSleep;
       }
@@ -1435,11 +1658,11 @@ function planSettings(
   }
   if (src.shakeOptimization !== undefined && src.shakeOptimization !== now.settings.shakeOptimization) {
     if (typeof src.shakeOptimization !== 'boolean') {
-      refusals.push({ section: 'settings', profile: null, code: 'bad_shake_optimization' });
+      plan.left.push({ section: 'settings', profile: null, kind: 'shakeOptimization', reason: 'bad_shake_optimization' });
     } else {
       const frameRes = tryBuildFrame(() => restoreFrames.shakeOptimization(src.shakeOptimization!));
       if (!frameRes.ok) {
-        refusals.push({ section: 'settings', profile: null, code: 'frame_refused', detail: frameRes.reason });
+        plan.left.push({ section: 'settings', profile: null, kind: 'shakeOptimization', reason: 'frame_refused', detail: frameRes.reason });
       } else {
         plan.settings.shakeOptimization = src.shakeOptimization;
       }
@@ -1451,18 +1674,22 @@ function planSettings(
 
 /**
  * Travel writes from a fresh read (after the advanced keys were written, which resets travel).
- * The caller must always pass `before` (the performance records read before the section) so values
- * the key already held (below the app minimum, or mode 2 on an older protocol) can be restored safely.
+ * `before` is required (the performance records read before the section): each written record takes
+ * `wanted`'s travel, `before`'s three switch fields (`axisV2Id`, `axisRangeMax`, `axisCoefficient`),
+ * and `fresh`'s `axis` and `calibrate`. Keys whose switch triple alone differs from `before` are written too.
  */
 export function travelWrites(
   wanted: Record<number, Travel>,
   fresh: Record<number, Performance>,
   ctx: BoardContext,
-  before?: Record<number, Performance>,
+  before: Record<number, Performance>,
 ): { ok: true; writes: { id: number; next: Performance }[] } | { ok: false; refusals: Refusal[] } {
   const refusals: Refusal[] = [];
   if (!isCompleteContext(ctx)) {
     return { ok: false, refusals: [{ section: 'advanced', profile: null, code: 'invalid_context' }] };
+  }
+  if (!isPlainObject(wanted) || !isPlainObject(fresh) || !isPlainObject(before)) {
+    return { ok: false, refusals: [{ section: 'advanced', profile: null, code: 'bad_travel' }] };
   }
   const writes: { id: number; next: Performance }[] = [];
   const ids = Object.keys(wanted).map(Number).sort((a, b) => a - b);
@@ -1475,22 +1702,32 @@ export function travelWrites(
     }
     const w = wanted[id];
     const cur = fresh[id];
+    const prev = before[id];
     if (!isPerformanceRecord(cur)) {
       refusals.push({ section: 'advanced', profile: null, code: 'missing_fresh_travel', ids: [id] });
       continue;
     }
-    if (!w || typeof w !== 'object') {
+    if (!isPerformanceRecord(prev)) {
+      refusals.push({ section: 'advanced', profile: null, code: 'missing_before_travel', ids: [id] });
+      continue;
+    }
+    if (!isPlainObject(w)) {
       refusals.push({ section: 'advanced', profile: null, code: 'bad_travel', ids: [id] });
       continue;
     }
-    if (travelEqual(cur, w)) continue;
+    if (travelEqual(cur, w) && sameSwitchTriple(cur, prev)) continue;
     if (!isKnownMode(cur.mode)) {
       refusals.push({ section: 'advanced', profile: null, code: 'unknown_travel_mode', ids: [id] });
       continue;
     }
-    const prev = before && isPerformanceRecord(before[id]) ? before[id] : undefined;
-    const merged = validateTravelWrite(id, key, cloneTravel(w), cur, ctx, null, refusals, prev);
-    if (merged) writes.push({ id, next: merged });
+    const check = validateTravelWrite(key, cloneTravel(w), cur, prev, ctx);
+    if (check.ok) {
+      writes.push({ id, next: check.next });
+    } else {
+      for (const f of check.failures) {
+        refusals.push({ section: 'advanced', profile: null, code: f.code, ids: [id], ...(f.detail ? { detail: f.detail } : {}) });
+      }
+    }
   }
 
   if (refusals.length > 0) return { ok: false, refusals };
@@ -1499,23 +1736,31 @@ export function travelWrites(
 
 // ------------------------------------------------------------------ expectedAfter
 
-export function expectedAfter(now: LiveBoard, plan: BoardPlan, ctx: BoardContext): LiveBoard {
+export function expectedAfter(
+  now: LiveBoard,
+  plan: BoardPlan,
+  ctx: BoardContext,
+  before: LiveBoard = now,
+): LiveBoard {
   const out = cloneLiveBoard(now);
 
   if (plan.mode !== null) {
     out.settings.systemMode = plan.mode.to;
   }
 
-  for (const op of plan.macros) {
-    const idx = out.macros.findIndex((m) => m.meta.id === op.id);
-    const next: MacroState = { meta: { ...op.meta }, actions: op.actions.map((a) => ({ ...a })) };
-    if (idx >= 0) out.macros[idx] = next;
-    else out.macros[op.id] = next;
+  if (out.macros !== null) {
+    for (const op of plan.macros) {
+      const idx = out.macros.findIndex((m) => m.meta.id === op.id);
+      const next: MacroState = { meta: { ...op.meta }, actions: op.actions.map((a) => ({ ...a })) };
+      if (idx >= 0) out.macros[idx] = next;
+      else out.macros[op.id] = next;
+    }
   }
 
   for (const p of plan.profiles) {
     const outProf = findProfile(out.profiles, p.index);
     if (!outProf) continue;
+    const beforeProf = findProfile(before.profiles, p.index);
 
     for (const k of p.keymap) {
       if (!outProf.keymap[k.layer]) outProf.keymap[k.layer] = {};
@@ -1537,10 +1782,11 @@ export function expectedAfter(now: LiveBoard, plan: BoardPlan, ctx: BoardContext
       const id = Number(idStr);
       const cur = outProf.travel[id];
       if (cur) {
+        const switchSrc = beforeProf?.travel[id] ?? cur;
         // AE64 firmware stores distances in integer µm and ties normalRelease to normalPress on every 04 02 write.
         const q = (mm: number) => umToMm(mmToUm(mm));
         const press = q(trv.normalPress);
-        outProf.travel[id] = mergeTravel(cur, {
+        outProf.travel[id] = mergeTravelWithSwitch(cur, switchSrc, {
           mode: trv.mode,
           normalPress: press,
           normalRelease: press,
@@ -1593,6 +1839,7 @@ export function diffSection(
 
   switch (section) {
     case 'macros': {
+      if (want.macros === null || got.macros === null) return diffs;
       for (let id = 0; id < MACRO_SLOTS; id++) {
         const w = findMacro(want, id);
         const g = findMacro(got, id);
@@ -1664,6 +1911,12 @@ export function diffSection(
         }
         if (!travelEqual(wt, gt)) diffs.push({ section, profile, kind: 'travel', id: k.id });
       }
+      for (const k of keys) {
+        const wt = wp.travel[k.id];
+        const gt = gp.travel[k.id];
+        if (!wt || !gt) continue;
+        if (!sameSensorNonAxis(wt, gt)) diffs.push({ section, profile, kind: 'sensor', id: k.id });
+      }
       return diffs;
     }
 
@@ -1733,6 +1986,7 @@ export function planPutBack(
 
   switch (section) {
     case 'macros': {
+      if (before.macros === null || now.macros === null) return { plan, cannot };
       for (let id = 0; id < MACRO_SLOTS; id++) {
         const bm = findMacro(before, id);
         const nm = findMacro(now, id);
@@ -1782,6 +2036,7 @@ export function planPutBack(
         if (!pagesOk) cannot.push({ section, profile: null, kind: 'macro', id, reason: 'guard', detail: pageWhy });
         else plan.macros.push({ id, meta, actions });
       }
+      sortMacroOps(plan.macros, now);
       return { plan, cannot };
     }
 
@@ -1855,12 +2110,7 @@ export function planPutBack(
         const diffIds = group.filter((id) => !advancedEqual(bp.advanced[id], np.advanced[id]));
         if (diffIds.length === 0) continue;
 
-        // `before` read-only records cannot be written back; non-pair read-only records on `now` are never overwritten.
-        // A half-written SOCD/RS pair left on `now` by an interrupted write CAN be cleared/repaired back to `before`.
-        const blockedByReadOnly = group.some(
-          (id) => beforeSide.readOnly.has(id) || (nowSide.readOnly.has(id) && !nowSide.halfPairOnly.has(id)),
-        );
-        if (blockedByReadOnly) {
+        if (isGroupBlockedByReadOnly(group, beforeSide, nowSide)) {
           for (const id of diffIds) cannot.push({ section, profile, kind: 'advanced', id, reason: 'readonly' });
           continue;
         }
@@ -1884,7 +2134,7 @@ export function planPutBack(
           continue;
         }
 
-        // R1b: prove before writing that every key touched by the group can get its `before` travel back after reset.
+        // R1b: prove before writing that every key touched by the group can get its `before` travel & switch triple back after reset.
         const opTouched = [...new Set([...ops.clears, ...ops.sets.flatMap((a) => a.keys)])].sort((a, b) => a - b);
         let travelFailWhy: string | null = null;
         for (const id of opTouched) {
@@ -1892,8 +2142,8 @@ export function planPutBack(
           const nt = np.travel[id];
           const wanted = cloneTravel(bt);
           const reset = differingResetRecord(nt, wanted);
-          const merged = mergeTravel(reset, wanted);
-          const guardWhy = sameSensorFields(reset, merged)
+          const merged = mergeTravelWithSwitch(reset, bt, wanted);
+          const guardWhy = merged.axis === reset.axis && merged.calibrate === reset.calibrate && sameSwitchTriple(merged, bt)
             ? checkPerformanceWrite(merged, [bt, reset], { intervalRt: ctx.intervalRt, boardIdHex: ctx.boardIdHex })
             : 'sensor fields would change';
           const frameRes = guardWhy ? null : tryBuildFrame(() => restoreFrames.performance(ctx.keys[id], merged));
@@ -1944,34 +2194,44 @@ export function planPutBack(
 
       profPlan.advanced = sortAdvancedOps(clears, sets);
 
-      // Travel put-back (guards only; also restores travel of any key touched by an advanced op).
+      // Travel & switch-triple put-back (guards only; also restores any key touched by an advanced op).
+      // A differing `calibrate` cannot be written: report it in `cannot`, and still restore travel and switch fields.
       for (const k of keys) {
         const bt = bp.travel[k.id];
         const nt = np.travel[k.id];
         if (!bt || !nt) continue;
-        const differs = !travelEqual(bt, nt);
+        const travelDiffers = !travelEqual(bt, nt);
+        const switchDiffers = !sameSwitchTriple(bt, nt);
+        const calDiffers = bt.calibrate !== nt.calibrate;
         const touched = touchedAdvIds.has(k.id);
-        if (!differs && !touched) continue;
+        if (calDiffers) {
+          cannot.push({ section, profile, kind: 'sensor', id: k.id, reason: 'calibrate' });
+        }
+        if (!travelDiffers && !switchDiffers && !touched) continue;
 
         if (!isKnownMode(bt.mode) || !isKnownMode(nt.mode)) {
-          if (differs) cannot.push({ section, profile, kind: 'travel', id: k.id, reason: 'unknownTravelMode' });
+          if (travelDiffers) cannot.push({ section, profile, kind: 'travel', id: k.id, reason: 'unknownTravelMode' });
+          if (switchDiffers && !calDiffers) cannot.push({ section, profile, kind: 'sensor', id: k.id, reason: 'unknownTravelMode' });
           continue;
         }
         const wanted = cloneTravel(bt);
-        const merged = mergeTravel(nt, wanted);
-        const guardWhy = sameSensorFields(nt, merged)
+        const merged = mergeTravelWithSwitch(nt, bt, wanted);
+        const guardWhy = merged.axis === nt.axis && merged.calibrate === nt.calibrate && sameSwitchTriple(merged, bt)
           ? checkPerformanceWrite(merged, [bt, nt], { intervalRt: ctx.intervalRt, boardIdHex: ctx.boardIdHex })
           : 'sensor fields would change';
         const frameRes = guardWhy ? null : tryBuildFrame(() => restoreFrames.performance(k, merged));
         const failWhy = guardWhy ?? (frameRes && !frameRes.ok ? frameRes.reason : null);
         if (failWhy !== null) {
-          if (differs || touched) {
+          if (travelDiffers || touched) {
             cannot.push({ section, profile, kind: 'travel', id: k.id, reason: 'guard', detail: failWhy });
+          }
+          if (switchDiffers && !calDiffers) {
+            cannot.push({ section, profile, kind: 'sensor', id: k.id, reason: 'guard', detail: failWhy });
           }
           continue;
         }
         profPlan.travel[k.id] = wanted;
-        if (differs) profPlan.travelChanged.push(k.id);
+        if (travelDiffers) profPlan.travelChanged.push(k.id);
       }
 
       if (profileHasWrites(profPlan)) plan.profiles.push(profPlan);
@@ -2054,6 +2314,7 @@ export function framesOf(
   plan: BoardPlan,
   now: LiveBoard,
   ctx: BoardContext,
+  before: LiveBoard = now,
 ): { section: Section; profile: number | null; frame: number[] }[] {
   const out: { section: Section; profile: number | null; frame: number[] }[] = [];
 
@@ -2072,6 +2333,7 @@ export function framesOf(
 
   for (const p of plan.profiles) {
     const nowProf = findProfile(now.profiles, p.index);
+    const beforeProf = findProfile(before.profiles, p.index);
 
     for (const k of p.keymap) {
       out.push({ section: 'keymap', profile: p.index, frame: restoreFrames.keycode(ctx.keys[k.id], k.code, k.layer) });
@@ -2088,10 +2350,11 @@ export function framesOf(
       for (const id of travelIds) {
         const cur = nowProf.travel[id];
         if (!cur) continue;
+        const switchSrc = beforeProf?.travel[id] ?? cur;
         out.push({
           section: 'advanced',
           profile: p.index,
-          frame: restoreFrames.performance(ctx.keys[id], mergeTravel(cur, p.travel[id])),
+          frame: restoreFrames.performance(ctx.keys[id], mergeTravelWithSwitch(cur, switchSrc, p.travel[id])),
         });
       }
     }

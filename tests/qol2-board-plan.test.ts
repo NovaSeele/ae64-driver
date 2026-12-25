@@ -97,7 +97,9 @@ function toSource(board: LiveBoard): BoardSource {
   return {
     boardIdHex: board.boardIdHex,
     settings: { ...board.settings },
-    macros: board.macros.map((m) => ({ meta: { ...m.meta }, actions: m.actions.map((a) => ({ ...a })) })),
+    ...(board.macros !== null
+      ? { macros: board.macros.map((m) => ({ meta: { ...m.meta }, actions: m.actions.map((a) => ({ ...a })) })) }
+      : {}),
     profiles: board.profiles.map((p): SourceProfile => {
       const travel: Record<number, Travel> = {};
       for (const [idStr, perf] of Object.entries(p.travel)) {
@@ -176,7 +178,7 @@ describe('boardPlan: general rules, purity, context & selection', () => {
     now.profiles[0].travel[k0.id] = { ...now.profiles[0].travel[k0.id], mode: 9 as Performance['mode'], normalPress: 9.9 };
     now.profiles[0].travel[k1.id] = { ...now.profiles[0].travel[k1.id], mode: 1, normalPress: 0, rtPress: 0 };
     now.profiles[0].lighting[0].base = { area: 0, open: true, openMode: 99, mode: 99, brightness: 200, speed: 200, direction: 9, paletteIndex: 99 };
-    now.macros[0] = { meta: { id: 0, valid: true, actionCount: 2, repeatCount: 0, mode: 99 }, actions: [{ down: true, delay: 0, keycode: 0xf200 }, { down: false, delay: 0, keycode: 0 }] };
+    now.macros![0] = { meta: { id: 0, valid: true, actionCount: 2, repeatCount: 0, mode: 99 }, actions: [{ down: true, delay: 0, keycode: 0xf200 }, { down: false, delay: 0, keycode: 0 }] };
 
     const source = toSource(now);
     const res = planBoard(source, now, fullRestoreSel(), ctx);
@@ -185,16 +187,14 @@ describe('boardPlan: general rules, purity, context & selection', () => {
     expect(res.plan.mode).toBeNull();
     expect(res.plan.macros).toEqual([]);
     expect(res.plan.settings).toEqual({});
+    expect(res.plan.left).toEqual([]);
     expect(framesOf(res.plan, now, ctx)).toEqual([]);
     for (const p of res.plan.profiles) {
       expect(p.keymap).toEqual([]);
       expect(p.factory).toEqual([]);
-      expect(p.unrestorable).toEqual([]);
       expect(p.advanced).toEqual([]);
-      expect(p.advancedLeft).toEqual([]);
       expect(p.travel).toEqual({});
       expect(p.travelChanged).toEqual([]);
-      expect(p.travelLeft).toEqual([]);
       expect(p.lighting).toEqual([]);
       expect(p.name).toBeNull();
     }
@@ -256,7 +256,7 @@ describe('boardPlan: general rules, purity, context & selection', () => {
     after.profiles[0].keymap[0][q.id] = 0x0009;
     after.profiles[0].travel[q.id].normalPress = 0.5;
     after.profiles[0].lighting[0].palette[1].r = 123;
-    after.macros[1].actions[0].delay = 555;
+    after.macros![1].actions[0].delay = 555;
     expect(now).toEqual(nowSnap);
     expect(res.plan).toEqual(planSnap);
   });
@@ -281,7 +281,7 @@ describe('boardPlan: general rules, purity, context & selection', () => {
 
     // Incomplete now.
     expectRefused(planBoard(source, { ...now, profiles: now.profiles.slice(0, 3) }, sel, ctx), 'incomplete_now');
-    expectRefused(planBoard(source, { ...now, macros: now.macros.slice(0, 10) }, sel, ctx), 'incomplete_now');
+    expectRefused(planBoard(source, { ...now, macros: now.macros!.slice(0, 10) }, sel, ctx), 'incomplete_now');
 
     // Selection errors: duplicate target, bad slot index, missing source profile.
     expectRefused(planBoard(source, now, { kind: 'restore', targets: [{ from: 0, to: 1, name: false }, { from: 2, to: 1, name: false }], macros: false, settings: false }, ctx), 'duplicate_target');
@@ -297,7 +297,7 @@ describe('boardPlan: general rules, purity, context & selection', () => {
     expectRefused(planBoard(source, now, { kind: 'copy', targets: [{ from: 1, to: 2, name: false }], macros: false, settings: true }, ctx), 'copy_settings_forbidden', 'settings');
   });
 
-  it('collects ALL refusals across sections and never throws on malformed objects', async () => {
+  it('leaves single bad values across all sections in plan.left and refuses malformed object structure without throwing', async () => {
     const { board: now, ctx } = await readMock('max');
     const source = toSource(now);
     const k0 = PHYSICAL_KEYS[0];
@@ -309,12 +309,13 @@ describe('boardPlan: general rules, purity, context & selection', () => {
     source.macros![1] = { meta: { id: 1, valid: true, actionCount: 1, repeatCount: 1, mode: 9 }, actions: makeActions(1) };
 
     const res = planBoard(source, now, fullRestoreSel(), ctx);
-    expect(res.ok).toBe(false);
-    if (res.ok) return;
-    const sections = new Set(res.refusals.map((r) => r.section));
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    const sections = new Set(res.plan.left.map((r) => r.section));
     expect(sections).toEqual(new Set<Section>(['keymap', 'advanced', 'lighting', 'name', 'settings', 'macros']));
+    expect(framesOf(res.plan, now, ctx)).toEqual([]);
 
-    // Malformed null elements inside arrays/records produce refusals, never TypeErrors.
+    // Malformed null elements inside arrays/records produce whole refusals, never TypeErrors.
     const malformed = toSource(now);
     (malformed.profiles[0].lighting![0].palette as unknown[])[0] = null;
     (malformed.profiles[0].lighting![0].leds as unknown[])[0] = null;
@@ -383,41 +384,61 @@ describe('boardPlan: systemMode, keymap, factory keys, Fn rule & newFactoryKeys'
       { layer: 2, id: esc.id, code: 0x0004, was: 0xf200 },
     ]);
     expect(p0.factory).toEqual([{ layer: 2, id: esc.id, code: 0x0004, factory: 0xf200 }]);
-    expect(p0.unrestorable).toEqual([{ layer: 2, id: q.id, code: 0xf20a }]);
+    expect(res.plan.left).toEqual([{ section: 'keymap', profile: 0, kind: 'keymap', layer: 2, id: q.id, reason: 'factory_code' }]);
     assertAllFramesSafe(res.plan, now, ctx);
 
-    // Every BLOCKED_KEYCODES entry in source is unrestorable (not refused).
+    // Every BLOCKED_KEYCODES entry in source is left alone as factory_code (not refused).
     for (const code of BLOCKED_KEYCODES) {
       const s = toSource(now);
       s.profiles[0].keymap![2][q.id] = code;
       const r = planBoard(s, now, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, ctx);
       expect(r.ok).toBe(true);
-      if (r.ok) expect(r.plan.profiles[0].unrestorable).toEqual([{ layer: 2, id: q.id, code }]);
+      if (r.ok) expect(r.plan.left).toEqual([{ section: 'keymap', profile: 0, kind: 'keymap', layer: 2, id: q.id, reason: 'factory_code' }]);
     }
 
-    // Out-of-u16 keycodes (-1, 0x10000, 1.5) are refused with bad_keycode.
+    // Out-of-u16 keycodes (-1, 0x10000, 1.5) are left alone with bad_keycode.
     for (const bad of [-1, 0x10000, 1.5]) {
       const s = toSource(now);
       s.profiles[0].keymap![0][q.id] = bad;
-      expectRefused(planBoard(s, now, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, ctx), 'bad_keycode', 'keymap');
+      const r = planBoard(s, now, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, ctx);
+      expect(r.ok).toBe(true);
+      if (r.ok) {
+        expect(r.plan.profiles[0].keymap).toEqual([]);
+        expect(r.plan.left).toEqual([{ section: 'keymap', profile: 0, kind: 'keymap', layer: 0, id: q.id, reason: 'bad_keycode' }]);
+      }
     }
 
-    // Decode-only hidden codes (e.g. 0xf20c FnNum, 0x5310 Pad A) and unknown 0xf204 are refused.
+    // Decode-only hidden codes (e.g. 0xf20c FnNum, 0x5310 Pad A) and unknown 0xf204 are left alone.
     for (const bad of [0xf204, 0xf20c, 0x5310]) {
       const s = toSource(now);
       s.profiles[0].keymap![0][q.id] = bad;
-      expectRefused(planBoard(s, now, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, ctx), 'unassignable_keycode', 'keymap');
+      const r = planBoard(s, now, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, ctx);
+      expect(r.ok).toBe(true);
+      if (r.ok) {
+        expect(r.plan.profiles[0].keymap).toEqual([]);
+        expect(r.plan.left).toEqual([{ section: 'keymap', profile: 0, kind: 'keymap', layer: 0, id: q.id, reason: 'unassignable_keycode' }]);
+      }
     }
 
-    // Fn release rule: placing non-Transparent on layer 1 above an Fn switch -> refused.
+    // Fn release rule: placing non-Transparent on layer 1 above an Fn switch -> left alone.
     const fnAbove = toSource(now);
     fnAbove.profiles[0].keymap![1][fn.id] = 0x0004;
-    expectRefused(planBoard(fnAbove, now, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, ctx), 'fn_rule', 'keymap');
+    const rFnAbove = planBoard(fnAbove, now, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, ctx);
+    expect(rFnAbove.ok).toBe(true);
+    if (rFnAbove.ok) {
+      expect(rFnAbove.plan.profiles[0].keymap).toEqual([]);
+      expect(rFnAbove.plan.left).toEqual([{ section: 'keymap', profile: 0, kind: 'keymap', layer: 1, id: fn.id, reason: 'fn_rule' }]);
+    }
 
-    // Fn release rule: placing Fn1 on layer 0 where layer 1 is non-Transparent -> refused.
+    // Fn release rule: placing Fn1 on layer 0 where layer 1 is non-Transparent -> left alone.
     const fnNew = toSource(now);
     fnNew.profiles[0].keymap![0][q.id] = 0xf101; // Fn1·Q is 0xf300 (non-Transparent) on the mock!
-    expectRefused(planBoard(fnNew, now, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, ctx), 'fn_rule', 'keymap');
+    const rFnNew = planBoard(fnNew, now, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, ctx);
+    expect(rFnNew.ok).toBe(true);
+    if (rFnNew.ok) {
+      expect(rFnNew.plan.profiles[0].keymap).toEqual([]);
+      expect(rFnNew.plan.left).toEqual([{ section: 'keymap', profile: 0, kind: 'keymap', layer: 0, id: q.id, reason: 'fn_rule' }]);
+    }
 
     // Placing Fn1 on layer 0 AND setting layers 1..3 to Transparent (0x0001) in the same plan -> ALLOWED!
     fnNew.profiles[0].keymap![1][q.id] = 0x0001;
@@ -528,29 +549,48 @@ describe('boardPlan: advanced keys, travel & travelWrites', () => {
       assertAllFramesSafe(rDks.plan, now, ctx);
     }
 
-    // Without changing Fn's layer 0, putting DKS on Fn is refused.
+    // Without changing Fn's layer 0, putting DKS on Fn is left alone.
     const badHost = toSource(now);
     badHost.profiles[1].advanced![fn.id] = { mode: 1, row: fn.row, col: fn.col, type: 'DKS', keycodes: [4, 0, 0, 0], travels: [0x01, 0, 0, 0], deadzones: [1.5, 3.0] };
-    expectRefused(planBoard(badHost, now, { kind: 'restore', targets: [{ from: 1, to: 1, name: false }], macros: false, settings: false }, ctx), 'invalid_advanced', 'advanced');
+    const rBadHost = planBoard(badHost, now, { kind: 'restore', targets: [{ from: 1, to: 1, name: false }], macros: false, settings: false }, ctx);
+    expect(rBadHost.ok).toBe(true);
+    if (rBadHost.ok) {
+      expect(rBadHost.plan.profiles[0].advanced).toEqual([]);
+      expect(rBadHost.plan.left).toEqual([{ section: 'advanced', profile: 1, kind: 'advanced', id: fn.id, reason: 'invalid_advanced' }]);
+    }
 
-    // Firmware gate: DKS mouse output refused on 1.1.2.0, accepted on 1.1.3.0.
+    // Firmware gate: DKS mouse output left alone on 1.1.2.0, accepted on 1.1.3.0.
     const mouseDks = toSource(now);
     mouseDks.profiles[0].advanced![w.id] = { mode: 1, row: w.row, col: w.col, type: 'DKS', keycodes: [0x4100, 0, 0, 0], travels: [0x01, 0, 0, 0], deadzones: [1.5, 3.0] };
-    expectRefused(planBoard(mouseDks, now, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, { ...ctx, firmware: '1.1.2.0' }), 'invalid_advanced', 'advanced');
-    expect(planBoard(mouseDks, now, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, { ...ctx, firmware: '1.1.3.0' }).ok).toBe(true);
+    const rMouseOld = planBoard(mouseDks, now, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, { ...ctx, firmware: '1.1.2.0' });
+    expect(rMouseOld.ok).toBe(true);
+    if (rMouseOld.ok) {
+      expect(rMouseOld.plan.profiles[0].advanced).toEqual([]);
+      expect(rMouseOld.plan.left).toEqual([{ section: 'advanced', profile: 0, kind: 'advanced', id: w.id, reason: 'invalid_advanced' }]);
+    }
+    const rMouseNew = planBoard(mouseDks, now, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, { ...ctx, firmware: '1.1.3.0' });
+    expect(rMouseNew.ok && rMouseNew.plan.profiles[0].advanced.length === 1 && rMouseNew.plan.left.length === 0).toBe(true);
 
-    // MPT depth exceeding mptLimit (3.4 > 3.3 on Max 3310 µm) -> refused; SOCD delay > 50 -> refused.
+    // MPT depth exceeding mptLimit (3.4 > 3.3 on Max 3310 µm) and RS delay > 50 -> left alone.
     const badMpt = toSource(now);
     badMpt.profiles[0].advanced![w.id] = { mode: 2, row: w.row, col: w.col, type: 'MPT', keycodes: [4, 5, 6], depths: [0.5, 1.5, 3.4] };
-    expectRefused(planBoard(badMpt, now, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, ctx), 'invalid_advanced', 'advanced');
+    const rBadMpt = planBoard(badMpt, now, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, ctx);
+    expect(rBadMpt.ok && rBadMpt.plan.profiles[0].advanced.length === 0).toBe(true);
+    if (rBadMpt.ok) expect(rBadMpt.plan.left).toEqual([{ section: 'advanced', profile: 0, kind: 'advanced', id: w.id, reason: 'invalid_advanced' }]);
 
     const badDelay = toSource(now);
     badDelay.profiles[0].advanced![q.id] = { mode: 7, row: q.row, col: q.col, type: 'RS', pairedRow: e.row, pairedCol: e.col, keycodes: [0x14, 0x08], delay: 51 };
     badDelay.profiles[0].advanced![e.id] = { mode: 7, row: e.row, col: e.col, type: 'RS', pairedRow: q.row, pairedCol: q.col, keycodes: [0x08, 0x14], delay: 51 };
-    expectRefused(planBoard(badDelay, now, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, ctx), 'invalid_advanced', 'advanced');
+    const rBadDelay = planBoard(badDelay, now, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, ctx);
+    expect(rBadDelay.ok && rBadDelay.plan.profiles[0].advanced.length === 0).toBe(true);
+    if (rBadDelay.ok) {
+      expect(rBadDelay.plan.left).toEqual([q.id, e.id].sort((x, y) => x - y).map((id) => ({
+        section: 'advanced', profile: 0, kind: 'advanced', id, reason: 'invalid_advanced',
+      })));
+    }
   });
 
-  it('leaves READONLY advanced records and whole connected pairs alone in advancedLeft, never writes or overwrites them', async () => {
+  it('leaves READONLY advanced records and whole connected pairs alone in plan.left, never writes or overwrites them', async () => {
     const { board: now, ctx } = await readMock('max');
     const a = keyByName('A');
     const d = keyByName('D');
@@ -560,7 +600,7 @@ describe('boardPlan: advanced keys, travel & travelWrites', () => {
     // Profile 1 has valid SOCD(A, D) on `now`. Source puts MT (READONLY) on A and NONE on D -> BOTH A and D stay untouched!
     // Also `now` has TGL on Q and source wants DKS on Q -> Q stays untouched!
     // Also `now` has NONE on W and source has half-SOCD on W -> W stays untouched!
-    // Also `source` has END, UNKNOWN, and an asymmetric SOCD pair (mismatched delay) -> all left alone in advancedLeft!
+    // Also `source` has END, UNKNOWN, and an asymmetric SOCD pair (mismatched delay) -> all left alone in plan.left!
     const e = keyByName('E');
     const r = keyByName('R');
     const t = keyByName('T');
@@ -580,7 +620,12 @@ describe('boardPlan: advanced keys, travel & travelWrites', () => {
     expect(res.ok).toBe(true);
     if (!res.ok) return;
     expect(res.plan.profiles[0].advanced).toEqual([]);
-    expect(res.plan.profiles[0].advancedLeft).toEqual([q.id, w.id, e.id, r.id, t.id, y.id, a.id, d.id].sort((x, y2) => x - y2));
+    expect(res.plan.left.map((item) => item.id)).toEqual([q.id, w.id, e.id, r.id, t.id, y.id, a.id, d.id].sort((x, y2) => x - y2));
+    expect(res.plan.left.find((item) => item.id === t.id)?.reason).toBe('half_pair');
+    expect(res.plan.left.find((item) => item.id === y.id)?.reason).toBe('half_pair');
+    expect(res.plan.left.find((item) => item.id === a.id)?.reason).toBe('read_only');
+    expect(res.plan.left.find((item) => item.id === d.id)?.reason).toBe('read_only');
+    expect(res.plan.left.find((item) => item.id === q.id)?.reason).toBe('read_only');
   });
 
   it('enforces travel mode, range, minimum, unknown-mode leaving, half-µm wire rounding, and travelWrites fresh merge', async () => {
@@ -591,7 +636,7 @@ describe('boardPlan: advanced keys, travel & travelWrites', () => {
     const k2 = PHYSICAL_KEYS[2];
     const k3 = PHYSICAL_KEYS[3];
 
-    // Unknown mode on keyboard -> left alone in travelLeft AND protects advanced group on that key.
+    // Unknown mode on keyboard -> left alone AND protects advanced group on that key.
     now.profiles[0].travel[k0.id] = { ...now.profiles[0].travel[k0.id], mode: 9 as Performance['mode'] };
     const srcLeave = toSource(now);
     srcLeave.profiles[0].travel![k0.id] = { ...srcLeave.profiles[0].travel![k0.id], mode: 1, normalPress: 1.5 };
@@ -599,44 +644,60 @@ describe('boardPlan: advanced keys, travel & travelWrites', () => {
     const rLeave = planBoard(srcLeave, now, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, proCtx);
     expect(rLeave.ok).toBe(true);
     if (rLeave.ok) {
-      expect(rLeave.plan.profiles[0].travelLeft).toEqual([k0.id]);
-      expect(rLeave.plan.profiles[0].advancedLeft).toEqual([k0.id]);
+      expect(rLeave.plan.left).toEqual([
+        { section: 'advanced', profile: 0, kind: 'advanced', id: k0.id, reason: 'unknown_travel_mode' },
+        { section: 'advanced', profile: 0, kind: 'travel', id: k0.id, reason: 'unknown_travel_mode' },
+      ]);
       expect(rLeave.plan.profiles[0].travel[k0.id]).toBeUndefined();
     }
 
-    // Unknown mode in source on a known-mode key -> refused.
+    // Unknown mode in source on a known-mode key -> left alone.
     const badMode = toSource(now);
     badMode.profiles[0].travel![k1.id].mode = 9;
-    expectRefused(planBoard(badMode, now, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, proCtx), 'bad_travel_mode', 'advanced');
+    const rBadMode = planBoard(badMode, now, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, proCtx);
+    expect(rBadMode.ok && Object.keys(rBadMode.plan.profiles[0].travel).length === 0).toBe(true);
+    if (rBadMode.ok) expect(rBadMode.plan.left).toEqual([{ section: 'advanced', profile: 0, kind: 'travel', id: k1.id, reason: 'bad_travel_mode' }]);
 
-    // Mode 2 refused when intervalRt: false and cur.mode !== 2; allowed when intervalRt: true or cur.mode === 2.
+    // Mode 2 left alone when intervalRt: false and cur.mode !== 2; allowed when intervalRt: true.
     const m2 = toSource(now);
     m2.profiles[0].travel![k1.id].mode = 2;
-    expectRefused(planBoard(m2, now, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, proCtx), 'mode2_unsupported', 'advanced');
-    expect(planBoard(m2, now, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, { ...proCtx, intervalRt: true }).ok).toBe(true);
+    const rM2 = planBoard(m2, now, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, proCtx);
+    expect(rM2.ok && Object.keys(rM2.plan.profiles[0].travel).length === 0).toBe(true);
+    if (rM2.ok) expect(rM2.plan.left).toEqual([{ section: 'advanced', profile: 0, kind: 'travel', id: k1.id, reason: 'mode2_unsupported' }]);
+    const rM2Ok = planBoard(m2, now, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, { ...proCtx, intervalRt: true });
+    expect(rM2Ok.ok && rM2Ok.plan.profiles[0].travel[k1.id]?.mode === 2 && rM2Ok.plan.left.length === 0).toBe(true);
 
-    // Below minimum (0.005 < 0.01 on Pro), negative, and above range (3.5 > 3.4 on Pro, including normalRelease) -> refused.
-    // Standard mode (0) allows rtPress: 0 while RT mode (1) refuses it.
+    // Below minimum (0.005 < 0.01 on Pro), negative, and above range (3.5 > 3.4 on Pro, including normalRelease) -> left alone.
+    // Standard mode (0) allows rtPress: 0 while RT mode (1) leaves it alone.
     const belowMin = toSource(now);
     belowMin.profiles[0].travel![k1.id].rtPress = 0.005;
-    expectRefused(planBoard(belowMin, now, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, proCtx), 'travel_below_min', 'advanced');
+    const rBelow = planBoard(belowMin, now, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, proCtx);
+    expect(rBelow.ok && Object.keys(rBelow.plan.profiles[0].travel).length === 0).toBe(true);
+    if (rBelow.ok) expect(rBelow.plan.left).toEqual([{ section: 'advanced', profile: 0, kind: 'travel', id: k1.id, reason: 'travel_below_min', detail: 'rtPress' }]);
 
     const mode0RtZero = toSource(now);
     mode0RtZero.profiles[0].travel![k1.id] = { ...mode0RtZero.profiles[0].travel![k1.id], mode: 0, normalPress: 1.5, rtPress: 0, rtRelease: 0 };
-    expect(planBoard(mode0RtZero, now, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, proCtx).ok).toBe(true);
+    const rMode0 = planBoard(mode0RtZero, now, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, proCtx);
+    expect(rMode0.ok && rMode0.plan.left.length === 0 && rMode0.plan.profiles[0].travel[k1.id]?.mode === 0).toBe(true);
 
     const negDist = toSource(now);
     negDist.profiles[0].travel![k1.id].pressDeadStroke = -0.1;
-    expectRefused(planBoard(negDist, now, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, proCtx), 'bad_travel_distance', 'advanced');
+    const rNeg = planBoard(negDist, now, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, proCtx);
+    expect(rNeg.ok && Object.keys(rNeg.plan.profiles[0].travel).length === 0).toBe(true);
+    if (rNeg.ok) expect(rNeg.plan.left).toEqual([{ section: 'advanced', profile: 0, kind: 'travel', id: k1.id, reason: 'bad_travel_distance', detail: 'pressDeadStroke' }]);
 
     const overMax = toSource(now);
     overMax.profiles[0].travel![k1.id].normalPress = 3.5;
-    expectRefused(planBoard(overMax, now, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, proCtx), 'bad_travel_distance', 'advanced');
+    const rOverMax = planBoard(overMax, now, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, proCtx);
+    expect(rOverMax.ok && Object.keys(rOverMax.plan.profiles[0].travel).length === 0).toBe(true);
+    if (rOverMax.ok) expect(rOverMax.plan.left).toEqual([{ section: 'advanced', profile: 0, kind: 'travel', id: k1.id, reason: 'bad_travel_distance', detail: 'normalPress' }]);
 
     const overRel = toSource(now);
     overRel.profiles[0].travel![k1.id].normalPress = 1.8;
     overRel.profiles[0].travel![k1.id].normalRelease = 3.6;
-    expectRefused(planBoard(overRel, now, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, proCtx), 'bad_travel_distance', 'advanced');
+    const rOverRel = planBoard(overRel, now, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, proCtx);
+    expect(rOverRel.ok && Object.keys(rOverRel.plan.profiles[0].travel).length === 0).toBe(true);
+    if (rOverRel.ok) expect(rOverRel.plan.left).toEqual([{ section: 'advanced', profile: 0, kind: 'travel', id: k1.id, reason: 'bad_travel_distance', detail: 'normalRelease' }]);
 
     // Half-µm rounding: 1.2345 mm encodes to 1235 µm (1.235 mm). expectedAfter quantizes to 1.235 and diffSection matches!
     const halfUm = toSource(now);
@@ -652,40 +713,44 @@ describe('boardPlan: advanced keys, travel & travelWrites', () => {
       expect(diffSection('advanced', 0, exp, got, proCtx)).toEqual([]);
     }
 
-    // travelWrites merges wanted into fresh sensor fields (including changed `axis` after an advanced write), skips equal keys.
+    // travelWrites merges wanted into before's switch triple + fresh axis/calibrate, skips equal keys.
     const fresh = structuredClone(now.profiles[0].travel);
     fresh[k2.id] = { ...fresh[k2.id], axis: 7, mode: 0, normalPress: 2.0, normalRelease: 2.0 };
     const tw = travelWrites(
       {
         [k2.id]: { mode: 1, normalPress: 1.5, normalRelease: 1.5, rtFirstTouch: 0.8, rtPress: 0.2, rtRelease: 0.2, pressDeadStroke: 0.1, releaseDeadStroke: 0.1 },
-        [k3.id]: { ...fresh[k3.id] }, // equal to fresh -> skipped
+        [k3.id]: { ...fresh[k3.id] }, // equal to fresh and same switch triple -> skipped
       },
       fresh,
       proCtx,
+      now.profiles[0].travel,
     );
     expect(tw.ok).toBe(true);
     if (tw.ok) {
       expect(tw.writes).toHaveLength(1);
       expect(tw.writes[0].id).toBe(k2.id);
       expect(tw.writes[0].next.axis).toBe(7);
-      expect(tw.writes[0].next.axisV2Id).toBe(fresh[k2.id].axisV2Id);
+      expect(tw.writes[0].next.axisV2Id).toBe(now.profiles[0].travel[k2.id].axisV2Id);
       expect(tw.writes[0].next.calibrate).toBe(fresh[k2.id].calibrate);
       expect(tw.writes[0].next.mode).toBe(1);
       expect(tw.writes[0].next.normalPress).toBe(1.5);
     }
 
-    // travelWrites refuses unknown key, missing fresh, unknown mode in fresh, mode 2 without intervalRt, below-min, over-max.
+    // travelWrites refuses unknown key, missing fresh, missing before, unknown mode in fresh, mode 2 without intervalRt, below-min, over-max.
+    const partialBefore = structuredClone(now.profiles[0].travel);
+    delete partialBefore[PHYSICAL_KEYS[4].id];
     const twBad = travelWrites({
       [k0.id]: { ...fresh[k1.id], normalPress: 1.5 },
       [k1.id]: { ...fresh[k1.id], mode: 2 },
       [k2.id]: { ...fresh[k2.id], normalPress: 0.005 },
       [k3.id]: { ...fresh[k3.id], normalPress: 3.9 },
+      [PHYSICAL_KEYS[4].id]: { ...fresh[k1.id], normalPress: 1.5 },
       99: { ...fresh[k1.id] },
-    }, fresh, proCtx);
+    }, fresh, proCtx, partialBefore);
     expect(twBad.ok).toBe(false);
     if (!twBad.ok) {
       const codes = new Set(twBad.refusals.map((r) => r.code));
-      expect(codes).toEqual(new Set(['unknown_travel_mode', 'mode2_unsupported', 'travel_below_min', 'bad_travel_distance', 'unknown_key']));
+      expect(codes).toEqual(new Set(['unknown_travel_mode', 'mode2_unsupported', 'travel_below_min', 'bad_travel_distance', 'missing_before_travel', 'unknown_key']));
     }
   });
 });
@@ -711,7 +776,7 @@ describe('boardPlan: macros, lighting, profile name & settings', () => {
     expect(res.plan.macros[2].meta.repeatCount).toBe(1);
     assertAllFramesSafe(res.plan, now, ctx);
 
-    // Exact capacity boundary: 16 slots + 944 actions = 960 passes; 945 refuses with macro_capacity.
+    // Exact capacity boundary: 16 slots + 944 actions = 960 passes; 945 refuses with macro_space.
     const capOk = toSource(now);
     capOk.macros![0] = { meta: { id: 0, valid: true, actionCount: 500, repeatCount: 1, mode: 0 }, actions: makeActions(500) };
     capOk.macros![1] = { meta: { id: 1, valid: true, actionCount: 444, repeatCount: 1, mode: 0 }, actions: makeActions(444) };
@@ -719,18 +784,18 @@ describe('boardPlan: macros, lighting, profile name & settings', () => {
 
     const capOver = structuredClone(capOk);
     capOver.macros![1] = { meta: { id: 1, valid: true, actionCount: 445, repeatCount: 1, mode: 0 }, actions: makeActions(445) };
-    expectRefused(planBoard(capOver, now, sel, ctx), 'macro_capacity', 'macros');
+    expectRefused(planBoard(capOver, now, sel, ctx), 'macro_space', 'macros');
 
     // Existing unchanged slot + newly added slot exceeding capacity -> refused.
     const nowBig = structuredClone(now);
-    nowBig.macros[0] = { meta: { id: 0, valid: true, actionCount: 500, repeatCount: 1, mode: 0 }, actions: makeActions(500) };
+    nowBig.macros![0] = { meta: { id: 0, valid: true, actionCount: 500, repeatCount: 1, mode: 0 }, actions: makeActions(500) };
     const srcAdd = toSource(nowBig);
     srcAdd.macros![1] = { meta: { id: 1, valid: true, actionCount: 445, repeatCount: 1, mode: 0 }, actions: makeActions(445) };
-    expectRefused(planBoard(srcAdd, nowBig, sel, ctx), 'macro_capacity', 'macros');
+    expectRefused(planBoard(srcAdd, nowBig, sel, ctx), 'macro_space', 'macros');
 
     // Clearing a slot on an already-over-capacity board to bring it within capacity -> allowed.
     const nowOver = structuredClone(nowBig);
-    nowOver.macros[1] = { meta: { id: 1, valid: true, actionCount: 500, repeatCount: 1, mode: 0 }, actions: makeActions(500) };
+    nowOver.macros![1] = { meta: { id: 1, valid: true, actionCount: 500, repeatCount: 1, mode: 0 }, actions: makeActions(500) };
     const srcShrink = toSource(nowOver);
     srcShrink.macros![1] = { meta: { id: 1, valid: false, actionCount: 0, repeatCount: 1, mode: 0 }, actions: [] };
     expect(planBoard(srcShrink, nowOver, sel, ctx).ok).toBe(true);
@@ -743,23 +808,27 @@ describe('boardPlan: macros, lighting, profile name & settings', () => {
     badIdMac.macros![15].meta.id = 16;
     expectRefused(planBoard(badIdMac, now, sel, ctx), 'bad_macro_slot', 'macros');
 
-    // Invalid repeatCount (-1, 1.5, 70000), invalid mode (6), delay 0, blocked keycode -> refused.
+    // Invalid repeatCount (-1, 1.5, 70000), delay 0 -> left alone in plan.left (not refused).
     for (const badRepeat of [-1, 1.5, 70000]) {
       const s = toSource(now);
       s.macros![1] = { meta: { id: 1, valid: true, actionCount: 1, repeatCount: badRepeat, mode: 0 }, actions: makeActions(1) };
-      expectRefused(planBoard(s, now, sel, ctx), 'bad_macro_repeat', 'macros');
+      const r = planBoard(s, now, sel, ctx);
+      expect(r.ok && r.plan.macros.length === 0).toBe(true);
+      if (r.ok) expect(r.plan.left).toEqual([{ section: 'macros', profile: null, kind: 'macro', id: 1, reason: 'bad_macro_repeat' }]);
     }
     const badAction = toSource(now);
     badAction.macros![1] = { meta: { id: 1, valid: true, actionCount: 1, repeatCount: 1, mode: 0 }, actions: [{ down: true, delay: 0, keycode: 0x04 }] };
-    expectRefused(planBoard(badAction, now, sel, ctx), 'invalid_macro', 'macros');
+    const rBadAct = planBoard(badAction, now, sel, ctx);
+    expect(rBadAct.ok && rBadAct.plan.macros.length === 0).toBe(true);
+    if (rBadAct.ok) expect(rBadAct.plan.left).toEqual([{ section: 'macros', profile: null, kind: 'macro', id: 1, reason: 'invalid_macro' }]);
 
     // diffSection catches repeatCount mismatches that storedRepeat would have masked (1 vs 0, 65535 vs 1).
     const want = expectedAfter(now, res.plan, ctx);
     const badGot1 = structuredClone(want);
-    badGot1.macros[2].meta.repeatCount = 0; // storedRepeat(0) === 1, MUST NOT mask!
+    badGot1.macros![2].meta.repeatCount = 0; // storedRepeat(0) === 1, MUST NOT mask!
     expect(diffSection('macros', null, want, badGot1, ctx)).toEqual([{ section: 'macros', profile: null, kind: 'macro', id: 2 }]);
     const badGot2 = structuredClone(want);
-    badGot2.macros[1].meta.repeatCount = 1; // storedRepeat(mode 4, 1) === 65535, MUST NOT mask!
+    badGot2.macros![1].meta.repeatCount = 1; // storedRepeat(mode 4, 1) === 65535, MUST NOT mask!
     expect(diffSection('macros', null, want, badGot2, ctx)).toEqual([{ section: 'macros', profile: null, kind: 'macro', id: 1 }]);
   });
 
@@ -790,54 +859,72 @@ describe('boardPlan: macros, lighting, profile name & settings', () => {
     ]);
     assertAllFramesSafe(res.plan, now, ctx);
 
-    // Area 0 mode 19 refused on Max (19 modes: 0..18), allowed on Pro (20 modes: 0..19).
+    // Area 0 mode 19 left alone on Max (19 modes: 0..18), allowed on Pro (20 modes: 0..19).
     const m19 = toSource(now);
     m19.profiles[0].lighting![0].base.mode = 19;
-    expectRefused(planBoard(m19, now, sel, ctx), 'bad_lighting_base', 'lighting');
-    expect(planBoard(m19, now, sel, { ...ctx, areas: [{ modes: 20, leds: 126 }, ctx.areas[1]] }).ok).toBe(true);
+    const rM19 = planBoard(m19, now, sel, ctx);
+    expect(rM19.ok && rM19.plan.profiles[0].lighting.length === 0).toBe(true);
+    if (rM19.ok) expect(rM19.plan.left).toEqual([{ section: 'lighting', profile: 0, kind: 'lightBase', area: 0, reason: 'bad_lighting_base' }]);
+    const rM19Pro = planBoard(m19, now, sel, { ...ctx, areas: [{ modes: 20, leds: 126 }, ctx.areas[1]] });
+    expect(rM19Pro.ok && rM19Pro.plan.left.length === 0 && rM19Pro.plan.profiles[0].lighting.length === 1).toBe(true);
 
-    // modes === 0 (unreported): changing mode refused, changing brightness while keeping mode allowed!
+    // modes === 0 (unreported): changing mode left alone, changing brightness while keeping mode allowed!
     const ctxUnreported: BoardContext = { ...ctx, areas: [{ modes: 0, leds: 126 }, ctx.areas[1]] };
     const changeMode = toSource(now);
     changeMode.profiles[0].lighting![0].base.mode = 2;
-    expectRefused(planBoard(changeMode, now, sel, ctxUnreported), 'bad_lighting_base', 'lighting');
+    const rUnrepMode = planBoard(changeMode, now, sel, ctxUnreported);
+    expect(rUnrepMode.ok && rUnrepMode.plan.profiles[0].lighting.length === 0).toBe(true);
+    if (rUnrepMode.ok) expect(rUnrepMode.plan.left).toEqual([{ section: 'lighting', profile: 0, kind: 'lightBase', area: 0, reason: 'bad_lighting_base' }]);
     const changeBright = toSource(now);
     changeBright.profiles[0].lighting![0].base.brightness = 50;
-    expect(planBoard(changeBright, now, sel, ctxUnreported).ok).toBe(true);
+    const rUnrepBright = planBoard(changeBright, now, sel, ctxUnreported);
+    expect(rUnrepBright.ok && rUnrepBright.plan.left.length === 0 && rUnrepBright.plan.profiles[0].lighting.length === 1).toBe(true);
 
-    // Invalid openMode (2 on area 0 when cur is 3), wrong LED count, bad LED byte, out-of-range base fields -> refused.
+    // Invalid openMode, out-of-range base fields, bad palette byte, bad LED byte -> left alone as separate items.
     const badOpen = toSource(now);
     badOpen.profiles[0].lighting![0].base.openMode = 2;
-    expectRefused(planBoard(badOpen, now, sel, ctx), 'bad_lighting_base', 'lighting');
+    const rBadOpen = planBoard(badOpen, now, sel, ctx);
+    expect(rBadOpen.ok && rBadOpen.plan.left).toEqual([{ section: 'lighting', profile: 0, kind: 'lightBase', area: 0, reason: 'bad_lighting_base' }]);
 
     // Keeping a non-standard openMode that the keyboard already has when changing brightness -> allowed.
     const nowCustomOpen = structuredClone(now);
     nowCustomOpen.profiles[0].lighting[0].base.openMode = 2;
     const srcKeepOpen = toSource(nowCustomOpen);
     srcKeepOpen.profiles[0].lighting![0].base.brightness = 55;
-    expect(planBoard(srcKeepOpen, nowCustomOpen, sel, ctx).ok).toBe(true);
+    const rKeepOpen = planBoard(srcKeepOpen, nowCustomOpen, sel, ctx);
+    expect(rKeepOpen.ok && rKeepOpen.plan.left.length === 0 && rKeepOpen.plan.profiles[0].lighting.length === 1).toBe(true);
 
     for (const patch of [{ speed: 101 }, { direction: 2 }, { paletteIndex: 8 }] as Partial<LightingBase>[]) {
       const s = toSource(now);
       s.profiles[0].lighting![0].base = { ...s.profiles[0].lighting![0].base, ...patch };
-      expectRefused(planBoard(s, now, sel, ctx), 'bad_lighting_base', 'lighting');
+      const r = planBoard(s, now, sel, ctx);
+      expect(r.ok && r.plan.left).toEqual([{ section: 'lighting', profile: 0, kind: 'lightBase', area: 0, reason: 'bad_lighting_base' }]);
     }
 
+    const badLedByte = toSource(now);
+    badLedByte.profiles[0].lighting![0].leds[0] = { r: 256, g: 0, b: 0, custom: true };
+    badLedByte.profiles[0].lighting![0].leds[30] = { r: 10, g: 20, b: 30, custom: true }; // valid page 2 still writes!
+    badLedByte.profiles[0].lighting![0].palette[1] = { r: 5, g: 6, b: 7, hue: 0 };       // valid palette still writes!
+    const rBadLedByte = planBoard(badLedByte, now, sel, ctx);
+    expect(rBadLedByte.ok).toBe(true);
+    if (rBadLedByte.ok) {
+      expect(rBadLedByte.plan.left).toEqual([{ section: 'lighting', profile: 0, kind: 'leds', area: 0, page: 0, reason: 'bad_led_record' }]);
+      expect(rBadLedByte.plan.profiles[0].lighting.map((o) => (o.type === 'leds' ? `leds:${o.page}` : o.type))).toEqual(['palette', 'leds:2']);
+    }
+
+    const badPalByte = toSource(now);
+    badPalByte.profiles[0].lighting![0].palette[0].r = 256;
+    const rBadPalByte = planBoard(badPalByte, now, sel, ctx);
+    expect(rBadPalByte.ok && rBadPalByte.plan.left).toEqual([{ section: 'lighting', profile: 0, kind: 'palette', area: 0, reason: 'bad_palette' }]);
+
+    // Structural errors (wrong counts, duplicate area, out-of-range area) still refuse the whole plan.
     const badLedCount = toSource(now);
     badLedCount.profiles[0].lighting![1].leds.pop();
     expectRefused(planBoard(badLedCount, now, sel, ctx), 'bad_led_count', 'lighting');
 
-    const badLedByte = toSource(now);
-    badLedByte.profiles[0].lighting![0].leds[0] = { r: 256, g: 0, b: 0, custom: true };
-    expectRefused(planBoard(badLedByte, now, sel, ctx), 'bad_led_record', 'lighting');
-
     const badPalLen = toSource(now);
     badPalLen.profiles[0].lighting![0].palette = badPalLen.profiles[0].lighting![0].palette.slice(0, PALETTE_SIZE - 1);
     expectRefused(planBoard(badPalLen, now, sel, ctx), 'bad_palette', 'lighting');
-
-    const badPalByte = toSource(now);
-    badPalByte.profiles[0].lighting![0].palette[0].r = 256;
-    expectRefused(planBoard(badPalByte, now, sel, ctx), 'bad_palette', 'lighting');
 
     const dupArea = toSource(now);
     dupArea.profiles[0].lighting!.push(structuredClone(dupArea.profiles[0].lighting![0]));
@@ -848,7 +935,7 @@ describe('boardPlan: macros, lighting, profile name & settings', () => {
     expectRefused(planBoard(badArea, now, sel, ctx), 'bad_lighting_area', 'lighting');
   });
 
-  it('plans profile names (preserves trailing spaces, skips empty, refuses control chars & >32 UTF-8 bytes) and settings', async () => {
+  it('plans profile names (preserves trailing spaces, skips empty, leaves control chars & >32 UTF-8 bytes alone) and settings', async () => {
     const { board: now, ctx } = await readMock('max');
     const sel: Selection = { kind: 'restore', targets: [{ from: 0, to: 0, name: true }], macros: false, settings: true };
 
@@ -864,31 +951,47 @@ describe('boardPlan: macros, lighting, profile name & settings', () => {
       assertAllFramesSafe(res.plan, now, ctx);
     }
 
-    // Exact 32 UTF-8 bytes accepted; 33 UTF-8 bytes refused; control char refused; empty name skipped.
+    // Exact 32 UTF-8 bytes accepted; 33 UTF-8 bytes left alone; control char left alone; empty name skipped.
     const exact32 = toSource(now);
     exact32.profiles[0].name = 'a'.repeat(32);
-    expect(planBoard(exact32, now, sel, ctx).ok).toBe(true);
+    const r32 = planBoard(exact32, now, sel, ctx);
+    expect(r32.ok && r32.plan.profiles[0].name === 'a'.repeat(32) && r32.plan.left.length === 0).toBe(true);
 
     const over32 = toSource(now);
     over32.profiles[0].name = '配'.repeat(11); // 33 UTF-8 bytes
-    expectRefused(planBoard(over32, now, sel, ctx), 'name_too_long', 'name');
+    const rOver32 = planBoard(over32, now, sel, ctx);
+    expect(rOver32.ok && rOver32.plan.profiles[0].name === null).toBe(true);
+    if (rOver32.ok) expect(rOver32.plan.left).toEqual([{ section: 'name', profile: 0, kind: 'name', reason: 'name_too_long' }]);
 
     const ctrl = toSource(now);
     ctrl.profiles[0].name = 'Tab\tName';
-    expectRefused(planBoard(ctrl, now, sel, ctx), 'name_control_char', 'name');
+    const rCtrl = planBoard(ctrl, now, sel, ctx);
+    expect(rCtrl.ok && rCtrl.plan.profiles[0].name === null).toBe(true);
+    if (rCtrl.ok) expect(rCtrl.plan.left).toEqual([{ section: 'name', profile: 0, kind: 'name', reason: 'name_control_char' }]);
 
     const emptyName = toSource(now);
     emptyName.profiles[0].name = '';
     const rEmpty = planBoard(emptyName, now, sel, ctx);
-    expect(rEmpty.ok && rEmpty.plan.profiles[0].name).toBeNull();
+    expect(rEmpty.ok && rEmpty.plan.profiles[0].name === null && rEmpty.plan.left.length === 0).toBe(true);
 
-    // Non-boolean shakeOptimization and out-of-range rgbSleep -> refused.
+    // Non-boolean shakeOptimization and out-of-range rgbSleep -> left alone (other setting still written).
     const badShake = toSource(now);
     (badShake.settings as Record<string, unknown>).shakeOptimization = 1;
-    expectRefused(planBoard(badShake, now, sel, ctx), 'bad_shake_optimization', 'settings');
+    badShake.settings!.rgbSleep = 20;
+    const rBadShake = planBoard(badShake, now, sel, ctx);
+    expect(rBadShake.ok).toBe(true);
+    if (rBadShake.ok) {
+      expect(rBadShake.plan.settings).toEqual({ rgbSleep: 20 });
+      expect(rBadShake.plan.left).toEqual([{ section: 'settings', profile: null, kind: 'shakeOptimization', reason: 'bad_shake_optimization' }]);
+    }
     const negSleep = toSource(now);
     negSleep.settings!.rgbSleep = -1;
-    expectRefused(planBoard(negSleep, now, sel, ctx), 'bad_rgb_sleep', 'settings');
+    const rNegSleep = planBoard(negSleep, now, sel, ctx);
+    expect(rNegSleep.ok).toBe(true);
+    if (rNegSleep.ok) {
+      expect(rNegSleep.plan.settings).toEqual({});
+      expect(rNegSleep.plan.left).toEqual([{ section: 'settings', profile: null, kind: 'rgbSleep', reason: 'bad_rgb_sleep' }]);
+    }
   });
 });
 
@@ -950,16 +1053,16 @@ describe('boardPlan: diffSection & planPutBack', () => {
     const pbUnkMode = planPutBack('advanced', 0, beforeUnkMode, before, ctx);
     expect(pbUnkMode.cannot).toEqual([{ section: 'advanced', profile: 0, kind: 'travel', id: q.id, reason: 'unknownTravelMode' }]);
 
-    // 3. Macros: preserves before's exact repeatCount (even > 9999) and clears slots that were empty in `before`.
-    before.macros[1] = { meta: { id: 1, valid: true, actionCount: 2, repeatCount: 12345, mode: 0 }, actions: makeActions(2) };
+    // 3. Macros: preserves before's exact repeatCount (even > 9999) and clears slots that were empty in `before` first.
+    before.macros![1] = { meta: { id: 1, valid: true, actionCount: 2, repeatCount: 12345, mode: 0 }, actions: makeActions(2) };
     const nowMac = structuredClone(before);
-    nowMac.macros[1] = { meta: { id: 1, valid: true, actionCount: 2, repeatCount: 1, mode: 0 }, actions: makeActions(2) };
-    nowMac.macros[2] = { meta: { id: 2, valid: true, actionCount: 2, repeatCount: 1, mode: 0 }, actions: makeActions(2) };
+    nowMac.macros![1] = { meta: { id: 1, valid: true, actionCount: 2, repeatCount: 1, mode: 0 }, actions: makeActions(2) };
+    nowMac.macros![2] = { meta: { id: 2, valid: true, actionCount: 2, repeatCount: 1, mode: 0 }, actions: makeActions(2) };
     const pbMac = planPutBack('macros', null, before, nowMac, ctx);
     expect(pbMac.cannot).toEqual([]);
     expect(pbMac.plan.macros.map((m) => [m.id, m.meta.actionCount, m.meta.repeatCount])).toEqual([
-      [1, 2, 12345],
       [2, 0, 1],
+      [1, 2, 12345],
     ]);
     const afterMac = expectedAfter(nowMac, pbMac.plan, ctx);
     expect(diffSection('macros', null, before, afterMac, ctx)).toEqual([]);
@@ -1062,11 +1165,19 @@ function makeRng(seed: number) {
   };
 }
 
-/** Three distinct post-reset travel records used by R3 so tests never rely on one assumed firmware default. */
-const RESET_RECORDS: readonly Travel[] = [
-  { mode: 0, normalPress: 2.0, normalRelease: 2.0, rtFirstTouch: 1.0, rtPress: 0.5, rtRelease: 0.5, pressDeadStroke: 0.1, releaseDeadStroke: 0.1 },
-  { mode: 1, normalPress: 1.0, normalRelease: 1.0, rtFirstTouch: 1.0, rtPress: 0.3, rtRelease: 0.3, pressDeadStroke: 0.2, releaseDeadStroke: 0.2 },
-  { mode: 0, normalPress: 0.5, normalRelease: 0.5, rtFirstTouch: 0.5, rtPress: 0.2, rtRelease: 0.2, pressDeadStroke: 0.0, releaseDeadStroke: 0.0 },
+/** Distinct post-reset travel records (including one that also changes switch fields) used by the pure model. */
+interface ResetTemplate {
+  travel: Travel;
+  switchMutate?: { axisV2Id: number; axisRangeMax: number; axisCoefficient: number };
+}
+
+const RESET_RECORDS: readonly ResetTemplate[] = [
+  { travel: { mode: 0, normalPress: 2.0, normalRelease: 2.0, rtFirstTouch: 1.0, rtPress: 0.5, rtRelease: 0.5, pressDeadStroke: 0.1, releaseDeadStroke: 0.1 } },
+  { travel: { mode: 1, normalPress: 1.0, normalRelease: 1.0, rtFirstTouch: 1.0, rtPress: 0.3, rtRelease: 0.3, pressDeadStroke: 0.2, releaseDeadStroke: 0.2 } },
+  {
+    travel: { mode: 0, normalPress: 0.5, normalRelease: 0.5, rtFirstTouch: 0.5, rtPress: 0.2, rtRelease: 0.2, pressDeadStroke: 0.0, releaseDeadStroke: 0.0 },
+    switchMutate: { axisV2Id: 18560, axisRangeMax: 3000, axisCoefficient: 18000 },
+  },
 ];
 
 const KEY_BY_POS = new Map<string, PhysicalKey>(PHYSICAL_KEYS.map((k) => [`${k.row}:${k.col}`, k]));
@@ -1093,7 +1204,7 @@ function applyModelFrame(
   profile: number | null,
   rawFrame: readonly number[],
   ctx: BoardContext,
-  resetTemplate: Travel,
+  resetTemplate: ResetTemplate,
 ): void {
   checkFrame(rawFrame);
   const frame = new Uint8Array(64);
@@ -1122,7 +1233,7 @@ function applyModelFrame(
   if (f === FAMILY.MACRO) {
     if (op === 0x02) {
       const meta = decodeMacroMeta(frame);
-      const slot = model.board.macros[meta.id];
+      const slot = model.board.macros![meta.id];
       slot.meta = meta;
       if (meta.actionCount === 0) slot.actions = [];
       else slot.actions = slot.actions.slice(0, meta.actionCount);
@@ -1132,7 +1243,7 @@ function applyModelFrame(
       const id = a;
       const page = b;
       const decoded = decodeMacroPage(frame);
-      const slot = model.board.macros[id];
+      const slot = model.board.macros![id];
       const count = slot.meta.actionCount;
       while (slot.actions.length < count) slot.actions.push({ down: false, delay: 1, keycode: 0x04 });
       for (let i = 0; i < decoded.length && page * 15 + i < count; i++) {
@@ -1168,19 +1279,22 @@ function applyModelFrame(
   if (f === FAMILY.ADVANCED && op === 0x02) {
     const key = KEY_BY_POS.get(`${a}:${b}`)!;
     prof.advanced[key.id] = decodeAdvanced(frame);
-    // Firmware resets travel and may change `axis` on every 06 02 write.
+    // Firmware resets travel and may change `axis` and switch fields on every 06 02 write.
     const cur = prof.travel[key.id];
+    const rt = resetTemplate.travel;
+    const mutateSwitch = resetTemplate.switchMutate && cur.axisRangeMax >= 1000 && cur.axisCoefficient >= 4096;
     const resetPerf: Performance = {
       ...cur,
-      mode: resetTemplate.mode as PerfMode,
-      normalPress: resetTemplate.normalPress,
-      normalRelease: resetTemplate.normalPress,
-      rtFirstTouch: resetTemplate.rtFirstTouch,
-      rtPress: resetTemplate.rtPress,
-      rtRelease: resetTemplate.rtRelease,
-      pressDeadStroke: resetTemplate.pressDeadStroke,
-      releaseDeadStroke: resetTemplate.releaseDeadStroke,
+      mode: rt.mode as PerfMode,
+      normalPress: rt.normalPress,
+      normalRelease: rt.normalPress,
+      rtFirstTouch: rt.rtFirstTouch,
+      rtPress: rt.rtPress,
+      rtRelease: rt.rtRelease,
+      pressDeadStroke: rt.pressDeadStroke,
+      releaseDeadStroke: rt.releaseDeadStroke,
       axis: (cur.axis + 1) & 0xff,
+      ...(mutateSwitch ? resetTemplate.switchMutate : {}),
     };
     prof.travel[key.id] = resetPerf;
     const sKey = `${profile}:${key.id}`;
@@ -1216,7 +1330,7 @@ function runPlanOnModel(
   plan: BoardPlan,
   ctx: BoardContext,
   before: LiveBoard,
-  resetTemplate: Travel,
+  resetTemplate: ResetTemplate,
 ): void {
   const all = framesOf(plan, model.board, ctx);
   // Run non-travel frames through `framesOf`, and run each profile's travel via `travelWrites(..., before)`.
@@ -1295,7 +1409,9 @@ describe('boardPlan: review findings R1 & rule checks', () => {
 
     const badSurr = toSource(now);
     badSurr.profiles[0].name = 'hi\uD800';
-    expect(planBoard(badSurr, now, { kind: 'restore', targets: [{ from: 0, to: 0, name: true }], macros: false, settings: false }, ctx).ok).toBe(false);
+    const rSurr = planBoard(badSurr, now, { kind: 'restore', targets: [{ from: 0, to: 0, name: true }], macros: false, settings: false }, ctx);
+    expect(rSurr.ok && rSurr.plan.profiles[0].name === null).toBe(true);
+    if (rSurr.ok) expect(rSurr.plan.left).toEqual([{ section: 'name', profile: 0, kind: 'name', reason: 'bad_name' }]);
   });
 
   it('R1a/b/c: advanced op checks travel against a differing reset record; un-restorable present travel leaves group alone / goes to cannot; travelWrites honors before', async () => {
@@ -1308,7 +1424,7 @@ describe('boardPlan: review findings R1 & rule checks', () => {
     const e = keyByName('E');
 
     // 1. Key Q has mode 1 with rtFirstTouch = 0 (un-restorable after reset!).
-    //    - Equal/missing source travel + new DKS on Q -> left alone in advancedLeft (NOT written, NOT refused!).
+    //    - Equal/missing source travel + new DKS on Q -> left alone in plan.left (NOT written, NOT refused!).
     now.profiles[0].travel[q.id] = { ...now.profiles[0].travel[q.id], mode: 1, rtFirstTouch: 0 };
     const srcKeep = toSource(now);
     srcKeep.profiles[0].advanced![q.id] = { mode: 1, row: q.row, col: q.col, type: 'DKS', keycodes: [0x04, 0, 0, 0], travels: [0x01, 0, 0, 0], deadzones: [1.5, 3.0] };
@@ -1316,7 +1432,7 @@ describe('boardPlan: review findings R1 & rule checks', () => {
     expect(rKeep.ok).toBe(true);
     if (rKeep.ok) {
       expect(rKeep.plan.profiles[0].advanced).toEqual([]);
-      expect(rKeep.plan.profiles[0].advancedLeft).toEqual([q.id]);
+      expect(rKeep.plan.left).toEqual([{ section: 'advanced', profile: 0, kind: 'advanced', id: q.id, reason: 'travel_not_writable' }]);
       expect(rKeep.plan.profiles[0].travel[q.id]).toBeUndefined();
     }
 
@@ -1329,14 +1445,23 @@ describe('boardPlan: review findings R1 & rule checks', () => {
     expect(rPair.ok).toBe(true);
     if (rPair.ok) {
       expect(rPair.plan.profiles[0].advanced).toEqual([]);
-      expect(rPair.plan.profiles[0].advancedLeft).toEqual([a.id, d.id].sort((x, y) => x - y));
+      expect(rPair.plan.left).toEqual([a.id, d.id].sort((x, y) => x - y).map((id) => ({
+        section: 'advanced', profile: 1, kind: 'advanced', id, reason: 'travel_not_writable',
+      })));
     }
 
-    //    - Different source travel that ALSO fails against reset (normalPress changed, rtFirstTouch still 0) -> REFUSAL!
+    //    - Different source travel that fails against reset (normalPress changed, rtFirstTouch still 0):
+    //      DKS is left alone (travel_not_writable), while the safe plain travel change still writes.
     const srcBadDiff = toSource(now);
     srcBadDiff.profiles[0].advanced![q.id] = { mode: 1, row: q.row, col: q.col, type: 'DKS', keycodes: [0x04, 0, 0, 0], travels: [0x01, 0, 0, 0], deadzones: [1.5, 3.0] };
     srcBadDiff.profiles[0].travel![q.id].normalPress = 1.5;
-    expect(planBoard(srcBadDiff, now, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, oldProCtx).ok).toBe(false);
+    const rBadDiff = planBoard(srcBadDiff, now, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, oldProCtx);
+    expect(rBadDiff.ok).toBe(true);
+    if (rBadDiff.ok) {
+      expect(rBadDiff.plan.profiles[0].advanced).toEqual([]);
+      expect(rBadDiff.plan.left).toEqual([{ section: 'advanced', profile: 0, kind: 'advanced', id: q.id, reason: 'travel_not_writable' }]);
+      expect(rBadDiff.plan.profiles[0].travel[q.id]?.normalPress).toBe(1.5);
+    }
 
     // 2. R1b: planPutBack refuses to write an advanced op whose key's `before` travel cannot be restored after reset (goes to `cannot`).
     const damagedQ = structuredClone(now);
@@ -1478,7 +1603,7 @@ describe('boardPlan: R3 seeded property test (>= 1500 pairs) and R4 put-back pro
     };
     for (let slot = 0; slot < 4; slot++) {
       if (rng.bool(40)) {
-        b.macros[slot] = { meta: { id: slot, valid: false, actionCount: 0, repeatCount: 1, mode: 0 }, actions: [] };
+        b.macros![slot] = { meta: { id: slot, valid: false, actionCount: 0, repeatCount: 1, mode: 0 }, actions: [] };
       } else {
         const mode = allowWild && rng.bool(15) ? 9 : rng.int(6);
         const n = 1 + rng.int(6);
@@ -1487,7 +1612,7 @@ describe('boardPlan: R3 seeded property test (>= 1500 pairs) and R4 put-back pro
           delay: allowWild && rng.bool(10) ? 0 : 1 + rng.int(500),
           keycode: allowWild && rng.bool(10) ? 0xf200 : rng.pick([0x04, 0x05, 0x06, 0x07, 0xe0]),
         }));
-        b.macros[slot] = {
+        b.macros![slot] = {
           meta: { id: slot, valid: true, actionCount: n, repeatCount: mode >= 4 ? 0xffff : 1 + rng.int(5), mode },
           actions,
         };
@@ -1551,6 +1676,7 @@ describe('boardPlan: R3 seeded property test (>= 1500 pairs) and R4 put-back pro
     const PAIRS = 1500;
     let okCount = 0;
     let refusedCount = 0;
+    let leftCount = 0;
     let copyOkCount = 0;
     let advOkCount = 0;
 
@@ -1602,7 +1728,7 @@ describe('boardPlan: R3 seeded property test (>= 1500 pairs) and R4 put-back pro
           sel = { kind: 'restore', targets, macros: rng.bool(60), settings: rng.bool(60) };
         }
       } else {
-        // Wild/random source (includes invalid records, READONLY, half-pairs, unknown modes).
+        // Wild/random source (includes invalid single values, READONLY, half-pairs, unknown modes).
         const srcBoard = mutateBoard(rng, baseData.board, ctx, true);
         source = toSource(srcBoard);
         const targets = [0, 1].map((idx) => ({ from: idx, to: idx, name: rng.bool(50) }));
@@ -1613,11 +1739,14 @@ describe('boardPlan: R3 seeded property test (>= 1500 pairs) and R4 put-back pro
       if (!res.ok) {
         refusedCount++;
         expect(res.refusals.length).toBeGreaterThan(0);
+        // Only whole-plan refusals may refuse (here: invalid systemMode 5 when restoring keymap).
+        expect(res.refusals.every((r) => r.code === 'bad_system_mode')).toBe(true);
         continue;
       }
 
       okCount++;
       const { plan } = res;
+      if (plan.left.length > 0) leftCount++;
       if (sel.kind === 'copy') {
         copyOkCount++;
         expect(plan.mode).toBeNull();
@@ -1628,23 +1757,46 @@ describe('boardPlan: R3 seeded property test (>= 1500 pairs) and R4 put-back pro
         expect(plan.profiles[0].name).toBeNull();
       }
 
-      // Every frame passes checkFrame and touches no advancedLeft / travelLeft key.
+      // No duplicates in plan.left, and nothing listed in plan.left is written by the plan.
+      const leftKeys = new Set<string>();
+      for (const item of plan.left) {
+        const key = `${item.section}:${item.profile}:${item.kind}:${item.id ?? ''}:${item.layer ?? ''}:${item.area ?? ''}:${item.page ?? ''}`;
+        expect(leftKeys.has(key), `duplicate left entry ${key}`).toBe(false);
+        leftKeys.add(key);
+        if (item.kind === 'macro') {
+          expect(plan.macros.some((m) => m.id === item.id)).toBe(false);
+        } else if (item.kind === 'rgbSleep') {
+          expect(plan.settings.rgbSleep).toBeUndefined();
+        } else if (item.kind === 'shakeOptimization') {
+          expect(plan.settings.shakeOptimization).toBeUndefined();
+        } else {
+          const pp = plan.profiles.find((p) => p.index === item.profile)!;
+          if (item.kind === 'keymap') {
+            expect(pp.keymap.some((k) => k.layer === item.layer && k.id === item.id)).toBe(false);
+          } else if (item.kind === 'advanced') {
+            expect(pp.advanced.some((op) => (op.type === 'clear' ? op.id === item.id : op.assignment.keys.includes(item.id!)))).toBe(false);
+          } else if (item.kind === 'travel') {
+            expect(pp.travel[item.id!]).toBeUndefined();
+          } else if (item.kind === 'lightBase') {
+            expect(pp.lighting.some((op) => op.type === 'base' && op.area === item.area)).toBe(false);
+          } else if (item.kind === 'palette') {
+            expect(pp.lighting.some((op) => op.type === 'palette' && op.area === item.area)).toBe(false);
+          } else if (item.kind === 'leds') {
+            expect(pp.lighting.some((op) => op.type === 'leds' && op.area === item.area && op.page === item.page)).toBe(false);
+          } else if (item.kind === 'name') {
+            expect(pp.name).toBeNull();
+          }
+        }
+      }
+
+      // Every frame passes checkFrame.
       const frames = framesOf(plan, now, ctx);
       for (const { frame } of frames) expect(() => checkFrame(frame)).not.toThrow();
-      for (const p of plan.profiles) {
-        const leftAdv = new Set(p.advancedLeft);
-        const leftTrv = new Set(p.travelLeft);
-        for (const op of p.advanced) {
-          const ids = op.type === 'clear' ? [op.id] : op.assignment.keys;
-          for (const id of ids) expect(leftAdv.has(id)).toBe(false);
-        }
-        for (const idStr of Object.keys(p.travel)) expect(leftTrv.has(Number(idStr))).toBe(false);
-      }
 
       const exp = expectedAfter(now, plan, ctx);
       const hasAdv = plan.profiles.some((p) => p.advanced.length > 0);
       if (hasAdv) advOkCount++;
-      // Run on pure model with all 3 reset records (or 1 when no advanced ops run).
+      // Run on pure model with all 3 reset records (including switch-field mutation on advanced write).
       const resets = hasAdv ? RESET_RECORDS : [RESET_RECORDS[0]];
       for (const resetTpl of resets) {
         const model = createPureModel(now);
@@ -1667,19 +1819,21 @@ describe('boardPlan: R3 seeded property test (>= 1500 pairs) and R4 put-back pro
         }
       }
 
-      // Idempotency: re-planning from expectedAfter with the same selection yields 0 writes!
+      // Idempotency: re-planning from expectedAfter with the same selection yields 0 writes and the same left list!
       const again = planBoard(source, exp, sel, ctx);
       expect(again.ok, `pair #${i} re-plan failed`).toBe(true);
       if (again.ok) {
         expect(framesOf(again.plan, exp, ctx), `pair #${i} re-plan emitted writes`).toEqual([]);
+        expect(again.plan.left, `pair #${i} re-plan left mismatch`).toEqual(plan.left);
       }
     }
 
-    expect(okCount).toBeGreaterThan(200);
-    expect(refusedCount).toBeGreaterThan(200);
-    expect(copyOkCount).toBeGreaterThan(40);
-    expect(advOkCount).toBeGreaterThan(100);
-  }, 20000);
+    expect(okCount).toBeGreaterThan(1200);
+    expect(leftCount).toBeGreaterThan(400);
+    expect(refusedCount).toBeGreaterThan(10);
+    expect(copyOkCount).toBeGreaterThan(100);
+    expect(advOkCount).toBeGreaterThan(300);
+  }, 90_000);
 
   it('R4: stop the model after every frame of every section and run planPutBack -> equals before (empty cannot for writable before, exact cannot otherwise)', async () => {
     const { board: base, ctx: proBaseCtx } = await readMock('pro');
@@ -1781,8 +1935,599 @@ describe('boardPlan: R3 seeded property test (>= 1500 pairs) and R4 put-back pro
       const keyOf = (x: { section: Section; profile: number | null; kind: string; id?: number; layer?: number; area?: number; page?: number }) =>
         `${x.section}:${x.profile}:${x.kind}:${x.id ?? ''}:${x.layer ?? ''}:${x.area ?? ''}:${x.page ?? ''}`;
       expect(rem.map(keyOf).sort()).toEqual(cannot.map(keyOf).sort());
-      // And against expectedAfter(mixedDamaged, pb), 0 differences!
-      expect(diffSection(sec, prof, expectedAfter(mixedDamaged, pb, ctx), model.board, ctx)).toEqual([]);
+      // And against expectedAfter(mixedDamaged, pb, ctx, mixedBefore), 0 differences!
+      expect(diffSection(sec, prof, expectedAfter(mixedDamaged, pb, ctx, mixedBefore), model.board, ctx)).toEqual([]);
+    }
+  });
+});
+
+describe('boardPlan: half-pair recovery, sensor fields, item-level leaving, macro memory & edge coverage', () => {
+  it('leaves a pair with a SOCD mode this app does not know alone, repairs one whose halves carry different known modes', async () => {
+    const { board: base, ctx } = await readMock('max');
+    const a = keyByName('A');
+    const d = keyByName('D');
+    const sel: Selection = { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false };
+    const rec = (k: PhysicalKey, p: PhysicalKey, socdMode: number): AdvancedRecord => ({
+      mode: 6, row: k.row, col: k.col, type: 'SOCD', pairedRow: p.row, pairedCol: p.col, keycodes: k === a ? [0x04, 0x07] : [0x07, 0x04], delay: 5, socdMode,
+    });
+    const now = structuredClone(base);
+    now.profiles[0].advanced[a.id] = rec(a, d, 9);
+    now.profiles[0].advanced[d.id] = rec(d, a, 9);
+    const unknown = planBoard(toSource(base), now, sel, ctx);
+    expect(unknown.ok).toBe(true);
+    if (unknown.ok) {
+      expect(unknown.plan.profiles[0].advanced).toEqual([]);
+      expect(unknown.plan.left.map((x) => [x.id, x.reason])).toEqual([a.id, d.id].sort((x, y) => x - y).map((id) => [id, 'read_only']));
+    }
+    // One half still unknown: the whole pair stays.
+    now.profiles[0].advanced[a.id] = rec(a, d, 1);
+    const half = planBoard(toSource(base), now, sel, ctx);
+    expect(half.ok && half.plan.profiles[0].advanced).toEqual([]);
+    // Interrupted while the mode was being changed: both halves are ours.
+    now.profiles[0].advanced[a.id] = rec(a, d, 3);
+    now.profiles[0].advanced[d.id] = rec(d, a, 2);
+    const mixed = planBoard(toSource(base), now, sel, ctx);
+    expect(mixed.ok && mixed.plan.left).toEqual([]);
+    expect(mixed.ok && mixed.plan.profiles[0].advanced).toEqual([a.id, d.id].sort((x, y) => x - y).map((id) => ({ type: 'clear', id })));
+  });
+
+  it('clears or completes a half-written SOCD or RS pair on the keyboard, while blocking groups with MT or a source half pair', async () => {
+    const { board: base, ctx } = await readMock('max');
+    const a = keyByName('A');
+    const d = keyByName('D');
+    const sel: Selection = { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false };
+
+    for (const pairType of ['SOCD', 'RS'] as const) {
+      const halfA: AdvancedRecord = pairType === 'SOCD'
+        ? { mode: 6, row: a.row, col: a.col, type: 'SOCD', pairedRow: d.row, pairedCol: d.col, keycodes: [0x04, 0x07], delay: 5, socdMode: 1 }
+        : { mode: 7, row: a.row, col: a.col, type: 'RS', pairedRow: d.row, pairedCol: d.col, keycodes: [0x04, 0x07], delay: 5 };
+      const halfD: AdvancedRecord = pairType === 'SOCD'
+        ? { mode: 6, row: d.row, col: d.col, type: 'SOCD', pairedRow: a.row, pairedCol: a.col, keycodes: [0x07, 0x04], delay: 5, socdMode: 2 }
+        : { mode: 7, row: d.row, col: d.col, type: 'RS', pairedRow: a.row, pairedCol: a.col, keycodes: [0x07, 0x04], delay: 5 };
+
+      // Keyboard holds half pair A -> D, D empty; source has no pair -> clears A.
+      const nowHalf = structuredClone(base);
+      nowHalf.profiles[0].advanced[a.id] = structuredClone(halfA);
+      nowHalf.profiles[0].advanced[d.id] = { mode: 0, row: d.row, col: d.col, type: 'NONE' };
+      const srcNoPair = toSource(base);
+      const rClear = planBoard(srcNoPair, nowHalf, sel, ctx);
+      expect(rClear.ok, `${pairType} clear`).toBe(true);
+      if (rClear.ok) {
+        expect(rClear.plan.left).toEqual([]);
+        expect(rClear.plan.profiles[0].advanced).toEqual([{ type: 'clear', id: a.id }]);
+        const model = createPureModel(nowHalf);
+        runPlanOnModel(model, rClear.plan, ctx, nowHalf, RESET_RECORDS[0]);
+        expect(diffSection('advanced', 0, expectedAfter(nowHalf, rClear.plan, ctx), model.board, ctx)).toEqual([]);
+        expect(model.board.profiles[0].advanced[a.id].type).toBe('NONE');
+      }
+
+      // Keyboard holds half pair A -> D, D empty; source has full pair A-D -> sets pair A-D.
+      const srcFullPair = toSource(base);
+      srcFullPair.profiles[0].advanced![a.id] = structuredClone(halfA);
+      srcFullPair.profiles[0].advanced![d.id] = structuredClone(halfD);
+      const rSet = planBoard(srcFullPair, nowHalf, sel, ctx);
+      expect(rSet.ok, `${pairType} set`).toBe(true);
+      if (rSet.ok) {
+        expect(rSet.plan.left).toEqual([]);
+        expect(rSet.plan.profiles[0].advanced).toHaveLength(1);
+        expect(rSet.plan.profiles[0].advanced[0].type).toBe('set');
+        const model = createPureModel(nowHalf);
+        runPlanOnModel(model, rSet.plan, ctx, nowHalf, RESET_RECORDS[0]);
+        expect(diffSection('advanced', 0, expectedAfter(nowHalf, rSet.plan, ctx), model.board, ctx)).toEqual([]);
+        expect(model.board.profiles[0].advanced[a.id].type).toBe(pairType);
+        expect(model.board.profiles[0].advanced[d.id].type).toBe(pairType);
+      }
+
+      // Keyboard holds half pair A -> D and MT on D: whole group [A, D] is left alone (no ops).
+      // Items equal to the keyboard are not listed (for srcFullPair, A matches halfA so only D is listed; for srcNoPair, both differ).
+      const nowMt = structuredClone(nowHalf);
+      nowMt.profiles[0].advanced[d.id] = { mode: 3, row: d.row, col: d.col, type: 'MT', keycodes: [0x07, 0xe1], time: 200 };
+      const rMtClear = planBoard(srcNoPair, nowMt, sel, ctx);
+      expect(rMtClear.ok).toBe(true);
+      if (rMtClear.ok) {
+        expect(rMtClear.plan.profiles[0].advanced).toEqual([]);
+        expect(rMtClear.plan.left.map((x) => [x.id, x.reason])).toEqual(
+          [a.id, d.id].sort((x, y) => x - y).map((id) => [id, 'read_only']),
+        );
+      }
+      const rMtSet = planBoard(srcFullPair, nowMt, sel, ctx);
+      expect(rMtSet.ok).toBe(true);
+      if (rMtSet.ok) {
+        expect(rMtSet.plan.profiles[0].advanced).toEqual([]);
+        expect(rMtSet.plan.left.map((x) => [x.id, x.reason])).toEqual([[d.id, 'read_only']]);
+      }
+
+      // Source holds only half pair A -> D, keyboard has DKS on D: both A and D form one group and stay untouched.
+      const nowDksOnD = structuredClone(base);
+      nowDksOnD.profiles[0].advanced[d.id] = { mode: 1, row: d.row, col: d.col, type: 'DKS', keycodes: [0x07, 0, 0, 0], travels: [0x01, 0, 0, 0], deadzones: [1.0, 2.5] };
+      const srcHalf = toSource(base);
+      srcHalf.profiles[0].advanced![a.id] = structuredClone(halfA);
+      srcHalf.profiles[0].advanced![d.id] = { mode: 0, row: d.row, col: d.col, type: 'NONE' };
+      const rSrcHalf = planBoard(srcHalf, nowDksOnD, sel, ctx);
+      expect(rSrcHalf.ok).toBe(true);
+      if (rSrcHalf.ok) {
+        expect(rSrcHalf.plan.profiles[0].advanced).toEqual([]);
+        expect(rSrcHalf.plan.left).toEqual([a.id, d.id].sort((x, y) => x - y).map((id) => ({
+          section: 'advanced', profile: 0, kind: 'advanced', id, reason: 'half_pair',
+        })));
+        const exp = expectedAfter(nowDksOnD, rSrcHalf.plan, ctx);
+        expect(exp.profiles[0].advanced[d.id].type).toBe('DKS');
+      }
+    }
+  });
+
+  it('detects and restores switch-triple changes, reports calibrate changes, and checks range against the switch being written', async () => {
+    const { board: before, ctx } = await readMock('max');
+    const q = keyByName('Q');
+    const w = keyByName('W');
+
+    // Changing axis alone is ignored by diffSection and skipped by travelWrites.
+    const axisOnly = structuredClone(before);
+    axisOnly.profiles[0].travel[q.id].axis = (axisOnly.profiles[0].travel[q.id].axis + 1) & 0xff;
+    expect(diffSection('advanced', 0, before, axisOnly, ctx)).toEqual([]);
+    const twAxis = travelWrites({ [q.id]: before.profiles[0].travel[q.id] }, axisOnly.profiles[0].travel, ctx, before.profiles[0].travel);
+    expect(twAxis.ok && twAxis.writes).toEqual([]);
+
+    // Each of the 4 non-axis sensor fields changed on the pure model after an advanced write.
+    const cases: { label: string; mutate: (p: Performance) => void; writable: boolean }[] = [
+      { label: 'axisV2Id', mutate: (p) => { p.axisV2Id = 18560; }, writable: true },
+      { label: 'axisRangeMax', mutate: (p) => { p.axisRangeMax = 3000; }, writable: true },
+      { label: 'axisCoefficient', mutate: (p) => { p.axisCoefficient = 18000; }, writable: true },
+      { label: 'calibrate', mutate: (p) => { p.calibrate = p.calibrate === 0 ? 1 : 0; }, writable: false },
+    ];
+
+    for (const { label, mutate, writable } of cases) {
+      const model = createPureModel(before);
+      // Simulate an advanced write that left travel equal while mutating one sensor field.
+      const mutated = { ...model.board.profiles[0].travel[q.id] };
+      mutate(mutated);
+      model.board.profiles[0].travel[q.id] = mutated;
+      model.seen.get(`0:${q.id}`)!.push({ ...mutated });
+
+      // diffSection reports kind: 'sensor' for all 4 fields.
+      expect(diffSection('advanced', 0, before, model.board, ctx), label).toEqual([
+        { section: 'advanced', profile: 0, kind: 'sensor', id: q.id },
+      ]);
+
+      // planPutBack: restores switch fields alone (passes checkPerformanceWrite with [before, now]), or reports calibrate in cannot.
+      const damaged = structuredClone(model.board);
+      const { plan: pb, cannot } = planPutBack('advanced', 0, before, damaged, ctx);
+      if (writable) {
+        expect(cannot, label).toEqual([]);
+        expect(pb.profiles[0].travel[q.id], label).toBeDefined();
+        const frames = framesOf(pb, damaged, ctx, before);
+        expect(frames, label).toHaveLength(1);
+        const decoded = decodePerformance(Uint8Array.from(frames[0].frame));
+        expect(checkPerformanceWrite(decoded, [before.profiles[0].travel[q.id], damaged.profiles[0].travel[q.id]], { intervalRt: ctx.intervalRt, boardIdHex: ctx.boardIdHex }), label).toBeNull();
+        runPlanOnModel(model, pb, ctx, before, RESET_RECORDS[0]);
+        expect(diffSection('advanced', 0, before, model.board, ctx), label).toEqual([]);
+        expect(diffSection('advanced', 0, expectedAfter(damaged, pb, ctx, before), model.board, ctx), label).toEqual([]);
+      } else {
+        expect(cannot, label).toEqual([{ section: 'advanced', profile: 0, kind: 'sensor', id: q.id, reason: 'calibrate' }]);
+        expect(pb.profiles, label).toEqual([]);
+      }
+    }
+
+    // Differing calibrate + differing travel + differing switch triple: calibrate reported in cannot, travel & switch triple still put back.
+    const comboModel = createPureModel(before);
+    const comboDamagedPerf: Performance = {
+      ...before.profiles[0].travel[w.id],
+      normalPress: 0.6,
+      normalRelease: 0.6,
+      axisV2Id: 18560,
+      axisRangeMax: 3000,
+      axisCoefficient: 18000,
+      calibrate: before.profiles[0].travel[w.id].calibrate === 0 ? 1 : 0,
+    };
+    comboModel.board.profiles[0].travel[w.id] = comboDamagedPerf;
+    comboModel.seen.get(`0:${w.id}`)!.push({ ...comboDamagedPerf });
+    const comboDamaged = structuredClone(comboModel.board);
+    const pbCombo = planPutBack('advanced', 0, before, comboDamaged, ctx);
+    expect(pbCombo.cannot).toEqual([{ section: 'advanced', profile: 0, kind: 'sensor', id: w.id, reason: 'calibrate' }]);
+    expect(pbCombo.plan.profiles[0].travel[w.id]).toBeDefined();
+    runPlanOnModel(comboModel, pbCombo.plan, ctx, before, RESET_RECORDS[0]);
+    expect(comboModel.board.profiles[0].travel[w.id].normalPress).toBe(before.profiles[0].travel[w.id].normalPress);
+    expect(comboModel.board.profiles[0].travel[w.id].axisV2Id).toBe(before.profiles[0].travel[w.id].axisV2Id);
+    expect(comboModel.board.profiles[0].travel[w.id].axisRangeMax).toBe(before.profiles[0].travel[w.id].axisRangeMax);
+    expect(comboModel.board.profiles[0].travel[w.id].axisCoefficient).toBe(before.profiles[0].travel[w.id].axisCoefficient);
+    expect(diffSection('advanced', 0, before, comboModel.board, ctx)).toEqual([
+      { section: 'advanced', profile: 0, kind: 'sensor', id: w.id },
+    ]);
+
+    // travelWrites checks distances against the range of the switch being written (`before`), not `fresh`.
+    const beforeWide = structuredClone(before.profiles[0].travel);
+    beforeWide[q.id] = { ...beforeWide[q.id], axisRangeMax: 4000 };
+    const freshNarrow = structuredClone(beforeWide);
+    freshNarrow[q.id] = { ...freshNarrow[q.id], axisRangeMax: 3000 };
+    const twWide = travelWrites(
+      { [q.id]: { ...beforeWide[q.id], normalPress: 3.8, normalRelease: 3.8 } },
+      freshNarrow,
+      ctx,
+      beforeWide,
+    );
+    expect(twWide.ok).toBe(true);
+    if (twWide.ok) expect(twWide.writes[0].next.axisRangeMax).toBe(4000);
+
+    const twNarrow = travelWrites(
+      { [q.id]: { ...freshNarrow[q.id], normalPress: 3.8, normalRelease: 3.8 } },
+      beforeWide,
+      ctx,
+      freshNarrow,
+    );
+    expect(twNarrow.ok).toBe(false);
+
+    // Profile copy never copies switch fields from the source profile and checks distances against the target profile's switch range.
+    const diffSwitchBoard = structuredClone(before);
+    diffSwitchBoard.profiles[1].travel[q.id] = { ...diffSwitchBoard.profiles[1].travel[q.id], axisV2Id: 18560, axisRangeMax: 4000, axisCoefficient: 20224, normalPress: 3.8, normalRelease: 3.8 };
+    diffSwitchBoard.profiles[2].travel[q.id] = { ...diffSwitchBoard.profiles[2].travel[q.id], axisRangeMax: 3310, normalPress: 2.0, normalRelease: 2.0 };
+    const copyRes = planBoard(toSource(diffSwitchBoard), diffSwitchBoard, { kind: 'copy', targets: [{ from: 1, to: 2, name: false }], macros: false, settings: false }, ctx);
+    expect(copyRes.ok).toBe(true);
+    if (copyRes.ok) {
+      expect(copyRes.plan.profiles[0].travel[q.id]).toBeUndefined();
+      expect(copyRes.plan.left).toContainEqual({ section: 'advanced', profile: 2, kind: 'travel', id: q.id, reason: 'bad_travel_distance', detail: 'normalPress' });
+    }
+  });
+
+  it('leaves each unwritable item alone for both restore and copy while writing the other keys of the plan', async () => {
+    const { board: base, ctx } = await readMock('max');
+    const a = keyByName('A');
+    const d = keyByName('D');
+    const q = keyByName('Q');
+    const w = keyByName('W');
+    const e = keyByName('E');
+    const r = keyByName('R');
+    const t = keyByName('T');
+    const other = keyByName('Y');
+
+    const scenarios: {
+      label: string;
+      applyBad: (p: SourceProfile) => void;
+      expectLeft: (profIdx: number) => { section: Section; profile: number; kind: string; id?: number; layer?: number; reason: string }[];
+      restoreNameOnly?: boolean;
+    }[] = [
+      {
+        label: 'SOCD delay 60 ms',
+        applyBad: (p) => {
+          p.advanced![a.id] = { mode: 6, row: a.row, col: a.col, type: 'SOCD', pairedRow: d.row, pairedCol: d.col, keycodes: [0x04, 0x07], delay: 60, socdMode: 0 };
+          p.advanced![d.id] = { mode: 6, row: d.row, col: d.col, type: 'SOCD', pairedRow: a.row, pairedCol: a.col, keycodes: [0x07, 0x04], delay: 60, socdMode: 0 };
+        },
+        expectLeft: (prof) => [a.id, d.id].sort((x, y) => x - y).map((id) => ({ section: 'advanced', profile: prof, kind: 'advanced', id, reason: 'invalid_advanced' })),
+      },
+      {
+        label: 'DKS at 3.5 mm',
+        applyBad: (p) => {
+          p.advanced![w.id] = { mode: 1, row: w.row, col: w.col, type: 'DKS', keycodes: [0x04, 0, 0, 0], travels: [0x01, 0, 0, 0], deadzones: [1.5, 3.5] };
+        },
+        expectLeft: (prof) => [{ section: 'advanced', profile: prof, kind: 'advanced', id: w.id, reason: 'invalid_advanced' }],
+      },
+      {
+        label: 'MPT duplicate output',
+        applyBad: (p) => {
+          p.advanced![e.id] = { mode: 2, row: e.row, col: e.col, type: 'MPT', keycodes: [0x04, 0x04, 0], depths: [0.5, 1.5, 2.5] };
+        },
+        expectLeft: (prof) => [{ section: 'advanced', profile: prof, kind: 'advanced', id: e.id, reason: 'invalid_advanced' }],
+      },
+      {
+        label: 'DKS on key whose Main code became non-host Empty',
+        applyBad: (p) => {
+          p.keymap![0][w.id] = 0x0000;
+          p.advanced![w.id] = { mode: 1, row: w.row, col: w.col, type: 'DKS', keycodes: [0x04, 0, 0, 0], travels: [0x01, 0, 0, 0], deadzones: [1.5, 3.0] };
+        },
+        expectLeft: (prof) => [{ section: 'advanced', profile: prof, kind: 'advanced', id: w.id, reason: 'invalid_advanced' }],
+      },
+      {
+        label: 'unassignable keycodes (F20C, 5310, unknown F204)',
+        applyBad: (p) => {
+          p.keymap![0][q.id] = 0xf20c;
+          p.keymap![0][r.id] = 0x5310;
+          p.keymap![0][t.id] = 0xf204;
+        },
+        expectLeft: (prof) => [q.id, r.id, t.id].sort((x, y) => x - y).map((id) => ({
+          section: 'keymap', profile: prof, kind: 'keymap', layer: 0, id, reason: 'unassignable_keycode',
+        })),
+      },
+      {
+        label: 'overlong UTF-8 replacement name',
+        applyBad: (p) => { p.name = '\uFFFD'.repeat(11); },
+        expectLeft: (prof) => [{ section: 'name', profile: prof, kind: 'name', reason: 'name_too_long' }],
+        restoreNameOnly: true,
+      },
+      {
+        label: 'control char in name',
+        applyBad: (p) => { p.name = 'Bad\u0007Name'; },
+        expectLeft: (prof) => [{ section: 'name', profile: prof, kind: 'name', reason: 'name_control_char' }],
+        restoreNameOnly: true,
+      },
+    ];
+
+    for (const sc of scenarios) {
+      // Restore (profile 0 -> 0)
+      {
+        const now = structuredClone(base);
+        const src = toSource(now);
+        sc.applyBad(src.profiles[0]);
+        src.profiles[0].keymap![0][other.id] = 0x0004;
+        const res = planBoard(src, now, { kind: 'restore', targets: [{ from: 0, to: 0, name: true }], macros: false, settings: false }, ctx);
+        expect(res.ok, `restore: ${sc.label}`).toBe(true);
+        if (res.ok) {
+          expect(res.plan.left, `restore: ${sc.label}`).toEqual(sc.expectLeft(0));
+          expect(res.plan.profiles[0].keymap.some((k) => k.layer === 0 && k.id === other.id && k.code === 0x0004), `restore writes other: ${sc.label}`).toBe(true);
+        }
+      }
+
+      // Copy (profile 0 -> 2; name is not copied)
+      {
+        const now = structuredClone(base);
+        // Make profile 0 and profile 2 start identical, then inject the bad item + another valid change into source profile 0.
+        now.profiles[2] = { ...structuredClone(now.profiles[0]), index: 2, name: now.profiles[2].name };
+        const src = toSource(now);
+        sc.applyBad(src.profiles[0]);
+        src.profiles[0].keymap![0][other.id] = 0x0005;
+        const res = planBoard(src, now, { kind: 'copy', targets: [{ from: 0, to: 2, name: false }], macros: false, settings: false }, ctx);
+        expect(res.ok, `copy: ${sc.label}`).toBe(true);
+        if (res.ok) {
+          expect(res.plan.left, `copy: ${sc.label}`).toEqual(sc.restoreNameOnly ? [] : sc.expectLeft(2));
+          expect(res.plan.profiles[0].keymap.some((k) => k.layer === 0 && k.id === other.id && k.code === 0x0005), `copy writes other: ${sc.label}`).toBe(true);
+        }
+      }
+    }
+
+    // Keeping an existing DKS equal or left alone while changing that key's Main code to Empty never refuses.
+    {
+      const now = structuredClone(base);
+      now.profiles[0].advanced[w.id] = { mode: 1, row: w.row, col: w.col, type: 'DKS', keycodes: [0x04, 0, 0, 0], travels: [0x01, 0, 0, 0], deadzones: [1.0, 2.5] };
+      const srcEqual = toSource(now);
+      srcEqual.profiles[0].keymap![0][w.id] = 0x0000;
+      const rEq = planBoard(srcEqual, now, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, ctx);
+      expect(rEq.ok).toBe(true);
+      if (rEq.ok) {
+        expect(rEq.plan.left).toEqual([]);
+        expect(rEq.plan.profiles[0].keymap).toEqual([{ layer: 0, id: w.id, code: 0x0000, was: now.profiles[0].keymap[0][w.id] }]);
+        expect(rEq.plan.profiles[0].advanced).toEqual([]);
+      }
+    }
+
+    // Bad source travel on one key of a SOCD pair leaves the whole SOCD group alone and the bad key's travel alone,
+    // while the partner's valid plain travel difference still writes.
+    {
+      const now = structuredClone(base);
+      const src = toSource(now);
+      src.profiles[0].advanced![a.id] = { mode: 6, row: a.row, col: a.col, type: 'SOCD', pairedRow: d.row, pairedCol: d.col, keycodes: [0x04, 0x07], delay: 0, socdMode: 0 };
+      src.profiles[0].advanced![d.id] = { mode: 6, row: d.row, col: d.col, type: 'SOCD', pairedRow: a.row, pairedCol: a.col, keycodes: [0x07, 0x04], delay: 0, socdMode: 0 };
+      src.profiles[0].travel![a.id].normalPress = 5.0; // invalid
+      src.profiles[0].travel![d.id].normalPress = 1.4; // valid plain travel change
+      const res = planBoard(src, now, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false }, ctx);
+      expect(res.ok).toBe(true);
+      if (res.ok) {
+        expect(res.plan.profiles[0].advanced).toEqual([]);
+        expect(res.plan.profiles[0].travel[a.id]).toBeUndefined();
+        expect(res.plan.profiles[0].travel[d.id]?.normalPress).toBe(1.4);
+        expect(res.plan.left).toEqual([
+          ...([a.id, d.id].sort((x, y) => x - y).map((id) => ({ section: 'advanced', profile: 0, kind: 'advanced', id, reason: 'travel_not_writable' }))),
+          { section: 'advanced', profile: 0, kind: 'travel', id: a.id, reason: 'bad_travel_distance', detail: 'normalPress' },
+        ]);
+      }
+    }
+  });
+
+  it('reaches a fixpoint across Fn rule -> Main-layer host check -> connected advanced group and drops cancelled factory marks', async () => {
+    const { board: now, ctx } = await readMock('max');
+    const fn = keyByName('Fn');
+    const a = keyByName('A');
+    const q = keyByName('Q');
+
+    // Keyboard: Fn holds layer 0 = 0xf101, layer 2 = factory 0xf200; advanced holds SOCD(Fn, A).
+    now.profiles[0].keymap[2][fn.id] = 0xf200;
+    now.profiles[0].advanced[fn.id] = { mode: 6, row: fn.row, col: fn.col, type: 'SOCD', pairedRow: a.row, pairedCol: a.col, keycodes: [0x04, 0x05], delay: 0, socdMode: 0 };
+    now.profiles[0].advanced[a.id] = { mode: 6, row: a.row, col: a.col, type: 'SOCD', pairedRow: fn.row, pairedCol: fn.col, keycodes: [0x05, 0x04], delay: 0, socdMode: 0 };
+
+    // Source: tries to remap Fn layer 0 to 'A' (DKS-host-eligible!), layer 1 to Fn2, layer 2 to 'B' (breaks Fn rule!),
+    // and replace SOCD(Fn, A) with DKS(Fn) + NONE(A), plus remap Q to 'C'.
+    const src = toSource(now);
+    src.profiles[0].keymap![0][fn.id] = 0x0004;
+    src.profiles[0].keymap![1][fn.id] = 0xf102;
+    src.profiles[0].keymap![2][fn.id] = 0x0005;
+    src.profiles[0].keymap![0][q.id] = 0x0006;
+    src.profiles[0].advanced![fn.id] = { mode: 1, row: fn.row, col: fn.col, type: 'DKS', keycodes: [0x04, 0, 0, 0], travels: [0x01, 0, 0, 0], deadzones: [1.0, 2.5] };
+    src.profiles[0].advanced![a.id] = { mode: 0, row: a.row, col: a.col, type: 'NONE' };
+
+    const sel: Selection = { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false };
+    const res = planBoard(src, now, sel, ctx);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+
+    // Fn is pulled out on ALL 3 differing layers -> layer 0 stays 0xf101 -> DKS(Fn) host check fails -> whole group [A, Fn] stays SOCD!
+    // Factory key 0xf200 on layer 2 of Fn is NOT overwritten, so `factory` is empty. Q still writes.
+    expect(res.plan.profiles[0].keymap).toEqual([{ layer: 0, id: q.id, code: 0x0006, was: now.profiles[0].keymap[0][q.id] }]);
+    expect(res.plan.profiles[0].factory).toEqual([]);
+    expect(res.plan.profiles[0].advanced).toEqual([]);
+    expect(res.plan.left).toEqual([
+      { section: 'keymap', profile: 0, kind: 'keymap', layer: 0, id: fn.id, reason: 'fn_rule' },
+      { section: 'keymap', profile: 0, kind: 'keymap', layer: 1, id: fn.id, reason: 'fn_rule' },
+      { section: 'keymap', profile: 0, kind: 'keymap', layer: 2, id: fn.id, reason: 'fn_rule' },
+      ...[a.id, fn.id].sort((x, y) => x - y).map((id) => ({
+        section: 'advanced', profile: 0, kind: 'advanced', id, reason: 'invalid_advanced',
+      })),
+    ]);
+
+    // Re-planning from expectedAfter writes nothing and keeps the exact same left list.
+    const exp = expectedAfter(now, res.plan, ctx);
+    const again = planBoard(src, exp, sel, ctx);
+    expect(again.ok).toBe(true);
+    if (again.ok) {
+      expect(framesOf(again.plan, exp, ctx)).toEqual([]);
+      expect(again.plan.left).toEqual(res.plan.left);
+    }
+  });
+
+  it('handles over-capacity macro shrinks, delta ordering in planBoard & planPutBack, left-alone slot memory, and macros=null', async () => {
+    const { board: base, ctx } = await readMock('max');
+    const selMacros: Selection = { kind: 'restore', targets: [], macros: true, settings: false };
+
+    // 1. Over-capacity board (900 + 500): shrinking to 900 + 400 is allowed; growing to 900 + 501 refuses with macro_space.
+    const nowOver = structuredClone(base);
+    nowOver.macros![0] = { meta: { id: 0, valid: true, actionCount: 900, repeatCount: 1, mode: 0 }, actions: makeActions(900) };
+    nowOver.macros![1] = { meta: { id: 1, valid: true, actionCount: 500, repeatCount: 1, mode: 0 }, actions: makeActions(500) };
+    const srcShrink = toSource(nowOver);
+    srcShrink.macros![1] = { meta: { id: 1, valid: true, actionCount: 400, repeatCount: 1, mode: 0 }, actions: makeActions(400) };
+    expect(planBoard(srcShrink, nowOver, selMacros, ctx).ok).toBe(true);
+
+    const srcGrow = toSource(nowOver);
+    srcGrow.macros![1] = { meta: { id: 1, valid: true, actionCount: 501, repeatCount: 1, mode: 0 }, actions: makeActions(501) };
+    expectRefused(planBoard(srcGrow, nowOver, selMacros, ctx), 'macro_space', 'macros');
+
+    // 2. Ordering: slot 1 (0 -> 900) and slot 5 (900 -> 0) run slot 5 first so running total never exceeds max(capacity, start).
+    const nowSwap = structuredClone(base);
+    nowSwap.macros![0] = { meta: { id: 0, valid: false, actionCount: 0, repeatCount: 1, mode: 0 }, actions: [] };
+    nowSwap.macros![1] = { meta: { id: 1, valid: false, actionCount: 0, repeatCount: 1, mode: 0 }, actions: [] };
+    nowSwap.macros![5] = { meta: { id: 5, valid: true, actionCount: 900, repeatCount: 1, mode: 0 }, actions: makeActions(900) };
+    const srcSwap = toSource(nowSwap);
+    srcSwap.macros![1] = { meta: { id: 1, valid: true, actionCount: 900, repeatCount: 1, mode: 0 }, actions: makeActions(900) };
+    srcSwap.macros![5] = { meta: { id: 5, valid: false, actionCount: 0, repeatCount: 1, mode: 0 }, actions: [] };
+
+    const rSwap = planBoard(srcSwap, nowSwap, selMacros, ctx);
+    expect(rSwap.ok).toBe(true);
+    if (rSwap.ok) {
+      expect(rSwap.plan.macros.map((m) => m.id)).toEqual([5, 1]);
+      let running = 16 + 900;
+      const start = running;
+      const cap = ctx.macroSpace.capacity;
+      for (const op of rSwap.plan.macros) {
+        const curLen = nowSwap.macros![op.id].meta.valid ? nowSwap.macros![op.id].actions.length : 0;
+        running += op.actions.length - curLen;
+        expect(running).toBeLessThanOrEqual(Math.max(cap, start));
+      }
+      // Same delta-first order in planPutBack when reversing back from expectedAfter to nowSwap.
+      const afterSwap = expectedAfter(nowSwap, rSwap.plan, ctx);
+      const pbSwap = planPutBack('macros', null, nowSwap, afterSwap, ctx);
+      expect(pbSwap.cannot).toEqual([]);
+      expect(pbSwap.plan.macros.map((m) => m.id)).toEqual([1, 5]);
+    }
+
+    // 3. Left-alone macro slot counts its present actions toward total memory; missing slots also count.
+    const now900 = structuredClone(base);
+    now900.macros![0] = { meta: { id: 0, valid: false, actionCount: 0, repeatCount: 1, mode: 0 }, actions: [] };
+    now900.macros![5] = { meta: { id: 5, valid: true, actionCount: 900, repeatCount: 1, mode: 0 }, actions: makeActions(900) };
+    // Missing slots 1..15 in source, adding 50 actions in slot 0 -> 16 + 900 + 50 = 966 > 960 -> refused.
+    const srcPartial: BoardSource = {
+      boardIdHex: now900.boardIdHex,
+      macros: [{ meta: { id: 0, valid: true, actionCount: 50, repeatCount: 1, mode: 0 }, actions: makeActions(50) }],
+      profiles: toSource(now900).profiles,
+    };
+    expectRefused(planBoard(srcPartial, now900, selMacros, ctx), 'macro_space', 'macros');
+
+    // Bad slot 5 in source (invalid mode 9) is left alone, so its 900 present actions still count against slot 0's 50 actions.
+    const srcBad5 = toSource(now900);
+    srcBad5.macros![0] = { meta: { id: 0, valid: true, actionCount: 50, repeatCount: 1, mode: 0 }, actions: makeActions(50) };
+    srcBad5.macros![5] = { meta: { id: 5, valid: true, actionCount: 2, repeatCount: 1, mode: 9 }, actions: makeActions(2) };
+    expectRefused(planBoard(srcBad5, now900, selMacros, ctx), 'macro_space', 'macros');
+
+    // 4. LiveBoard.macros === null: accepted by completeness check; refuses macros_unavailable when macros selected & in source;
+    //    plans normally without macros selected or without macros in source; diff/putBack/expectedAfter do nothing and never throw.
+    const nowNull: LiveBoard = { ...structuredClone(base), macros: null };
+    const srcWithMacros = toSource(base);
+    srcWithMacros.settings!.rgbSleep = 25;
+    expectRefused(
+      planBoard(srcWithMacros, nowNull, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: true, settings: true }, ctx),
+      'macros_unavailable',
+      'macros',
+    );
+    const rNoMacSel = planBoard(srcWithMacros, nowNull, { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: true }, ctx);
+    expect(rNoMacSel.ok).toBe(true);
+    if (rNoMacSel.ok) {
+      expect(rNoMacSel.plan.settings).toEqual({ rgbSleep: 25 });
+      const expNull = expectedAfter(nowNull, rNoMacSel.plan, ctx);
+      expect(expNull.macros).toBeNull();
+      expect(expNull.settings.rgbSleep).toBe(25);
+    }
+    const srcWithoutMacros = toSource(nowNull);
+    srcWithoutMacros.settings!.rgbSleep = 30;
+    expect(planBoard(srcWithoutMacros, nowNull, { kind: 'restore', targets: [], macros: true, settings: true }, ctx).ok).toBe(true);
+    expect(diffSection('macros', null, base, nowNull, ctx)).toEqual([]);
+    expect(diffSection('macros', null, nowNull, base, ctx)).toEqual([]);
+    expect(planPutBack('macros', null, base, nowNull, ctx)).toEqual({
+      plan: { mode: null, macros: [], profiles: [], settings: {}, left: [] },
+      cannot: [],
+    });
+    expect(planPutBack('macros', null, nowNull, base, ctx)).toEqual({
+      plan: { mode: null, macros: [], profiles: [], settings: {}, left: [] },
+      cannot: [],
+    });
+  });
+
+  it('catches single travel-field diffs, first/last LED pages, put-back over new MT/TGL/END, and out-of-order source profiles', async () => {
+    const { board: base, ctx } = await readMock('max');
+    const q = keyByName('Q');
+    const w = keyByName('W');
+    const e = keyByName('E');
+
+    // Every compared travel field alone is detected by diffSection('advanced').
+    const travelFields = ['normalPress', 'rtFirstTouch', 'rtPress', 'rtRelease', 'pressDeadStroke', 'releaseDeadStroke'] as const;
+    for (const field of travelFields) {
+      const other = structuredClone(base);
+      other.profiles[0].travel[q.id][field] = other.profiles[0].travel[q.id][field] + 0.1;
+      expect(diffSection('advanced', 0, base, other, ctx), field).toEqual([
+        { section: 'advanced', profile: 0, kind: 'travel', id: q.id },
+      ]);
+    }
+
+    // First and last LED of both areas (including the last page of area 0 and area 1) are detected, planned and put back.
+    const ledMut = structuredClone(base);
+    const last0 = ctx.areas[0].leds - 1;
+    const last1 = ctx.areas[1].leds - 1;
+    const lastPage0 = Math.floor(last0 / LED_RECORDS_PER_PACKET);
+    const lastPage1 = Math.floor(last1 / LED_RECORDS_PER_PACKET);
+    ledMut.profiles[0].lighting[0].leds[0] = { r: 255, g: 1, b: 2, custom: true };
+    ledMut.profiles[0].lighting[0].leds[last0] = { r: 3, g: 4, b: 255, custom: true };
+    ledMut.profiles[0].lighting[1].leds[0] = { r: 10, g: 255, b: 20, custom: true };
+    ledMut.profiles[0].lighting[1].leds[last1] = { r: 30, g: 40, b: 255, custom: true };
+    expect(diffSection('lighting', 0, base, ledMut, ctx)).toEqual([
+      { section: 'lighting', profile: 0, kind: 'leds', area: 0, page: 0 },
+      { section: 'lighting', profile: 0, kind: 'leds', area: 0, page: lastPage0 },
+      { section: 'lighting', profile: 0, kind: 'leds', area: 1, page: 0 },
+      { section: 'lighting', profile: 0, kind: 'leds', area: 1, page: lastPage1 },
+    ]);
+    const pbLeds = planPutBack('lighting', 0, base, ledMut, ctx);
+    expect(pbLeds.cannot).toEqual([]);
+    expect(diffSection('lighting', 0, base, expectedAfter(ledMut, pbLeds.plan, ctx), ctx)).toEqual([]);
+
+    // Put-back never overwrites a read-only MT, TGL or END record now on the keyboard when before had NONE.
+    const nowRo = structuredClone(base);
+    nowRo.profiles[0].advanced[q.id] = { mode: 3, row: q.row, col: q.col, type: 'MT', keycodes: [0x04, 0xe1], time: 200 };
+    nowRo.profiles[0].advanced[w.id] = { mode: 4, row: w.row, col: w.col, type: 'TGL', keycode: 0x05, time: 150 };
+    nowRo.profiles[0].advanced[e.id] = { mode: 5, row: e.row, col: e.col, type: 'END', keycodes: [0x06, 0x07], delay: 50 };
+    const pbRo = planPutBack('advanced', 0, base, nowRo, ctx);
+    expect(pbRo.plan.profiles).toEqual([]);
+    expect(framesOf(pbRo.plan, nowRo, ctx)).toEqual([]);
+    expect(pbRo.cannot).toEqual([q.id, w.id, e.id].sort((x, y) => x - y).map((id) => ({
+      section: 'advanced', profile: 0, kind: 'advanced', id, reason: 'readonly',
+    })));
+
+    // Source profiles in scrambled order [3, 1, 0, 2] are matched by `.index`, never by array position.
+    const srcScrambled = toSource(base);
+    for (let idx = 0; idx < PROFILE_SLOTS; idx++) {
+      srcScrambled.profiles[idx].name = `Slot-${idx}`;
+      srcScrambled.profiles[idx].keymap![0][q.id] = 0x0004 + idx;
+    }
+    srcScrambled.profiles = [
+      srcScrambled.profiles[3],
+      srcScrambled.profiles[1],
+      srcScrambled.profiles[0],
+      srcScrambled.profiles[2],
+    ];
+    const rScram = planBoard(srcScrambled, base, {
+      kind: 'restore',
+      targets: [0, 1, 2, 3].map((i) => ({ from: i, to: i, name: true })),
+      macros: false,
+      settings: false,
+    }, ctx);
+    expect(rScram.ok).toBe(true);
+    if (rScram.ok) {
+      for (let idx = 0; idx < PROFILE_SLOTS; idx++) {
+        const pp = rScram.plan.profiles.find((p) => p.index === idx)!;
+        expect(pp.name).toBe(`Slot-${idx}`);
+        expect(pp.keymap).toEqual([{ layer: 0, id: q.id, code: 0x0004 + idx, was: base.profiles[idx].keymap[0][q.id] }]);
+      }
     }
   });
 });

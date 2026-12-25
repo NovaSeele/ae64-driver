@@ -114,10 +114,14 @@ function stripSensorFields(board: LiveBoard): BoardSource {
   return {
     boardIdHex: board.boardIdHex.toLowerCase(),
     settings: { ...board.settings },
-    macros: board.macros.map((m) => {
-      const actions = !m.meta.valid || m.actions.length === 0 ? [] : m.actions.map((a) => ({ ...a }));
-      return { meta: { ...m.meta, actionCount: actions.length }, actions };
-    }),
+    ...(board.macros !== null
+      ? {
+          macros: board.macros.map((m) => {
+            const actions = !m.meta.valid || m.actions.length === 0 ? [] : m.actions.map((a) => ({ ...a }));
+            return { meta: { ...m.meta, actionCount: actions.length }, actions };
+          }),
+        }
+      : {}),
     profiles: board.profiles.map((p) => {
       const travel: Record<number, Travel> = {};
       for (const [idStr, perf] of Object.entries(p.travel)) {
@@ -167,7 +171,7 @@ function sourceToLiveBoard(src: BoardSource): LiveBoard {
       rgbSleep: src.settings!.rgbSleep!,
       shakeOptimization: src.settings!.shakeOptimization!,
     },
-    macros: structuredClone(src.macros!),
+    macros: src.macros ? structuredClone(src.macros) : null,
     profiles,
   };
 }
@@ -272,13 +276,13 @@ describe('boardBackup', () => {
 
     // Mutate inputs and built output: neither shares references with parsed source or each other.
     board.settings.rgbSleep = 999;
-    board.macros[0].actions[0].delay = 999;
+    board.macros![0].actions[0].delay = 999;
     board.profiles[0].keymap[0][0] = 0x1234;
     board.profiles[0].travel[0].normalPress = 3.5;
     board.profiles[0].lighting[0].leds[0].r = 1;
     board.profiles[0].lighting[0].palette[0].r = 1;
     expect(built.settings.rgbSleep).not.toBe(999);
-    expect(built.macros[0].actions[0].delay).not.toBe(999);
+    expect(built.macros![0].actions[0].delay).not.toBe(999);
     expect(built.profiles[0].keymap[0][0]).not.toBe(0x1234);
     expect(built.profiles[0].performance[0].normalPress).not.toBe(3.5);
     expect(built.profiles[0].lighting.areas[0].leds[0].r).not.toBe(1);
@@ -324,7 +328,7 @@ describe('boardBackup', () => {
     p0.lighting[0].base = { area: 0, open: false, openMode: 3, mode: 255, brightness: 255, speed: 255, direction: 255, paletteIndex: 200 };
     p0.lighting[0].palette[0] = { r: 255, g: 128, b: 0, hue: 255 };
     board.settings = { systemMode: 42, rgbSleep: 65535, shakeOptimization: false };
-    board.macros[1] = {
+    board.macros![1] = {
       meta: { id: 1, valid: true, actionCount: 2, repeatCount: 65535, mode: 250 },
       actions: [
         { down: true, delay: 0, keycode: 0 },
@@ -342,22 +346,22 @@ describe('boardBackup', () => {
   it('normalizes invalid or empty macro slots with garbage meta in buildBackup so the copy always parses', async () => {
     const { board, ctx } = await readMockBoard('max');
     // Erased-flash invalid slot (actionCount = 65535, no actions).
-    board.macros[2] = {
+    board.macros![2] = {
       meta: { id: 2, valid: false, actionCount: 65535, repeatCount: 65535, mode: 255 },
       actions: [],
     };
     // Invalid slot carrying stray actions: cleared, other meta fields preserved.
-    board.macros[3] = {
+    board.macros![3] = {
       meta: { id: 3, valid: false, actionCount: 2, repeatCount: 12, mode: 7 },
       actions: [{ down: true, delay: 10, keycode: 4 }],
     };
     // Valid slot with no actions and bogus actionCount.
-    board.macros[4] = {
+    board.macros![4] = {
       meta: { id: 4, valid: true, actionCount: 65535, repeatCount: 3, mode: 1 },
       actions: [],
     };
     // Valid slot whose meta.actionCount disagrees with actions.length.
-    board.macros[5] = {
+    board.macros![5] = {
       meta: { id: 5, valid: true, actionCount: 99, repeatCount: 4, mode: 2 },
       actions: [
         { down: true, delay: 5, keycode: 0x04 },
@@ -366,19 +370,19 @@ describe('boardBackup', () => {
     };
 
     const built = buildBackup(board, new Date('2026-12-25T10:00:00.000Z'));
-    expect(built.macros[2]).toEqual({
+    expect(built.macros![2]).toEqual({
       meta: { id: 2, valid: false, actionCount: 0, repeatCount: 65535, mode: 255 },
       actions: [],
     });
-    expect(built.macros[3]).toEqual({
+    expect(built.macros![3]).toEqual({
       meta: { id: 3, valid: false, actionCount: 0, repeatCount: 12, mode: 7 },
       actions: [],
     });
-    expect(built.macros[4]).toEqual({
+    expect(built.macros![4]).toEqual({
       meta: { id: 4, valid: true, actionCount: 0, repeatCount: 3, mode: 1 },
       actions: [],
     });
-    expect(built.macros[5]).toEqual({
+    expect(built.macros![5]).toEqual({
       meta: { id: 5, valid: true, actionCount: 2, repeatCount: 4, mode: 2 },
       actions: [
         { down: true, delay: 5, keycode: 0x04 },
@@ -390,6 +394,30 @@ describe('boardBackup', () => {
     expect(res.ok).toBe(true);
     if (!res.ok) return;
     expect(res.source).toEqual(stripSensorFields(board));
+  });
+
+  it('writes a v2 backup without macros when board.macros is null and reads it back without macros', async () => {
+    const { board, ctx } = await readMockBoard('max');
+    const noMacros: LiveBoard = { ...board, macros: null };
+    const at = new Date('2026-12-25T15:00:00.000Z');
+    const built = buildBackup(noMacros, at);
+
+    expect('macros' in built).toBe(false);
+    expect(built.macros).toBeUndefined();
+    const json = JSON.stringify(built);
+    expect(json).not.toContain('"macros"');
+
+    const res = parseBackup(json, ctx);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.version).toBe(2);
+    expect('macros' in res.source).toBe(false);
+    expect(res.source.macros).toBeUndefined();
+    expect(res.source).toEqual(stripSensorFields(noMacros));
+
+    // Explicit macros: null in JSON is still rejected as invalid content.
+    const withNull = JSON.stringify({ ...built, macros: null });
+    expect(parseBackup(withNull, ctx)).toEqual({ ok: false, code: 'content', path: 'macros' });
   });
 
   it('survives build -> JSON -> parse for 200 random-byte boards built through the real decoders', async () => {

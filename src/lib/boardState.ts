@@ -31,8 +31,8 @@ export interface ProfileState {
 /** A profile as read from the keyboard: the whole record per key, because a travel write carries the sensor fields too. */
 export interface LiveProfile extends Omit<ProfileState, 'travel'> { travel: Record<number, Performance> }
 
-/** What the read phase leaves: all four profiles, macros and settings. */
-export interface LiveBoard { boardIdHex: string; settings: BoardSettings; macros: MacroState[]; profiles: LiveProfile[] }
+/** What the read phase leaves: all four profiles, macros (null when unreadable) and settings. */
+export interface LiveBoard { boardIdHex: string; settings: BoardSettings; macros: MacroState[] | null; profiles: LiveProfile[] }
 
 /** What a restore reads from. A version 1 file has one profile and may lack parts; a missing part is never written. */
 export type SourceProfile = Pick<ProfileState, 'index' | 'name'> & Partial<Omit<ProfileState, 'index' | 'name'>>;

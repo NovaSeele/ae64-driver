@@ -30,7 +30,7 @@ export interface BackupFileV2 {
   boardIdHex: string;
   timestamp: string;
   settings: BoardSettings;
-  macros: MacroState[];
+  macros?: MacroState[];
   profiles: {
     index: number;
     name: string;
@@ -167,7 +167,7 @@ export function buildBackup(board: LiveBoard, at: Date): BackupFileV2 {
     rgbSleep: board.settings.rgbSleep,
     shakeOptimization: board.settings.shakeOptimization,
   };
-  const macros = board.macros.map(copyMacroState);
+  const macros = board.macros === null ? undefined : board.macros.map(copyMacroState);
   const profiles = board.profiles.map((p) => {
     const keymap: Record<number, Record<number, number>> = {};
     for (const lStr of Object.keys(p.keymap)) {
@@ -200,15 +200,16 @@ export function buildBackup(board: LiveBoard, at: Date): BackupFileV2 {
     };
   });
 
-  return {
+  const out: BackupFileV2 = {
     schemaVersion: 2,
     appName: 'ae64max',
     boardIdHex: board.boardIdHex,
     timestamp: at.toISOString(),
     settings,
-    macros,
+    ...(macros !== undefined ? { macros } : {}),
     profiles,
   };
+  return out;
 }
 
 /** Suggested download file name using the local calendar date. */
@@ -720,8 +721,12 @@ function parseV2(root: Record<string, unknown>, fileBoard: string, ctx: BoardCon
   const settings = parseSettingsV2(prop(root, 'settings'), 'settings');
   if (!settings.ok) return settings;
 
-  const macros = parseMacros(prop(root, 'macros'), 'macros');
-  if (!macros.ok) return macros;
+  let macros: MacroState[] | undefined;
+  if (hasOwn(root, 'macros')) {
+    const parsedMacros = parseMacros(root.macros, 'macros');
+    if (!parsedMacros.ok) return parsedMacros;
+    macros = parsedMacros.value;
+  }
 
   const profilesRaw = prop(root, 'profiles');
   if (!Array.isArray(profilesRaw) || profilesRaw.length !== PROFILE_SLOTS) return bad('profiles');
@@ -763,16 +768,17 @@ function parseV2(root: Record<string, unknown>, fileBoard: string, ctx: BoardCon
   }
 
   profiles.sort((a, b) => a.index - b.index);
+  const source: BoardSource = {
+    boardIdHex: fileBoard,
+    settings: settings.value,
+    ...(macros !== undefined ? { macros } : {}),
+    profiles,
+  };
   return {
     ok: true,
     version: 2,
     at: at.value,
-    source: {
-      boardIdHex: fileBoard,
-      settings: settings.value,
-      macros: macros.value,
-      profiles,
-    },
+    source,
   };
 }
 
