@@ -104,11 +104,11 @@ async function use(i: number) {
   <PageLayout :title="t('page.profiles')">
     <div class="pf">
       <section class="pfs" aria-labelledby="pf-title">
-        <div class="pf__head">
+        <div class="pf__head wall-plate">
           <h2 id="pf-title" class="pf__title">{{ t('pf.cardsTitle') }}</h2>
           <p class="pf__sub">{{ cardsSub }}</p>
         </div>
-        <MkbwPageLine kind="profileSelect" />
+        <MkbwPageLine kind="profileSelect" class="wall-plate" />
         <p v-if="calibrating" class="pfs__lock" role="status">
           <IconLock :size="15" stroke-width="1.75" aria-hidden="true" />
           <span>{{ t('pf.locked') }}</span>
@@ -165,6 +165,8 @@ async function use(i: number) {
 
 /* G1. The four profiles on the keyboard. */
 .pfs { display: flex; flex-direction: column; gap: var(--s-3); }
+:root[data-wall] .pfs { gap: 18px; }
+:root[data-wall] .pfs > .pf__head { width: fit-content; }
 .pfs__lock { display: flex; align-items: flex-start; gap: 6px; margin: 0; padding: var(--s-2) var(--s-3); border-radius: var(--r-control); background: var(--warn-soft); color: var(--warn); font-size: var(--fs-label); line-height: 18px; }
 .pfs__lock svg { flex: none; margin-top: 1px; }
 .pfs__grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--s-3); margin: 0; padding: 0; list-style: none; }

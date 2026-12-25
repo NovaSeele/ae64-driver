@@ -363,7 +363,7 @@ async function discard() {
       <Card data-testid="macro-unsupported">
         <p class="none">{{ t('mkb.page.macroUnsupported') }}</p>
       </Card>
-      <p v-if="showMkbw" class="mkbw-scope" role="note" data-testid="macro-scope-reason">
+      <p v-if="showMkbw" class="mkbw-scope wall-plate" role="note" data-testid="macro-scope-reason">
         {{ t('mkbw.scope.macro') }}
       </p>
     </template>
@@ -418,7 +418,7 @@ async function discard() {
       <div id="macro-panel" class="main" role="tabpanel" :aria-labelledby="`macro-tab-${current}`">
         <p v-if="readOnly" class="warn-note" role="note">{{ t('macro.readOnly') }}</p>
         <!-- header -->
-        <div class="head">
+        <div class="head wall-plate">
           <div>
             <h2 class="head__title">{{ t('macro.slotName', { n: current }) }}
               <span v-if="dirty" class="badge">{{ t('macro.dirty') }}</span>
@@ -638,5 +638,5 @@ async function discard() {
 .repeat__label { display: inline-flex; align-items: center; gap: var(--s-2); color: var(--fg-2); }
 .repeat :deep(.nf) { width: 140px; }
 .mkbw-scope { margin: 0; color: var(--fg-2); font-size: var(--fs-label); line-height: 18px; overflow-wrap: anywhere; }
-:root[data-wall] .mkbw-scope { color: var(--fg-1); }
+:root[data-wall] .mkbw-scope { margin-top: var(--s-3); }
 </style>

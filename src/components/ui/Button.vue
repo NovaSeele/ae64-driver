@@ -66,6 +66,8 @@ withDefaults(defineProps<{
 }
 .btn:active:not(:disabled) { transform: translateY(1px); }
 .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+/* a see-through panel takes some contrast from a faded label: fade it a little less over a wallpaper */
+:root[data-wall] .btn:disabled { opacity: 0.56; }
 .btn--block { width: 100%; }
 
 .btn--sm { height: 28px; padding: 0 10px; font-size: var(--fs-label); }
@@ -83,7 +85,7 @@ withDefaults(defineProps<{
 .btn--ghost:hover:not(:disabled) { background: var(--bg-3); color: var(--fg-1); }
 
 .btn--danger { background: var(--danger-soft); color: var(--danger); border-color: var(--danger-line); }
-.btn--danger:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 22%, transparent); }
+.btn--danger:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 22%, var(--tint-base)); }
 
 .btn__icon { flex: none; }
 .spinner {

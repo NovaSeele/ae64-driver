@@ -109,6 +109,7 @@ const CAP_TRAVEL = 46; // px the illustrated cap moves at full travel
 <style scoped>
 .te { display: flex; align-items: stretch; gap: var(--s-4); height: 236px; }
 .te--disabled { opacity: 0.5; }
+:root[data-wall] .te--disabled { opacity: 0.6; }
 .te__switch { width: 132px; height: 236px; flex: none; }
 .te__moving { transition: transform var(--t-med) var(--ease); }
 .te__scale { display: flex; gap: 6px; padding: 10px 0; }

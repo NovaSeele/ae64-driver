@@ -146,7 +146,7 @@ function closeAnyway(): void {
     </Card>
     <section v-else class="fw">
       <div class="fw__main">
-        <div class="fw-head">
+        <div class="fw-head wall-plate">
           <div>
             <h2 class="fw-head__t">{{ t('fw.title') }} <span class="fw-lab">{{ t('fw.lab') }}</span></h2>
             <p class="fw-head__s">{{ t('fw.sub') }}</p>
@@ -155,10 +155,10 @@ function closeAnyway(): void {
           </div>
         </div>
         <FwBanner v-if="bannerKind" ref="banner" :kind="bannerKind" />
-        <p v-if="fw.axShowSaveFailed" class="fw-ax-warn" role="status" data-test="fw-ax-save-failed">
+        <p v-if="fw.axShowSaveFailed" class="fw-ax-warn wall-plate" role="status" data-test="fw-ax-save-failed">
           <IconAlertTriangle :size="15" stroke-width="1.75" aria-hidden="true" /><span>{{ t('fw.ax.saveFailed') }}</span>
         </p>
-        <p v-else-if="!bannerKind && fw.axSame && !fw.active && !fw.rescue" class="fw-ax-same" role="status" data-test="fw-ax-same">
+        <p v-else-if="!bannerKind && fw.axSame && !fw.active && !fw.rescue" class="fw-ax-same wall-plate" role="status" data-test="fw-ax-same">
           <IconCheck :size="15" stroke-width="1.75" aria-hidden="true" /><span>{{ t('fw.ax.same') }}</span>
         </p>
         <AxisRestoreCard v-else-if="fw.axShowCard" />
@@ -236,6 +236,7 @@ function closeAnyway(): void {
 .fw { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: var(--s-4); align-items: start; width: 100%; max-width: 1200px; margin: 0 auto; }
 .fw-generic { margin: 0; padding: var(--s-4) 0; color: var(--fg-2); font-size: var(--fs-body); }
 .fw__main, .fw__side { display: flex; flex-direction: column; gap: var(--s-4); min-width: 0; }
+:root[data-wall] .fw, :root[data-wall] .fw__main { gap: 18px; }
 /* one column: page head first, then the two side cards side by side (read before step 1), then the steps */
 @media (max-width: 1100px) {
   .fw { grid-template-columns: minmax(0, 1fr); }
@@ -250,7 +251,7 @@ function closeAnyway(): void {
 .fw-head__s { margin: 2px 0 0; font-size: var(--fs-label); color: var(--fg-2); }
 .fw-untested {
   display: flex; gap: 8px; align-items: flex-start; margin: var(--s-2) 0 0; padding: var(--s-2) var(--s-3); border-radius: var(--r-control);
-  background: color-mix(in srgb, var(--warn) 14%, transparent); color: var(--fg-1); font-size: var(--fs-label); line-height: 18px;
+  background: color-mix(in srgb, var(--warn) 14%, var(--tint-base)); color: var(--fg-1); font-size: var(--fs-label); line-height: 18px;
 }
 .fw-untested svg { flex: none; margin-top: 1px; color: var(--warn); }
 .fw-ax-warn { display: flex; gap: 8px; align-items: flex-start; margin: 0; font-size: var(--fs-label); line-height: 1.5; color: var(--warn); }
@@ -259,7 +260,7 @@ function closeAnyway(): void {
 .fw-ax-same svg { flex: none; margin-top: 2px; color: var(--ok); }
 .fw-other {
   display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-3); padding: var(--s-2) var(--s-3);
-  border-radius: var(--r-control); background: color-mix(in srgb, var(--warn) 14%, transparent);
+  border-radius: var(--r-control); background: color-mix(in srgb, var(--warn) 14%, var(--tint-base));
 }
 .fw-other__t { display: flex; gap: 8px; align-items: flex-start; flex: 1 1 260px; margin: 0; color: var(--fg-1); font-size: var(--fs-label); line-height: 18px; }
 .fw-other__t svg { flex: none; margin-top: 1px; color: var(--warn); }

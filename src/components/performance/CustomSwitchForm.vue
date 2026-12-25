@@ -910,7 +910,8 @@ defineExpose({ submit, requestDelete, cancelDelete, confirmDelete, resetGeneric,
   width: 1.5px; background: var(--fg-3); transform: rotate(45deg);
 }
 .csw-dot[aria-checked='true'] { box-shadow: 0 0 0 2px var(--bg-2), 0 0 0 4px var(--acc); }
-.csw-dot:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--bg-2), var(--focus-ring); }
+.csw-dot:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--bg-2), 0 0 0 4px var(--acc); }
+:root[data-wall] .csw-dot:focus-visible { box-shadow: 0 0 0 2px var(--bg-2), 0 0 0 4px var(--acc), 0 0 0 6px var(--bg-0); }
 
 .csw-preview { display: flex; flex-direction: column; gap: var(--s-2); padding-top: var(--s-4); border-top: 1px solid var(--line-1); }
 .csw-prow { display: flex; align-items: center; gap: var(--s-3); min-width: 0; }

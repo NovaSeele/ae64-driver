@@ -108,7 +108,7 @@ watch(() => fw.phase, (p) => { if (p === 'writing' && fw.sent === 0) said.value 
 .fw-bar i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 4px; background: var(--acc); transition: width var(--t-fast) linear; }
 .fw-dont {
   display: flex; gap: 8px; align-items: flex-start; margin: 0; padding: var(--s-2) var(--s-3); border-radius: var(--r-control);
-  background: color-mix(in srgb, var(--warn) 14%, transparent); color: var(--fg-1); font-size: var(--fs-label); line-height: 18px;
+  background: color-mix(in srgb, var(--warn) 14%, var(--tint-base)); color: var(--fg-1); font-size: var(--fs-label); line-height: 18px;
 }
 .fw-dont svg { flex: none; margin-top: 1px; color: var(--warn); }
 .fw-err {

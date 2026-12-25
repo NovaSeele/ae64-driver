@@ -150,4 +150,16 @@ async function copyRefusalInfo() {
 .cs__other { display: flex; flex-direction: column; align-items: center; gap: var(--s-2); }
 .cs__note--warn { color: var(--warn); }
 .cs__note--error { color: var(--danger); }
+:root[data-wall] .cs {
+  padding: var(--s-5);
+  overflow-y: auto;
+  align-items: start;
+}
+:root[data-wall] .cs__card {
+  margin: auto;
+  padding: var(--s-6);
+  background: var(--panel);
+  border: 1px solid var(--line-1);
+  border-radius: var(--r-panel);
+}
 </style>

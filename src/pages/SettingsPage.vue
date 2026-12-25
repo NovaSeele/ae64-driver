@@ -121,7 +121,7 @@ const shakeModel = computed({
 
 <template>
   <PageLayout :title="t('page.settings')">
-    <p v-if="!device.boardAllowed && !isGeneric" class="settings-warn" role="note">{{ t('settings.readOnly') }}</p>
+    <p v-if="!device.boardAllowed && !isGeneric" class="settings-warn wall-plate" role="note">{{ t('settings.readOnly') }}</p>
 
     <!-- Appearance: app preference only, always available (no device access) -->
     <div class="settings-appearance">
@@ -148,7 +148,7 @@ const shakeModel = computed({
 
     <!-- loading skeleton -->
     <div v-else-if="!settings.loaded" class="settings-grid" aria-busy="true">
-      <p class="settings-loading">{{ t('settings.loading') }}</p>
+      <p class="settings-loading wall-plate">{{ t('settings.loading') }}</p>
       <div v-for="i in 4" :key="i" class="settings-skel">
         <div class="skeleton" style="width: 40%; height: 14px" />
         <div class="skeleton" style="height: 32px" />
@@ -348,12 +348,6 @@ const shakeModel = computed({
   width: 100%;
   color: var(--warn);
   font-size: var(--fs-label);
-}
-/* --warn is not page text (DESIGN J §3.5): over a wallpaper the line sits on the panel, padded by a spread shadow */
-:root[data-wall] .settings-warn {
-  background: var(--panel);
-  border-radius: var(--r-control);
-  box-shadow: 0 0 0 6px var(--panel);
 }
 .settings-appearance {
   max-width: 1200px;

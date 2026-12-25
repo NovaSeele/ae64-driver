@@ -153,6 +153,7 @@ function onKey(e: KeyboardEvent) {
 .nf:hover { border-color: var(--line-3); }
 .nf--focus { border-color: var(--acc-line); box-shadow: var(--focus-ring); }
 .nf--disabled { opacity: 0.45; }
+:root[data-wall] .nf--disabled { opacity: 0.56; }
 .nf--invalid { border-color: var(--warn); }
 .nf--invalid.nf--focus { box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn) 30%, transparent); }
 .nf__input {

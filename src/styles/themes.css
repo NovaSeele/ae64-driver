@@ -698,13 +698,14 @@
 /* Derived tokens: recomputed wherever a theme applies (the page root and theme preview tiles). */
 :root,
 [data-theme] {
-  --acc-soft: color-mix(in srgb, var(--acc) var(--soft-pct), transparent);
+  --tint-base: transparent;
+  --acc-soft: color-mix(in srgb, var(--acc) var(--soft-pct), var(--tint-base));
   --acc-line: color-mix(in srgb, var(--acc) 45%, transparent);
-  --ok-soft: color-mix(in srgb, var(--ok) var(--soft-pct), transparent);
-  --warn-soft: color-mix(in srgb, var(--warn) var(--soft-pct), transparent);
-  --danger-soft: color-mix(in srgb, var(--danger) var(--soft-pct), transparent);
+  --ok-soft: color-mix(in srgb, var(--ok) var(--soft-pct), var(--tint-base));
+  --warn-soft: color-mix(in srgb, var(--warn) var(--soft-pct), var(--tint-base));
+  --danger-soft: color-mix(in srgb, var(--danger) var(--soft-pct), var(--tint-base));
   --danger-line: color-mix(in srgb, var(--danger) 30%, transparent);
-  --info-soft: color-mix(in srgb, var(--info) var(--soft-pct), transparent);
+  --info-soft: color-mix(in srgb, var(--info) var(--soft-pct), var(--tint-base));
   --sel-fill: color-mix(in srgb, var(--sel) var(--sel-pct), var(--cap-bottom));
   /* selected rows/segments/chips: the same tint as a selected key, on an opaque card base */
   --sel-bg: color-mix(in srgb, var(--sel) var(--sel-pct), var(--bg-2));
@@ -760,4 +761,28 @@
 /* A wallpaper is shown (set on <html> by Wallpaper.vue once the image is decoded, with --panel-pct): panels let it through. */
 :root[data-wall] {
   --panel: color-mix(in srgb, var(--bg-2) var(--panel-pct, 90%), transparent);
+}
+/* Over a wallpaper: opaque tint base, page-level plates, ringed focus halo, solid top bar and visible scrollbar track. */
+:root[data-wall] {
+  --tint-base: var(--bg-2);
+  --focus-ring: 0 0 0 2px var(--acc), 0 0 0 4px var(--bg-0);
+}
+:where(:root[data-wall] .wall-plate) {
+  position: relative;
+}
+:root[data-wall] .wall-plate::before {
+  content: '';
+  position: absolute;
+  inset: -6px;
+  z-index: -1;
+  border-radius: calc(var(--r-control) + 6px);
+  background: var(--panel);
+  pointer-events: none;
+}
+:root[data-wall] .top {
+  background: var(--bg-0);
+  backdrop-filter: none;
+}
+:root[data-wall] .main__scroll {
+  scrollbar-color: var(--bg-4) var(--bg-1);
 }

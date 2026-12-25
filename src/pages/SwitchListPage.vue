@@ -28,7 +28,7 @@ function goBack(e: MouseEvent): void {
   <PageLayout :title="t('page.switchList')">
     <div class="swlp" data-testid="switch-list-page">
       <div v-if="!device.connected" class="swlp__nav">
-        <a href="#/" class="swlp__back" data-testid="swl-page-back" @click="goBack">
+        <a href="#/" class="swlp__back wall-plate" data-testid="swl-page-back" @click="goBack">
           <IconArrowLeft :size="15" aria-hidden="true" />
           <span>{{ t('swl.pageBack') }}</span>
         </a>

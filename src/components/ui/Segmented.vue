@@ -83,6 +83,7 @@ function onKey(e: KeyboardEvent) {
 .seg--md .seg__opt { height: 28px; padding: 0 12px; font-size: var(--fs-body); }
 .seg--sm .seg__opt { height: 24px; padding: 0 10px; font-size: var(--fs-label); }
 .seg--disabled { opacity: 0.45; }
+:root[data-wall] .seg--disabled { opacity: 0.56; }
 .seg__opt:disabled { cursor: not-allowed; }
 .seg__opt[aria-disabled='true'] { color: var(--fg-4); text-decoration: line-through; }
 .seg__opt:hover:not(:disabled) { color: var(--fg-1); }

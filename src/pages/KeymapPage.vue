@@ -260,8 +260,8 @@ function doRestoreDefault() {
     </template>
 
     <div class="km-content">
-      <p v-if="readOnly && !isGeneric" class="km-warn">{{ t('keymap.readOnly') }}</p>
-      <MkbwPageLine kind="keymap" />
+      <p v-if="readOnly && !isGeneric" class="km-warn wall-plate">{{ t('keymap.readOnly') }}</p>
+      <MkbwPageLine kind="keymap" class="wall-plate" />
 
       <Card v-if="keymap.loadError" :title="t('keymap.loadFailed')" :subtitle="keymap.loadError">
         <div><Button :icon="IconRefresh" :loading="keymap.loading" @click="keymap.load(true)">{{ t('keymap.reload') }}</Button></div>
@@ -290,11 +290,11 @@ function doRestoreDefault() {
           </div>
         </div>
 
-        <p v-if="fnRefused && sel.count > 0" class="km-warn" role="status" data-test="fn-rule-refused">{{ fnRefused }}</p>
+        <p v-if="fnRefused && sel.count > 0" class="km-warn wall-plate" role="status" data-test="fn-rule-refused">{{ fnRefused }}</p>
         <p
           v-for="(reason, i) in blockedCellReasons"
           :key="i"
-          class="km-warn"
+          class="km-warn wall-plate"
           role="note"
           data-testid="keymap-blocked-cell"
         >
@@ -407,6 +407,21 @@ function doRestoreDefault() {
   white-space: normal;
   text-align: left;
 }
+:root[data-wall] .kaside .kaside__restore {
+  background: var(--bg-3);
+  border-color: var(--line-2);
+  color: var(--fg-1);
+}
+:root[data-wall] .kaside .kaside__restore:hover:not(:disabled) {
+  background: var(--bg-4);
+  border-color: var(--line-3);
+}
+:root[data-wall] .kaside .kaside__restore:disabled {
+  opacity: 1;
+  background: var(--panel);
+  border-color: var(--line-1);
+  color: var(--fg-3);
+}
 .kaside__layers :deep(.seg__opt) {
   flex: 1;
   padding: 0 6px;
@@ -480,6 +495,9 @@ function doRestoreDefault() {
   max-width: 1200px;
   margin: 0 auto;
   width: 100%;
+}
+:root[data-wall] .km-content {
+  gap: 18px;
 }
 .km-alert {
   display: flex;

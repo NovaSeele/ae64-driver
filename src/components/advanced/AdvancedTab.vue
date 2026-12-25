@@ -610,7 +610,7 @@ const pair = computed({ get: () => draft.value as SocdAssignment | RsAssignment,
     <p v-if="ro && !isGeneric" class="ro-note" role="note">
       <IconLock :size="16" stroke-width="1.75" aria-hidden="true" /><span>{{ t('advanced.boardReadOnly') }}</span>
     </p>
-    <MkbwPageLine kind="advanced" />
+    <MkbwPageLine kind="advanced" class="wall-plate" />
 
     <Card v-if="adv.loadError" :title="t('advanced.loadFailed')" :subtitle="adv.loadError">
       <div><Button :icon="IconRefresh" @click="adv.load(true)">{{ t('advanced.reload') }}</Button></div>
@@ -804,7 +804,7 @@ const pair = computed({ get: () => draft.value as SocdAssignment | RsAssignment,
 .type:disabled { opacity: 0.45; cursor: not-allowed; }
 .ro-note {
   display: flex; align-items: flex-start; gap: var(--s-2); margin: 0; padding: var(--s-3) var(--s-4);
-  border-radius: var(--r-control); background: color-mix(in srgb, var(--warn) 14%, transparent);
+  border-radius: var(--r-control); background: color-mix(in srgb, var(--warn) 14%, var(--tint-base));
   color: var(--fg-1); font-size: var(--fs-label); line-height: 18px;
 }
 .ro-note svg { flex: none; margin-top: 1px; color: var(--warn); }
@@ -846,13 +846,13 @@ const pair = computed({ get: () => draft.value as SocdAssignment | RsAssignment,
   padding: 3px 10px;
   border-radius: 999px;
   border: 1px solid color-mix(in srgb, var(--k, var(--acc)) 45%, transparent);
-  background: color-mix(in srgb, var(--k, var(--acc)) 14%, transparent);
+  background: color-mix(in srgb, var(--k, var(--acc)) 14%, var(--tint-base));
   color: var(--k, var(--acc));
   font-size: var(--fs-caption);
   font-weight: 600;
 }
 .chip:disabled { opacity: 0.45; cursor: not-allowed; }
-.chip:hover:not(:disabled) { background: color-mix(in srgb, var(--k, var(--acc)) 26%, transparent); }
+.chip:hover:not(:disabled) { background: color-mix(in srgb, var(--k, var(--acc)) 26%, var(--tint-base)); }
 
 /* configured list */
 .cfg { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; gap: 6px; overflow-y: auto; }
@@ -885,7 +885,7 @@ const pair = computed({ get: () => draft.value as SocdAssignment | RsAssignment,
   transition: border-color var(--t-fast) var(--ease), background var(--t-fast) var(--ease);
 }
 .item:hover { border-color: var(--line-3); }
-.item--hl { border-color: color-mix(in srgb, var(--k, var(--acc)) 45%, transparent); background: color-mix(in srgb, var(--k, var(--acc)) var(--soft-pct), transparent); }
+.item--hl { border-color: color-mix(in srgb, var(--k, var(--acc)) 45%, transparent); background: color-mix(in srgb, var(--k, var(--acc)) var(--soft-pct), var(--tint-base)); }
 .item__icon { color: var(--k, var(--acc)); display: grid; place-items: center; }
 .item__main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; padding: 4px 6px; border: 0; background: transparent; text-align: left; }
 .item__main:disabled { cursor: default; }
@@ -900,7 +900,7 @@ const pair = computed({ get: () => draft.value as SocdAssignment | RsAssignment,
 .editor { animation: rise var(--t-slow) var(--ease); }
 @keyframes rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 .ed__head { display: flex; align-items: center; gap: var(--s-3); }
-.ed__icon { width: 38px; height: 38px; display: grid; place-items: center; border-radius: 9px; background: color-mix(in srgb, var(--k, var(--acc)) 16%, transparent); color: var(--k, var(--acc)); flex: none; }
+.ed__icon { width: 38px; height: 38px; display: grid; place-items: center; border-radius: 9px; background: color-mix(in srgb, var(--k, var(--acc)) 16%, var(--tint-base)); color: var(--k, var(--acc)); flex: none; }
 .ed__titles { flex: 1; min-width: 0; }
 .ed__title { margin: 0; font-size: var(--fs-section); font-weight: 600; }
 .ed__sub { margin: 2px 0 0; color: var(--fg-3); font-size: var(--fs-label); }

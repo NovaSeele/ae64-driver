@@ -906,7 +906,7 @@ const showsAlt = computed(() => (['lighting.showsLive', 'lighting.showsSim', 'li
   <PageLayout :title="t('page.lighting')">
     <div class="wb" :class="{ 'wb--generic': isGeneric }">
       <!-- toolbar -->
-      <div class="wb__bar">
+      <div class="wb__bar wall-plate">
         <div v-if="tabItems.length" class="tabs" role="tablist" :aria-label="t('lighting.tabsLabel')" @keydown="onTabKey">
           <button
             v-for="it in tabItems"
@@ -941,7 +941,7 @@ const showsAlt = computed(() => (['lighting.showsLive', 'lighting.showsSim', 'li
       </div>
 
       <p v-if="readOnly && !isGeneric" class="lighting-notice" role="status">{{ t('lighting.readOnly') }}</p>
-      <MkbwPageLine kind="lightBase" />
+      <MkbwPageLine kind="lightBase" class="wall-plate" />
       <p v-if="showMkbw && !baseLocked && !lighting.canTurnOn(area)" class="lighting-notice" role="note" data-testid="lighting-w5-note">
         {{ lighting.openModeReason(area) }}
       </p>
@@ -1008,7 +1008,7 @@ const showsAlt = computed(() => (['lighting.showsLive', 'lighting.showsSim', 'li
       <!-- selection bar; a preview covers it in place with its cue, so nothing moves -->
       <div v-if="!isGeneric || (activeTab === 'keys' && showKeyboard)" class="legend" :class="{ 'legend--try': previewCue }">
       <SelectionBar v-if="activeTab === 'keys'" :shows="shows" :shows-alt="showsAlt" />
-      <div v-else class="sb">
+      <div v-else class="sb wall-plate">
         <span class="sb__count" :class="{ 'sb__count--on': stripSelection.size > 0 }" aria-live="polite">
           <span class="num">{{ stripCountText }}</span>
         </span>
@@ -1018,7 +1018,7 @@ const showsAlt = computed(() => (['lighting.showsLive', 'lighting.showsSim', 'li
           <Button size="sm" variant="ghost" :disabled="ledLocked || !stripSelection.size" @click="onStripPreset('none')">{{ t('sel.clear') }}</Button>
         </div>
       </div>
-      <span v-if="previewCue" class="fx-try" :class="{ 'fx-try--none': previewCue.none }" aria-hidden="true" data-testid="preview-cue">
+      <span v-if="previewCue" class="fx-try wall-plate" :class="{ 'fx-try--none': previewCue.none }" aria-hidden="true" data-testid="preview-cue">
         <svg v-if="!previewCue.none" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 12a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" /><path d="M21 12c-2.4 4 -5.4 6 -9 6c-3.6 0 -6.6 -2 -9 -6c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6" /></svg>
         <span class="fx-try__t">{{ previewCue.text }}</span>
       </span>
@@ -1311,6 +1311,8 @@ const showsAlt = computed(() => (['lighting.showsLive', 'lighting.showsSim', 'li
 
 <style scoped>
 .wb { display: flex; flex-direction: column; gap: var(--s-2); }
+:root[data-wall] .wb { gap: var(--s-3); }
+:root[data-wall] .wb > :deep(.mkbw-line) { margin-block: 6px; }
 .wb__bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-4); }
 .wb__group { display: flex; flex: none; align-items: center; gap: var(--s-2); white-space: nowrap; }
 .wb__label { font-size: var(--fs-label); color: var(--fg-2); white-space: nowrap; }
@@ -1414,6 +1416,7 @@ const showsAlt = computed(() => (['lighting.showsLive', 'lighting.showsSim', 'li
 .led--left { left: 0; top: calc(var(--inset) + (1 - var(--p)) * (100% - 2 * var(--inset))); }
 .ring--on .led { cursor: pointer; }
 .led:focus-visible { outline: 2px solid var(--acc); outline-offset: 1px; }
+:root[data-wall] .led:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 .led__glow {
   position: absolute;
   inset: 3px;
@@ -1466,8 +1469,6 @@ const showsAlt = computed(() => (['lighting.showsLive', 'lighting.showsSim', 'li
 
 /* Strip selection bar: the same row as the keys' SelectionBar. */
 .sb { display: flex; align-items: center; gap: var(--s-4); min-height: 36px; }
-/* DESIGN J §3.5: the hint is --fg-4, so over a wallpaper the strip bar sits on the panel like the keys' SelectionBar */
-:root[data-wall] .sb { background: var(--panel); border-radius: var(--r-control); box-shadow: 0 0 0 6px var(--panel); }
 .sb__count { flex: none; font-weight: 500; color: var(--fg-3); transition: color var(--t-fast) var(--ease); }
 .sb__count--on { color: var(--fg-1); }
 .sb__hint { flex: 1; min-width: 0; color: var(--fg-4); font-size: var(--fs-label); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -1538,6 +1539,7 @@ const showsAlt = computed(() => (['lighting.showsLive', 'lighting.showsSim', 'li
   border: 0;
 }
 .col__body:disabled { opacity: 0.55; }
+:root[data-wall] .col__body:disabled { opacity: 0.66; }
 /* The fieldset already dims everything; Slider must not dim a second time. */
 .col__body :deep(.sl--disabled) { opacity: 1; }
 
@@ -1660,7 +1662,7 @@ const showsAlt = computed(() => (['lighting.showsLive', 'lighting.showsSim', 'li
 .palette-swatch:focus-visible { outline: 2px solid var(--fg-1); outline-offset: 3px; }
 .palette-swatch:disabled { cursor: not-allowed; }
 .palette-swatch--active {
-  box-shadow: 0 0 0 2px var(--acc), 0 0 12px var(--acc-soft) !important;
+  box-shadow: 0 0 0 2px var(--acc), 0 0 12px color-mix(in srgb, var(--acc) var(--soft-pct), transparent) !important;
   transform: translateY(-1px);
 }
 .palette-swatch--rainbow {

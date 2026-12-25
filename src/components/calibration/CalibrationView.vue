@@ -434,7 +434,7 @@ onBeforeUnmount(() => {
         :marked="marked"
         :describedby="keycapId"
       />
-    <template #below><aside class="aside">
+    <template #below><aside class="aside wall-plate">
       <p :id="keycapId" class="kblegend">
         <span class="kl__item"><span class="kl__k">{{ t('sel.shows') }}:</span>{{ t('calibration.keycapColor') }}
           <span v-for="(c, s) in STATUS_COLOR" :key="c" class="lg"><i class="lg__sw" :style="{ '--led': c }" />{{ t(STATUS_TEXT[s]) }}</span></span>

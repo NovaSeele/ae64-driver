@@ -93,7 +93,7 @@ function onKey(e: KeyboardEvent) {
 .feat__opt[aria-selected='true']:focus-visible { box-shadow: var(--focus-ring); }
 .feat__tile {
   display: grid; place-items: center; flex: none; width: 36px; height: 36px; border-radius: 9px;
-  background: color-mix(in srgb, var(--f) 16%, transparent); color: var(--f);
+  background: color-mix(in srgb, var(--f) 16%, var(--tint-base)); color: var(--f);
 }
 .feat__text { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
 .feat__title { font-size: var(--fs-card); font-weight: 600; color: var(--fg-1); line-height: 1.25; }
@@ -106,6 +106,7 @@ function onKey(e: KeyboardEvent) {
 .feat__opt[aria-selected='true'] .feat__dot { border-color: var(--acc); background: var(--acc); }
 .feat__opt[aria-selected='true'] .feat__dot::after { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--on-acc); }
 .feat__opt:disabled { cursor: not-allowed; background: transparent; border-style: dashed; } /* locked: readable, not faded */
+:root[data-wall] .feat__opt:disabled { background: var(--panel); }
 .feat__opt:disabled .feat__title,
 .feat__opt:disabled .feat__sub { color: var(--fg-2); }
 .feat__lock { flex: none; display: grid; place-items: center; width: 18px; height: 18px; margin-left: var(--s-2); color: var(--fg-2); }

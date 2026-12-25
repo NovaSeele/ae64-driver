@@ -596,14 +596,14 @@ function onTypeKey(e: KeyboardEvent) {
           selectable
         />
       <template #below>
-        <div class="kbfoot">
+        <div class="kbfoot wall-plate">
           <p class="kblegend">
             <span class="kl__k">{{ t('sel.shows') }}</span><span class="kl__num">0.42</span> {{ t('live.showsNow') }}<span class="kl__dot" aria-hidden="true">·</span><span class="kl__mark" aria-hidden="true" />{{ t('live.showsPeak') }}<template v-if="colorByResult"><span class="kl__dot" aria-hidden="true">·</span><span class="kl__ico kl__ico--ok"><IconCheck :size="14" stroke-width="1.8" aria-hidden="true" /></span>{{ t('live.showsOk') }}<span class="kl__dot" aria-hidden="true">·</span><span class="kl__ico kl__ico--short"><IconArrowBarToDown :size="14" stroke-width="1.8" aria-hidden="true" /></span>{{ t('live.showsShort') }}<span class="kl__dot" aria-hidden="true">·</span><span class="kl__ico kl__ico--stuck"><IconArrowBarToUp :size="14" stroke-width="1.8" aria-hidden="true" /></span>{{ t('live.showsStuck') }}</template>
           </p>
           <Switch v-model="colorByResult" class="toggle" :label="t('live.colorByResult')" :title="t('live.colorByResultHint')" :describedby="colorHintId" />
           <span :id="colorHintId" class="sr-only">{{ t('live.colorByResultHint') }}</span>
         </div>
-      <div class="ktrow">
+      <div class="ktrow wall-plate">
         <p class="hint">{{ live.follow ? t('live.followAutoHint') : t('live.followPinnedHint') }}</p>
         <div class="klock" :class="{ 'klock--off': lockState === 'off', 'klock--idle': lockState === 'idle', 'klock--nudge': lockNudge }">
           <span class="klock__ico" aria-hidden="true">
@@ -635,16 +635,16 @@ function onTypeKey(e: KeyboardEvent) {
       </template>
     </TabKeyboard>
 
-    <p v-if="!view.touched && !live.noAnswer" class="start" aria-live="polite">
+    <p v-if="!view.touched && !live.noAnswer" class="start wall-plate" aria-live="polite">
       <span class="start__dot" />
       {{ device.demo && !isGeneric && demoKeys ? t('live.startHintDemo') : t('live.startHint') }}
     </p>
-    <p v-if="live.paused" class="status num">{{ t('live.paused') }}</p>
-    <p v-else-if="live.noAnswer" class="status" role="status" data-testid="live-no-answer">
+    <p v-if="live.paused" class="status num wall-plate">{{ t('live.paused') }}</p>
+    <p v-else-if="live.noAnswer" class="status wall-plate" role="status" data-testid="live-no-answer">
       {{ t('mkb.common.noAnswer') }}
       <Button size="sm" variant="ghost" :icon="IconRefresh" @click="live.start()">{{ t('live.restart') }}</Button>
     </p>
-    <p v-else-if="!live.running" class="status">
+    <p v-else-if="!live.running" class="status wall-plate">
       {{ t('live.stopped') }}
       <Button size="sm" variant="ghost" :icon="IconRefresh" @click="live.start()">{{ t('live.restart') }}</Button>
     </p>
@@ -790,6 +790,7 @@ function onTypeKey(e: KeyboardEvent) {
 .ktools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-3); white-space: nowrap; }
 .ktools :deep(.seg__opt) { flex: 1; }
 .ktrow { display: flex; align-items: center; gap: var(--s-3) var(--s-4); min-height: 32px; }
+:root[data-wall] .ktrow { margin-top: 6px; }
 .ktrow .hint { flex: 1 1 0; min-width: 0; margin: 0; text-wrap: pretty; }
 .hint { color: var(--fg-3); font-size: var(--fs-label); }
 .toggle { font-size: var(--fs-label); }
@@ -797,9 +798,6 @@ function onTypeKey(e: KeyboardEvent) {
 
 /* Keyboard footer: keycap legend (left), "Color by result" (right: it acts on the keycaps) */
 .kbfoot { display: flex; align-items: center; gap: var(--s-4); min-height: 28px; }
-/* DESIGN J §3.5: the legend carries --fg-4 dots and the ok / short / stuck icon colours, so over a wallpaper the whole foot
-   row sits on the panel (padded by the spread shadow like .sb: no layout change) */
-:root[data-wall] .kbfoot { background: var(--panel); border-radius: var(--r-control); box-shadow: 0 0 0 6px var(--panel); }
 .kblegend { flex: 1 1 auto; min-width: 0; margin: 0; font-size: var(--fs-label); line-height: 20px; color: var(--fg-2); text-wrap: balance; }
 .kbfoot .sw { flex: none; }
 .kl__k { color: var(--fg-3); font-weight: 500; margin-right: 6px; }
@@ -868,6 +866,7 @@ function onTypeKey(e: KeyboardEvent) {
   .start__dot { animation: none; }
 }
 .status { display: flex; align-items: center; justify-content: center; gap: var(--s-2); color: var(--warn); font-size: var(--fs-label); }
+:root[data-wall] .start, :root[data-wall] .status { align-self: center; width: fit-content; margin-top: 18px; }
 
 .grid {
   display: grid;
@@ -908,7 +907,7 @@ function onTypeKey(e: KeyboardEvent) {
 }
 .lamp__text { font-weight: 600; color: var(--fg-3); font-size: var(--fs-body); }
 .lamp__src { font-size: var(--fs-caption); color: var(--fg-4); }
-.lamp--on { background: color-mix(in srgb, var(--m-actuation) var(--soft-pct), transparent); border-color: color-mix(in srgb, var(--m-actuation) 45%, transparent); }
+.lamp--on { background: color-mix(in srgb, var(--m-actuation) var(--soft-pct), var(--tint-base)); border-color: color-mix(in srgb, var(--m-actuation) 45%, transparent); }
 .lamp--on .lamp__light { background: var(--m-actuation); box-shadow: 0 0 12px var(--m-actuation), 0 0 2px var(--m-actuation); }
 .lamp--on .lamp__text { color: var(--fg-1); }
 .lamp--on .lamp__src { color: var(--fg-2); }

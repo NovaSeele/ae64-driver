@@ -322,8 +322,8 @@ function endDrag() {
   transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
 }
 .dir__opt:hover:not(:disabled) { color: var(--fg-1); }
-.dir__opt[aria-checked='true'] { background: color-mix(in srgb, var(--m-release) var(--soft-pct), transparent); color: var(--fg-1); }
-.row--down .dir__opt[aria-checked='true'] { background: color-mix(in srgb, var(--m-press) var(--soft-pct), transparent); }
+.dir__opt[aria-checked='true'] { background: color-mix(in srgb, var(--m-release) var(--soft-pct), var(--tint-base)); color: var(--fg-1); }
+.row--down .dir__opt[aria-checked='true'] { background: color-mix(in srgb, var(--m-press) var(--soft-pct), var(--tint-base)); }
 
 .row-enter-from { opacity: 0; transform: translateY(-4px); }
 .row-enter-active { transition: opacity var(--t-med) var(--ease), transform var(--t-med) var(--ease); }

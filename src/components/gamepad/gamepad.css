@@ -20,7 +20,7 @@
 .gps { display: flex; flex-direction: column; gap: var(--s-3); padding: var(--s-4) var(--s-5); background: var(--panel); border: 1px solid var(--line-1); border-radius: var(--r-card); min-width: 0; }
 .gps__row { display: flex; align-items: flex-start; gap: var(--s-4) var(--s-6); flex-wrap: wrap; }
 .gps__row > .gps__tile { margin-right: calc(var(--s-4) - var(--s-6)); }
-.gps__tile { display: grid; place-items: center; flex: none; width: 40px; height: 40px; border-radius: 10px; background: color-mix(in srgb, var(--f-gamepad) 16%, transparent); color: var(--f-gamepad); }
+.gps__tile { display: grid; place-items: center; flex: none; width: 40px; height: 40px; border-radius: 10px; background: color-mix(in srgb, var(--f-gamepad) 16%, var(--tint-base)); color: var(--f-gamepad); }
 .gps__id { flex: 1 1 200px; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .gps__title { font-size: var(--fs-card); font-weight: 600; color: var(--fg-1); }
 .gps__meta { display: flex; flex-wrap: wrap; gap: 0 var(--s-2); font-size: var(--fs-label); color: var(--fg-3); }
@@ -46,7 +46,7 @@
 
 /* not-ready card (Max, stock Pro, error, newer protocol) */
 .gpn { display: flex; flex-direction: column; gap: var(--s-5); align-items: flex-start; /* tile above the text, as in shots/K-max-* */ max-width: 760px; margin: var(--s-4) auto 0; padding: var(--s-6); background: var(--panel); border: 1px solid var(--line-1); border-radius: var(--r-card); }
-.gpn__tile { display: grid; place-items: center; flex: none; width: 56px; height: 56px; border-radius: 14px; background: color-mix(in srgb, var(--f) 16%, transparent); color: var(--f); }
+.gpn__tile { display: grid; place-items: center; flex: none; width: 56px; height: 56px; border-radius: 14px; background: color-mix(in srgb, var(--f) 16%, var(--tint-base)); color: var(--f); }
 .gpn__main { display: flex; flex-direction: column; gap: var(--s-3); min-width: 0; align-self: stretch; }
 .gpn__title { margin: 0; font-size: var(--fs-section); font-weight: 600; color: var(--fg-1); }
 .gpn__body { margin: 0; font-size: var(--fs-body); color: var(--fg-2); line-height: 1.5; }
@@ -105,7 +105,7 @@
 /* output details + curve */
 .gpc__chart { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .gpc__svg { width: 100%; height: 196px; display: block; overflow: visible; touch-action: none; }
-.gpc__band { fill: var(--acc-soft); opacity: 0.5; }
+.gpc__band { fill: color-mix(in srgb, var(--acc) var(--soft-pct), transparent); opacity: 0.5; }
 .gpc__grid { stroke: var(--line-1); stroke-width: 1; }
 .gpc__tick { stroke: var(--line-3); }
 .gpc__ylab, .gpc__xlab { fill: var(--fg-3); font-size: 11px; font-family: var(--font); font-variant-numeric: tabular-nums; }
@@ -120,7 +120,7 @@
 .gpc__knob { fill: var(--bg-2); stroke: var(--g); stroke-width: 2.5; cursor: ew-resize; transition: stroke var(--t-fast) var(--ease); }
 .gpc__h:focus { outline: none; }
 .gpc__h:focus-visible .gpc__knob { stroke: var(--acc); stroke-width: 3; }
-.gpc__h:focus-visible .gpc__hit { fill: var(--acc-soft); }
+.gpc__h:focus-visible .gpc__hit { fill: color-mix(in srgb, var(--acc) var(--soft-pct), transparent); }
 .gpc__nowtxt { margin: 0; font-size: var(--fs-caption); color: var(--fg-2); text-align: right; }
 .gpc__ctl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--s-3); margin-top: var(--s-3); align-items: end; }
 .gpc__f--kind { grid-column: 1 / -1; }

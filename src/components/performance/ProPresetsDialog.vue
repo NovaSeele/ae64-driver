@@ -616,7 +616,7 @@ function onApply() {
 .pro__note--warn {
   padding: 6px 10px;
   border-radius: var(--r-control);
-  background: color-mix(in srgb, var(--warn) 14%, transparent);
+  background: color-mix(in srgb, var(--warn) 14%, var(--tint-base));
   color: var(--fg-1);
 }
 

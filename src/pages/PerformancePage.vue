@@ -118,7 +118,7 @@ onBeforeUnmount(offGate);
     <template #toolbar>
       <div class="ph">
         <FeatureSwitch compact manual :model-value="tab" :items="tabItems" :label="t('page.performance')" id-prefix="ptab" controls="ptab-panel" @update:model-value="open" />
-        <div class="ph__line">
+        <div class="ph__line wall-plate">
           <p class="ph__info">
             <span class="ph__cell">
               <span class="ph__scope">

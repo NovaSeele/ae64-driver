@@ -345,7 +345,7 @@ async function onFilePicked(e: Event): Promise<void> {
   transition: background var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease);
 }
 .swli__bm:hover {
-  background: color-mix(in srgb, var(--acc) 22%, transparent);
+  background: color-mix(in srgb, var(--acc) 22%, var(--tint-base));
 }
 .swli__bm:focus-visible {
   outline: 2px solid var(--acc);

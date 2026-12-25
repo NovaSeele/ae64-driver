@@ -58,12 +58,12 @@ const state = computed<LineState | null>(() => {
   line-height: 18px;
   overflow-wrap: anywhere;
 }
-:root[data-wall] .mkbw-line {
-  color: var(--fg-1);
-}
 .mkbw-line--warn {
   color: var(--fg-1);
   border-left: 2px solid var(--warn);
   padding-left: var(--s-2);
+}
+:root[data-wall] .mkbw-line--warn.wall-plate::before {
+  left: -8px;
 }
 </style>

@@ -764,7 +764,7 @@ const modeOptions = computed(() => [
       <p v-if="ro && !isGeneric" class="ro-note" role="note">
         <IconLock :size="16" stroke-width="1.75" aria-hidden="true" /><span>{{ t('perf.readOnly') }}</span>
       </p>
-      <MkbwPageLine kind="perf" />
+      <MkbwPageLine kind="perf" class="wall-plate" />
 
       <div v-if="perf.deepKeys.length && !perf.loadError" class="deep-note" role="status">
         <IconInfoCircle :size="16" stroke-width="1.75" aria-hidden="true" />
@@ -779,7 +779,7 @@ const modeOptions = computed(() => [
 
       <!-- loading skeleton -->
       <div v-else-if="perf.loading" class="grid" :style="{ '--cols': colCount }" aria-busy="true">
-        <p class="loading num">{{ t('perf.loading', { n: perf.loadedCount, total: device.keys.length }) }}</p>
+        <p class="loading num wall-plate">{{ t('perf.loading', { n: perf.loadedCount, total: device.keys.length }) }}</p>
         <div v-for="i in 3" :key="i" class="skel-card">
           <div class="skeleton" style="width: 40%; height: 14px" />
           <div class="skeleton" style="height: 120px" />
@@ -789,15 +789,15 @@ const modeOptions = computed(() => [
 
       <!-- editors: row 1 is the column grid (its height is held); saved presets sit in their own row below -->
       <div v-else-if="hasKeys" class="editors">
-        <p v-if="isGeneric && device.unknown.rtPrecision" class="fst__desc" data-testid="travel-precision-unknown">
+        <p v-if="isGeneric && device.unknown.rtPrecision" class="fst__desc wall-plate" data-testid="travel-precision-unknown">
           {{ t('settings.rtPrecision') }}: {{ t('mkb.common.unknown') }}
         </p>
-        <div v-else-if="decimals === 3 && (!showMkbw || device.rtPrecision === 0.001)" ref="fstEl" class="fst">
+        <div v-else-if="decimals === 3 && (!showMkbw || device.rtPrecision === 0.001)" ref="fstEl" class="fst wall-plate">
           <Switch v-model="fineStep" :label="t('perf.fineStep')" :describedby="fineStepDescId" />
           <span :id="fineStepDescId" class="fst__desc num">{{ fineStep ? t('perf.fineStepOn') : t('perf.fineStepOff') }}</span>
           <InfoTip :text="t('perf.fineStepTip')" />
         </div>
-        <div ref="keptEl" class="kept" :class="{ 'kept--empty': !perf.keptNotices.length }">
+        <div ref="keptEl" class="kept" :class="{ 'kept--empty': !perf.keptNotices.length, 'wall-plate': perf.keptNotices.length > 0 }">
           <p class="kept__text num" role="status">{{ perf.keptNotices.map(keptText).join(' · ') }}</p>
           <IconButton v-if="perf.keptNotices.length" :icon="IconX" size="sm" :label="t('perf.keptHide')" @click="perf.clearKeptNotices()" />
         </div>
@@ -1088,6 +1088,7 @@ const modeOptions = computed(() => [
 
 <style scoped>
 .wb { display: flex; flex-direction: column; gap: var(--s-2); }
+:root[data-wall] .wb { gap: 18px; }
 .wb__bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-3); white-space: nowrap; }
 /* If the bar ever wraps, a whole group moves to the next row; no label is squeezed under its neighbour. */
 .wb__group { display: flex; flex: none; align-items: center; gap: var(--s-1); }
@@ -1129,10 +1130,13 @@ const modeOptions = computed(() => [
 .grid--note { grid-template-rows: auto 1fr; }
 /* Saved presets: a second row with the same columns, so nothing in it can stretch row 1. */
 .editors { display: flex; flex-direction: column; gap: var(--s-4); }
+:root[data-wall] .editors { gap: 18px; }
 .fst { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--s-3); row-gap: var(--s-1); }
+:root[data-wall] .fst, :root[data-wall] .fst__desc.wall-plate { width: fit-content; }
 .fst__desc { font-size: var(--fs-label); color: var(--fg-2); }
 .kept { display: flex; align-items: center; gap: var(--s-2); font-size: var(--fs-label); color: var(--fg-2); }
 .kept--empty { margin-top: calc(-1 * var(--s-4)); }
+:root[data-wall] .kept--empty { margin-top: -18px; }
 .kept__text { flex: 1 1 auto; min-width: 0; margin: 0; }
 .saved { display: grid; grid-template-columns: repeat(var(--cols, 3), minmax(0, 1fr)); gap: var(--s-4); }
 .saved__card { grid-column: var(--cols, 3); }
@@ -1177,7 +1181,7 @@ const modeOptions = computed(() => [
 .link--on { color: var(--acc); background: var(--acc-soft); border-color: var(--acc-line); }
 .ro-note {
   display: flex; align-items: flex-start; gap: var(--s-2); margin: 0; padding: var(--s-3) var(--s-4);
-  border-radius: var(--r-control); background: color-mix(in srgb, var(--warn) 14%, transparent);
+  border-radius: var(--r-control); background: color-mix(in srgb, var(--warn) 14%, var(--tint-base));
   color: var(--fg-1); font-size: var(--fs-label); line-height: 18px;
 }
 .ro-note svg { flex: none; margin-top: 1px; color: var(--warn); }

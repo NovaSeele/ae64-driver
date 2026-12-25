@@ -24,6 +24,7 @@ defineProps<{ label?: string; disabled?: boolean; /** id of an element that desc
 <style scoped>
 .sw { display: inline-flex; align-items: center; gap: var(--s-2); user-select: none; }
 .sw--disabled { opacity: 0.45; }
+:root[data-wall] .sw--disabled { opacity: 0.56; }
 .sw__track {
   position: relative;
   flex: none;

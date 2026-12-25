@@ -281,31 +281,33 @@ const progress = computed(() => {
 <template>
   <PageLayout :title="t('page.typing')">
     <div class="tt">
-      <div class="tt__head">
-        <h2 id="tt-title" class="tt__title">{{ t('tt.title') }}</h2>
-        <p class="tt__sub">{{ t('tt.sub') }}</p>
-      </div>
+      <div class="tt__top wall-plate">
+        <div class="tt__head">
+          <h2 id="tt-title" class="tt__title">{{ t('tt.title') }}</h2>
+          <p class="tt__sub">{{ t('tt.sub') }}</p>
+        </div>
 
-      <div class="tt-opts" role="group" :aria-label="t('tt.opts')">
-        <div class="tt-opt">
-          <span id="tt-o-lang" class="tt-opt__label">{{ t('tt.opt.lang') }}</span>
-          <Segmented :model-value="prefs.lang" :options="langOpts" :label="t('tt.opt.lang')" labelledby="tt-o-lang" size="sm" @update:model-value="(v) => v && change({ lang: v })" />
-        </div>
-        <div class="tt-opt">
-          <span id="tt-o-content" class="tt-opt__label">{{ t('tt.opt.content') }}</span>
-          <Segmented :model-value="prefs.content" :options="contentOpts" :label="t('tt.opt.content')" labelledby="tt-o-content" size="sm" @update:model-value="(v) => v && change({ content: v })" />
-        </div>
-        <div class="tt-opt">
-          <span id="tt-o-kind" class="tt-opt__label">{{ t('tt.opt.kind') }}</span>
-          <Segmented :model-value="prefs.kind" :options="kindOpts" :label="t('tt.opt.kind')" labelledby="tt-o-kind" size="sm" @update:model-value="(v) => v && change({ kind: v })" />
-        </div>
-        <div class="tt-opt">
-          <span id="tt-o-len" class="tt-opt__label">{{ t('tt.opt.len') }}</span>
-          <Segmented :model-value="lenN" :options="lenOpts" :label="t('tt.opt.len')" labelledby="tt-o-len" size="sm" @update:model-value="setLen" />
-        </div>
-        <div class="tt-opt tt-opt--sw">
-          <Switch :model-value="prefs.readNext" :label="t('tt.readNext')" describedby="tt-readnext-help" @update:model-value="setReadNext" />
-          <span id="tt-readnext-help" class="sr-only">{{ t('tt.readNextHelp') }}</span>
+        <div class="tt-opts" role="group" :aria-label="t('tt.opts')">
+          <div class="tt-opt">
+            <span id="tt-o-lang" class="tt-opt__label">{{ t('tt.opt.lang') }}</span>
+            <Segmented :model-value="prefs.lang" :options="langOpts" :label="t('tt.opt.lang')" labelledby="tt-o-lang" size="sm" @update:model-value="(v) => v && change({ lang: v })" />
+          </div>
+          <div class="tt-opt">
+            <span id="tt-o-content" class="tt-opt__label">{{ t('tt.opt.content') }}</span>
+            <Segmented :model-value="prefs.content" :options="contentOpts" :label="t('tt.opt.content')" labelledby="tt-o-content" size="sm" @update:model-value="(v) => v && change({ content: v })" />
+          </div>
+          <div class="tt-opt">
+            <span id="tt-o-kind" class="tt-opt__label">{{ t('tt.opt.kind') }}</span>
+            <Segmented :model-value="prefs.kind" :options="kindOpts" :label="t('tt.opt.kind')" labelledby="tt-o-kind" size="sm" @update:model-value="(v) => v && change({ kind: v })" />
+          </div>
+          <div class="tt-opt">
+            <span id="tt-o-len" class="tt-opt__label">{{ t('tt.opt.len') }}</span>
+            <Segmented :model-value="lenN" :options="lenOpts" :label="t('tt.opt.len')" labelledby="tt-o-len" size="sm" @update:model-value="setLen" />
+          </div>
+          <div class="tt-opt tt-opt--sw">
+            <Switch :model-value="prefs.readNext" :label="t('tt.readNext')" describedby="tt-readnext-help" @update:model-value="setReadNext" />
+            <span id="tt-readnext-help" class="sr-only">{{ t('tt.readNextHelp') }}</span>
+          </div>
         </div>
       </div>
 
@@ -361,6 +363,7 @@ const progress = computed(() => {
 
 <style scoped>
 .tt { display: flex; flex-direction: column; gap: var(--s-5); width: 100%; max-width: 940px; margin: 0 auto; }
+.tt__top { display: flex; flex-direction: column; gap: var(--s-5); }
 @media (min-width: 1600px) { .tt { max-width: 1100px; } }
 .tt__head { display: flex; flex-direction: column; gap: 2px; }
 .tt__title { margin: 0; font-size: var(--fs-card); font-weight: 600; color: var(--fg-1); }

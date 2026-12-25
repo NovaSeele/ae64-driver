@@ -274,7 +274,7 @@ const hasNoKeys = computed(() => isGeneric.value && !device.keys.length);
 
       <section class="ovk" aria-labelledby="ov-kb-title" :aria-busy="perf.loading || undefined">
         <div class="ovk__head">
-          <div class="ovk__titles">
+          <div class="ovk__titles wall-plate">
             <h2 id="ov-kb-title" class="ovk__title">{{ t('ov.keyboard') }}</h2>
             <p class="ovk__sub">{{ keyboardSub.before }}<span class="ovk__name">{{ profilesUnknown ? t('mkb.common.unknown') : device.activeProfileName }}</span>{{ keyboardSub.after }}</p>
           </div>
@@ -298,8 +298,8 @@ const hasNoKeys = computed(() => isGeneric.value && !device.keys.length);
             describedby="ov-kb-hint"
             :style="{ '--metric': 'var(--m-actuation)' }"
           />
-          <p v-if="!loaded && !hasNoKeys" class="ovk__loading num">{{ t('perf.loading', { n: perf.loadedCount, total: device.keys.length }) }}</p>
-          <p v-else-if="loaded" class="ovk__shows" :title="plain">
+          <p v-if="!loaded && !hasNoKeys" class="ovk__loading num wall-plate">{{ t('perf.loading', { n: perf.loadedCount, total: device.keys.length }) }}</p>
+          <p v-else-if="loaded" class="ovk__shows wall-plate" :title="plain">
             <span class="sr-only">{{ plain }}</span>
             <SelectionLegend :items="shows" />
           </p>
@@ -308,7 +308,7 @@ const hasNoKeys = computed(() => isGeneric.value && !device.keys.length);
       </section>
 
       <nav class="ovl" aria-labelledby="ov-links-title">
-        <h2 id="ov-links-title" class="ovl__title">{{ t('ov.shortcuts') }}</h2>
+        <h2 id="ov-links-title" class="ovl__title wall-plate">{{ t('ov.shortcuts') }}</h2>
         <ul class="ovl__grid">
           <li v-for="s in SHORTCUTS" :key="s.name">
             <RouterLink class="ovl__item" :to="s.to">
@@ -322,7 +322,7 @@ const hasNoKeys = computed(() => isGeneric.value && !device.keys.length);
         </ul>
       </nav>
 
-      <section class="ovd" aria-labelledby="ov-dev">
+      <section class="ovd wall-plate" aria-labelledby="ov-dev">
         <h2 id="ov-dev" class="ovd__title">{{ t('ov.device') }}</h2>
         <dl class="ovd__list">
           <div><dt>{{ t('device.board') }}</dt><dd class="num">{{ boardText }}</dd></div>
@@ -394,16 +394,17 @@ const hasNoKeys = computed(() => isGeneric.value && !device.keys.length);
 /* your keyboard: read-only heatmap; a click opens the key in the Travel tab */
 .ovk { display: flex; flex-direction: column; gap: var(--s-3); }
 .ovk__head { display: flex; align-items: flex-end; flex-wrap: wrap; gap: var(--s-2) var(--s-4); }
+:root[data-wall] .ovk__head { row-gap: var(--s-3); }
 .ovk__titles { flex: 1 1 320px; min-width: 0; }
+:root[data-wall] .ovk__titles { flex: 0 1 auto; width: fit-content; max-width: 100%; margin-right: auto; }
 .ovk__title { margin: 0; font-size: var(--fs-card); font-weight: 600; color: var(--fg-1); }
 .ovk__sub { margin: 2px 0 0; font-size: var(--fs-label); color: var(--fg-3); overflow-wrap: anywhere; }
 .ovk__name { color: var(--fg-2); font-weight: 500; }
 .ovk__loading { margin: 0; line-height: 20px; color: var(--fg-3); }
 /* the "Keycap: …" line of the selection bar (same SelectionLegend); here it may wrap, between items only */
 .ovk__shows { margin: 0; font-size: var(--fs-label); line-height: 20px; color: var(--fg-2); }
-/* DESIGN J §3.5: a page-level line with colours outside the page text set (RT in --m-press, the --fg-4 dots) gets the panel
-   behind it over a wallpaper, padded by the spread shadow like .sb (no layout change) */
-:root[data-wall] .ovk__shows { background: var(--panel); border-radius: var(--r-control); box-shadow: 0 0 0 6px var(--panel); }
+/* the plate is painted above the keyboard's shadow, which would darken it under the legend colours */
+:root[data-wall] .ovk__shows { z-index: 0; }
 .ovk__shows :deep(.sb__k),
 .ovk__shows :deep(.sb__eq),
 .ovk__shows :deep(.sb__t) { white-space: nowrap; }
@@ -412,6 +413,7 @@ const hasNoKeys = computed(() => isGeneric.value && !device.keys.length);
 /* shortcuts: 4 columns (2 under 760 px of column), rows of one height */
 .ovl { display: flex; flex-direction: column; gap: var(--s-3); }
 .ovl__title { margin: 0; font-size: var(--fs-card); font-weight: 600; color: var(--fg-1); }
+:root[data-wall] .ovl__title { align-self: flex-start; width: fit-content; }
 .ovl__grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); grid-auto-rows: 1fr; gap: var(--s-3); margin: 0; padding: 0; list-style: none; }
 .ovl__grid > li { display: flex; min-width: 0; }
 .ovl__item {
@@ -421,7 +423,7 @@ const hasNoKeys = computed(() => isGeneric.value && !device.keys.length);
 }
 .ovl__item:hover { border-color: var(--line-3); }
 /* the sidebar icon tile, 32 px */
-.ovl__tile { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; background: color-mix(in srgb, var(--f) 16%, transparent); color: var(--f); }
+.ovl__tile { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; background: color-mix(in srgb, var(--f) 16%, var(--tint-base)); color: var(--f); }
 .ovl__text { min-width: 0; display: flex; flex-direction: column; gap: 2px; padding-top: 1px; }
 .ovl__name { font-size: var(--fs-body); font-weight: 600; color: var(--fg-1); }
 .ovl__desc { font-size: var(--fs-label); line-height: 18px; color: var(--fg-3); }
@@ -429,6 +431,7 @@ const hasNoKeys = computed(() => isGeneric.value && !device.keys.length);
 
 /* device line: the facts the header does not carry, and the way to Diagnostics */
 .ovd { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-2) var(--s-5); padding-top: var(--s-4); border-top: 1px solid var(--line-1); font-size: var(--fs-label); }
+:root[data-wall] .ovd { padding-top: 0; border-top: 0; }
 .ovd__title { margin: 0; font-size: var(--fs-label); font-weight: 600; color: var(--fg-2); }
 .ovd__list { display: flex; flex-wrap: wrap; gap: 4px var(--s-5); margin: 0; }
 .ovd__list > div { display: inline-flex; gap: 6px; }

@@ -278,7 +278,7 @@ async function run(kind: 'import' | 'reset'): Promise<void> {
   width: 32px;
   height: 32px;
   border-radius: 8px;
-  background: color-mix(in srgb, var(--f) 16%, transparent);
+  background: color-mix(in srgb, var(--f) 16%, var(--tint-base));
   color: var(--f);
 }
 .dl__title { margin: 0; font-size: var(--fs-body); font-weight: 600; color: var(--fg-1); }

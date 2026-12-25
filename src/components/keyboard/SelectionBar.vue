@@ -150,7 +150,7 @@ defineExpose({ fit, measure });
 </script>
 
 <template>
-  <div ref="root" class="sb" data-keep-focus>
+  <div ref="root" class="sb wall-plate" data-keep-focus>
     <div class="sb__lead">
       <slot name="lead">
         <span class="sb__count" :class="{ 'sb__count--on': sel.count > 0 }" aria-live="polite">
@@ -198,9 +198,6 @@ defineExpose({ fit, measure });
 </template>
 
 <style scoped>
-/* Over a wallpaper (DESIGN J §3.5, review fix 2): the bar carries --fg-4 and the legend tones, which are panel text, so it
-   sits on the panel. The pad is a spread shadow, not padding: selectionFit.ts measures the bar, which must lay out the same. */
-:root[data-wall] .sb { background: var(--panel); border-radius: var(--r-control); box-shadow: 0 0 0 6px var(--panel); }
 .sb {
   position: relative; /* the measuring ghost */
   display: flex;
@@ -278,6 +275,7 @@ defineExpose({ fit, measure });
 .sb__grp { display: flex; gap: 2px; }
 .sb__actions > .sb__div { margin: 0 var(--s-2); }
 .sb__grp .btn[aria-disabled='true'] { opacity: 0.45; cursor: not-allowed; }
+:root[data-wall] .sb__grp .btn[aria-disabled='true'] { opacity: 0.56; }
 /* 8px sides (the shared small button has 10): the seven buttons fit the 1280 budget of DESIGN B §2 */
 .sb__actions .btn { padding: 0 8px; }
 

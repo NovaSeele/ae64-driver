@@ -172,7 +172,7 @@ const kindText = (k: CheckRow['kind']) => (k === 'ok' ? t('live.pOk') : k === 's
 .pt__row > td.pt__n { padding-left: var(--s-2); font-variant-numeric: tabular-nums; color: var(--fg-1); }
 .pt__row > td.pt__pct { color: var(--fg-2); }
 .pt__row:hover > * { background: var(--bg-3); }
-.pt__row--pin > * { background: color-mix(in srgb, var(--acc) 10%, transparent); }
+.pt__row--pin > * { background: color-mix(in srgb, var(--acc) 10%, var(--tint-base)); }
 .pt__row--pin > th { box-shadow: inset 2px 0 0 var(--acc); }
 .pt__key {
   display: inline-flex; align-items: center; gap: 6px; height: 24px; max-width: 100%; padding: 0 6px;
