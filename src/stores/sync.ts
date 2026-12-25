@@ -72,6 +72,11 @@ export interface SyncJob {
    * save group to the batch's commit set on match (or stops with board stop on mismatch).
    */
   verifyReads?: readonly GenericVerifyRead[];
+  /**
+   * AE64 only: never shares a `runBatch` with other jobs; `flush()` runs all other queued/failed jobs first and runs
+   * this job in its own batch only once none of them remain to retry (e.g. system mode switching keymap banks).
+   */
+  last?: true;
 }
 
 /** An error that retrying cannot fix (the job is dropped at once). */
@@ -571,7 +576,7 @@ export const useSyncStore = defineStore('sync', () => {
   }
 
   /** Runs one batch; returns true when every job was written and verified. */
-  async function runBatch(entries: Entry[], outcome?: BatchOutcome): Promise<boolean> {
+  async function runBatch(entries: Entry[], outcome?: BatchOutcome, hasMore?: () => boolean): Promise<boolean> {
     const device = useDeviceStore();
     const problems: Problem[] = [];
     const retry: Entry[] = [];
@@ -739,7 +744,7 @@ export const useSyncStore = defineStore('sync', () => {
       } else {
         // Everything that failed was dropped and restored (the drop toast said so): nothing to retry.
         lastProblemRaw.value = summarySrc;
-        state.value = queued.size ? 'pending' : 'saved';
+        if (!hasMore?.()) state.value = queued.size ? 'pending' : 'saved';
       }
       // v6.32–v6.33 (V32-4, V32-R1): reported iff this batch kept nothing to retry (never from failed.size: a retry
       // superseded by a newer queued edit of the same key is omitted from `failed`, yet its failure was never told).
@@ -748,7 +753,7 @@ export const useSyncStore = defineStore('sync', () => {
     lastErrorRaw.value = null;
     lastErrorDetailRaw.value = null;
     lastProblemRaw.value = null;
-    state.value = queued.size ? 'pending' : 'saved';
+    if (!hasMore?.()) state.value = queued.size ? 'pending' : 'saved';
     return true;
   }
 
@@ -2196,6 +2201,78 @@ export const useSyncStore = defineStore('sync', () => {
     }
   }
 
+  /**
+   * AE64 flush runner: runs every non-`last` job first, holding `last` jobs in `queued` (so pendingCount, reset,
+   * dropProfile, dropQueued, hold and coalescing stay accurate across batches), then runs each `last` job in its own
+   * `runBatch` only when nothing remains in `failed`, no hold is active, and the connection is unchanged.
+   */
+  async function runAe64Flush(entries: Entry[], outcome: BatchOutcome, startGen: number): Promise<boolean> {
+    const normal = entries.filter((e) => !e.job.last);
+    const deferred = entries.filter((e) => e.job.last);
+    if (deferred.length === 0 || (normal.length === 0 && deferred.length === 1)) {
+      return runBatch(entries, outcome);
+    }
+    const deferredKeys = new Set<string>();
+    for (const e of deferred) {
+      queued.set(e.job.key, e);
+      deferredKeys.add(e.job.key);
+    }
+    const hasDeferred = () => [...deferredKeys].some((k) => queued.has(k));
+    const moreWhileHeldBack = () => holds.value === 0 && hasDeferred();
+    let allOk = true;
+    const recordFail = (step: BatchOutcome) => {
+      allOk = false;
+      outcome.reported = step.reported;
+      outcome.text = step.text;
+      outcome.source = step.source;
+      if (step.textMsg !== undefined) outcome.textMsg = step.textMsg;
+    };
+    const drainNormalQueued = async () => {
+      while (gen === startGen && failed.size === 0 && holds.value === 0 && hasDeferred()) {
+        const extra: Entry[] = [];
+        for (const [k, e] of queued) {
+          if (!e.job.last) {
+            queued.delete(k);
+            extra.push(e);
+          }
+        }
+        if (!extra.length) break;
+        if (timer) { clearTimeout(timer); timer = null; }
+        state.value = 'writing';
+        const stepOutcome: BatchOutcome = { reported: false, text: '', source: 'other' };
+        if (!(await runBatch(extra, stepOutcome, moreWhileHeldBack))) recordFail(stepOutcome);
+      }
+    };
+    if (normal.length > 0) {
+      const stepOutcome: BatchOutcome = { reported: false, text: '', source: 'other' };
+      if (!(await runBatch(normal, stepOutcome, moreWhileHeldBack))) recordFail(stepOutcome);
+    }
+    for (const key of deferredKeys) {
+      await drainNormalQueued();
+      if (gen !== startGen) {
+        if (allOk) recordFail({ reported: true, text: tr('sync.lost'), source: 'lost' });
+        break;
+      }
+      if (failed.size > 0) break;
+      const entry = queued.get(key);
+      if (!entry) continue;
+      if (holds.value > 0) {
+        if (allOk) recordFail({ reported: false, text: tr('sync.held'), source: 'other' });
+        state.value = 'pending';
+        break;
+      }
+      queued.delete(key);
+      if (!queued.size && timer) { clearTimeout(timer); timer = null; }
+      state.value = 'writing';
+      const stepOutcome: BatchOutcome = { reported: false, text: '', source: 'other' };
+      if (!(await runBatch([entry], stepOutcome, moreWhileHeldBack))) recordFail(stepOutcome);
+    }
+    if (gen === startGen && state.value === 'writing') {
+      state.value = failed.size ? 'error' : queued.size ? 'pending' : 'saved';
+    }
+    return allOk;
+  }
+
   /** The error a failed flush batch rejects with (§14.6 v6.32): reported failures as ReportedError, others plain. */
   function flushError(rec: FlushRecord): Error {
     return rec.reported ? new ReportedError(rec.text) : new Error(rec.text);
@@ -2261,7 +2338,7 @@ export const useSyncStore = defineStore('sync', () => {
     const startGen = gen;
     const started = isGeneric
       ? useSyncStore().runGenericBatch([...batch.values()].map((e) => e.job), { outcome })
-      : runBatch([...batch.values()], outcome);
+      : runAe64Flush([...batch.values()], outcome, startGen);
     // The record is filled inside the promise every waiter awaits, so it exists before any of them wakes.
     const mine = started.then(
       (ok) => {
@@ -2308,7 +2385,15 @@ export const useSyncStore = defineStore('sync', () => {
         runningGeneric = false;
       }
     }
-    if (queued.size) schedule();
+    if (gen === startGen) {
+      // A held-back `last` job waiting behind a failed edit stays in `queued` with state 'error': do not loop rescheduling it.
+      const onlyHeldLast = failed.size > 0 && queued.size > 0 && [...queued.values()].every((e) => e.job.last);
+      if (onlyHeldLast) {
+        if (timer) { clearTimeout(timer); timer = null; }
+      } else if (queued.size && holds.value === 0) {
+        schedule();
+      }
+    }
     if (!rec.ok) throw flushError(rec);
   }
 

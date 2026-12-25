@@ -610,9 +610,11 @@ describe('golden AE64 frame logs (S8)', { timeout: 60_000 }, () => {
       });
 
       // Settings device writes: system mode (02 04 02), RGB sleep (02 0d 00), shake (02 10 00), polling rate (02 05 02)
+      // Keymap was preloaded above, so wait for its un-awaited reload after system mode to finish before recording later writes.
       writes.settingsSystemMode = await record(async () => {
         settings.setSystemMode(1);
         await settle(sync.flush());
+        await waitUntil(() => !keymap.loading);
       });
       writes.settingsRgbSleep = await record(async () => {
         settings.setRgbSleep(15);

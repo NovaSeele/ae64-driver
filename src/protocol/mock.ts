@@ -154,6 +154,8 @@ interface MockAxis {
 interface MockProfile {
   name: string;
   keymap: number[][][];               // [layer][row 0..5][col]
+  /** Mode-1 (macOS) keymap bank; present only when `keymapBanks: true`. */
+  keymapMac?: number[][][];
   perf: Map<string, number[]>;        // row:col → bytes 4..19 of the 04 01 reply (per-profile fields + axis)
   advanced: Map<string, number[]>;    // row:col → bytes 4.. of the 06 01 reply
   lightBase: number[][];              // [area] → bytes 4..9
@@ -167,22 +169,37 @@ function perfBytes(p: Performance): number[] {
   return encodePerformance({ row: 0, col: 0 }, p).slice(4, 20);
 }
 
-function makeProfile(name: string, perfFor: (k: PhysicalKey) => Partial<Performance>): MockProfile {
-  const keymap = Array.from({ length: 4 }, (_, layer) =>
+function makeKeymap(mac = false): number[][][] {
+  return Array.from({ length: 4 }, (_, layer) =>
     Array.from({ length: 6 }, (_, row) => Array.from({ length: KEYMAP_COLS }, (_, col) => {
       if (row === 0) return 0;
       const base = LAYER0[row - 1][col] ?? 0;
-      if (layer === 0 || !base) return base;
+      if (layer === 0) {
+        if (!base) return 0;
+        if (mac && row === 5) {
+          if (col === 1) return 0xe2; // LAlt (Option) on LWin position
+          if (col === 2) return 0xe3; // LWin (Cmd) on LAlt position
+          if (col === 9) return 0xe7; // RWin (RCmd) on RAlt position
+        }
+        return base;
+      }
+      if (!base) return 0;
       if (layer === 1) {
-        if (row === 1 && col >= 1 && col <= 12) return 0x3a + col - 1;      // F1–F12 on the number row
+        if (mac && row === 1 && col === 1) return 0x2070;                     // Bright -
+        if (mac && row === 1 && col === 2) return 0x206f;                     // Bright +
+        if (row === 1 && col >= 1 && col <= 12) return 0x3a + col - 1;        // F1–F12 on the number row
         if (row === 1 && col === 13) return 0x4c;                             // Delete
         if (row === 4 && col === 13) return 0x4b;                             // PgUp
         if (row === 5 && col >= 12) return [0x4a, 0x4e, 0x4d][col - 12];      // Home / PgDn / End
-        if (row === 2 && col === 1) return 0xf300;                            // RGB mode
+        if (row === 2 && col === 1) return mac ? 0xf301 : 0xf300;             // RGB Color vs RGB Mode
       }
       return 0x0001;                                                          // Transparent
     })),
   );
+}
+
+function makeProfile(name: string, perfFor: (k: PhysicalKey) => Partial<Performance>, keymapBanks = false): MockProfile {
+  const keymap = makeKeymap(false);
   const perf = new Map<string, number[]>();
   for (const k of PHYSICAL_KEYS) {
     const p: Performance = { ...SNAPSHOT_PERF, ...(k.name === 'Space' ? { pressDeadStroke: 0.2 } : {}), ...perfFor(k) };
@@ -193,6 +210,7 @@ function makeProfile(name: string, perfFor: (k: PhysicalKey) => Partial<Performa
   return {
     name,
     keymap,
+    ...(keymapBanks ? { keymapMac: makeKeymap(true) } : {}),
     perf,
     advanced: new Map(),
     lightBase: [[3, 1, 80, 50, 0, 0], [1, 0, 80, 50, 0, 0]],
@@ -244,6 +262,7 @@ export class MockTransport extends BaseTransport {
   private fastLedReplies: boolean;
   private replyPort: MessagePort | null = null;
   private readonly replyQueue: (() => void)[] = [];
+  private readonly keymapBanks: boolean;
   private readonly profiles: MockProfile[];
   /** Board-wide switch triple and calibrate flag per key (`row:col`), shared across all 4 profiles as in firmware. */
   private readonly axis = new Map<string, MockAxis>();
@@ -277,10 +296,11 @@ export class MockTransport extends BaseTransport {
    */
   constructor(opts: {
     latencyMs?: number; seed?: DemoSeed; fastLedReplies?: boolean; serial?: number[]; firmware?: number[]; fwBus?: MockFwBus; fwLabel?: string;
-    quirks?: MockQuirks;
+    quirks?: MockQuirks; keymapBanks?: boolean;
   } = {}) {
     super();
     if (import.meta.env.DEV && opts.quirks) setMockQuirks(this, opts.quirks);
+    this.keymapBanks = Boolean(opts.keymapBanks);
     const pro = opts.seed === 'pro' || opts.seed === 'pro-xinput';
     this.productName = pro ? 'AE64 Pro (demo)' : 'AE64-MAX (demo)';
     this.productId = pro ? PRODUCT_ID_PRO : PRODUCT_ID_MAX;
@@ -311,12 +331,12 @@ export class MockTransport extends BaseTransport {
     for (const k of PHYSICAL_KEYS) this.axis.set(posKey(k.row, k.col), { ...baseAxis });
     const profileName = (i: number, name: string) => (pro ? PRO_PROFILE_NAMES[i] : name);
     this.profiles = [
-      makeProfile(profileName(0, 'Default'), () => ({})),
+      makeProfile(profileName(0, 'Default'), () => ({}), this.keymapBanks),
       makeProfile(profileName(1, 'FPS'), (k) => (isWasd(k)
         ? { mode: 1, rtFirstTouch: 0.3, rtPress: 0.1, rtRelease: 0.1, pressDeadStroke: 0.1 }
-        : { mode: 0, normalPress: 1.2, normalRelease: 1.2 })),
-      makeProfile(profileName(2, 'Typing'), () => ({ mode: 0, normalPress: 2, normalRelease: 2, pressDeadStroke: 0.2, releaseDeadStroke: 0.2 })),
-      makeProfile(profileName(3, 'Profile 4'), () => ({ mode: 0, normalPress: 1.5, normalRelease: 1.5 })),
+        : { mode: 0, normalPress: 1.2, normalRelease: 1.2 }), this.keymapBanks),
+      makeProfile(profileName(2, 'Typing'), () => ({ mode: 0, normalPress: 2, normalRelease: 2, pressDeadStroke: 0.2, releaseDeadStroke: 0.2 }), this.keymapBanks),
+      makeProfile(profileName(3, 'Profile 4'), () => ({ mode: 0, normalPress: 1.5, normalRelease: 1.5 }), this.keymapBanks),
     ];
     // FPS profile: SOCD Last Override on A/D (row 3 cols 1 and 3), as a demo of advanced keys.
     this.profiles[1].advanced.set(posKey(3, 1), [6, 3, 3, ...le16(0x04), ...le16(0x07), 0, 0, 0]);
@@ -595,17 +615,18 @@ export class MockTransport extends BaseTransport {
           default:
             return set(req); // 02 02 commit and anything else: acknowledge
         }
-      case 0x03:
+      case 0x03: {
+        const km = this.keymapBanks && this.systemMode === 1 && prof.keymapMac ? prof.keymapMac : prof.keymap;
         switch (op) {
-          case 0x01: return set([3, 1, a, b, ...(prof.keymap[a]?.[b] ?? []).flatMap((k) => le16(k))]);
+          case 0x01: return set([3, 1, a, b, ...(km[a]?.[b] ?? []).flatMap((k) => le16(k))]);
           case 0x02: {
-            const row = prof.keymap[a]?.[b];
+            const row = km[a]?.[b];
             if (row) for (let i = 0; 4 + i * 2 + 1 < req.length && i < KEYMAP_COLS; i++) row[i] = read16(req, 4 + i * 2);
             return set(req);
           }
-          case 0x03: return set([3, 3, a, b, c2, ...le16(prof.keymap[a]?.[b]?.[c2] ?? 0)]);
+          case 0x03: return set([3, 3, a, b, c2, ...le16(km[a]?.[b]?.[c2] ?? 0)]);
           case 0x04: {
-            const row = prof.keymap[a]?.[b];
+            const row = km[a]?.[b];
             if (row) row[c2] = read16(req, 5);
             return set(req);
           }
@@ -618,17 +639,24 @@ export class MockTransport extends BaseTransport {
             return set([3, 5, a, ...entries]);
           }
           case 0x06: {
+            const sys = (a >> 4) & 15;
             const layer = a & 15;
             const row = b;
             const codes = (LAYER0[row - 1] ?? []).map((code, col) => {
               if (layer !== 0) return code ? 1 : 0;
               if (row === 4 && col >= 12) return [0xe5, 0x52, 0x4c][col - 12]; // factory: RShift / Up / Delete
+              if (this.keymapBanks && sys === 1 && row === 5) {
+                if (col === 1) return 0xe2;
+                if (col === 2) return 0xe3;
+                if (col === 9) return 0xe7;
+              }
               return code;
             });
             return set([3, 6, a, b, ...codes.flatMap((k) => le16(k))]);
           }
         }
         break;
+      }
       case 0x04:
         if (op === 0x01) {
           const pos = posKey(a, b);
@@ -768,12 +796,13 @@ export class MockTransport extends BaseTransport {
   }
 }
 
-export function createMockTransport(opts?: { seed?: DemoSeed; quirks?: MockQuirks }): MockTransport {
+export function createMockTransport(opts?: { seed?: DemoSeed; quirks?: MockQuirks; keymapBanks?: boolean }): MockTransport {
   // Fast LED replies in the browser only: the unit tests drive this demo with fake timers.
   const quirks = import.meta.env.DEV ? (opts?.quirks ?? devMockQuirksFromSearch()) : undefined;
   return new MockTransport({
     seed: opts?.seed,
     fastLedReplies: import.meta.env.MODE !== 'test',
+    ...(opts?.keymapBanks !== undefined ? { keymapBanks: opts.keymapBanks } : {}),
     ...(quirks ? { quirks } : {}),
   });
 }

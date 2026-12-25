@@ -398,8 +398,14 @@ export const useDeviceStore = defineStore('device', () => {
   }
 
   async function readLayer0(t: Ae64Transport): Promise<void> {
+    const mine = session;
     const map = new Map<number, number[]>();
-    for (const row of rows.value) map.set(row, await t.getKeymapRow(0, row));
+    for (const row of rows.value) {
+      const rowCodes = await t.getKeymapRow(0, row);
+      if (mine !== session || transport.value !== t) return;
+      map.set(row, rowCodes);
+    }
+    if (mine !== session || transport.value !== t) return;
     setLayer0(keys.value.map((k) => map.get(k.row)?.[k.col] ?? 0));
   }
 
@@ -1450,7 +1456,7 @@ export const useDeviceStore = defineStore('device', () => {
   return {
     transport, status, error, info, version, features, support, rows, refusal, unknown, switchList, switchKind, boardAllowed, demo, otherTab, retryOtherTab, staleCalibration, retryLeftCalibration, demoSeed, keys, profileCount, activeProfile,
     profileNames, rtPrecision, layer0, layer0Unread, setLayer0, noteLayer0Key, latencyMs, connection, packetSeq, statsTick, addressFailureTick, exclusiveActive, connected, hidAvailable, model, modelName, displayName, packetEntries, activeProfileName,
-    legend, canWrite, withTransport, calibrationLocked, watchPackets, onProfileChanged, refreshLayer0, connect, connectDemo, connectGenericMock,
+    legend, canWrite, withTransport, calibrationLocked, watchPackets, onProfileChanged, readLayer0, refreshLayer0, connect, connectDemo, connectGenericMock,
     tryAutoReconnect, disconnect, changeKeyboard, leaveForMaker, switchDemoModel, switchProfile, renameProfile, holdExclusive, adoptFromFirmware,
     profileChangedOnKeyboard, followRestoredProfile, checkKeyboardProfile,
   };

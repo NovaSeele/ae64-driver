@@ -69,7 +69,8 @@ export const useHistoryStore = defineStore('history', () => {
     if (entry.coalesce && top?.coalesce === entry.coalesce && now - top.at < COALESCE_MS) {
       // Keep the oldest undo (state before the gesture), take the newest redo; or the entry's own merge (first value wins).
       const merged = entry.absorb ? entry.absorb(top) : { ...top, redo: entry.redo };
-      undoStack.value = [...undoStack.value.slice(0, -1), { ...merged, coalesce: top.coalesce, at: now, id: top.id }];
+      const owner = merged.owner ?? entry.owner ?? top.owner;
+      undoStack.value = [...undoStack.value.slice(0, -1), { ...merged, ...(owner !== undefined ? { owner } : {}), coalesce: top.coalesce, at: now, id: top.id }];
       return;
     }
     undoStack.value = [...undoStack.value, { ...entry, at: now, id: nextId++ }].slice(-MAX_ENTRIES);
@@ -91,6 +92,28 @@ export const useHistoryStore = defineStore('history', () => {
     };
   }
 
+  // Track dropOwned / clear called synchronously inside e.undo()/e.redo() so an already-dropped entry is not pushed onto the other stack.
+  let activeOwnersDropped: Set<string> | null = null;
+  let activeCleared = false;
+
+  function runStep(e: Stored, fn: () => void, pushOther: (next: Stored) => void): void {
+    const prevDropped = activeOwnersDropped;
+    const prevCleared = activeCleared;
+    const droppedHere = new Set<string>();
+    activeOwnersDropped = droppedHere;
+    activeCleared = false;
+    let keep = true;
+    try {
+      fn();
+      keep = !activeCleared && !(e.owner !== undefined && droppedHere.has(e.owner));
+    } finally {
+      if (prevDropped) for (const o of droppedHere) prevDropped.add(o);
+      activeCleared = prevCleared || activeCleared;
+      activeOwnersDropped = prevDropped;
+    }
+    if (keep) pushOther({ ...e, coalesce: undefined });
+  }
+
   function undo(): void {
     if (locked()) {
       if (!suspended.value && genericStopped()) useToast().show(tr('mkbw.history.locked'), 'warn');
@@ -99,8 +122,7 @@ export const useHistoryStore = defineStore('history', () => {
     const e = undoStack.value.at(-1);
     if (!e) return;
     undoStack.value = undoStack.value.slice(0, -1);
-    e.undo();
-    redoStack.value = [...redoStack.value, { ...e, coalesce: undefined }];
+    runStep(e, () => e.undo(), (next) => { redoStack.value = [...redoStack.value, next]; });
   }
 
   function redo(): void {
@@ -111,17 +133,18 @@ export const useHistoryStore = defineStore('history', () => {
     const e = redoStack.value.at(-1);
     if (!e) return;
     redoStack.value = redoStack.value.slice(0, -1);
-    e.redo();
-    undoStack.value = [...undoStack.value, { ...e, coalesce: undefined }];
+    runStep(e, () => e.redo(), (next) => { undoStack.value = [...undoStack.value, next]; });
   }
 
   function clear(): void {
+    activeCleared = true;
     undoStack.value = [];
     redoStack.value = [];
   }
 
   /** Forget one owner's undo and redo entries (its state was replaced from elsewhere); every other entry stays. */
   function dropOwned(owner: string): void {
+    activeOwnersDropped?.add(owner);
     undoStack.value = undoStack.value.filter((e) => e.owner !== owner);
     redoStack.value = redoStack.value.filter((e) => e.owner !== owner);
   }

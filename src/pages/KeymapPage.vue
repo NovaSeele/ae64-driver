@@ -32,7 +32,7 @@ const restoreDiff = ref<DefaultDiff | null>(null);
 
 // Assignment that needs confirmation (more than 8 keys, or overwrites factory keys).
 const confirmAssignOpen = ref(false);
-const pending = ref<{ ids: number[]; code: number; changed: number; factory: FactoryKey[] } | null>(null);
+const pending = ref<{ ids: number[]; code: number; changed: number; factory: FactoryKey[]; epoch: number } | null>(null);
 
 let offProfile: (() => void) | null = null;
 onMounted(() => {
@@ -70,13 +70,21 @@ const genericCodeReason = computed<((code: number) => string | null) | undefined
   showMkbw.value ? (c: number) => keymap.keycodeReason(c) : undefined,
 );
 
-watch(readOnly, (ro) => {
-  if (!ro) return;
+function closeDialogs() {
   confirmRestoreOpen.value = false;
   confirmAssignOpen.value = false;
   pending.value = null;
   restoreDiff.value = null;
+}
+
+watch(readOnly, (ro) => {
+  if (ro) closeDialogs();
 });
+// Close stale plan/default dialogs immediately when the keymap bank is forgotten or the profile changes.
+watch(() => [keymap.epoch, device.activeProfile] as const, () => {
+  closeDialogs();
+  fnRefused.value = null;
+}, { flush: 'sync' });
 
 const LAYER_LABEL = ['keymap.layerMain', 'keymap.layerFn1', 'keymap.layerFn2', 'keymap.layerFn3'] as const;
 /** Selection bar "Keycap: …" (DESIGN B §3.4): the function on the layer shown; ▽ and — only while some key has them. */
@@ -176,7 +184,7 @@ function onPickKeycode(code: number) {
   const changed = Object.keys(plan.after).length;
   if (!changed) return;
   if (needsAssignConfirm(changed, plan.factoryLost)) {
-    pending.value = { ids, code, changed, factory: plan.factoryLost };
+    pending.value = { ids, code, changed, factory: plan.factoryLost, epoch: keymap.epoch };
     confirmAssignOpen.value = true;
     return;
   }
@@ -187,14 +195,16 @@ function doAssign() {
   const p = pending.value;
   confirmAssignOpen.value = false;
   pending.value = null;
-  if (p && !readOnly.value && ready.value) assign(p.ids, p.code);
+  if (p && p.epoch === keymap.epoch && !readOnly.value && ready.value) assign(p.ids, p.code);
 }
 
 async function checkRestoreDefault() {
   if (!ready.value || readOnly.value) return;
   const layer = keymap.activeLayer;
+  const epoch = keymap.epoch;
   try {
     const diff = await keymap.computeDefaultDiff(layer);
+    if (keymap.epoch !== epoch || !ready.value || readOnly.value) return;
     if (diff.diffCount === 0) {
       const fnKeys = diff.fnBlocked.map((id) => device.keys[id]?.name ?? id).join(', ');
       toast.show(diff.fnBlocked.length ? t('keymap.restoreDefaultFnSkipped', { n: diff.fnBlocked.length, keys: fnKeys })
@@ -205,6 +215,7 @@ async function checkRestoreDefault() {
     restoreDiff.value = diff;
     confirmRestoreOpen.value = true;
   } catch (err) {
+    if (keymap.epoch !== epoch) return;
     toast.show(err instanceof Error ? err.message : String(err), 'error');
   }
 }
@@ -214,7 +225,7 @@ function doRestoreDefault() {
   confirmRestoreOpen.value = false;
   restoreDiff.value = null;
   if (!diff || readOnly.value || !ready.value) return;
-  const written = keymap.applyDefault(restoreLayer.value, diff.defaultCodes);
+  const written = keymap.applyDefault(restoreLayer.value, diff);
   if (!written) {
     toast.show(t('keymap.restoreDefaultNothingWritten'), 'warn');
   } else if (diff.skipped) {

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import { MockTransport } from '../src/protocol';
 import { useDeviceStore } from '../src/stores/device';
+import { useKeymapStore } from '../src/stores/keymap';
 import { useSyncStore } from '../src/stores/sync';
 import { useHistoryStore } from '../src/stores/history';
 import { flushPromises, mount } from '@vue/test-utils';
@@ -54,6 +55,8 @@ describe('settings store', () => {
     expect(sync.pendingCount()).toBe(0);
     expect(await mock.getSystemMode()).toBe(0);
     expect(settings.systemMode).toBe(0);
+    // the keymap is read again after a failed mode write; let it end inside this test
+    await vi.waitFor(() => expect(useKeymapStore().loadedProfile).toBe(0), { timeout: 5000 });
   });
 
   it('updates system mode, polling rate, rgb sleep and shake optimization with read-back verification', async () => {

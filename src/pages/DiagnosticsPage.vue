@@ -239,6 +239,13 @@ watch(() => device.activeProfile, () => {
   activeDiff.value = null;
 });
 
+// Mode-changing restore may replace `importDiff` with the target bank's real factory list: update the open dialog and clear confirmation.
+watch(() => diag.importDiff, (next) => {
+  if (!next || !importDialogOpen.value) return;
+  activeDiff.value = next;
+  factoryOk.value = false;
+}, { flush: 'sync' });
+
 // No closing (Esc / backdrop / X) while the restore is writing.
 function onImportOpen(v: boolean) {
   if (!v && diag.isRestoring) return;

@@ -478,6 +478,41 @@ export const useDiagnosticsStore = defineStore('diagnostics', () => {
       const release = () => { holdRelease(); resume(); };
 
       let plan: RestorePlan;
+      let modeSwitched = false;
+      const old = { systemMode: 0, rgbSleep: 0, shakeOptimization: false };
+      /** The keyboard's own active profile when it is not the one the baseline was read from (nothing is written then). */
+      let moved = null as number | null;
+      const factoryUnconfirmed = (p: RestorePlan) => {
+        const shown = new Set((diff.factory ?? []).map((f) => `${f.layer}:${f.id}`));
+        return p.factory.length > 0 && (!opts.factoryOk || p.factory.some((f) => !shown.has(`${f.layer}:${f.id}`)));
+      };
+      /** Puts the old mode back before `why` is thrown; returns what to throw (another error when the board kept the new mode). */
+      const revertMode = async (why: Error): Promise<Error> => {
+        let back = false;
+        if (device.connected) {
+          try {
+            await device.withTransport(async (t) => {
+              if (!t.connected) return;
+              await t.setSystemMode(old.systemMode);
+              back = (await t.getSystemMode()) === old.systemMode;
+            }, { exclusive: true, what: tr('diagnostics.whatRestore') });
+          } catch {
+            // said below
+          }
+        }
+        keymapStore.forgetBank();
+        try {
+          await Promise.all([
+            keymapStore.load(true),
+            settingsStore.load(),
+            device.refreshLayer0(),
+          ]);
+        } catch {
+          // ignore refresh errors
+        }
+        return back ? why : new Error(tr('diagnostics.restoreFailedUnsaved', { section: tr('diagnostics.secSettings'), msg: why.message }));
+      };
+
       try {
         // Always re-read: the stores only follow a profile switch while their own page is open.
         await keymapStore.load(true);
@@ -489,11 +524,100 @@ export const useDiagnosticsStore = defineStore('diagnostics', () => {
         ) {
           throw new Error(tr('diagnostics.importUnreadable'));
         }
-        plan = planNow(payload);
-        // Factory keys are written over only when the user confirmed exactly these (the keyboard may have changed since).
-        const shown = new Set((diff.factory ?? []).map((f) => `${f.layer}:${f.id}`));
-        if (plan.factory.length && (!opts.factoryOk || plan.factory.some((f) => !shown.has(`${f.layer}:${f.id}`)))) {
-          throw new RestoreRefusedError(tr('diagnostics.restoreFactoryUnconfirmed'));
+        old.systemMode = settingsStore.systemMode;
+        old.rgbSleep = settingsStore.rgbSleep;
+        old.shakeOptimization = settingsStore.shakeOptimization;
+
+        const fileMode = payload.globalSettings?.systemMode;
+        if (fileMode !== undefined && fileMode !== old.systemMode) {
+          // B1: plan without keymap first so performance and settings refusals (including bad systemMode) happen with 0 writes.
+          const prePlan = planNow({ ...payload, keymap: undefined as unknown as BackupPayload['keymap'] });
+          const nextMode = prePlan.settings.systemMode;
+          if (nextMode !== undefined) {
+            // B2: switch the board's mode first so the keymap is read from and written into the file's bank.
+            let b2Wrote = false;
+            try {
+              await device.withTransport(async (t) => {
+                const real = await t.getActiveProfile();
+                if (real !== device.activeProfile) {
+                  moved = real;
+                  throw new Error(tr('diagnostics.restoreProfileChanged', { n: real + 1 }));
+                }
+                b2Wrote = true;
+                try {
+                  await t.setSystemMode(nextMode);
+                  const got = await t.getSystemMode();
+                  if (got !== nextMode) throw new Error(tr('sync.verifyMismatch'));
+                } catch (err) {
+                  let back = true;
+                  if (!t.connected) back = false;
+                  else {
+                    try { await t.setSystemMode(old.systemMode); } catch { back = false; }
+                  }
+                  const msg = err instanceof Error ? err.message : String(err);
+                  throw new Error(tr(back ? 'diagnostics.restoreFailedBack' : 'diagnostics.restoreFailedUnsaved', {
+                    section: tr('diagnostics.secSettings'),
+                    msg,
+                  }));
+                }
+              }, { exclusive: true, what: tr('diagnostics.whatRestore') });
+            } catch (err) {
+              if (moved !== null) await device.profileChangedOnKeyboard(moved);
+              if (b2Wrote) {
+                keymapStore.forgetBank();
+                try {
+                  await Promise.all([
+                    keymapStore.load(true),
+                    settingsStore.load(),
+                    device.refreshLayer0(),
+                  ]);
+                } catch {
+                  // ignore refresh errors
+                }
+              }
+              throw err;
+            }
+            modeSwitched = true;
+
+            // B3: force a fresh keymap load from the target bank, then plan the full payload against it.
+            keymapStore.forgetBank();
+            await keymapStore.load(true);
+            if (keymapStore.loadError || keymapStore.loadedProfile !== device.activeProfile) {
+              throw await revertMode(new Error(tr('diagnostics.importUnreadable')));
+            }
+            try {
+              plan = planNow(payload);
+            } catch (err) {
+              throw await revertMode(err instanceof Error ? err : new Error(String(err)));
+            }
+            if (factoryUnconfirmed(plan)) {
+              const refusal = await revertMode(new RestoreRefusedError(tr('diagnostics.restoreFactoryUnconfirmed')));
+              // B4: replace importDiff with the target bank's factory list so the open dialog updates for retry.
+              importDiff.value = {
+                ...(importDiff.value ?? {
+                  payload,
+                  keymapDiffCount: 0,
+                  perfDiffCount: plan.perf.length,
+                  settingsDiffCount: Object.keys(plan.settings).length,
+                  unrestorable: [],
+                  factory: [],
+                  refused: null,
+                }),
+                payload,
+                keymapDiffCount: plan.keys.length,
+                unrestorable: plan.unrestorable,
+                factory: plan.factory,
+              };
+              throw refusal;
+            }
+          } else {
+            plan = planNow(payload);
+            if (factoryUnconfirmed(plan)) throw new RestoreRefusedError(tr('diagnostics.restoreFactoryUnconfirmed'));
+          }
+        } else {
+          plan = planNow(payload);
+          // Factory keys are written over only when the user confirmed exactly these (the keyboard may have changed since).
+          if (factoryUnconfirmed(plan)) throw new RestoreRefusedError(tr('diagnostics.restoreFactoryUnconfirmed'));
         }
       } catch (err) {
         release();
@@ -503,19 +627,10 @@ export const useDiagnosticsStore = defineStore('diagnostics', () => {
       type Section = 'keymap' | 'performance' | 'settings';
       const done: Section[] = [];
       let restoreError: Error | null = null;
-      /** The keyboard's own active profile when it is not the one the baseline was read from (nothing is written then). */
-      let moved = null as number | null;
       const baseline = keymapStore.values;
-      const old = { systemMode: settingsStore.systemMode, rgbSleep: settingsStore.rgbSleep, shakeOptimization: settingsStore.shakeOptimization };
 
       try {
         await device.withTransport(async (t) => {
-          // The wire format has no profile byte: refuse before the first write when the keyboard switched by itself.
-          const real = await t.getActiveProfile();
-          if (real !== device.activeProfile) {
-            moved = real;
-            throw new Error(tr('diagnostics.restoreProfileChanged', { n: real + 1 }));
-          }
           /** The section running, and how to put back each record it wrote or tried to write (the failing one too). */
           let section: Section | null = null;
           let putBack: (() => Promise<void>)[] = [];
@@ -525,6 +640,12 @@ export const useDiagnosticsStore = defineStore('diagnostics', () => {
           let committing: number | null = null;
           const begin = (s: Section) => { section = s; putBack = []; factoryHit = []; committing = null; };
           try {
+            // The wire format has no profile byte: refuse before the first write when the keyboard switched by itself.
+            const real = await t.getActiveProfile();
+            if (real !== device.activeProfile) {
+              moved = real;
+              throw new Error(tr('diagnostics.restoreProfileChanged', { n: real + 1 }));
+            }
             // 1. Keymap (only changed keys)
             if (plan.keys.length) {
               begin('keymap');
@@ -559,7 +680,7 @@ export const useDiagnosticsStore = defineStore('diagnostics', () => {
             const st = plan.settings;
             if (st.systemMode !== undefined || st.rgbSleep !== undefined || st.shakeOptimization !== undefined) {
               begin('settings');
-              if (st.systemMode !== undefined) {
+              if (st.systemMode !== undefined && !modeSwitched) {
                 putBack.push(() => t.setSystemMode(old.systemMode));
                 await t.setSystemMode(st.systemMode);
               }
@@ -576,7 +697,17 @@ export const useDiagnosticsStore = defineStore('diagnostics', () => {
               done.push('settings');
             }
           } catch (err) {
-            if (section === null) throw err;
+            if (section === null) {
+              if (modeSwitched && t.connected) {
+                try {
+                  await t.setSystemMode(old.systemMode);
+                } catch {
+                  const msg = err instanceof Error ? err.message : String(err);
+                  throw new Error(tr('diagnostics.restoreFailedUnsaved', { section: tr('diagnostics.secSettings'), msg }));
+                }
+              }
+              throw err;
+            }
             // WX3: the records this section wrote get their old values back (last first), and its commit is never sent.
             let back = true;
             for (const undo of putBack.reverse()) {
@@ -593,6 +724,13 @@ export const useDiagnosticsStore = defineStore('diagnostics', () => {
             if (back && committing !== null) {
               try { await t.commit(committing as SaveGroup); } catch { saved = false; }
             }
+            // B5: mode was written ahead of the sections; put it back last, after section put-back and any re-commit.
+            if (modeSwitched) {
+              if (!t.connected) back = false;
+              else {
+                try { await t.setSystemMode(old.systemMode); } catch { back = false; }
+              }
+            }
             const said = !back ? 'diagnostics.restoreFailedUnsaved' : saved ? 'diagnostics.restoreFailedBack' : 'diagnostics.restoreFailedMayReturn';
             parts.push(tr(said, { section: name(section), msg }));
             if (factoryHit.length) {
@@ -607,6 +745,7 @@ export const useDiagnosticsStore = defineStore('diagnostics', () => {
         // Follow the keyboard (one toast; the reloads below then read the profile it is on).
         if (moved !== null) await device.profileChangedOnKeyboard(moved);
       } finally {
+        if (modeSwitched && restoreError) keymapStore.forgetBank();
         try {
           await Promise.all([
             keymapStore.load(true),

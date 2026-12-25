@@ -44,6 +44,8 @@ export interface DefaultDiff {
   fnBlocked: number[];
   /** Key ids holding a factory keycode now that the restore would overwrite for good. */
   factoryLost: number[];
+  /** Keymap bank epoch when this diff was computed; `applyDefault` refuses diffs from an earlier epoch. */
+  epoch?: number;
 }
 
 export interface KeycodePlan {
@@ -105,14 +107,22 @@ export const useKeymapStore = defineStore('keymap', () => {
   /** Last keycode read from the board per layer:keyId. */
   const fresh = new Map<string, number>();
   const seenCodesTick = ref(0);
+  /** Bumped on every bank forget, generic restore epoch, or new connection: invalidates in-flight loads and cached plans. */
+  const epoch = ref(0);
+  let loadPromise: Promise<void> | null = null;
+  /** True when `forgetBank()` discarded a loaded or loading keymap so it can be reloaded after the mode change. */
+  let wantReload = false;
   let d9Done = false;
   // Another keyboard (or the demo) was connected: nothing cached belongs to it.
   watch(() => device.connection, () => {
+    epoch.value++;
+    wantReload = false;
     values.value = { 0: {}, 1: {}, 2: {}, 3: {} };
     fresh.clear();
     loadedProfile.value = null;
     loadPromise = null; // a load of the old keyboard may still be running: a new load() must start fresh
     loading.value = false;
+    loadError.value = null;
     d9Done = false;
     seenCodesTick.value++;
   }, { flush: 'sync' });
@@ -123,7 +133,7 @@ export const useKeymapStore = defineStore('keymap', () => {
     () => (device.support === 'generic' ? useMkbwStore().restoreEpoch : 0),
     (n, o) => {
       if (n === o || device.support !== 'generic') return;
-      epochGen++;
+      epoch.value++;
       fresh.clear();
       loadedProfile.value = null;
       loadPromise = null;
@@ -131,8 +141,33 @@ export const useKeymapStore = defineStore('keymap', () => {
     },
     { flush: 'sync' },
   );
-  let loadPromise: Promise<void> | null = null;
-  let epochGen = 0;
+
+  /**
+   * Drop the cached keymap bank (AE64 system-mode switch / restore): discards any in-flight load,
+   * clears values so edits/plans refuse until reloaded, drops keymap undo/redo entries, and remembers
+   * whether the keymap had been loaded or loading so it can be reloaded afterwards.
+   */
+  function forgetBank(): void {
+    if (loadedProfile.value !== null || loading.value || loadPromise !== null || loadError.value !== null) {
+      wantReload = true;
+    }
+    epoch.value++;
+    fresh.clear();
+    loadedProfile.value = null;
+    loadPromise = null;
+    loading.value = false;
+    loadedCount.value = 0;
+    loadError.value = null;
+    values.value = { 0: {}, 1: {}, 2: {}, 3: {} };
+    history.dropOwned('keymap');
+  }
+
+  /** Start a fresh load when `forgetBank()` saw a loaded or loading keymap (or `always`); no-op otherwise. */
+  function reloadForgotten(always = false): void {
+    if (!wantReload && !always) return;
+    wantReload = false;
+    void load(true);
+  }
 
   /** W3 (DESIGN §14.8): keycodes observed from echoed `03 01`, `03 03`, and `03 06` reads on this generic connection. */
   const seenCodes = computed<ReadonlySet<number>>(() => {
@@ -194,7 +229,7 @@ export const useKeymapStore = defineStore('keymap', () => {
       return Promise.resolve();
     }
     const gen = device.connection;
-    const eg = epochGen;
+    const eg = epoch.value;
     let mine: Promise<void> | null = null;
     mine = (async () => {
       loading.value = true;
@@ -209,7 +244,7 @@ export const useKeymapStore = defineStore('keymap', () => {
           for (let layer = 0; layer < LAYER_COUNT; layer++) {
             for (const row of device.rows) {
               const rowCodes = await t.getKeymapRow(layer, row);
-              if (gen !== device.connection || eg !== epochGen) return;
+              if (gen !== device.connection || eg !== epoch.value) return;
               // A read carries no profile number: it reads the keyboard's active profile. Switched mid-read: drop it all.
               if (device.activeProfile !== profile) return;
               for (const key of device.keys) {
@@ -223,7 +258,7 @@ export const useKeymapStore = defineStore('keymap', () => {
             }
           }
         });
-        if (gen !== device.connection || eg !== epochGen) return;
+        if (gen !== device.connection || eg !== epoch.value) return;
         // Not an error: the read stops, `values` stays empty, and the new profile's load() reads it fresh.
         if (device.activeProfile !== profile) return;
 
@@ -244,10 +279,10 @@ export const useKeymapStore = defineStore('keymap', () => {
                 sys = 0;
               }
             }
-            if (!device.connected || gen !== device.connection || eg !== epochGen || device.activeProfile !== profile) return;
+            if (!device.connected || gen !== device.connection || eg !== epoch.value || device.activeProfile !== profile) return;
             for (let layer = 0; layer < LAYER_COUNT; layer++) {
               for (const row of device.rows) {
-                if (!device.connected || gen !== device.connection || eg !== epochGen || device.activeProfile !== profile) return;
+                if (!device.connected || gen !== device.connection || eg !== epoch.value || device.activeProfile !== profile) return;
                 try {
                   await device.withTransport((t) => t.getDefaultKeymapRow(sys, layer, row));
                 } catch {
@@ -255,7 +290,7 @@ export const useKeymapStore = defineStore('keymap', () => {
                 }
               }
             }
-            if (!device.connected || gen !== device.connection || eg !== epochGen || device.activeProfile !== profile) return;
+            if (!device.connected || gen !== device.connection || eg !== epoch.value || device.activeProfile !== profile) return;
             d9Done = true;
             seenCodesTick.value++;
           }
@@ -263,12 +298,14 @@ export const useKeymapStore = defineStore('keymap', () => {
 
         values.value = next;
         loadedProfile.value = profile;
-        // Every row answered just now: fill in what the read at connect or after a profile switch missed.
-        if (device.layer0Unread.size > 0 || device.layer0.length !== device.keys.length) {
+        wantReload = false;
+        // Every row answered just now: fill in what the read at connect or after a profile switch missed,
+        // and keep AE64 layer-0 legends aligned after a bank reload.
+        if (device.support !== 'generic' || device.layer0Unread.size > 0 || device.layer0.length !== device.keys.length) {
           device.setLayer0(device.keys.map((k) => next[0][k.id] ?? 0));
         }
       } catch (err) {
-        if (gen !== device.connection || eg !== epochGen) return;
+        if (gen !== device.connection || eg !== epoch.value) return;
         loadError.value = err instanceof Error ? err.message : String(err);
       } finally {
         if (loadPromise === mine) {
@@ -315,6 +352,7 @@ export const useKeymapStore = defineStore('keymap', () => {
     const key = keyById(id)!;
     const labelMsg = msg('keymap.keyLabel', { layer: LAYER_NAMES[layer], key: device.legend(key) });
     if (device.support !== 'generic') {
+      const eg = epoch.value;
       return {
         key: `keymap:${profile}:${layer}:${id}`,
         group: SAVE_GROUP.LAYOUT,
@@ -323,18 +361,22 @@ export const useKeymapStore = defineStore('keymap', () => {
         labelMsg,
         get label() { return formatMessage(labelMsg); },
         write: async (t: Ae64Transport) => {
+          if (eg !== epoch.value) return 'skip'; // planned against the other system's bank: never written into this one
           await t.setKeycode(key, keycode, layer);
         },
         verify: async (t: Ae64Transport) => {
           const read = await t.getKeycode(key, layer);
-          fresh.set(token(layer, id), read);
-          if (layer === 0 && loadedProfile.value === profile) {
-            device.noteLayer0Key(id, read);
+          if (eg === epoch.value) {
+            fresh.set(token(layer, id), read);
+            if (layer === 0 && loadedProfile.value === profile) {
+              device.noteLayer0Key(id, read);
+            }
           }
           return read === keycode;
         },
         // Not saved: show the keycode the key really has.
         onDrop: () => {
+          if (eg !== epoch.value) return;
           const real = fresh.get(token(layer, id));
           if (real === undefined || loadedProfile.value !== profile || !values.value[layer]) return;
           values.value = { ...values.value, [layer]: { ...values.value[layer], [id]: real } };
@@ -517,6 +559,7 @@ export const useKeymapStore = defineStore('keymap', () => {
     commit(after);
     history.push({
       labelMsg: msg('keymap.editLabel', { n: ids.length }),
+      owner: 'keymap',
       undo: () => commit(before),
       redo: () => commit(after),
     });
@@ -536,7 +579,7 @@ export const useKeymapStore = defineStore('keymap', () => {
     const fnBlocked: number[] = [];
     if (device.support === 'generic') {
       const gen = device.connection;
-      const eg = epochGen;
+      const eg = epoch.value;
       const profile = device.activeProfile;
       const settings = useSettingsStore();
       let sys = 0;
@@ -550,14 +593,14 @@ export const useKeymapStore = defineStore('keymap', () => {
         }
       }
       for (const row of device.rows) {
-        if (!device.connected || gen !== device.connection || eg !== epochGen || device.activeProfile !== profile) break;
+        if (!device.connected || gen !== device.connection || eg !== epoch.value || device.activeProfile !== profile) break;
         let rowCodes: number[];
         try {
           rowCodes = await device.withTransport((t) => t.getDefaultKeymapRow(sys, layer, row));
         } catch {
           continue;
         }
-        if (!device.connected || gen !== device.connection || eg !== epochGen || device.activeProfile !== profile) break;
+        if (!device.connected || gen !== device.connection || eg !== epoch.value || device.activeProfile !== profile) break;
         for (const key of device.keys) {
           if (key.row === row) {
             const defCode = rowCodes[key.col] ?? 0;
@@ -582,15 +625,20 @@ export const useKeymapStore = defineStore('keymap', () => {
           }
         }
       }
-      if (gen === device.connection && eg === epochGen && device.activeProfile === profile) {
+      if (gen === device.connection && eg === epoch.value && device.activeProfile === profile) {
         seenCodesTick.value++;
       }
-      return { diffCount, defaultCodes, skipped, factoryLost, fnBlocked };
+      return { diffCount, defaultCodes, skipped, factoryLost, fnBlocked, epoch: eg };
     }
+    const gen = device.connection;
+    const eg = epoch.value;
+    const profile = device.activeProfile;
     await device.withTransport(async (t) => {
       const sys = await t.getSystemMode();
+      if (gen !== device.connection || eg !== epoch.value || device.activeProfile !== profile) return;
       for (const row of device.rows) {
         const rowCodes = await t.getDefaultKeymapRow(sys, layer, row);
+        if (gen !== device.connection || eg !== epoch.value || device.activeProfile !== profile) return;
         for (const key of device.keys) {
           if (key.row === row) {
             const defCode = rowCodes[key.col] ?? 0;
@@ -614,11 +662,20 @@ export const useKeymapStore = defineStore('keymap', () => {
         }
       }
     });
-    return { diffCount, defaultCodes, skipped, factoryLost, fnBlocked };
+    if (gen !== device.connection || eg !== epoch.value || device.activeProfile !== profile) {
+      throw new Error(tr('keymap.notLoaded'));
+    }
+    return { diffCount, defaultCodes, skipped, factoryLost, fnBlocked, epoch: eg };
   }
 
-  /** Apply default keymap to the layer. Returns how many keys were really queued for writing. */
-  function applyDefault(layer: number, defaultCodes: Record<number, number>): number {
+  function isDefaultDiff(x: Record<number, number> | DefaultDiff): x is DefaultDiff {
+    return 'defaultCodes' in x && typeof x.defaultCodes === 'object' && x.defaultCodes !== null;
+  }
+
+  /** Apply default keymap to the layer (a diff from before a mode change is refused). Returns how many keys were really queued. */
+  function applyDefault(layer: number, source: Record<number, number> | DefaultDiff): number {
+    if (isDefaultDiff(source) && source.epoch !== undefined && source.epoch !== epoch.value) return 0;
+    const defaultCodes = isDefaultDiff(source) ? source.defaultCodes : source;
     if (loadedProfile.value !== device.activeProfile) return 0;
     const isGeneric = device.support === 'generic';
     const before: Record<string, number> = {};
@@ -653,6 +710,7 @@ export const useKeymapStore = defineStore('keymap', () => {
     commit(after);
     history.push({
       labelMsg: msg('keymap.restoreDefaultTitle'),
+      owner: 'keymap',
       undo: () => commit(before),
       redo: () => commit(after),
     });
@@ -660,8 +718,8 @@ export const useKeymapStore = defineStore('keymap', () => {
   }
 
   return {
-    activeLayer, values, loading, loadedCount, loadError, loadedProfile,
+    activeLayer, values, loading, loadedCount, loadError, loadedProfile, epoch,
     factoryKeys, seenCodes, isKeycodeAllowed, keycodeReason, isCellReadOnly, cellReadOnlyReason,
-    load, legendFor, sublabelFor, inheritedKeycode, planKeycode, applyKeycode, computeDefaultDiff, applyDefault,
+    load, forgetBank, reloadForgotten, legendFor, sublabelFor, inheritedKeycode, planKeycode, applyKeycode, computeDefaultDiff, applyDefault,
   };
 });

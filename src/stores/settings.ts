@@ -14,6 +14,7 @@ import { formatMessage, msg } from '../lib/readErrorText';
 import type { MessageDesc } from '../lib/readErrorText';
 import { useDeviceStore } from './device';
 import { useHistoryStore } from './history';
+import { useKeymapStore } from './keymap';
 import { useSyncStore } from './sync';
 
 const RECONNECT_TIMEOUT_MS = 10_000;
@@ -192,17 +193,18 @@ export const useSettingsStore = defineStore('settings', () => {
     state: { value: T },
     write: (t: Ae64Transport, v: T) => Promise<void>,
     read: (t: Ae64Transport) => Promise<T>,
-    generic?: { kind: 'rgbSleep'; target: string },
+    opts?: { generic?: { kind: 'rgbSleep'; target: string }; bankSwitch?: boolean },
   ) {
     function apply(v: T): void {
       const beforeFallback = state.value;
       state.value = v;
-      const genericFields = generic && device.support === 'generic'
+      const isBankSwitch = Boolean(opts?.bankSwitch && device.support !== 'generic');
+      const genericFields = opts?.generic && device.support === 'generic'
         ? {
-          kind: generic.kind,
+          kind: opts.generic.kind,
           atOnce: true,
           targets: () => [{
-            target: generic.target,
+            target: opts.generic!.target,
             before: boardValue.has(key) ? boardValue.get(key) : beforeFallback,
           }],
         }
@@ -211,12 +213,54 @@ export const useSettingsStore = defineStore('settings', () => {
         key: `settings:${key}`,
         labelMsg,
         get label() { return formatMessage(labelMsg); },
+        ...(isBankSwitch ? { last: true as const } : {}),
         ...genericFields,
-        write: (t) => write(t, v),
+        write: async (t) => {
+          if (!isBankSwitch) { await write(t, v); return; }
+          const conn = device.connection;
+          const keymap = useKeymapStore();
+          keymap.forgetBank();
+          try {
+            await write(t, v);
+          } catch (err) {
+            if (device.connection === conn && device.transport === t && device.connected && t.connected) {
+              keymap.forgetBank();
+              keymap.reloadForgotten(true); // the board may have switched all the same: layer 0 must be read again too
+            }
+            throw err;
+          }
+        },
         verify: async (t) => {
-          const got = await read(t);
+          if (!isBankSwitch) {
+            const got = await read(t);
+            boardValue.set(key, got);
+            state.value = got;
+            return got === v;
+          }
+          const conn = device.connection;
+          const stillSame = () => device.connection === conn && device.transport === t && device.connected && t.connected;
+          const keymap = useKeymapStore();
+          let got: T;
+          try {
+            got = await read(t);
+          } catch (err) {
+            if (stillSame()) {
+              keymap.forgetBank();
+              keymap.reloadForgotten(true); // the board may have switched all the same: layer 0 must be read again too
+            }
+            throw err;
+          }
+          if (!stillSame()) return false;
           boardValue.set(key, got);
           state.value = got;
+          keymap.forgetBank();
+          try {
+            await device.readLayer0(t);
+          } catch {
+            if (stillSame()) device.setLayer0([]);
+          }
+          if (!stillSame()) return false;
+          keymap.reloadForgotten();
           return got === v;
         },
         // Not saved: show what the keyboard really has, unless a newer change is already showing.
@@ -236,9 +280,9 @@ export const useSettingsStore = defineStore('settings', () => {
   }
 
   const setSystemMode = setting('systemMode', msg('settings.systemMode'), systemMode,
-    (t, v) => t.setSystemMode(v), (t) => t.getSystemMode());
+    (t, v) => t.setSystemMode(v), (t) => t.getSystemMode(), { bankSwitch: true });
   const setRgbSleep = setting('rgbSleep', msg('settings.rgbSleep'), rgbSleep,
-    (t, v) => t.setRgbSleep(v), (t) => t.getRgbSleep(), { kind: 'rgbSleep', target: 'rgbSleep' });
+    (t, v) => t.setRgbSleep(v), (t) => t.getRgbSleep(), { generic: { kind: 'rgbSleep', target: 'rgbSleep' } });
   const setShakeOptimization = setting('shakeOptimization', msg('settings.shakeOptimization'), shakeOptimization,
     (t, v) => t.setShakeOptimization(v), (t) => t.getShakeOptimization());
 
