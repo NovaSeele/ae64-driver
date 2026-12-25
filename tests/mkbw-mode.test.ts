@@ -38,7 +38,7 @@ import { useDeviceStore } from '../src/stores/device';
 import { useKeymapStore } from '../src/stores/keymap';
 import { useLightingStore } from '../src/stores/lighting';
 import { usePerformanceStore } from '../src/stores/performance';
-import { useSyncStore } from '../src/stores/sync';
+import { PermanentSyncError, useSyncStore } from '../src/stores/sync';
 import { useToast } from '../src/components/ui/toast';
 import { setLocale } from '../src/i18n/locale';
 import { t as tr } from '../src/i18n/vi';
@@ -1662,5 +1662,194 @@ describe('MODE-3 i18n texts (vi, en, zh)', () => {
     expect(zh['mkbw.replug.otherMode']).toBe('{k} 个值属于 {mode} 模式。请在键盘上切换模式后重新检查。');
     expect(zh['mkbw.restore.whyOtherMode']).toBe('备份属于 {a} 模式，而键盘处于 {b} 模式。请在键盘上切换模式后再恢复。');
     expect(zh['mkbw.restore.whyModeChanged']).toBe('键盘已切换到 {mode} 模式。');
+  });
+});
+
+// ============================================================================
+// 8. N1 (generic runner modeGuard.after): dropped keymap counts & stop toast preservation
+// ============================================================================
+describe('N1 (generic runner modeGuard.after): dropped keymap counts and stop-toast preservation', () => {
+  it('generic modeGuard.after: 2 more edits queued meanwhile -> Check 3 keys + Dropped 2 to Windows keymap', async () => {
+    setLocale('en');
+    const { mock, device, mkbw, keymap, sync } = await connectG60({ keymapBanks: true });
+    await keymap.load();
+    const ks = device.keys.filter((k) => k.row === 2).slice(0, 5);
+
+    const origCommit = mock.commit.bind(mock);
+    vi.spyOn(mock, 'commit').mockImplementationOnce(async (g) => {
+      await origCommit(g);
+      mock.setHardwareSystemMode(1);
+      keymap.applyKeycode([ks[3].id, ks[4].id], 0x0006);
+    });
+
+    clearToasts();
+    keymap.applyKeycode([ks[0].id, ks[1].id, ks[2].id], 0x0005);
+    await sync.flush();
+
+    expect(mkbw.boardStop).toBeNull();
+    expect(mkbw.sessionStop).toBeNull();
+    expect(mkbw.journal).toEqual([]);
+    expect(device.keyboardMode).toBe(1);
+    expect(sync.state).toBe('saved');
+    expect(sync.pendingCount()).toBe(0);
+    expect(useToast().items.value).toHaveLength(1);
+    expect(useToast().items.value[0].kind).toBe('warn');
+    expect(useToast().items.value[0].text).toBe(
+      `${tr('sync.modeSwitchedWhileSaving', { mode: tr('settings.systemModeMac'), k: 3 })} ${tr('device.keyboardModeAlsoDropped', { mode: tr('settings.systemModeWin'), k: 2 })}`,
+    );
+    assertNeverSent020402(mock);
+  });
+
+  it('generic modeGuard.after: first write dropped unwritten (rule (a)) -> Check 2 keys + Dropped 1, 1 warn toast only', async () => {
+    setLocale('en');
+    const { mock, device, mkbw, keymap, sync } = await connectG60({ keymapBanks: true });
+    await keymap.load();
+    const ks = device.keys.filter((k) => k.row === 2).slice(0, 3);
+
+    const origSet = mock.setKeycode.bind(mock);
+    let calls = 0;
+    vi.spyOn(mock, 'setKeycode').mockImplementation(async (pos, code, layer) => {
+      calls++;
+      if (calls === 1) throw new PermanentSyncError('rule-a refusal');
+      return origSet(pos, code, layer);
+    });
+    const origCommit = mock.commit.bind(mock);
+    vi.spyOn(mock, 'commit').mockImplementationOnce(async (g) => {
+      await origCommit(g);
+      mock.setHardwareSystemMode(1);
+    });
+
+    clearToasts();
+    keymap.applyKeycode(ks.map((k) => k.id), 0x0005);
+    await sync.flush().catch(() => undefined);
+
+    expect(mkbw.boardStop).toBeNull();
+    expect(mkbw.sessionStop).toBeNull();
+    expect(mkbw.journal).toEqual([]);
+    expect(device.keyboardMode).toBe(1);
+    expect(sync.state).toBe('saved');
+    expect(sync.pendingCount()).toBe(0);
+    expect(useToast().items.value).toHaveLength(1);
+    expect(useToast().items.value[0].kind).toBe('warn');
+    expect(useToast().items.value[0].text).toBe(
+      `${tr('sync.modeSwitchedWhileSaving', { mode: tr('settings.systemModeMac'), k: 2 })} ${tr('device.keyboardModeAlsoDropped', { mode: tr('settings.systemModeWin'), k: 1 })}`,
+    );
+    assertNeverSent020402(mock);
+  });
+
+  it('generic modeGuard.after: rule (a) dropped write + newer queued edit on the same key + another key -> Check 2 keys + Dropped 2 (counts once)', async () => {
+    setLocale('en');
+    const { mock, device, mkbw, keymap, sync } = await connectG60({ keymapBanks: true });
+    await keymap.load();
+    const ks = device.keys.filter((k) => k.row === 2).slice(0, 4);
+
+    const origSet = mock.setKeycode.bind(mock);
+    let calls = 0;
+    vi.spyOn(mock, 'setKeycode').mockImplementation(async (pos, code, layer) => {
+      calls++;
+      if (calls === 1) throw new PermanentSyncError('rule-a refusal');
+      return origSet(pos, code, layer);
+    });
+    const origCommit = mock.commit.bind(mock);
+    vi.spyOn(mock, 'commit').mockImplementationOnce(async (g) => {
+      await origCommit(g);
+      mock.setHardwareSystemMode(1);
+      // Re-edit ks[0] (same key that failed rule (a)) and edit ks[3] (new key).
+      keymap.applyKeycode([ks[0].id, ks[3].id], 0x0006);
+    });
+
+    clearToasts();
+    keymap.applyKeycode([ks[0].id, ks[1].id, ks[2].id], 0x0005);
+    await sync.flush().catch(() => undefined);
+
+    expect(mkbw.boardStop).toBeNull();
+    expect(mkbw.sessionStop).toBeNull();
+    expect(device.keyboardMode).toBe(1);
+    expect(sync.state).toBe('saved');
+    expect(sync.pendingCount()).toBe(0);
+    expect(useToast().items.value).toHaveLength(1);
+    expect(useToast().items.value[0].kind).toBe('warn');
+    expect(useToast().items.value[0].text).toBe(
+      `${tr('sync.modeSwitchedWhileSaving', { mode: tr('settings.systemModeMac'), k: 2 })} ${tr('device.keyboardModeAlsoDropped', { mode: tr('settings.systemModeWin'), k: 2 })}`,
+    );
+    assertNeverSent020402(mock);
+  });
+
+  it('generic batch ending in a stop keeps its stop toast only (D50-3 mode stop & Step 7 unexpected stop after modeGuard.after)', async () => {
+    setLocale('en');
+
+    // A. D50-3 read-back mismatch due to mode switch with extra keymap edits queued -> stop toast ONLY.
+    {
+      const { mock, device, mkbw, keymap, sync } = await connectG60({ keymapBanks: true });
+      await keymap.load();
+      const ks = device.keys.filter((k) => k.row === 2).slice(0, 4);
+
+      const origSet = mock.setKeycode.bind(mock);
+      let calls = 0;
+      vi.spyOn(mock, 'setKeycode').mockImplementation(async (pos, code, layer) => {
+        calls++;
+        await origSet(pos, code, layer);
+        if (calls === 2) {
+          mock.setHardwareSystemMode(1);
+          ramBankOf(mock, 1)[layer][pos.row][pos.col] = 0x001a;
+          keymap.applyKeycode([ks[2].id, ks[3].id], 0x0007);
+        }
+      });
+
+      clearToasts();
+      keymap.applyKeycode([ks[0].id, ks[1].id], 0x0005);
+      await sync.flush().catch(() => undefined);
+
+      expect(mkbw.sessionStop).not.toBeNull();
+      expect(device.keyboardMode).toBe(1);
+      expect(useToast().items.value).toHaveLength(1);
+      expect(useToast().items.value[0].kind).toBe('error');
+      expect(useToast().items.value[0].text).toBe(tr('mkbw.stop.modeToast', { mode: tr('settings.systemModeMac') }));
+      assertNeverSent020402(mock);
+      await device.disconnect({ flush: false });
+    }
+
+    // B. Step 6b catches modeGuard.after, then Step 7 storage save fails -> storage session stop toast ONLY (no modeSwitchedWhileSaving toast).
+    {
+      setActivePinia(createPinia());
+      localStorage.clear();
+      clearToasts();
+      const { mock, device, mkbw, keymap, sync } = await connectG60({ keymapBanks: true });
+      await keymap.load();
+      const ks = device.keys.filter((k) => k.row === 2).slice(0, 3);
+
+      const origCommit = mock.commit.bind(mock);
+      vi.spyOn(mock, 'commit').mockImplementationOnce(async (g) => {
+        await origCommit(g);
+        mock.setHardwareSystemMode(1);
+        keymap.applyKeycode([ks[2].id], 0x0006);
+      });
+      // Make localStorage.setItem fail in Step 7 (journalRemove) right after Step 6b sets modeGuard.after.
+      const origGetMode = mock.getSystemMode.bind(mock);
+      let modeReads = 0;
+      let setItemSpy: ReturnType<typeof vi.spyOn> | undefined;
+      vi.spyOn(mock, 'getSystemMode').mockImplementation(async () => {
+        modeReads++;
+        const res = await origGetMode();
+        if (modeReads === 2) {
+          setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+            throw new Error('storage boom in step 7');
+          });
+        }
+        return res;
+      });
+
+      clearToasts();
+      keymap.applyKeycode([ks[0].id, ks[1].id], 0x0005);
+      await sync.flush().catch(() => undefined);
+      setItemSpy?.mockRestore();
+
+      expect(mkbw.sessionStop?.kind).toBe('storage');
+      expect(device.keyboardMode).toBe(1);
+      expect(useToast().items.value).toHaveLength(1);
+      expect(useToast().items.value[0].kind).toBe('error');
+      expect(useToast().items.value[0].text).toBe(tr('mkbw.storage.stopSaveFailed'));
+      assertNeverSent020402(mock);
+    }
   });
 });

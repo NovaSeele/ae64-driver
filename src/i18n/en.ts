@@ -72,6 +72,7 @@ const baseEn: Record<keyof typeof base, string> = {
   'device.keyboardSwitchedAlsoDropped': 'Dropped {k|# unsaved change|# unsaved changes} to profile {m}.',
   'device.keyboardMode': 'The keyboard switched to {mode} mode by itself.',
   'device.keyboardModeDropped': 'The keyboard switched to {mode} mode. {k|# unsaved keymap change|# unsaved keymap changes} {k|was|were} dropped.',
+  'device.keyboardModeAlsoDropped': 'Dropped {k|# unsaved change|# unsaved changes} to the {mode} keymap.',
   'device.busyWith': 'Running {what}: switch profiles once it is done.',
   'device.busy': 'The app is busy with the keyboard: try again once it is done.',
   'connect.title': 'Connect keyboard',

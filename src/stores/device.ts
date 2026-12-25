@@ -1335,6 +1335,7 @@ export const useDeviceStore = defineStore('device', () => {
     if (opts?.from !== undefined && opts.from !== keyboardMode.value) return;
     if (real === keyboardMode.value && dropped === 0 && opts?.message === undefined) return;
     const mine = session;
+    const left = keyboardMode.value ?? (real === 1 ? 0 : 1);
     modeReads.value = 'yes';
     keyboardMode.value = real;
     const k = dropped + useSyncStore().dropKeymap();
@@ -1344,8 +1345,9 @@ export const useDeviceStore = defineStore('device', () => {
     adoptSettingsMode(real);
     if (!opts?.quiet) {
       const modeName = msg(real === 1 ? 'settings.systemModeMac' : 'settings.systemModeWin');
+      const leftName = msg(left === 1 ? 'settings.systemModeMac' : 'settings.systemModeWin');
       const text = opts?.message !== undefined
-        ? opts.message
+        ? (k > 0 ? `${opts.message} ${formatMessage(msg('device.keyboardModeAlsoDropped', { mode: leftName, k }))}` : opts.message)
         : k > 0
           ? formatMessage(msg('device.keyboardModeDropped', { mode: modeName, k }))
           : formatMessage(msg('device.keyboardMode', { mode: modeName }));

@@ -16,10 +16,11 @@ import { createGenericMock, type GenericMockOptions, type GenericMockTransport }
 import { isWriteCommand } from '../src/protocol/safety';
 import { PROFILE_POLL_MS, pollKind, useDeviceStore } from '../src/stores/device';
 import { useKeymapStore } from '../src/stores/keymap';
+import { usePerformanceStore } from '../src/stores/performance';
 import { useSettingsStore } from '../src/stores/settings';
 import { useLightingStore } from '../src/stores/lighting';
 import { useHistoryStore } from '../src/stores/history';
-import { useSyncStore, type SyncJob } from '../src/stores/sync';
+import { ReportedError, useSyncStore, type SyncJob } from '../src/stores/sync';
 import { RestoreRefusedError, useDiagnosticsStore } from '../src/stores/diagnostics';
 import { useSelectionStore } from '../src/stores/selection';
 import { useMkbwStore } from '../src/stores/mkbw';
@@ -1466,11 +1467,11 @@ describe('M4 (AE64): post-verify 02 04 01 catches mid-batch mode switch', () => 
     await sync.flush().catch(() => undefined);
     await waitKeymapReady();
 
-    // Only 2 of the 3 keymap jobs were written (k = 2); 1st failed write and extra queued edit dropped silently.
+    // Only 2 of the 3 keymap jobs were written (k = 2); 1st failed write and extra queued edit both reported as dropped (2).
     expect(toast.items.value).toHaveLength(1);
     expect(toast.items.value[0].kind).toBe('warn');
     expect(toast.items.value[0].text).toBe(
-      t('sync.modeSwitchedWhileSaving', { mode: t('settings.systemModeMac'), k: 2 }),
+      `${t('sync.modeSwitchedWhileSaving', { mode: t('settings.systemModeMac'), k: 2 })} ${t('device.keyboardModeAlsoDropped', { mode: t('settings.systemModeWin'), k: 2 })}`,
     );
     // Unrelated lighting job stays pending retry (state = 'error'), keymap jobs are gone.
     expect(sync.state).toBe('error');
@@ -2341,5 +2342,513 @@ describe('G1–G15: review fault-injection gap coverage', () => {
     staleJob!.onDrop!('stale');
     expect(keymap.values[0][lwinKey.id]).toBe(0x0005);
     expect(device.layer0[lwinKey.id]).toBe(0x0005);
+  });
+});
+
+describe('N1 & N2 (REVIEW-MODE2-FIXES-ad3d3c8): dropped-edit counts after mid-batch switch & disconnect during follow', () => {
+  it('N1 texts & followKeyboardMode: device.keyboardModeAlsoDropped in vi, en (singular/plural), zh; left mode (known & null); quiet stays silent', async () => {
+    await setLocale('vi');
+    expect(t('device.keyboardModeAlsoDropped', { mode: t('settings.systemModeWin'), k: 1 })).toBe(
+      '1 thay đổi chưa lưu của keymap Windows đã bỏ.',
+    );
+    expect(t('device.keyboardModeAlsoDropped', { mode: t('settings.systemModeMac'), k: 2 })).toBe(
+      '2 thay đổi chưa lưu của keymap macOS đã bỏ.',
+    );
+
+    await setLocale('en');
+    expect(t('device.keyboardModeAlsoDropped', { mode: t('settings.systemModeWin'), k: 1 })).toBe(
+      'Dropped 1 unsaved change to the Windows keymap.',
+    );
+    expect(t('device.keyboardModeAlsoDropped', { mode: t('settings.systemModeMac'), k: 2 })).toBe(
+      'Dropped 2 unsaved changes to the macOS keymap.',
+    );
+
+    expect(await setLocale('zh')).toBe('ok');
+    expect(t('device.keyboardModeAlsoDropped', { mode: t('settings.systemModeWin'), k: 1 })).toBe(
+      'Windows 键位的 1 项未保存更改已放弃。',
+    );
+    expect(t('device.keyboardModeAlsoDropped', { mode: t('settings.systemModeMac'), k: 2 })).toBe(
+      'macOS 键位的 2 项未保存更改已放弃。',
+    );
+
+    await setLocale('en');
+    const mock = await connectAe64(true);
+    const device = useDeviceStore();
+    const toast = useToast();
+    const warnMsg = 'Base warning.';
+
+    // 1. keyboardMode = 0 -> real = 1 => left mode is Windows.
+    device.noteKeyboardMode(0);
+    clearToasts();
+    mock.handle([0x02, 0x04, 0x02, 0x01]);
+    await device.followKeyboardMode(1, 2, { message: warnMsg });
+    expect(toast.items.value.map((x) => x.text)).toEqual([
+      `${warnMsg} Dropped 2 unsaved changes to the Windows keymap.`,
+    ]);
+
+    // 2. keyboardMode = 1 -> real = 0 => left mode is macOS.
+    clearToasts();
+    mock.handle([0x02, 0x04, 0x02, 0x00]);
+    await device.followKeyboardMode(0, 1, { message: warnMsg });
+    expect(toast.items.value.map((x) => x.text)).toEqual([
+      `${warnMsg} Dropped 1 unsaved change to the macOS keymap.`,
+    ]);
+
+    // 3. keyboardMode = null -> real = 1 => left mode is the other of 0/1 (Windows).
+    device.forgetKeyboardMode();
+    expect(device.keyboardMode).toBeNull();
+    clearToasts();
+    mock.handle([0x02, 0x04, 0x02, 0x01]);
+    await device.followKeyboardMode(1, 1, { message: warnMsg });
+    expect(toast.items.value.map((x) => x.text)).toEqual([
+      `${warnMsg} Dropped 1 unsaved change to the Windows keymap.`,
+    ]);
+
+    // 4. keyboardMode = null -> real = 0 => left mode is the other of 0/1 (macOS).
+    device.forgetKeyboardMode();
+    clearToasts();
+    mock.handle([0x02, 0x04, 0x02, 0x00]);
+    await device.followKeyboardMode(0, 2, { message: warnMsg });
+    expect(toast.items.value.map((x) => x.text)).toEqual([
+      `${warnMsg} Dropped 2 unsaved changes to the macOS keymap.`,
+    ]);
+
+    // 5. quiet stays silent even with message and dropped > 0.
+    clearToasts();
+    mock.handle([0x02, 0x04, 0x02, 0x01]);
+    await device.followKeyboardMode(1, 3, { message: warnMsg, quiet: true });
+    expect(toast.items.value).toEqual([]);
+  });
+
+  it('N1 table (4 cells): 3 keys saved, keyboard switches at 3rd write (profile / mode × 2 more edits / first write failed, incl. attempt 3 drop)', async () => {
+    await setLocale('en');
+
+    // Cell (1, 1): Profile switch × 2 more edits made meanwhile -> Check 3 changes + Dropped 2 to profile 1.
+    {
+      const mock = await connectAe64(true);
+      const device = useDeviceStore();
+      const perf = usePerformanceStore();
+      const sync = useSyncStore();
+      const toast = useToast();
+      await perf.load();
+
+      const ks = device.keys.filter((k) => k.row === 2).slice(0, 5);
+      const origSet = MockTransport.prototype.setPerformance;
+      let writes = 0;
+      vi.spyOn(mock, 'setPerformance').mockImplementation(async (...a) => {
+        writes++;
+        if (writes === 3) {
+          mock.handle([0x02, 0x03, 0x02, 1]);
+          perf.apply([ks[3].id, ks[4].id], () => ({ rtPress: 0.5 }), 'RT press');
+        }
+        return origSet.apply(mock, a);
+      });
+
+      clearToasts();
+      perf.apply([ks[0].id, ks[1].id, ks[2].id], () => ({ rtPress: 0.4 }), 'RT press');
+      await sync.flush().catch(() => undefined);
+
+      expect(device.activeProfile).toBe(1);
+      expect(sync.state).toBe('saved');
+      expect(sync.pendingCount()).toBe(0);
+      expect(toast.items.value).toHaveLength(1);
+      expect(toast.items.value[0].kind).toBe('warn');
+      expect(toast.items.value[0].text).toBe(
+        `${t('sync.switchedWhileSaving', { n: 2, k: 3 })} ${t('device.keyboardSwitchedAlsoDropped', { m: 1, k: 2 })}`,
+      );
+      await device.disconnect({ flush: false });
+    }
+
+    // Cell (1, 2): Mode switch × 2 more edits made meanwhile -> Check 3 keys + Dropped 2 to Windows keymap.
+    {
+      setActivePinia(createPinia());
+      clearToasts();
+      const mock = await connectAe64(true);
+      const device = useDeviceStore();
+      const keymap = useKeymapStore();
+      const sync = useSyncStore();
+      const toast = useToast();
+      await keymap.load();
+
+      const ks = device.keys.filter((k) => k.row === 2).slice(0, 5);
+      const origSet = MockTransport.prototype.setKeycode;
+      let writes = 0;
+      vi.spyOn(mock, 'setKeycode').mockImplementation(async (pos, code, layer) => {
+        writes++;
+        if (writes === 3) {
+          mock.handle([0x02, 0x04, 0x02, 1]);
+          keymap.applyKeycode([ks[3].id, ks[4].id], 0x003b);
+        }
+        return origSet.call(mock, pos, code, layer);
+      });
+
+      clearToasts();
+      keymap.applyKeycode([ks[0].id, ks[1].id, ks[2].id], 0x003a);
+      await sync.flush().catch(() => undefined);
+      await waitKeymapReady();
+
+      expect(device.keyboardMode).toBe(1);
+      expect(sync.state).toBe('saved');
+      expect(sync.pendingCount()).toBe(0);
+      expect(toast.items.value).toHaveLength(1);
+      expect(toast.items.value[0].kind).toBe('warn');
+      expect(toast.items.value[0].text).toBe(
+        `${t('sync.modeSwitchedWhileSaving', { mode: t('settings.systemModeMac'), k: 3 })} ${t('device.keyboardModeAlsoDropped', { mode: t('settings.systemModeWin'), k: 2 })}`,
+      );
+      await device.disconnect({ flush: false });
+    }
+
+    // Cell (2, 1a): Profile switch × first write failed (attempt 1 retry) -> Check 2 changes + Dropped 1 to profile 1.
+    {
+      setActivePinia(createPinia());
+      clearToasts();
+      const mock = await connectAe64(true);
+      const device = useDeviceStore();
+      const perf = usePerformanceStore();
+      const sync = useSyncStore();
+      const toast = useToast();
+      await perf.load();
+
+      const ks = device.keys.filter((k) => k.row === 2).slice(0, 3);
+      const origSet = MockTransport.prototype.setPerformance;
+      let writes = 0;
+      vi.spyOn(mock, 'setPerformance').mockImplementation(async (...a) => {
+        writes++;
+        if (writes === 1) throw new Error('first perf write failed');
+        if (writes === 3) mock.handle([0x02, 0x03, 0x02, 1]);
+        return origSet.apply(mock, a);
+      });
+
+      clearToasts();
+      perf.apply(ks.map((k) => k.id), () => ({ rtPress: 0.4 }), 'RT press');
+      await sync.flush().catch(() => undefined);
+
+      expect(device.activeProfile).toBe(1);
+      expect(sync.state).toBe('saved');
+      expect(sync.pendingCount()).toBe(0);
+      expect(toast.items.value).toHaveLength(1);
+      expect(toast.items.value[0].kind).toBe('warn');
+      expect(toast.items.value[0].text).toBe(
+        `${t('sync.switchedWhileSaving', { n: 2, k: 2 })} ${t('device.keyboardSwitchedAlsoDropped', { m: 1, k: 1 })}`,
+      );
+      await device.disconnect({ flush: false });
+    }
+
+    // Cell (2, 1b): Profile switch × first write failed on last attempt (attempt 3 -> dropped[]) -> Check 2 + Dropped 1, NO separate drop toast.
+    {
+      setActivePinia(createPinia());
+      clearToasts();
+      const mock = await connectAe64(true);
+      const device = useDeviceStore();
+      const perf = usePerformanceStore();
+      const sync = useSyncStore();
+      const toast = useToast();
+      await perf.load();
+
+      const ks = device.keys.filter((k) => k.row === 2).slice(0, 3);
+      const origSet = MockTransport.prototype.setPerformance;
+      let calls = 0;
+      vi.spyOn(mock, 'setPerformance').mockImplementation(async (...a) => {
+        calls++;
+        if (calls <= 3) throw new Error('transient'); // ks[0] fails attempt 1, 2, and 3
+        if (calls === 5) mock.handle([0x02, 0x03, 0x02, 1]);
+        return origSet.apply(mock, a);
+      });
+
+      perf.apply([ks[0].id], () => ({ rtPress: 0.4 }), 'RT press');
+      await sync.flush().catch(() => undefined); // attempt 1 fails
+      await sync.flush().catch(() => undefined); // attempt 2 fails
+      clearToasts();
+      perf.apply([ks[1].id, ks[2].id], () => ({ rtPress: 0.4 }), 'RT press');
+      await sync.flush().catch(() => undefined); // attempt 3: ks[0] drops unwritten, ks[1..2] write, switch at ks[2]
+
+      expect(device.activeProfile).toBe(1);
+      expect(sync.state).toBe('saved');
+      expect(sync.pendingCount()).toBe(0);
+      expect(toast.items.value).toHaveLength(1);
+      expect(toast.items.value[0].kind).toBe('warn');
+      expect(toast.items.value[0].text).toBe(
+        `${t('sync.switchedWhileSaving', { n: 2, k: 2 })} ${t('device.keyboardSwitchedAlsoDropped', { m: 1, k: 1 })}`,
+      );
+      await device.disconnect({ flush: false });
+    }
+
+    // Cell (2, 2a): Mode switch × first write failed (attempt 1 retry) -> Check 2 keys + Dropped 1 to Windows keymap.
+    {
+      setActivePinia(createPinia());
+      clearToasts();
+      const mock = await connectAe64(true);
+      const device = useDeviceStore();
+      const keymap = useKeymapStore();
+      const sync = useSyncStore();
+      const toast = useToast();
+      await keymap.load();
+
+      const ks = device.keys.filter((k) => k.row === 2).slice(0, 3);
+      const origSet = MockTransport.prototype.setKeycode;
+      let writes = 0;
+      vi.spyOn(mock, 'setKeycode').mockImplementation(async (pos, code, layer) => {
+        writes++;
+        if (writes === 1) throw new Error('first keymap write failed');
+        if (writes === 3) mock.handle([0x02, 0x04, 0x02, 1]);
+        return origSet.call(mock, pos, code, layer);
+      });
+
+      clearToasts();
+      keymap.applyKeycode(ks.map((k) => k.id), 0x003a);
+      await sync.flush().catch(() => undefined);
+      await waitKeymapReady();
+
+      expect(device.keyboardMode).toBe(1);
+      expect(sync.state).toBe('saved');
+      expect(sync.pendingCount()).toBe(0);
+      expect(toast.items.value).toHaveLength(1);
+      expect(toast.items.value[0].kind).toBe('warn');
+      expect(toast.items.value[0].text).toBe(
+        `${t('sync.modeSwitchedWhileSaving', { mode: t('settings.systemModeMac'), k: 2 })} ${t('device.keyboardModeAlsoDropped', { mode: t('settings.systemModeWin'), k: 1 })}`,
+      );
+      await device.disconnect({ flush: false });
+    }
+
+    // Cell (2, 2b): Mode switch × first write failed on last attempt (attempt 3 -> dropped[]) -> Check 2 + Dropped 1, NO separate drop toast.
+    {
+      setActivePinia(createPinia());
+      clearToasts();
+      const mock = await connectAe64(true);
+      const device = useDeviceStore();
+      const keymap = useKeymapStore();
+      const sync = useSyncStore();
+      const toast = useToast();
+      await keymap.load();
+
+      const ks = device.keys.filter((k) => k.row === 2).slice(0, 3);
+      const origSet = MockTransport.prototype.setKeycode;
+      let calls = 0;
+      vi.spyOn(mock, 'setKeycode').mockImplementation(async (pos, code, layer) => {
+        calls++;
+        if (calls <= 3) throw new Error('transient'); // ks[0] fails attempt 1, 2, and 3
+        if (calls === 5) mock.handle([0x02, 0x04, 0x02, 1]);
+        return origSet.call(mock, pos, code, layer);
+      });
+
+      keymap.applyKeycode([ks[0].id], 0x003a);
+      await sync.flush().catch(() => undefined); // attempt 1 fails
+      await sync.flush().catch(() => undefined); // attempt 2 fails
+      clearToasts();
+      keymap.applyKeycode([ks[1].id, ks[2].id], 0x003a);
+      await sync.flush().catch(() => undefined); // attempt 3: ks[0] drops unwritten, ks[1..2] write, switch at ks[2]
+      await waitKeymapReady();
+
+      expect(device.keyboardMode).toBe(1);
+      expect(sync.state).toBe('saved');
+      expect(sync.pendingCount()).toBe(0);
+      expect(toast.items.value).toHaveLength(1);
+      expect(toast.items.value[0].kind).toBe('warn');
+      expect(toast.items.value[0].text).toBe(
+        `${t('sync.modeSwitchedWhileSaving', { mode: t('settings.systemModeMac'), k: 2 })} ${t('device.keyboardModeAlsoDropped', { mode: t('settings.systemModeWin'), k: 1 })}`,
+      );
+    }
+  });
+
+  it('N1 overlap: failed write + newer queued edit on the same key counts once (profile & mode, retry & attempt 3)', async () => {
+    await setLocale('en');
+
+    // 1. Profile switch: ks[0] fails write (retry) AND ks[0] + ks[3] queued meanwhile -> wrote=2, dropped=2 (NOT 3).
+    {
+      const mock = await connectAe64(true);
+      const device = useDeviceStore();
+      const perf = usePerformanceStore();
+      const sync = useSyncStore();
+      const toast = useToast();
+      await perf.load();
+
+      const ks = device.keys.filter((k) => k.row === 2).slice(0, 4);
+      const origSet = MockTransport.prototype.setPerformance;
+      let writes = 0;
+      vi.spyOn(mock, 'setPerformance').mockImplementation(async (...a) => {
+        writes++;
+        if (writes === 1) throw new Error('ks0 failed');
+        if (writes === 3) {
+          mock.handle([0x02, 0x03, 0x02, 1]);
+          perf.apply([ks[0].id, ks[3].id], () => ({ rtPress: 0.6 }), 'RT press');
+        }
+        return origSet.apply(mock, a);
+      });
+
+      clearToasts();
+      perf.apply([ks[0].id, ks[1].id, ks[2].id], () => ({ rtPress: 0.4 }), 'RT press');
+      await sync.flush().catch(() => undefined);
+
+      expect(toast.items.value).toHaveLength(1);
+      expect(toast.items.value[0].text).toBe(
+        `${t('sync.switchedWhileSaving', { n: 2, k: 2 })} ${t('device.keyboardSwitchedAlsoDropped', { m: 1, k: 2 })}`,
+      );
+      await device.disconnect({ flush: false });
+    }
+
+    // 2. Profile switch: ks[0] fails attempt 3 (dropped[]) AND ks[0] + ks[3] queued meanwhile -> wrote=2, dropped=2 (NOT 3).
+    {
+      setActivePinia(createPinia());
+      clearToasts();
+      const mock = await connectAe64(true);
+      const device = useDeviceStore();
+      const perf = usePerformanceStore();
+      const sync = useSyncStore();
+      const toast = useToast();
+      await perf.load();
+
+      const ks = device.keys.filter((k) => k.row === 2).slice(0, 4);
+      const origSet = MockTransport.prototype.setPerformance;
+      let calls = 0;
+      vi.spyOn(mock, 'setPerformance').mockImplementation(async (...a) => {
+        calls++;
+        if (calls <= 3) throw new Error('ks0 transient');
+        if (calls === 5) {
+          mock.handle([0x02, 0x03, 0x02, 1]);
+          perf.apply([ks[0].id, ks[3].id], () => ({ rtPress: 0.6 }), 'RT press');
+        }
+        return origSet.apply(mock, a);
+      });
+
+      perf.apply([ks[0].id], () => ({ rtPress: 0.4 }), 'RT press');
+      await sync.flush().catch(() => undefined);
+      await sync.flush().catch(() => undefined);
+      clearToasts();
+      perf.apply([ks[1].id, ks[2].id], () => ({ rtPress: 0.4 }), 'RT press');
+      await sync.flush().catch(() => undefined);
+
+      expect(toast.items.value).toHaveLength(1);
+      expect(toast.items.value[0].text).toBe(
+        `${t('sync.switchedWhileSaving', { n: 2, k: 2 })} ${t('device.keyboardSwitchedAlsoDropped', { m: 1, k: 2 })}`,
+      );
+      await device.disconnect({ flush: false });
+    }
+
+    // 3. Mode switch: ks[0] fails write (retry) AND ks[0] + ks[3] queued meanwhile -> wrote=2, dropped=2 (NOT 3).
+    {
+      setActivePinia(createPinia());
+      clearToasts();
+      const mock = await connectAe64(true);
+      const device = useDeviceStore();
+      const keymap = useKeymapStore();
+      const sync = useSyncStore();
+      const toast = useToast();
+      await keymap.load();
+
+      const ks = device.keys.filter((k) => k.row === 2).slice(0, 4);
+      const origSet = MockTransport.prototype.setKeycode;
+      let writes = 0;
+      vi.spyOn(mock, 'setKeycode').mockImplementation(async (pos, code, layer) => {
+        writes++;
+        if (writes === 1) throw new Error('ks0 failed');
+        if (writes === 3) {
+          mock.handle([0x02, 0x04, 0x02, 1]);
+          keymap.applyKeycode([ks[0].id, ks[3].id], 0x003c);
+        }
+        return origSet.call(mock, pos, code, layer);
+      });
+
+      clearToasts();
+      keymap.applyKeycode([ks[0].id, ks[1].id, ks[2].id], 0x003a);
+      await sync.flush().catch(() => undefined);
+      await waitKeymapReady();
+
+      expect(toast.items.value).toHaveLength(1);
+      expect(toast.items.value[0].text).toBe(
+        `${t('sync.modeSwitchedWhileSaving', { mode: t('settings.systemModeMac'), k: 2 })} ${t('device.keyboardModeAlsoDropped', { mode: t('settings.systemModeWin'), k: 2 })}`,
+      );
+      await device.disconnect({ flush: false });
+    }
+
+    // 4. Mode switch: ks[0] fails attempt 3 (dropped[]) AND ks[0] + ks[3] queued meanwhile -> wrote=2, dropped=2 (NOT 3).
+    {
+      setActivePinia(createPinia());
+      clearToasts();
+      const mock = await connectAe64(true);
+      const device = useDeviceStore();
+      const keymap = useKeymapStore();
+      const sync = useSyncStore();
+      const toast = useToast();
+      await keymap.load();
+
+      const ks = device.keys.filter((k) => k.row === 2).slice(0, 4);
+      const origSet = MockTransport.prototype.setKeycode;
+      let calls = 0;
+      vi.spyOn(mock, 'setKeycode').mockImplementation(async (pos, code, layer) => {
+        calls++;
+        if (calls <= 3) throw new Error('ks0 transient');
+        if (calls === 5) {
+          mock.handle([0x02, 0x04, 0x02, 1]);
+          keymap.applyKeycode([ks[0].id, ks[3].id], 0x003c);
+        }
+        return origSet.call(mock, pos, code, layer);
+      });
+
+      keymap.applyKeycode([ks[0].id], 0x003a);
+      await sync.flush().catch(() => undefined);
+      await sync.flush().catch(() => undefined);
+      clearToasts();
+      keymap.applyKeycode([ks[1].id, ks[2].id], 0x003a);
+      await sync.flush().catch(() => undefined);
+      await waitKeymapReady();
+
+      expect(toast.items.value).toHaveLength(1);
+      expect(toast.items.value[0].text).toBe(
+        `${t('sync.modeSwitchedWhileSaving', { mode: t('settings.systemModeMac'), k: 2 })} ${t('device.keyboardModeAlsoDropped', { mode: t('settings.systemModeWin'), k: 2 })}`,
+      );
+    }
+  });
+
+  it('N2: connection lost during followKeyboardMode(modeGuard.after) with a lighting job waiting for retry -> state saved, pendingCount 0, flush rejects with sync.lost', async () => {
+    const mock = await connectAe64(true);
+    const device = useDeviceStore();
+    const keymap = useKeymapStore();
+    const lighting = useLightingStore();
+    const sync = useSyncStore();
+
+    await keymap.load();
+    await lighting.load();
+
+    // Flip mode during keymap write so modeGuard.after === 1.
+    const origSetKeycode = MockTransport.prototype.setKeycode;
+    vi.spyOn(mock, 'setKeycode').mockImplementationOnce(async (pos, code, layer) => {
+      mock.handle([0x02, 0x04, 0x02, 1]);
+      return origSetKeycode.call(mock, pos, code, layer);
+    });
+    // Lighting verify mismatches so lighting stays in `retry`.
+    const origGetBase = MockTransport.prototype.getLightingBase;
+    vi.spyOn(mock, 'getLightingBase').mockImplementationOnce(async (area) => {
+      const base = await origGetBase.call(mock, area);
+      return { ...base, brightness: (base.brightness + 15) % 100 };
+    });
+    // Lose connection inside followKeyboardMode's layer-0 read.
+    vi.spyOn(mock, 'getKeymapRow').mockImplementationOnce(async () => {
+      mock.unplug();
+      throw new Error('gone');
+    });
+
+    keymap.applyKeycode([KEY_Q.id], 0x003a);
+    lighting.applyBase(0, { brightness: 45 }, 'brightness');
+
+    let caught: unknown = null;
+    try {
+      await sync.flush();
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(ReportedError);
+    expect((caught as Error).message).toBe(t('sync.lost'));
+    expect(device.connected).toBe(false);
+    expect(sync.state).toBe('saved');
+    expect(sync.pendingCount()).toBe(0);
+
+    // Reconnect: the old lighting job must not linger or retry on the next keyboard.
+    const mock2 = await connectAe64(true);
+    const writes = captureWrites(mock2);
+    await sync.retry();
+    expect(writes).toEqual([]);
+    expect(sync.pendingCount()).toBe(0);
+    expect(sync.state).toBe('saved');
   });
 });

@@ -598,6 +598,7 @@ export const useSyncStore = defineStore('sync', () => {
     const problems: Problem[] = [];
     const retry: Entry[] = [];
     const dropped: Dropped[] = [];
+    const writtenSet = new Set<Entry>();
     /** §14.6 v6.32–v6.33 (V32-4, V32-R1): fill the caller's own outcome on a `false` end, then return false. */
     const end = (wasReported: boolean, text: string): false => {
       if (outcome) {
@@ -700,7 +701,10 @@ export const useSyncStore = defineStore('sync', () => {
             }
           }
           try {
-            if ((await e.job.write(t)) !== 'skip') written.push(e);
+            if ((await e.job.write(t)) !== 'skip') {
+              written.push(e);
+              writtenSet.add(e);
+            }
           } catch (err) {
             fail(e, err);
           }
@@ -785,17 +789,25 @@ export const useSyncStore = defineStore('sync', () => {
       if (gen !== mine) return end(true, tr('sync.lost'));
     } else if (guard.after !== null) {
       const n = guard.after + 1;
-      await device.profileChangedOnKeyboard(guard.after, 0, guard.from, tr('sync.switchedWhileSaving', { n, k: guard.wrote }));
-      if (gen !== mine) return end(true, tr('sync.lost'));
-      // A job of the profile left whose read-back failed (it read the new profile) is never retried into the new one.
-      if (device.activeProfile !== guard.from) {
-        const reasonMsg = msg('sync.keyboardChangedProfile');
-        const reason = formatMessage(reasonMsg);
-        for (const e of retry.filter((r) => r.job.profile === guard.from)) {
-          retry.splice(retry.indexOf(e), 1);
-          drop(e, `${formatLabel(e.job)}: ${reason}`, [], reasonMsg);
-        }
+      let profileDropped = 0;
+      // Jobs of the profile left are never retried or toasted separately; unwritten ones count toward the toast (once if also queued).
+      const reasonMsg = msg('sync.keyboardChangedProfile');
+      const reason = formatMessage(reasonMsg);
+      const queuedOld = (key: string) =>
+        queued.get(key)?.job.profile === guard.from || failed.get(key)?.job.profile === guard.from;
+      for (const e of retry.filter((r) => r.job.profile === guard.from)) {
+        retry.splice(retry.indexOf(e), 1);
+        drop(e, `${formatLabel(e.job)}: ${reason}`, [], reasonMsg);
+        if (!writtenSet.has(e) && !queuedOld(e.job.key)) profileDropped++;
       }
+      for (let i = dropped.length - 1; i >= 0; i--) {
+        const e = dropped[i].entry;
+        if (e.job.profile !== guard.from) continue;
+        dropped.splice(i, 1);
+        if (!writtenSet.has(e) && !queuedOld(e.job.key)) profileDropped++;
+      }
+      await device.profileChangedOnKeyboard(guard.after, profileDropped, guard.from, tr('sync.switchedWhileSaving', { n, k: guard.wrote }));
+      if (gen !== mine) return end(true, tr('sync.lost'));
     }
     if (modeGuard.moved !== null && guard.moved === null) {
       await device.followKeyboardMode(modeGuard.moved, modeGuard.count);
@@ -803,19 +815,28 @@ export const useSyncStore = defineStore('sync', () => {
     } else if (modeGuard.after !== null && guard.moved === null && guard.after === null) {
       const modeName = msg(modeGuard.after === 1 ? 'settings.systemModeMac' : 'settings.systemModeWin');
       const warnText = formatMessage(msg('sync.modeSwitchedWhileSaving', { mode: modeName, k: modeGuard.wrote }));
-      await device.followKeyboardMode(modeGuard.after, 0, { message: warnText });
-      if (gen !== mine) return end(true, tr('sync.lost'));
-      // Keymap jobs of this batch waiting for a retry (read-back read the other keymap, or write failed) are dropped
-      // without a drop toast and never retried into the new mode.
+      // Keymap jobs of this batch waiting for a retry or dropped on the last attempt are never retried or toasted
+      // separately; unwritten ones of the mode left count toward the toast (once if also queued).
       const reasonMsg = msg('device.keyboardMode', { mode: modeName });
       const reason = formatMessage(reasonMsg);
+      const queuedKeymap = (key: string) => {
+        const q = queued.get(key) ?? failed.get(key);
+        return q !== undefined && (q.job.keymapMode !== undefined || key.startsWith('keymap:'));
+      };
+      let modeDropped = 0;
       for (const e of retry.filter((r) => r.job.keymapMode !== undefined)) {
         retry.splice(retry.indexOf(e), 1);
         drop(e, `${formatLabel(e.job)}: ${reason}`, [], reasonMsg);
+        if (!writtenSet.has(e) && !queuedKeymap(e.job.key)) modeDropped++;
       }
       for (let i = dropped.length - 1; i >= 0; i--) {
-        if (dropped[i].entry.job.keymapMode !== undefined) dropped.splice(i, 1);
+        const e = dropped[i].entry;
+        if (e.job.keymapMode !== modeGuard.real || (e.job.profile !== undefined && e.job.profile !== guard.from)) continue;
+        dropped.splice(i, 1);
+        if (!writtenSet.has(e) && !queuedKeymap(e.job.key)) modeDropped++;
       }
+      await device.followKeyboardMode(modeGuard.after, modeDropped, { message: warnText });
+      if (gen !== mine) return end(true, tr('sync.lost'));
     } else if (modeGuard.real !== null && modeGuard.moved === null && device.keyboardMode === null) {
       device.noteKeyboardMode(modeGuard.real);
     }
@@ -2353,11 +2374,30 @@ export const useSyncStore = defineStore('sync', () => {
         reported = true;
         if (gen !== mine) return fail(true, tr('sync.lost'), 'lost', msg('sync.lost'));
       } else if (modeGuard.after !== null) {
-        const modeName = modeNameDesc(modeGuard.after);
-        const warnText = formatMessage(msg('sync.modeSwitchedWhileSaving', { mode: modeName, k: modeGuard.wrote }));
-        await device.followKeyboardMode(modeGuard.after, 0, { message: warnText });
-        reported = true;
-        if (gen !== mine) return fail(true, tr('sync.lost'), 'lost', msg('sync.lost'));
+        const stopped = boardOrSessionStop
+          || (device.transport instanceof BaseTransport && device.transport.genericStopped !== null);
+        if (stopped) {
+          await device.followKeyboardMode(modeGuard.after, 0, { quiet: true });
+          reported = true;
+          if (gen !== mine) return fail(true, tr('sync.lost'), 'lost', msg('sync.lost'));
+        } else {
+          const modeName = modeNameDesc(modeGuard.after);
+          const warnText = formatMessage(msg('sync.modeSwitchedWhileSaving', { mode: modeName, k: modeGuard.wrote }));
+          const queuedKeymap = (key: string) => {
+            const q = queued.get(key) ?? failed.get(key);
+            return q !== undefined && (q.job.keymapMode !== undefined || key.startsWith('keymap:'));
+          };
+          let modeDropped = 0;
+          for (let i = dropped.length - 1; i >= 0; i--) {
+            const e = dropped[i].entry;
+            if (e.job.keymapMode !== modeGuard.real || (e.job.profile !== undefined && e.job.profile !== guard.from)) continue;
+            dropped.splice(i, 1);
+            if (!queuedKeymap(e.job.key)) modeDropped++;
+          }
+          await device.followKeyboardMode(modeGuard.after, modeDropped, { message: warnText });
+          reported = true;
+          if (gen !== mine) return fail(true, tr('sync.lost'), 'lost', msg('sync.lost'));
+        }
       } else if (modeGuard.moved !== null) {
         await device.followKeyboardMode(modeGuard.moved, modeGuard.count);
         reported = true;
