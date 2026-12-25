@@ -615,7 +615,7 @@ export const useBoardFlowStore = defineStore('boardFlow', () => {
   }
 
   /** Executes the confirmed plan through `ops.run()`. Guarded synchronously against double clicks. */
-  async function confirm(): Promise<void> {
+  async function runConfirmed(): Promise<void> {
     if (running.value || !canConfirm.value) return;
     const src = source.value;
     const sel = selection.value;
@@ -750,7 +750,7 @@ export const useBoardFlowStore = defineStore('boardFlow', () => {
     downloadKept,
     startCopy,
     pressNeedDownload,
-    confirm,
+    runConfirmed,
     resetDialog,
     setDialogMounted,
   };

@@ -91,14 +91,15 @@ describe('Performance columns', () => {
     expect(growing()).toEqual([]);
   });
 
-  it('the Mẫu riêng card is in a second row under the presets column: column 3 / 2 / 1 (last)', async () => {
+  it('the saved presets (own, whole keyboard) are in a second row below the grid, at 3 / 2 / 1 columns', async () => {
     for (const [width, cols] of [[1440, 3], [1280, 2], [760, 1]] as const) {
       stubWidth(width);
       await setup([W]);
       const saved = document.body.querySelector<HTMLElement>('.saved')!;
       expect(saved.previousElementSibling).toBe(document.body.querySelector('.grid')); // a row of its own, after row 1
-      expect(saved.style.getPropertyValue('--cols')).toBe(String(cols)); // the card takes the last column
-      expect(saved.querySelectorAll('.card').length).toBe(1);
+      expect(saved.style.getPropertyValue('--cols')).toBe(String(cols));
+      // own presets first, then the whole-keyboard presets
+      expect([...saved.querySelectorAll('.card')].map((c) => c.classList.contains('saved__board'))).toEqual([false, true]);
       expect(document.body.querySelector('.grid .saved')).toBeNull();
       teardown();
     }

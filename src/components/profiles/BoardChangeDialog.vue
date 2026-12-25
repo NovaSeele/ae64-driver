@@ -424,7 +424,7 @@ watch(
           :loading="isRunning"
           :disabled="!flow.canConfirm"
           data-test="board-confirm"
-          @click="flow.confirm()"
+          @click="flow.runConfirmed()"
         >
           {{ isCopy ? t('macro.copyConfirm') : t('bk.confirm', { n: flow.tickedCount }) }}
         </Button>

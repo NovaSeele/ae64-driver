@@ -482,7 +482,7 @@ describe('QOL-2 step 3: guards, focus, shell lock, leaving page, double-click, d
     const btn = panel.querySelector('[data-test="board-confirm"]') as HTMLButtonElement;
     btn.click();
     btn.click();
-    void flow.confirm();
+    void flow.runConfirmed();
     expect(runSpy).toHaveBeenCalledTimes(1);
 
     release();
@@ -693,7 +693,7 @@ describe('QOL-2 step 3: guards, focus, shell lock, leaving page, double-click, d
 
     expect(flow.dialogOpen).toBe(false);
     expect(dialogPanel()).toBeNull();
-    await flow.confirm();
+    await flow.runConfirmed();
     expect(writeFrames(mock)).toHaveLength(0);
   });
 
