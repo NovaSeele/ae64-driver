@@ -1454,10 +1454,11 @@ describe('Review fixes: S1, S1b (kept copies)', () => {
 
     const copies3 = ops3.keptCopies(ctx);
     expect(copies3).toHaveLength(2);
-    expect(copies3.every((c) => c.open)).toBe(true);
-    const origKept = copies3.find((c) => c.source.profiles[0].keymap![0][q.id] === orig.profiles[0].keymap[0][q.id]);
-    expect(origKept).toBeDefined();
-    if (!origKept) return;
+    // K2: Step 2 unplugged on setKeycode #1 with lands=false (never reached flash), so r3 closed Step 2's copy,
+    // leaving only the original copy open as the top row!
+    expect(copies3.map((c) => c.open)).toEqual([true, false]);
+    const origKept = copies3[0];
+    expect(origKept.source.profiles[0].keymap![0][q.id]).toBe(orig.profiles[0].keymap[0][q.id]);
 
     const fullSel = fullRestoreSelection();
     const pl3 = ops3.plan(origKept.source, fullSel);
@@ -2282,6 +2283,656 @@ describe('Review survivor table: O37, O33, O11-O13, O16, O35-O36, O38', () => {
       expect(mock.hardwareMode).toBe(0);
       expect(device.keyboardMode).toBe(0);
       expect(ops.lastRead).toBeNull();
+    }
+  });
+});
+
+describe('Review fixes STEP3: K1, K2, K3, K4, U5, U6', () => {
+  it('K1: old unfinished copy never steals protection from a new original; cutting recovery of top open copy keeps both originals open and stores recovery copy closed', async () => {
+    const { mock, device, ops } = await connectMock({ seed: 'max' });
+    const q = keyByName('Q');
+    const qVec = () => mock.snapshotBoard('ram', 0).profiles.map((p) => p.keymap[0][q.id]);
+    const copyQVec = (c: ReturnType<typeof ops.keptCopies>[number]) => c.source.profiles.map((p) => p.keymap![0][q.id]);
+
+    const r0 = await ops.read();
+    expect(r0.code).toBe('done');
+    if (r0.code !== 'done') return;
+    const ctx = r0.ctx;
+    const origQ = qVec();
+
+    const runFile = async (code: number, cutAt?: number) => {
+      const r = await ops.read();
+      expect(r.code).toBe('done');
+      if (r.code !== 'done') throw new Error('read');
+      const src = toSource(r.board);
+      for (const p of src.profiles) p.keymap![0][q.id] = code;
+      const sel = fullRestoreSelection();
+      const pl = ops.plan(src, sel);
+      expect(pl.ok).toBe(true);
+      if (!pl.ok) throw new Error('plan');
+      mock.resetCounters();
+      if (cutAt !== undefined) {
+        mock.addFault({ when: { kind: 'named', name: 'setKeycode', nth: cutAt }, action: { type: 'unplug', lands: false } });
+      }
+      const res = await ops.run(src, sel, pl.plan, 'restore');
+      if (cutAt !== undefined) {
+        await device.disconnect({ flush: false });
+        mock.simulateReplug();
+        await device.adoptFromFirmware(mock, true, 'max');
+      }
+      return res;
+    };
+
+    // 1. First restore (0x04) cut at 3rd setKeycode -> open copy of original state
+    expect((await runFile(0x04, 3)).code).toBe('lost');
+    const after1 = ops.keptCopies(ctx);
+    expect(after1.map((c) => [c.open, copyQVec(c)])).toEqual([[true, origQ]]);
+
+    // 2. Second restore (0x05) succeeds -> keyboard is [5, 5, 5, 5], original remains open
+    expect((await runFile(0x05)).code).toBe('done');
+    expect(qVec()).toEqual([5, 5, 5, 5]);
+    expect(ops.keptCopies(ctx).some((c) => c.open && copyQVec(c).every((v, i) => v === origQ[i]))).toBe(true);
+
+    // 3. Third restore (0x06) cut at 3rd setKeycode -> keyboard is [6, 6, 5, 5], BOTH [5, 5, 5, 5] (top) AND origQ stay open!
+    expect((await runFile(0x06, 3)).code).toBe('lost');
+    expect(qVec()).toEqual([6, 6, 5, 5]);
+    const beforeRecovery = ops.keptCopies(ctx);
+    expect(beforeRecovery.filter((c) => c.open).map(copyQVec)).toEqual([
+      [5, 5, 5, 5],
+      origQ,
+    ]);
+
+    // 4. Recover top open copy ([5, 5, 5, 5]) passing keptId, and cut THAT recovery too!
+    const top = beforeRecovery[0];
+    expect((await ops.read()).code).toBe('done');
+    const plRec = ops.plan(top.source, fullRestoreSelection());
+    expect(plRec.ok).toBe(true);
+    if (!plRec.ok) return;
+    mock.resetCounters();
+    mock.addFault({ when: { kind: 'named', name: 'setKeycode', nth: 1 }, action: { type: 'unplug', lands: false } });
+    const recCut = await ops.run(top.source, fullRestoreSelection(), plRec.plan, 'restore', { homeMode: top.homeMode, keptId: top.id });
+    expect(recCut.code).toBe('lost');
+    await device.disconnect({ flush: false });
+    mock.simulateReplug();
+    await device.adoptFromFirmware(mock, true, 'max');
+
+    // BOTH [5, 5, 5, 5] (top!) and origQ MUST still be open, and the cut recovery's own copy (if kept) is closed!
+    const afterRecCut = ops.keptCopies(ctx);
+    expect(afterRecCut[0].id).toBe(top.id);
+    expect(afterRecCut[0].open).toBe(true);
+    expect(afterRecCut.filter((c) => c.open).map(copyQVec)).toEqual([
+      [5, 5, 5, 5],
+      origQ,
+    ]);
+    expect(afterRecCut.filter((c) => !c.open).length).toBeLessThanOrEqual(1);
+
+    // 5. Pressing top row again restores [5, 5, 5, 5] cleanly and closes [5, 5, 5, 5] while keeping origQ open!
+    expect((await ops.read()).code).toBe('done');
+    const plRec2 = ops.plan(afterRecCut[0].source, fullRestoreSelection());
+    expect(plRec2.ok).toBe(true);
+    if (!plRec2.ok) return;
+    const recDone = await ops.run(afterRecCut[0].source, fullRestoreSelection(), plRec2.plan, 'restore', {
+      homeMode: afterRecCut[0].homeMode,
+      keptId: afterRecCut[0].id,
+    });
+    expect(recDone.code).toBe('done');
+    expect(qVec()).toEqual([5, 5, 5, 5]);
+    mock.simulateReplug();
+    expect(qVec()).toEqual([5, 5, 5, 5]);
+    const finalCopies = ops.keptCopies(ctx);
+    expect(finalCopies.filter((c) => c.open).map(copyQVec)).toEqual([origQ]);
+  });
+
+  it('K1: restoring a closed copy with keptId stores own copy open and protects keptId even on quota retry', async () => {
+    const { mock, device, ops } = await connectMock({ seed: 'max' });
+    const q = keyByName('Q');
+    const r0 = await ops.read();
+    expect(r0.code).toBe('done');
+    if (r0.code !== 'done') return;
+    const ctx = r0.ctx;
+
+    // Run 1 succeeds -> creates a closed copy C1 of original state
+    const src1 = toSource(r0.board);
+    for (const p of src1.profiles) p.keymap![0][q.id] = 0x0007;
+    const pl1 = ops.plan(src1, fullRestoreSelection());
+    expect(pl1.ok).toBe(true);
+    if (!pl1.ok) return;
+    expect((await ops.run(src1, fullRestoreSelection(), pl1.plan, 'restore')).code).toBe('done');
+    const c1 = ops.keptCopies(ctx)[0];
+    expect(c1.open).toBe(false);
+
+    // Add a closed copy of another keyboard (pro) that quota retry may evict
+    const proMock = new BoardRunMock({ seed: 'pro' });
+    await proMock.getDeviceInfo();
+    await proMock.getProtocolVersion();
+    const proClosed = buildKeptCopy(proMock.snapshotBoard('ram', 0), 'restore', 0, new Date('2026-12-25T08:00:00.000Z'), { open: false });
+    const proCtx = proMock.snapshotContext();
+    await proMock.close();
+    expect(storeCopy(proClosed, { open: false }).ok).toBe(true);
+
+    // Quota allows at most 2 copies -> storing own copy + keeping c1 MUST drop proClosed, NEVER c1!
+    expect((await ops.read()).code).toBe('done');
+    const plBack = ops.plan(c1.source, fullRestoreSelection());
+    expect(plBack.ok).toBe(true);
+    if (!plBack.ok) return;
+
+    const origSet = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
+      if (k === KEPT_COPY_KEY && (JSON.parse(v) as { copies: unknown[] }).copies.length > 2) {
+        throw new DOMException('QuotaExceededError', 'QuotaExceededError');
+      }
+      return origSet.call(this, k, v);
+    });
+    mock.resetCounters();
+    mock.addFault({ when: { kind: 'named', name: 'setKeycode', nth: 3 }, action: { type: 'unplug', lands: false } });
+    const cut = await ops.run(c1.source, fullRestoreSelection(), plBack.plan, 'restore', { homeMode: c1.homeMode, keptId: c1.id });
+    vi.restoreAllMocks();
+    expect(cut.code).toBe('lost');
+    if (cut.code === 'lost') expect(cut.keptRow).toBe(true);
+
+    const copiesAfter = ops.keptCopies(ctx);
+    expect(copiesAfter).toHaveLength(2);
+    expect(copiesAfter[0].open).toBe(true); // own copy of state before write
+    expect(copiesAfter[1].id).toBe(c1.id);
+    expect(copiesAfter[1].open).toBe(false); // restored closed copy survived quota retry!
+    expect(ops.keptCopies(proCtx)).toEqual([]);
+    await device.disconnect({ flush: false });
+  });
+
+  it('K2: read() closes matching open copies with 0 extra frames and returns closedKept; run() closes before Step 2; read without macros never closes a copy with macros', async () => {
+    const { mock, device, ops } = await connectMock({ seed: 'max' });
+    const q = keyByName('Q');
+    const r0 = await ops.read();
+    expect(r0.code).toBe('done');
+    if (r0.code !== 'done') return;
+    const ctx = r0.ctx;
+    expect(r0.closedKept).toEqual([]);
+
+    // 1. Restore cut in first section BEFORE commit (lands: true on setKeycode #1 -> wroteData=true so copy stays open,
+    //    then replug reloads flash -> keyboard is back to original!)
+    const src = toSource(r0.board);
+    for (const p of src.profiles) p.keymap![0][q.id] = 0x0004;
+    const pl = ops.plan(src, fullRestoreSelection());
+    expect(pl.ok).toBe(true);
+    if (!pl.ok) return;
+
+    mock.resetCounters();
+    mock.addFault({ when: { kind: 'named', name: 'setKeycode', nth: 1 }, action: { type: 'unplug', lands: true } });
+    const out1 = await ops.run(src, fullRestoreSelection(), pl.plan, 'restore');
+    expect(out1.code).toBe('lost');
+    await device.disconnect({ flush: false });
+    mock.simulateReplug();
+    await device.adoptFromFirmware(mock, true, 'max');
+
+    const openBefore = ops.keptCopies(ctx);
+    expect(openBefore).toHaveLength(1);
+    expect(openBefore[0].open).toBe(true);
+    const openId = openBefore[0].id;
+
+    // 2. First test read WITHOUT macros (getMacroMeta throws while connected -> board.macros === null):
+    //    open copy has macros -> MUST NOT close it!
+    const metaSpy = vi.spyOn(mock, 'getMacroMeta').mockRejectedValue(new Error('macro read unsupported'));
+    const rNoMacros = await ops.read();
+    metaSpy.mockRestore();
+    expect(rNoMacros.code).toBe('done');
+    if (rNoMacros.code !== 'done') return;
+    expect(rNoMacros.board.macros).toBeNull();
+    expect(rNoMacros.closedKept).toEqual([]);
+    expect(ops.keptCopies(ctx).find((c) => c.id === openId)?.open).toBe(true);
+
+    // 3. Normal read() WITH macros closes the matching open copy with 0 extra frames and returns closedKept = [openId]!
+    mock.resetCounters();
+    const rNormal = await ops.read();
+    expect(rNormal.code).toBe('done');
+    if (rNormal.code !== 'done') return;
+    expect(rNormal.closedKept).toEqual([openId]);
+    expect(ops.keptCopies(ctx).find((c) => c.id === openId)?.open).toBe(false);
+    const normalReadFrames = mock.outLog.length;
+
+    // Compare frame count against a clean read with no open copies -> 0 extra frames!
+    mock.resetCounters();
+    const rClean = await ops.read();
+    expect(rClean.code).toBe('done');
+    if (rClean.code === 'done') expect(rClean.closedKept).toEqual([]);
+    expect(normalReadFrames).toBe(mock.outLog.length);
+
+    // 4. Inside run(): an open copy that already matches the confirmed keyboard state is closed before Step 2!
+    localStorage.clear();
+    const matchingOpen = buildKeptCopy(rNormal.board, 'restore', rNormal.board.settings.systemMode, new Date('2026-12-25T09:00:00.000Z'), { open: true });
+    expect(storeCopy(matchingOpen).ok).toBe(true);
+    expect(ops.keptCopies(ctx)[0].open).toBe(true);
+    // Run a restore of matchingOpen itself without calling ops.read() first -> K2 closes it before Step 2 and returns wrote: false!
+    const plSame = ops.plan(ops.keptCopies(ctx)[0].source, fullRestoreSelection());
+    expect(plSame.ok).toBe(true);
+    if (!plSame.ok) return;
+    const outSame = await ops.run(ops.keptCopies(ctx)[0].source, fullRestoreSelection(), plSame.plan, 'restore', { keptId: matchingOpen.id });
+    expect(outSame.code).toBe('done');
+    if (outSame.code === 'done') expect(outSame.wrote).toBe(false);
+    expect(ops.keptCopies(ctx).find((c) => c.id === matchingOpen.id)?.open).toBe(false);
+  });
+
+  it('K1: a closed copy that is being restored stays while it holds something the keyboard does not; an equal open copy never pushes it out', async () => {
+    const { mock, device, ops } = await connectMock({ seed: 'max' });
+    const q = keyByName('Q');
+    const r0 = await ops.read();
+    if (r0.code !== 'done') throw new Error('read');
+    const ctx = r0.ctx;
+    const src = toSource(r0.board);
+    for (const p of src.profiles) p.keymap![0][q.id] = 0x0005;
+    const pl0 = ops.plan(src, fullRestoreSelection());
+    if (!pl0.ok) throw new Error('plan');
+    expect((await ops.run(src, fullRestoreSelection(), pl0.plan, 'restore')).code).toBe('done');
+    const orig = ops.keptCopies(ctx)[0];
+    expect(orig.open).toBe(false);
+    const has = () => ops.keptCopies(ctx).some((c) => c.id === orig.id);
+    const restore = async (targets: number[]) => {
+      const sel = { ...fullRestoreSelection(), targets: targets.map((i) => ({ from: i, to: i, name: true })) };
+      const pl = ops.plan(orig.source, sel);
+      if (!pl.ok) throw new Error('plan');
+      return ops.run(orig.source, sel, pl.plan, 'restore', { homeMode: orig.homeMode, keptId: orig.id });
+    };
+
+    // Stopped in the second profile, that part put back: the source is still wanted.
+    mock.resetCounters();
+    mock.addFault({ when: { kind: 'named', name: 'setKeycode', nth: 2 }, action: { type: 'refuse' } });
+    const stopped = await restore([0, 1, 2, 3]);
+    expect(stopped.code).toBe('stopped');
+    expect(has()).toBe(true);
+
+    // Only one more profile put back: the source still holds the other two.
+    expect((await ops.read()).code).toBe('done');
+    expect((await restore([1])).code).toBe('done');
+    expect(has()).toBe(true);
+
+    // An open copy equal to the keyboard, newer than the source: read() closes it and the source stays.
+    const now = await ops.read();
+    if (now.code !== 'done') throw new Error('read');
+    const equal = buildKeptCopy(now.board, 'restore', now.board.settings.systemMode as 0 | 1, new Date(Date.now() + 1000));
+    expect(storeCopy({ ...equal, open: true }, { open: true, keepId: orig.id }).ok).toBe(true);
+    const again = await ops.read();
+    expect(again.code === 'done' && again.closedKept).toEqual([equal.id]);
+    expect(ops.keptCopies(ctx).map((c) => [c.id, c.open])).toEqual([[orig.id, false]]);
+
+    // All of it back: the source equals the keyboard and goes, the state before stays.
+    expect((await restore([0, 1, 2, 3])).code).toBe('done');
+    expect(mock.snapshotBoard('ram', 0).profiles.map((p) => p.keymap[0][q.id])).toEqual(r0.board.profiles.map((p) => p.keymap[0][q.id]));
+    expect(has()).toBe(false);
+    expect(ops.keptCopies(ctx)).toHaveLength(1);
+    await device.disconnect({ flush: false });
+  });
+
+  it('K3: cut recovery leaves original as the first open row and pressing it restores original cleanly', async () => {
+    const { mock, device, ops } = await connectMock({ seed: 'max' });
+    const q = keyByName('Q');
+    const qVec = () => mock.snapshotBoard('ram', 0).profiles.map((p) => p.keymap[0][q.id]);
+
+    const r0 = await ops.read();
+    expect(r0.code).toBe('done');
+    if (r0.code !== 'done') return;
+    const ctx = r0.ctx;
+    const origQ = qVec();
+
+    const src = toSource(r0.board);
+    for (const p of src.profiles) p.keymap![0][q.id] = 0x0004;
+    const pl1 = ops.plan(src, fullRestoreSelection());
+    expect(pl1.ok).toBe(true);
+    if (!pl1.ok) return;
+
+    // 1. Restore cut at 3rd setKeycode
+    mock.resetCounters();
+    mock.addFault({ when: { kind: 'named', name: 'setKeycode', nth: 3 }, action: { type: 'unplug', lands: false } });
+    expect((await ops.run(src, fullRestoreSelection(), pl1.plan, 'restore')).code).toBe('lost');
+    await device.disconnect({ flush: false });
+    mock.simulateReplug();
+    await device.adoptFromFirmware(mock, true, 'max');
+    const origCopy = ops.keptCopies(ctx)[0];
+    expect(origCopy.open).toBe(true);
+
+    // 2. Recovery of origCopy cut at 2nd setKeycode (with keptId)
+    expect((await ops.read()).code).toBe('done');
+    const pl2 = ops.plan(origCopy.source, fullRestoreSelection());
+    expect(pl2.ok).toBe(true);
+    if (!pl2.ok) return;
+    mock.resetCounters();
+    mock.addFault({ when: { kind: 'named', name: 'setKeycode', nth: 2 }, action: { type: 'unplug', lands: false } });
+    expect((await ops.run(origCopy.source, fullRestoreSelection(), pl2.plan, 'restore', { homeMode: origCopy.homeMode, keptId: origCopy.id })).code).toBe('lost');
+    await device.disconnect({ flush: false });
+    mock.simulateReplug();
+    await device.adoptFromFirmware(mock, true, 'max');
+
+    // 3. First row MUST STILL be origCopy (the ONLY open row); pressing it restores original!
+    const rowsAfterCut = ops.keptCopies(ctx);
+    expect(rowsAfterCut[0].id).toBe(origCopy.id);
+    expect(rowsAfterCut[0].open).toBe(true);
+    expect(rowsAfterCut.filter((c) => c.open)).toHaveLength(1);
+
+    expect((await ops.read()).code).toBe('done');
+    const pl3 = ops.plan(rowsAfterCut[0].source, fullRestoreSelection());
+    expect(pl3.ok).toBe(true);
+    if (!pl3.ok) return;
+    expect((await ops.run(rowsAfterCut[0].source, fullRestoreSelection(), pl3.plan, 'restore', { homeMode: rowsAfterCut[0].homeMode, keptId: rowsAfterCut[0].id })).code).toBe('done');
+    expect(qVec()).toEqual(origQ);
+    mock.simulateReplug();
+    expect(qVec()).toEqual(origQ);
+    expect(ops.keptCopies(ctx).every((c) => !c.open)).toBe(true);
+  });
+
+  it('K4: storage full -> download -> lost or stopped(back=false) reports keptRow=false; restoring an open copy while storage full still reports keptRow=true', async () => {
+    const q = keyByName('Q');
+    const w = keyByName('W');
+
+    // 1. Normal restore, storage full -> download -> lost mid-write => keptRow: false
+    {
+      const { mock, ops } = await connectMock({ seed: 'max' });
+      const r = await ops.read();
+      expect(r.code).toBe('done');
+      if (r.code !== 'done') return;
+      const src = toSource(r.board);
+      for (const p of src.profiles) p.keymap![0][q.id] = 0x0004;
+      const pl = ops.plan(src, fullRestoreSelection());
+      expect(pl.ok).toBe(true);
+      if (!pl.ok) return;
+
+      vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+        throw new DOMException('full', 'QuotaExceededError');
+      });
+      expect((await ops.run(src, fullRestoreSelection(), pl.plan, 'restore')).code).toBe('needDownload');
+      expect(ops.download()).not.toBeNull();
+
+      mock.resetCounters();
+      mock.addFault({ when: { kind: 'named', name: 'setKeycode', nth: 3 }, action: { type: 'unplug', lands: false } });
+      const outLost = await ops.run(src, fullRestoreSelection(), pl.plan, 'restore');
+      expect(outLost.code).toBe('lost');
+      if (outLost.code === 'lost') {
+        expect(outLost.keptRow).toBe(false);
+        expect(outLost.outcome?.wroteData).toBe(true);
+      }
+      vi.restoreAllMocks();
+    }
+
+    // 2. Normal restore, storage full -> download -> stopped with back=false => keptRow: false
+    {
+      makePinia();
+      localStorage.clear();
+      const { mock, ops } = await connectMock({ seed: 'max' });
+      const r = await ops.read();
+      expect(r.code).toBe('done');
+      if (r.code !== 'done') return;
+      const src = toSource(r.board);
+      src.profiles[0].keymap![0][q.id] = 0x0008;
+      src.profiles[0].keymap![0][w.id] = 0x0009;
+      const sel: Selection = { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false };
+      const pl = ops.plan(src, sel);
+      expect(pl.ok).toBe(true);
+      if (!pl.ok) return;
+
+      vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+        throw new DOMException('full', 'QuotaExceededError');
+      });
+      expect((await ops.run(src, sel, pl.plan, 'restore')).code).toBe('needDownload');
+      expect(ops.download()).not.toBeNull();
+
+      // Refuse 2nd setKeycode (write fails) AND refuse put-back setKeycode (back=false!)
+      mock.resetCounters();
+      mock.addFault({ when: { kind: 'named', name: 'setKeycode', nth: 2 }, action: { type: 'refuse' }, times: 10 });
+      const outStop = await ops.run(src, sel, pl.plan, 'restore');
+      expect(outStop.code).toBe('stopped');
+      if (outStop.code === 'stopped') {
+        expect(outStop.outcome.back).toBe(false);
+        expect(outStop.keptRow).toBe(false);
+      }
+      vi.restoreAllMocks();
+    }
+
+    // 3. Recovering an OPEN copy (keptId) when storage is full -> needDownload -> download -> cut => keptRow: true (open copy still exists!)
+    {
+      makePinia();
+      localStorage.clear();
+      const { mock, device, ops } = await connectMock({ seed: 'max' });
+      const r = await ops.read();
+      expect(r.code).toBe('done');
+      if (r.code !== 'done') return;
+      const ctx = r.ctx;
+      const src = toSource(r.board);
+      for (const p of src.profiles) p.keymap![0][q.id] = 0x0004;
+      const pl = ops.plan(src, fullRestoreSelection());
+      expect(pl.ok).toBe(true);
+      if (!pl.ok) return;
+
+      mock.resetCounters();
+      mock.addFault({ when: { kind: 'named', name: 'setKeycode', nth: 3 }, action: { type: 'unplug', lands: false } });
+      expect((await ops.run(src, fullRestoreSelection(), pl.plan, 'restore')).code).toBe('lost');
+      await device.disconnect({ flush: false });
+      mock.simulateReplug();
+      await device.adoptFromFirmware(mock, true, 'max');
+      const openOrig = ops.keptCopies(ctx)[0];
+      expect(openOrig.open).toBe(true);
+
+      expect((await ops.read()).code).toBe('done');
+      const plRec = ops.plan(openOrig.source, fullRestoreSelection());
+      expect(plRec.ok).toBe(true);
+      if (!plRec.ok) return;
+
+      vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+        throw new DOMException('full', 'QuotaExceededError');
+      });
+      expect((await ops.run(openOrig.source, fullRestoreSelection(), plRec.plan, 'restore', { homeMode: openOrig.homeMode, keptId: openOrig.id })).code).toBe('needDownload');
+      expect(ops.download()).not.toBeNull();
+
+      mock.resetCounters();
+      mock.addFault({ when: { kind: 'named', name: 'setKeycode', nth: 1 }, action: { type: 'unplug', lands: true } });
+      const outRecLost = await ops.run(openOrig.source, fullRestoreSelection(), plRec.plan, 'restore', { homeMode: openOrig.homeMode, keptId: openOrig.id });
+      expect(outRecLost.code).toBe('lost');
+      if (outRecLost.code === 'lost') {
+        expect(outRecLost.keptRow).toBe(true);
+      }
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('U6: modeTouched is set on lost after Step-3 or Step-6 mode request, and omitted when lost before any write without mode switch', async () => {
+    const q = keyByName('Q');
+
+    // 1. Lost during Step 3 switchModeConfirmed (no outcome) -> modeTouched: true, keptRow: true
+    {
+      const { mock, ops } = await connectMock({ seed: 'max', keymapBanks: true, mode: 0 });
+      const r = await ops.read();
+      expect(r.code).toBe('done');
+      if (r.code !== 'done') return;
+      const macSrc = toSource(r.board);
+      macSrc.settings!.systemMode = 1;
+      macSrc.profiles[0].keymap![0][q.id] = 0x0010;
+      const sel: Selection = { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false };
+      const pl = ops.plan(macSrc, sel);
+      expect(pl.ok).toBe(true);
+      if (!pl.ok) return;
+
+      mock.resetCounters();
+      mock.addFault({ when: { kind: 'named', name: 'setSystemMode', nth: 1 }, action: { type: 'unplug', lands: true } });
+      const out = await ops.run(macSrc, sel, pl.plan, 'restore');
+      expect(out.code).toBe('lost');
+      if (out.code === 'lost') {
+        expect(out.outcome).toBeUndefined();
+        expect(out.modeTouched).toBe(true);
+        expect(out.keptRow).toBe(true);
+      }
+    }
+
+    // 2. Lost during Step 4 BEFORE first data write AFTER Step-3 mode switch -> modeTouched: true, keptRow: true, copy NOT undone!
+    {
+      makePinia();
+      localStorage.clear();
+      const { mock, ops } = await connectMock({ seed: 'max', keymapBanks: true, mode: 0 });
+      const r = await ops.read();
+      expect(r.code).toBe('done');
+      if (r.code !== 'done') return;
+      const ctx = r.ctx;
+      const macSrc = toSource(r.board);
+      macSrc.settings!.systemMode = 1;
+      macSrc.profiles[0].keymap![0][q.id] = 0x0010;
+      const sel: Selection = { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false };
+      const pl = ops.plan(macSrc, sel);
+      expect(pl.ok).toBe(true);
+      if (!pl.ok) return;
+
+      mock.resetCounters();
+      let writeFrames = 0;
+      mock.addFault({
+        when: { kind: 'match', predicate: () => ops.phase === 'writing' && ++writeFrames === 1 },
+        action: { type: 'unplug', lands: false },
+      });
+      const out = await ops.run(macSrc, sel, pl.plan, 'restore');
+      expect(out.code).toBe('lost');
+      if (out.code === 'lost') {
+        expect(out.outcome?.wroteData).toBe(false);
+        expect(out.modeTouched).toBe(true);
+        expect(out.keptRow).toBe(true);
+      }
+      expect(ops.keptCopies(ctx)).toHaveLength(1);
+    }
+
+    // 3. Lost during Step 4 BEFORE first data write WITHOUT mode switch -> modeTouched undefined, keptRow: false, copy undone!
+    {
+      makePinia();
+      localStorage.clear();
+      const { mock, ops } = await connectMock({ seed: 'max', keymapBanks: true, mode: 0 });
+      const r = await ops.read();
+      expect(r.code).toBe('done');
+      if (r.code !== 'done') return;
+      const src = toSource(r.board);
+      src.profiles[0].keymap![0][q.id] = 0x0010;
+      const sel: Selection = { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false };
+      const pl = ops.plan(src, sel);
+      expect(pl.ok).toBe(true);
+      if (!pl.ok) return;
+
+      mock.resetCounters();
+      let writeFrames = 0;
+      mock.addFault({
+        when: { kind: 'match', predicate: () => ops.phase === 'writing' && ++writeFrames === 1 },
+        action: { type: 'unplug', lands: false },
+      });
+      const out = await ops.run(src, sel, pl.plan, 'restore');
+      expect(out.code).toBe('lost');
+      if (out.code === 'lost') {
+        expect(out.outcome?.wroteData).toBe(false);
+        expect(out.modeTouched).toBeUndefined();
+        expect(out.keptRow).toBe(false);
+      }
+      expect(localStorage.getItem(KEPT_COPY_KEY)).toBeNull();
+    }
+
+    // 4. Lost during Step 6 switchModeConfirmed(wantHomeMode) on Step-6-only run -> modeTouched: true, keptRow: true!
+    {
+      makePinia();
+      localStorage.clear();
+      const { mock, ops } = await connectMock({ seed: 'max', keymapBanks: true, mode: 1 });
+      const r = await ops.read();
+      expect(r.code).toBe('done');
+      if (r.code !== 'done') return;
+      const src = toSource(r.board);
+      const sel = fullRestoreSelection();
+      const pl = ops.plan(src, sel);
+      expect(pl.ok).toBe(true);
+      if (!pl.ok) return;
+
+      mock.resetCounters();
+      mock.addFault({ when: { kind: 'named', name: 'setSystemMode', nth: 1 }, action: { type: 'unplug', lands: true } });
+      const out = await ops.run(src, sel, pl.plan, 'restore', { homeMode: 0 });
+      expect(out.code).toBe('lost');
+      if (out.code === 'lost') {
+        expect(out.outcome?.wroteData).toBe(false);
+        expect(out.modeTouched).toBe(true);
+        expect(out.keptRow).toBe(true);
+      }
+    }
+  });
+
+  it('U5: step resets to 0 with accurate total for S4 second read and Step-3 readKeymaps so progress never stays stuck at 100%', async () => {
+    const { watch } = await import('vue');
+    const q = keyByName('Q');
+    const w = keyByName('W');
+
+    // 1. S4 second read: read 1 reaches 18/18, read 2 resets to 0/18 -> 1..18/18, writing resets to 0/N -> 1..N/N
+    {
+      const { mock, ops } = await connectMock({ seed: 'max', keymapBanks: true, mode: 0 });
+      const r = await ops.read();
+      expect(r.code).toBe('done');
+      if (r.code !== 'done') return;
+      const seen = { fingerprint: boardFingerprint(r.board), mode: r.board.settings.systemMode };
+
+      const src = toSource(r.board);
+      src.profiles[0].keymap![0][q.id] = 0x0008;
+      const sel: Selection = { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false };
+      const pl = ops.plan(src, sel);
+      expect(pl.ok).toBe(true);
+      if (!pl.ok) return;
+
+      // Mutate W stably so S4 triggers a second readBoard!
+      mock.injectKeycode(0, 0, w, 0x0013);
+      mock.syncFlash();
+
+      const samples: { phase: string; step: number; total: number }[] = [];
+      const stop = watch(
+        () => [ops.phase, ops.step, ops.total] as const,
+        ([p, s, t]) => {
+          if (p !== 'idle') samples.push({ phase: p, step: s, total: t });
+        },
+        { flush: 'sync' },
+      );
+
+      const out = await ops.run(src, sel, pl.plan, 'restore', { seen });
+      stop();
+      expect(out.code).toBe('done');
+
+      // Never step > total!
+      expect(samples.every((x) => x.step <= x.total)).toBe(true);
+      // Must see two reading resets to step=0 with total=18, each advancing up to 18!
+      const readingZeroes = samples.filter((x) => x.phase === 'reading' && x.step === 0 && x.total === 18);
+      const readingFulls = samples.filter((x) => x.phase === 'reading' && x.step === 18 && x.total === 18);
+      expect(readingZeroes.length).toBe(2);
+      expect(readingFulls.length).toBe(2);
+      expect(samples.some((x) => x.phase === 'writing' && x.step === 0 && x.total === 1)).toBe(true);
+      expect(samples.some((x) => x.phase === 'writing' && x.step === 1 && x.total === 1)).toBe(true);
+    }
+
+    // 2. Step-3 mode switch: read 1 is 0..18/18, readKeymaps resets to 0/4 -> 1..4/4, writing resets to 0/1 -> 1/1
+    {
+      makePinia();
+      localStorage.clear();
+      const { ops } = await connectMock({ seed: 'max', keymapBanks: true, mode: 0 });
+      const r = await ops.read();
+      expect(r.code).toBe('done');
+      if (r.code !== 'done') return;
+
+      const macSrc = toSource(r.board);
+      macSrc.settings!.systemMode = 1;
+      macSrc.profiles[0].keymap![0][q.id] = 0x0010;
+      const sel: Selection = { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false };
+      const pl = ops.plan(macSrc, sel);
+      expect(pl.ok).toBe(true);
+      if (!pl.ok) return;
+
+      const samples: { phase: string; step: number; total: number }[] = [];
+      const stop = watch(
+        () => [ops.phase, ops.step, ops.total] as const,
+        ([p, s, t]) => {
+          if (p !== 'idle') samples.push({ phase: p, step: s, total: t });
+        },
+        { flush: 'sync' },
+      );
+
+      const out = await ops.run(macSrc, sel, pl.plan, 'restore');
+      stop();
+      expect(out.code).toBe('done');
+
+      expect(samples.every((x) => x.step <= x.total)).toBe(true);
+      expect(samples.some((x) => x.phase === 'reading' && x.step === 0 && x.total === 18)).toBe(true);
+      expect(samples.some((x) => x.phase === 'reading' && x.step === 18 && x.total === 18)).toBe(true);
+      expect(samples.some((x) => x.phase === 'reading' && x.step === 0 && x.total === PROFILE_SLOTS)).toBe(true);
+      expect(samples.some((x) => x.phase === 'reading' && x.step === PROFILE_SLOTS && x.total === PROFILE_SLOTS)).toBe(true);
+      expect(samples.some((x) => x.phase === 'writing' && x.step === 0 && x.total === 1)).toBe(true);
+      expect(samples.some((x) => x.phase === 'writing' && x.step === 1 && x.total === 1)).toBe(true);
     }
   });
 });

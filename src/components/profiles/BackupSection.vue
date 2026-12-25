@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Backup and restore section on the Profile page (QOL-2 §3, STEP3-DESIGN §1–§2).
 // Never sends HID frames directly: all keyboard work runs through boardFlow → boardOps.
-import { computed, ref, useId, watch } from 'vue';
+import { computed, ref, useId } from 'vue';
 import { IconDownload, IconHistory, IconLock, IconUpload } from '@tabler/icons-vue';
 import Button from '../ui/Button.vue';
 import Card from '../ui/Card.vue';
@@ -57,26 +57,6 @@ const progressPct = computed(() => {
   if (ops.total <= 0) return 0;
   return Math.min(100, Math.round((ops.step / ops.total) * 100));
 });
-
-// Announce progress politely only when the profile number (or shared section) changes, never on every sub-step.
-const announced = ref('');
-let lastAnnouncedKey: string | null = null;
-watch(
-  () => [ops.phase, ops.progress?.profile ?? null, ops.progress?.section ?? null] as const,
-  ([phase, profile, section]) => {
-    if (phase === 'idle') {
-      announced.value = '';
-      lastAnnouncedKey = null;
-      return;
-    }
-    if (!section) return;
-    const key = profile !== null ? `p:${profile}` : `s:${section}`;
-    if (key !== lastAnnouncedKey) {
-      lastAnnouncedKey = key;
-      announced.value = progressText.value;
-    }
-  },
-);
 
 function pickFile(): void {
   if (disabled.value) return;
@@ -141,7 +121,6 @@ function onFileChange(e: Event): void {
         <div class="bk__bar-fill" :style="{ width: `${progressPct}%` }" />
       </div>
       <p class="bk__moving">{{ t('bk.moving') }}</p>
-      <span class="sr-only" role="status" aria-live="polite" data-test="bk-progress-live">{{ announced }}</span>
     </div>
 
     <div

@@ -318,14 +318,15 @@ describe('boardSummary: error / refusal / results-table mapping', () => {
       current: board,
       active: 0,
     };
-    const stoppedBack = describeRunResult({ code: 'stopped', outcome: baseOut }, { kind: 'restore', fmt: FMT });
+    const stoppedBack = describeRunResult({ code: 'stopped', outcome: baseOut, keptRow: true }, { kind: 'restore', fmt: FMT });
     expect(stoppedBack.display).toBe('resultView');
     expect(stoppedBack.tone).toBe('warn');
+    expect(stoppedBack.offerKeptCopy).toBe(false);
     expect(stoppedBack.lines.map((l) => l.key)).toEqual(['bk.failBack', 'bk.doneBefore', 'bk.otherBank', 'bk.sensor']);
     expect(stoppedBack.lines[3].params).toEqual({ keys: 'Esc, 1' });
 
     const stoppedNotBack = describeRunResult(
-      { code: 'stopped', outcome: { ...baseOut, back: false, why: 'noReply' } },
+      { code: 'stopped', outcome: { ...baseOut, back: false, why: 'noReply' }, keptRow: true },
       { kind: 'restore', fmt: FMT },
     );
     expect(stoppedNotBack.tone).toBe('error');
@@ -333,32 +334,128 @@ describe('boardSummary: error / refusal / results-table mapping', () => {
     expect(stoppedNotBack.lines[0].key).toBe('bk.failNotBack');
 
     const stoppedSharedBack = describeRunResult(
-      { code: 'stopped', outcome: { ...baseOut, done: [], otherBank: false, sensorKeys: [], at: { section: 'macros', profile: null }, back: true } },
+      { code: 'stopped', outcome: { ...baseOut, done: [], otherBank: false, sensorKeys: [], at: { section: 'macros', profile: null }, back: true }, keptRow: true },
       { kind: 'restore', fmt: FMT },
     );
     expect(stoppedSharedBack.lines.map((l) => l.key)).toEqual(['bk.failBackShared']);
+    expect(stoppedSharedBack.offerKeptCopy).toBe(false);
 
     const stoppedSharedNotBack = describeRunResult(
-      { code: 'stopped', outcome: { ...baseOut, done: [], otherBank: false, sensorKeys: [], at: { section: 'settings', profile: null }, back: false } },
+      { code: 'stopped', outcome: { ...baseOut, done: [], otherBank: false, sensorKeys: [], at: { section: 'settings', profile: null }, back: false }, keptRow: true },
       { kind: 'restore', fmt: FMT },
     );
     expect(stoppedSharedNotBack.lines.map((l) => l.key)).toEqual(['bk.failNotBackShared']);
+    expect(stoppedSharedNotBack.offerKeptCopy).toBe(true);
 
     // lost writing vs before any write
     const lostWriting = describeRunResult(
-      { code: 'lost', outcome: { ...baseOut, end: 'lost', at: { section: 'advanced', profile: 2 } } },
+      { code: 'lost', outcome: { ...baseOut, end: 'lost', at: { section: 'advanced', profile: 2 } }, keptRow: true },
       { kind: 'restore', fmt: FMT },
     );
     expect(lostWriting.display).toBe('resultView');
     expect(lostWriting.lines[0]).toEqual({ key: 'bk.failLost', params: { profile: 'Profile 3' } });
     expect(lostWriting.lines.map((l) => l.key)).toEqual(['bk.failLost', 'bk.doneBefore', 'bk.otherBank', 'bk.sensor']);
 
-    const lostBefore = describeRunResult({ code: 'lost' }, { kind: 'restore', fmt: FMT });
+    const lostBefore = describeRunResult({ code: 'lost', keptRow: false }, { kind: 'restore', fmt: FMT });
     expect(lostBefore).toEqual({ display: 'resultView', tone: 'error', lines: [{ key: 'bk.lostBefore' }] });
 
     // notStarted
     const notStarted = describeRunResult({ code: 'notStarted', reason: 'readError' }, { kind: 'restore', fmt: FMT });
     expect(notStarted).toEqual({ display: 'resultView', tone: 'error', lines: [{ key: 'bk.notStarted' }] });
+  });
+
+  it('K4 & U6: maps keptRow=false to *File keys, lost with wroteData=false & !modeTouched to lostBefore, and lost with modeTouched to failLost(File)', async () => {
+    const { board } = await readMockBoard();
+    const baseOut: RunOutcome = {
+      end: 'stopped',
+      done: [{ section: 'keymap', profile: 0 }],
+      at: { section: 'lighting', profile: 1 },
+      why: 'noReply',
+      back: false,
+      cannot: [],
+      sensorKeys: [],
+      otherBank: false,
+      wroteData: true,
+      current: board,
+      active: 0,
+    };
+
+    // K4: stopped back=false with keptRow=false -> *File keys and offerKeptCopy=false
+    const profFile = describeRunResult({ code: 'stopped', outcome: baseOut, keptRow: false }, { kind: 'restore', fmt: FMT });
+    expect(profFile.tone).toBe('error');
+    expect(profFile.offerKeptCopy).toBe(false);
+    expect(profFile.lines[0]).toEqual({
+      key: 'bk.failNotBackFile',
+      params: { part: t('bk.part.lighting'), profile: 'Profile 2', why: t('bk.why.noReply') },
+    });
+
+    const sharedFile = describeRunResult(
+      { code: 'stopped', outcome: { ...baseOut, done: [], at: { section: 'macros', profile: null } }, keptRow: false },
+      { kind: 'restore', fmt: FMT },
+    );
+    expect(sharedFile.offerKeptCopy).toBe(false);
+    expect(sharedFile.lines[0]).toEqual({
+      key: 'bk.failNotBackSharedFile',
+      params: { part: t('bk.part.macros'), why: t('bk.why.noReply') },
+    });
+
+    // K4: stopped back=true with keptRow=false still uses bk.failBack & offerKeptCopy=false
+    const backNoRow = describeRunResult(
+      { code: 'stopped', outcome: { ...baseOut, back: true }, keptRow: false },
+      { kind: 'restore', fmt: FMT },
+    );
+    expect(backNoRow.tone).toBe('warn');
+    expect(backNoRow.offerKeptCopy).toBe(false);
+    expect(backNoRow.lines[0].key).toBe('bk.failBack');
+
+    // K4: lost while writing with keptRow=false -> bk.failLostFile + extras
+    const lostFile = describeRunResult(
+      { code: 'lost', outcome: { ...baseOut, end: 'lost', at: { section: 'advanced', profile: 2 } }, keptRow: false },
+      { kind: 'restore', fmt: FMT },
+    );
+    expect(lostFile.lines[0]).toEqual({ key: 'bk.failLostFile', params: { profile: 'Profile 3' } });
+    expect(lostFile.lines[1].key).toBe('bk.doneBefore');
+
+    // U6: lost WITH outcome, wroteData=false and !modeTouched -> bk.lostBefore (even if keptRow is true!)
+    const lostOutcomeBefore = describeRunResult(
+      { code: 'lost', outcome: { ...baseOut, end: 'lost', done: [], wroteData: false, at: { section: 'keymap', profile: 0 } }, keptRow: true },
+      { kind: 'restore', fmt: FMT },
+    );
+    expect(lostOutcomeBefore).toEqual({ display: 'resultView', tone: 'error', lines: [{ key: 'bk.lostBefore' }] });
+
+    // U6: lost WITH outcome, wroteData=false and modeTouched=true -> bk.failLost / bk.failLostFile
+    const lostModeOutcomeRow = describeRunResult(
+      { code: 'lost', outcome: { ...baseOut, end: 'lost', done: [], wroteData: false, at: { section: 'keymap', profile: 0 } }, keptRow: true, modeTouched: true },
+      { kind: 'restore', fmt: FMT },
+    );
+    expect(lostModeOutcomeRow.lines[0]).toEqual({ key: 'bk.failLost', params: { profile: 'Profile 1' } });
+
+    const lostModeOutcomeFile = describeRunResult(
+      { code: 'lost', outcome: { ...baseOut, end: 'lost', done: [], wroteData: false, at: { section: 'keymap', profile: 0 } }, keptRow: false, modeTouched: true },
+      { kind: 'restore', fmt: FMT },
+    );
+    expect(lostModeOutcomeFile.lines[0]).toEqual({ key: 'bk.failLostFile', params: { profile: 'Profile 1' } });
+
+    // U6: lost WITHOUT outcome and modeTouched=true -> bk.failLost / bk.failLostFile with partName('settings')
+    const lostModeNoOutRow = describeRunResult(
+      { code: 'lost', keptRow: true, modeTouched: true },
+      { kind: 'restore', fmt: FMT },
+    );
+    expect(lostModeNoOutRow).toEqual({
+      display: 'resultView',
+      tone: 'error',
+      lines: [{ key: 'bk.failLost', params: { profile: t('bk.part.settings') } }],
+    });
+
+    const lostModeNoOutFile = describeRunResult(
+      { code: 'lost', keptRow: false, modeTouched: true },
+      { kind: 'restore', fmt: FMT },
+    );
+    expect(lostModeNoOutFile).toEqual({
+      display: 'resultView',
+      tone: 'error',
+      lines: [{ key: 'bk.failLostFile', params: { profile: t('bk.part.settings') } }],
+    });
   });
 
   it('capitalizePart uppercases the first letter including Vietnamese diacritics and leaves CJK/empty intact', () => {

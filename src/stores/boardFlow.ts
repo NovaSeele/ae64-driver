@@ -82,9 +82,11 @@ export const useBoardFlowStore = defineStore('boardFlow', () => {
   const fileVersion = ref<1 | 2>(2);
   const v1Slot = ref(0);
   const wantHomeMode = ref<number | undefined>(undefined);
+  const keptId = ref<string | null>(null);
 
   /** The keyboard's mode when the dialog opened. */
   const startMode = ref<number | null>(null);
+  let dialogGen = 0;
 
   const copyFrom = ref<number | null>(null);
   const copyTo = ref<number | null>(null);
@@ -156,6 +158,8 @@ export const useBoardFlowStore = defineStore('boardFlow', () => {
     fileVersion.value = 2;
     v1Slot.value = 0;
     wantHomeMode.value = undefined;
+    keptId.value = null;
+    startMode.value = null;
     copyFrom.value = null;
     copyTo.value = null;
     tickedProfiles.value = [];
@@ -316,11 +320,19 @@ export const useBoardFlowStore = defineStore('boardFlow', () => {
 
   /** The mode the keyboard will be in afterwards, when it changes. A review hands back a board already read in the new mode. */
   const modeAfter = computed<number | null>(() => {
+    if (kind.value !== 'restore-file') return null;
     const plan = activePlan.value;
     if (!plan || !board.value) return null;
     if (plan.mode) return plan.mode.to;
     const now = board.value.settings.systemMode;
-    return kind.value !== 'copy' && startMode.value !== null && now !== startMode.value && tickedProfiles.value.length > 0 ? now : null;
+    return startMode.value !== null && now !== startMode.value && tickedProfiles.value.length > 0 ? now : null;
+  });
+
+  /** For a kept copy, the mode the keyboard will switch back to when its `homeMode` differs from `startMode`. */
+  const modeBack = computed<number | null>(() => {
+    if (kind.value !== 'restore-kept') return null;
+    if (wantHomeMode.value === undefined || startMode.value === null) return null;
+    return wantHomeMode.value !== startMode.value ? wantHomeMode.value : null;
   });
 
   const refusalSpec = computed<TextSpec | null>(() => {
@@ -414,6 +426,7 @@ export const useBoardFlowStore = defineStore('boardFlow', () => {
     home: number,
     flowKind: 'restore-file' | 'restore-kept',
     homeMode?: number,
+    restoreKeptId?: string,
   ): void {
     clearDialogWarnings();
     resultView.value = null;
@@ -426,6 +439,7 @@ export const useBoardFlowStore = defineStore('boardFlow', () => {
     fileVersion.value = version;
     v1Slot.value = home;
     wantHomeMode.value = homeMode;
+    keptId.value = restoreKeptId ?? null;
     copyFrom.value = null;
     copyTo.value = null;
 
@@ -500,6 +514,7 @@ export const useBoardFlowStore = defineStore('boardFlow', () => {
   /** Flow 2: Restore from a chosen JSON file (size check → approximate pre-check → ops.read → real parse → dialog). */
   async function startRestoreFile(file: File): Promise<void> {
     if (isWorking.value) return;
+    const gen = dialogGen;
     if (file.size > BACKUP_MAX_BYTES) {
       toast.show(t('bk.err.tooLarge'), 'error');
       return;
@@ -511,6 +526,7 @@ export const useBoardFlowStore = defineStore('boardFlow', () => {
       toast.show(t('bk.err.json'), 'error');
       return;
     }
+    if (dialogGen !== gen) return;
     const approx = ops.approxContext();
     if (approx) {
       const pre = parseBackup(text, approx);
@@ -528,6 +544,7 @@ export const useBoardFlowStore = defineStore('boardFlow', () => {
         toast.show(renderTextSpec(fail.line), fail.tone);
         return;
       }
+      if (dialogGen !== gen) return;
       const parsed = parseBackup(text, readRes.ctx);
       if (!parsed.ok) {
         toast.show(t(parseErrorKey(parsed.code)), 'error');
@@ -542,6 +559,7 @@ export const useBoardFlowStore = defineStore('boardFlow', () => {
   /** Flow 3: Restore from a specific kept copy (identified by `id`). */
   async function startRestoreKept(id?: string): Promise<void> {
     if (isWorking.value) return;
+    const gen = dialogGen;
     busyAction.value = 'restore-kept';
     busyKeptId.value = id ?? null;
     try {
@@ -549,6 +567,11 @@ export const useBoardFlowStore = defineStore('boardFlow', () => {
       if (readRes.code !== 'done') {
         const fail = describeReadFailure(readRes);
         toast.show(renderTextSpec(fail.line), fail.tone);
+        return;
+      }
+      if (dialogGen !== gen) return;
+      if (id !== undefined && readRes.closedKept.includes(id)) {
+        toast.show(t('bk.nothing'), 'info');
         return;
       }
       const copies = ops.keptCopies(readRes.ctx);
@@ -564,7 +587,7 @@ export const useBoardFlowStore = defineStore('boardFlow', () => {
         toast.show(t('bk.err.content'), 'error');
         return;
       }
-      openRestoreDialog(parsed.source, 2, readRes.board, readRes.ctx, readRes.home, 'restore-kept', kept.homeMode);
+      openRestoreDialog(parsed.source, 2, readRes.board, readRes.ctx, readRes.home, 'restore-kept', kept.homeMode, kept.id);
     } finally {
       busyAction.value = null;
       busyKeptId.value = null;
@@ -593,6 +616,7 @@ export const useBoardFlowStore = defineStore('boardFlow', () => {
   /** Flow 4: Copy a profile to one of the other three slots. */
   async function startCopy(from: number): Promise<void> {
     if (isWorking.value) return;
+    const gen = dialogGen;
     busyAction.value = 'copy';
     try {
       const readRes = await ops.read();
@@ -601,15 +625,18 @@ export const useBoardFlowStore = defineStore('boardFlow', () => {
         toast.show(renderTextSpec(fail.line), fail.tone);
         return;
       }
+      if (dialogGen !== gen) return;
       clearDialogWarnings();
       resultView.value = null;
       kind.value = 'copy';
       source.value = liveSource(readRes.board);
       board.value = readRes.board;
+      startMode.value = readRes.board.settings.systemMode;
       ctx.value = readRes.ctx;
       seen.value = { fingerprint: boardFingerprint(readRes.board), mode: readRes.board.settings.systemMode };
       fileVersion.value = 2;
       wantHomeMode.value = undefined;
+      keptId.value = null;
       copyFrom.value = from;
       copyTo.value = null;
       tickedProfiles.value = [];
@@ -651,9 +678,11 @@ export const useBoardFlowStore = defineStore('boardFlow', () => {
     const capturedFrom = copyFrom.value ?? undefined;
     const capturedTo = copyTo.value ?? undefined;
     const capturedHomeMode = wantHomeMode.value;
+    const capturedKeptId = keptId.value ?? undefined;
     const what = flowKind === 'copy' ? 'copy' : 'restore';
     const runOpts: BoardOpsRunOptions = {
       ...(capturedHomeMode !== undefined ? { homeMode: capturedHomeMode } : {}),
+      ...(capturedKeptId !== undefined ? { keptId: capturedKeptId } : {}),
       ...(seen.value ? { seen: seen.value } : {}),
     };
 
@@ -728,6 +757,10 @@ export const useBoardFlowStore = defineStore('boardFlow', () => {
 
   function setDialogMounted(mounted: boolean): void {
     dialogMounted.value = mounted;
+    if (!mounted) {
+      dialogGen++;
+      if (!running.value && ops.phase === 'idle') resetDialog();
+    }
   }
 
   return {
@@ -765,6 +798,7 @@ export const useBoardFlowStore = defineStore('boardFlow', () => {
     planResult,
     activePlan,
     modeAfter,
+    modeBack,
     refusalSpec,
     factoryKeys,
     groupedLeft,

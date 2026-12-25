@@ -19,7 +19,7 @@ import { readBoard } from '../src/lib/boardRun';
 import { KEPT_COPY_KEY, buildKeptCopy, closeCopy, storeCopy } from '../src/lib/keptCopy';
 import { PHYSICAL_KEYS } from '../src/protocol';
 import { isWriteCommand } from '../src/protocol/safety';
-import { useBoardFlowStore } from '../src/stores/boardFlow';
+import { useBoardFlowStore, isBoardFlowDialogVisible } from '../src/stores/boardFlow';
 import { useBoardOpsStore } from '../src/stores/boardOps';
 import { useDeviceStore } from '../src/stores/device';
 import { useHistoryStore } from '../src/stores/history';
@@ -140,18 +140,17 @@ afterEach(async () => {
 });
 
 describe('QOL-2 step 3: download, pre-read checks, no writes before confirm', () => {
-  it('downloads full 4-profile backup with 0 data-write frames and announces progress only on profile changes', async () => {
+  it('downloads full 4-profile backup with 0 data-write frames and has no live region inside inert shell', async () => {
     const { w, mock, ops } = await mountProfiles();
     const dlSpy = vi.spyOn(keyboardExport, 'downloadKeyboardExport').mockImplementation(() => {});
     mock.resetCounters();
 
-    const liveTexts: string[] = [];
+    let sawInnerLive = false;
     const origGetName = mock.getProfileName.bind(mock);
     vi.spyOn(mock, 'getProfileName').mockImplementation(async (p) => {
       const res = await origGetName(p);
       await nextTick();
-      const live = w.find('[data-test="bk-progress-live"]');
-      if (live.exists() && live.text()) liveTexts.push(live.text());
+      if (w.find('[data-test="bk-progress"] [role="status"]').exists()) sawInnerLive = true;
       return res;
     });
 
@@ -166,8 +165,8 @@ describe('QOL-2 step 3: download, pre-read checks, no writes before confirm', ()
     expect(writeFrames(mock)).toHaveLength(0);
     expect(ops.phase).toBe('idle');
     expect(toastTexts()).toContain(t('bk.saved'));
-    // Live region announced each profile step once (never 4x per profile)
-    expect(new Set(liveTexts).size).toBe(liveTexts.length);
+    // U2: BackupSection must NOT hold its own live region (it sits inside the inert shell).
+    expect(sawInnerLive).toBe(false);
   });
 
   it('rejects tooLarge, json, schema, newer and wrong-board files before reading the keyboard (0 HID frames)', async () => {
@@ -1269,5 +1268,328 @@ describe('Review step 3 page updates: multi-copy rows, bk.savedNoMacros, plan.mo
     expect(dialogPanel()!.querySelector('[data-test="board-progress"]')?.textContent).toContain('Profile 3 / 4 · Keymap');
     ops.phase = 'idle';
     flow.resetDialog();
+  });
+});
+
+describe('Step 3 fix review: K1/K2/K3/K5 kept restore and U1-U4/U7 page fixes', () => {
+  it('K1/K3: startRestoreKept passes keptId to ops.run', async () => {
+    const { w, mock, ops, flow } = await mountProfiles();
+    const snap = await readBoard(mock);
+    if (!snap.ok) throw new Error('read failed');
+    const keptBoard = structuredClone(snap.board);
+    keptBoard.profiles[0].name = 'PassKeptId';
+    const rec = buildKeptCopy(keptBoard, 'restore', 0);
+    expect(storeCopy(rec).ok).toBe(true);
+    ops.notifyKeptCopyChanged();
+    await nextTick();
+
+    await w.get('[data-test="bk-kept-restore"]').trigger('click');
+    await vi.waitFor(() => expect(dialogPanel()).not.toBeNull(), { timeout: 10000, interval: 5 });
+
+    const origRun = ops.run;
+    const runSpy = vi.spyOn(ops, 'run').mockImplementation((...args) => origRun(...args));
+    dialogPanel()!.querySelector<HTMLButtonElement>('[data-test="board-confirm"]')!.click();
+    await vi.waitFor(() => expect(flow.dialogOpen).toBe(false), { timeout: 10000, interval: 5 });
+    expect(runSpy).toHaveBeenCalledTimes(1);
+    expect(runSpy.mock.calls[0][4]?.keptId).toBe(rec.id);
+  });
+
+  it('K2: startRestoreKept shows bk.nothing (info) with no dialog and no bk.err.content when read() closes that open copy', async () => {
+    const { w, mock, ops, flow } = await mountProfiles();
+    const snap = await readBoard(mock);
+    if (!snap.ok) throw new Error('read failed');
+
+    // Seed an open copy that ALREADY matches the keyboard AND a newer closed copy so closing the open one removes it via D3.
+    const openMatching = buildKeptCopy(snap.board, 'restore', 0, new Date('2026-12-25T10:00:00.000Z'));
+    const newerBoard = structuredClone(snap.board);
+    newerBoard.profiles[1].name = 'NewerClosed';
+    const newerClosed = buildKeptCopy(newerBoard, 'restore', 0, new Date('2026-12-25T11:00:00.000Z'));
+    expect(storeCopy(openMatching).ok).toBe(true);
+    expect(storeCopy(newerClosed).ok).toBe(true);
+    expect(closeCopy(newerClosed.id)).toBe(true);
+    ops.notifyKeptCopyChanged();
+    await nextTick();
+
+    const rows = w.findAll('[data-test="bk-kept"]');
+    expect(rows[0].attributes('data-copy-id')).toBe(openMatching.id);
+    expect(rows[0].attributes('data-open')).toBe('1');
+
+    clearToasts();
+    await rows[0].get('[data-test="bk-kept-restore"]').trigger('click');
+    await vi.waitFor(() => expect(flow.isWorking).toBe(false), { timeout: 10000, interval: 5 });
+    await flushPromises();
+
+    expect(flow.dialogOpen).toBe(false);
+    expect(dialogPanel()).toBeNull();
+    const items = useToast().items.value;
+    expect(items.some((x) => x.text === t('bk.nothing') && x.kind === 'info')).toBe(true);
+    expect(items.some((x) => x.text === t('bk.err.content'))).toBe(false);
+  });
+
+  it('K5: kept copy shows bk.modeBack (never bk.mode) iff homeMode !== startMode, with at most one mode line', async () => {
+    const { w, mock, ops, flow } = await mountProfiles({ keymapBanks: true, mode: 1 });
+    const snap = await readBoard(mock);
+    if (!snap.ok) throw new Error('read failed');
+
+    // Case 1: keyboard is in macOS (1), kept copy has mode-1 keymap (identical) and homeMode = 0 (Windows).
+    const sameKeymapDiffHome = buildKeptCopy(snap.board, 'restore', 0, new Date('2026-12-25T10:00:00.000Z'));
+    expect(storeCopy(sameKeymapDiffHome).ok).toBe(true);
+    ops.notifyKeptCopyChanged();
+    await nextTick();
+
+    await w.get('[data-test="bk-kept-restore"]').trigger('click');
+    await vi.waitFor(() => expect(dialogPanel()).not.toBeNull(), { timeout: 10000, interval: 5 });
+    await flushPromises();
+
+    expect(flow.modeAfter).toBeNull();
+    expect(flow.modeBack).toBe(0);
+    const modeNodes1 = dialogPanel()!.querySelectorAll('[data-test="board-mode"]');
+    expect(modeNodes1).toHaveLength(1);
+    expect(modeNodes1[0].textContent).toContain(t('bk.modeBack', { mode: t('settings.systemModeWin') }));
+    expect(modeNodes1[0].textContent).not.toContain(t('bk.mode', { mode: t('settings.systemModeWin') }));
+    expect(flow.canConfirm).toBe(true);
+
+    // Confirming Case 1 switches the keyboard back to Windows mode (0) and closes the dialog.
+    dialogPanel()!.querySelector<HTMLButtonElement>('[data-test="board-confirm"]')!.click();
+    await vi.waitFor(() => expect(flow.dialogOpen).toBe(false), { timeout: 10000, interval: 5 });
+    await flushPromises();
+    expect(mock.hardwareMode).toBe(0);
+    mock.setHardwareMode(1);
+    mock.syncFlash();
+
+    // Case 2: kept copy also has payload.settings.systemMode = 0 (so plan.mode would be set) and homeMode = 0.
+    // Still modeAfter === null and only bk.modeBack (never bk.mode).
+    localStorage.clear();
+    const winCopyBoard = structuredClone(snap.board);
+    winCopyBoard.settings.systemMode = 0;
+    winCopyBoard.profiles[0].name = 'FromWin';
+    const winCopy = buildKeptCopy(winCopyBoard, 'restore', 0, new Date('2026-12-25T10:05:00.000Z'));
+    expect(storeCopy(winCopy).ok).toBe(true);
+    ops.notifyKeptCopyChanged();
+    await nextTick();
+
+    await w.get('[data-test="bk-kept-restore"]').trigger('click');
+    await vi.waitFor(() => expect(dialogPanel()).not.toBeNull(), { timeout: 10000, interval: 5 });
+    await flushPromises();
+
+    expect(flow.modeAfter).toBeNull();
+    expect(flow.modeBack).toBe(0);
+    const modeNodes2 = dialogPanel()!.querySelectorAll('[data-test="board-mode"]');
+    expect(modeNodes2).toHaveLength(1);
+    expect(modeNodes2[0].textContent).toContain(t('bk.modeBack', { mode: t('settings.systemModeWin') }));
+    expect(modeNodes2[0].textContent).not.toContain(t('bk.mode', { mode: t('settings.systemModeWin') }));
+
+    flow.resetDialog();
+    await nextTick();
+
+    // Case 3: kept copy has homeMode === startMode (both 1) -> no mode line at all.
+    localStorage.clear();
+    const sameModeBoard = structuredClone(snap.board);
+    sameModeBoard.profiles[0].name = 'SameMode';
+    const sameModeCopy = buildKeptCopy(sameModeBoard, 'restore', 1, new Date('2026-12-25T10:10:00.000Z'));
+    expect(storeCopy(sameModeCopy).ok).toBe(true);
+    ops.notifyKeptCopyChanged();
+    await nextTick();
+
+    await w.get('[data-test="bk-kept-restore"]').trigger('click');
+    await vi.waitFor(() => expect(dialogPanel()).not.toBeNull(), { timeout: 10000, interval: 5 });
+    await flushPromises();
+
+    expect(flow.modeAfter).toBeNull();
+    expect(flow.modeBack).toBeNull();
+    expect(dialogPanel()!.querySelectorAll('[data-test="board-mode"]')).toHaveLength(0);
+  });
+
+  it('U1 + U2 + U4: banner capitalizes part without role=status; one live region in App outside inert shell announces profile changes, works for download, stays silent when dialog visible, and keeps stores lazy', async () => {
+    const mock = new BoardRunMock({ seed: 'max', keymapBanks: true });
+    mock.syncFlash();
+    const device = useDeviceStore();
+    await device.adoptFromFirmware(mock, true, 'max');
+    mock.resetCounters();
+
+    const router = makeRouter();
+    await router.push('/overview');
+    const appW = mount(App, { global: { plugins: [router, pinia] }, attachTo: document.body });
+    mounted.push(appW);
+    await flushPromises();
+
+    // Lazy store access: App.vue does not eagerly instantiate boardOps or boardFlow on /overview.
+    expect('boardOps' in pinia.state.value).toBe(false);
+    expect('boardFlow' in pinia.state.value).toBe(false);
+
+    // Live region is always in the DOM (teleported to body, outside .shell), even when empty.
+    const shell = appW.get('.shell').element as HTMLElement;
+    const live = document.body.querySelector<HTMLElement>('[data-test="board-ops-live"]')!;
+    expect(live).not.toBeNull();
+    expect(shell.contains(live)).toBe(false);
+    expect(live.getAttribute('role')).toBe('status');
+    expect(live.getAttribute('aria-live')).toBe('polite');
+    expect(live.classList.contains('sr-only')).toBe(true);
+    expect(live.textContent).toBe('');
+
+    // U1 + U2 on /overview: banner capitalizes part, has NO role="status"/aria-live, and live region speaks only on profile changes.
+    const ops = useBoardOpsStore();
+    ops.phase = 'reading';
+    ops.progress = { section: 'lighting', profile: 3 };
+    await nextTick();
+
+    const banner = document.body.querySelector<HTMLElement>('[data-test="board-ops-banner"]')!;
+    expect(banner).not.toBeNull();
+    expect(banner.textContent).toContain('Profile 4 / 4 · Đèn');
+    expect(banner.getAttribute('role')).toBeNull();
+    expect(banner.getAttribute('aria-live')).toBeNull();
+    expect(shell.hasAttribute('inert')).toBe(true);
+    expect(live.closest('[inert]')).toBeNull();
+    expect(live.textContent).toBe('Profile 4 / 4 · Đèn');
+
+    // Changing part within the SAME profile must NOT update the live region.
+    ops.progress = { section: 'name', profile: 3 };
+    await nextTick();
+    expect(banner.textContent).toContain('Profile 4 / 4 · Tên');
+    expect(live.textContent).toBe('Profile 4 / 4 · Đèn');
+
+    // Moving to macros updates the live region once.
+    ops.progress = { section: 'macros', profile: null };
+    await nextTick();
+    expect(live.textContent).toBe(t('bk.macros'));
+
+    ops.phase = 'idle';
+    ops.progress = null;
+    await nextTick();
+    expect(live.textContent).toBe('');
+
+    // U2 during download on /profiles: live region is outside inert shell and announces each profile once.
+    await router.push('/profiles');
+    await vi.waitFor(() => expect(usePerformanceStore().loading).toBe(false), { timeout: 10000, interval: 5 });
+    await flushPromises();
+
+    const dlSpy = vi.spyOn(keyboardExport, 'downloadKeyboardExport').mockImplementation(() => {});
+    const seenAnnouncements: string[] = [];
+    const origGetName = mock.getProfileName.bind(mock);
+    vi.spyOn(mock, 'getProfileName').mockImplementation(async (p) => {
+      const res = await origGetName(p);
+      await nextTick();
+      expect(shell.hasAttribute('inert')).toBe(true);
+      expect(live.closest('[inert]')).toBeNull();
+      if (live.textContent) seenAnnouncements.push(live.textContent);
+      return res;
+    });
+
+    await appW.get('[data-test="bk-download"]').trigger('click');
+    await vi.waitFor(() => expect(dlSpy).toHaveBeenCalledTimes(1), { timeout: 10000, interval: 5 });
+    await flushPromises();
+    expect(seenAnnouncements.length).toBeGreaterThanOrEqual(4);
+    expect(new Set(seenAnnouncements).size).toBe(seenAnnouncements.length);
+    expect(live.textContent).toBe('');
+
+    // U2 + U4: silent while BoardChangeDialog is visible (isBoardFlowDialogVisible() === true), speaks again when leaving /profiles.
+    const flow = useBoardFlowStore();
+    flow.dialogOpen = true;
+    flow.kind = 'restore-file';
+    expect(isBoardFlowDialogVisible()).toBe(true);
+    ops.phase = 'writing';
+    ops.progress = { section: 'keymap', profile: 0 };
+    await nextTick();
+    expect(live.textContent).toBe('');
+
+    // Leave /profiles mid-run -> dialog unmounts -> isBoardFlowDialogVisible() false -> App live region takes over.
+    flow.running = true;
+    await router.push('/overview');
+    await flushPromises();
+    expect(isBoardFlowDialogVisible()).toBe(false);
+    expect(live.textContent).toBe('Profile 1 / 4 · Keymap');
+
+    flow.running = false;
+    ops.phase = 'idle';
+    ops.progress = null;
+    flow.resetDialog();
+  });
+
+  it('U3: leaving /profiles with an idle dialog resets the flow; a read finishing after leaving opens no dialog', async () => {
+    const { mock, ops, flow } = await setupMock();
+    const router = makeRouter();
+    await router.push('/profiles');
+    const appW = mount(App, { global: { plugins: [router, pinia] }, attachTo: document.body });
+    mounted.push(appW);
+    await vi.waitFor(() => expect(usePerformanceStore().loading).toBe(false), { timeout: 10000, interval: 5 });
+    await flushPromises();
+
+    // Part A: open idle copy dialog, leave /profiles, come back -> dialog stays closed & flow was reset.
+    await appW.findAll('[data-test="copy-profile"]')[0].trigger('click');
+    await vi.waitFor(() => expect(dialogPanel()).not.toBeNull(), { timeout: 10000, interval: 5 });
+    expect(flow.dialogOpen).toBe(true);
+
+    await router.push('/overview');
+    await flushPromises();
+    expect(flow.dialogOpen).toBe(false);
+    expect(flow.source).toBeNull();
+
+    await router.push('/profiles');
+    await flushPromises();
+    expect(flow.dialogOpen).toBe(false);
+    expect(dialogPanel()).toBeNull();
+
+    // Part B: start a copy read, leave /profiles mid-read, release read -> no dialog opens.
+    let release!: () => void;
+    const gate = new Promise<void>((ok) => { release = ok; });
+    const origGet = mock.getProfileName.bind(mock);
+    let gated = false;
+    vi.spyOn(mock, 'getProfileName').mockImplementation(async (p) => {
+      if (!gated) {
+        gated = true;
+        await gate;
+      }
+      return origGet(p);
+    });
+
+    await appW.findAll('[data-test="copy-profile"]')[0].trigger('click');
+    await vi.waitFor(() => expect(ops.phase).toBe('reading'), { timeout: 5000, interval: 5 });
+
+    await router.push('/overview');
+    await flushPromises();
+
+    release();
+    await vi.waitFor(() => expect(ops.phase).toBe('idle'), { timeout: 10000, interval: 5 });
+    await flushPromises();
+
+    expect(flow.dialogOpen).toBe(false);
+    expect(dialogPanel()).toBeNull();
+
+    await router.push('/profiles');
+    await flushPromises();
+    expect(flow.dialogOpen).toBe(false);
+    expect(dialogPanel()).toBeNull();
+  });
+
+  it('U7: progress block stands outside scrolling .dlg__body and above buttons in both restore and copy views', async () => {
+    const { ops, flow } = await mountProfiles();
+
+    for (const kind of ['restore-file', 'copy'] as const) {
+      flow.kind = kind;
+      flow.dialogOpen = true;
+      ops.phase = 'writing';
+      ops.step = 2;
+      ops.total = 8;
+      ops.progress = { section: 'keymap', profile: 1 };
+      await nextTick();
+
+      const panel = dialogPanel()!;
+      const body = panel.querySelector('.dlg__body')!;
+      const foot = panel.querySelector('.dlg__foot')!;
+      const prog = panel.querySelector('[data-test="board-progress"]')!;
+      const cancelBtn = panel.querySelector('[data-test="board-cancel"]')!;
+      const confirmBtn = panel.querySelector('[data-test="board-confirm"]')!;
+
+      expect(prog, kind).not.toBeNull();
+      expect(body.contains(prog), `${kind}: must be outside .dlg__body`).toBe(false);
+      expect(foot.contains(prog), `${kind}: must be inside .dlg__foot`).toBe(true);
+      expect(Boolean(prog.compareDocumentPosition(cancelBtn) & Node.DOCUMENT_POSITION_FOLLOWING), `${kind}: above Cancel`).toBe(true);
+      expect(Boolean(prog.compareDocumentPosition(confirmBtn) & Node.DOCUMENT_POSITION_FOLLOWING), `${kind}: above Confirm`).toBe(true);
+
+      ops.phase = 'idle';
+      ops.progress = null;
+      flow.resetDialog();
+      await nextTick();
+    }
   });
 });

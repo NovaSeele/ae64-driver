@@ -2,10 +2,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import {
-  KEPT_COPY_KEY, MAX_KEPT_RAW_BYTES, boardFingerprint, buildKeptCopy, closeCopy,
+  KEPT_COPY_KEY, MAX_KEPT_COPIES, MAX_KEPT_RAW_BYTES, boardFingerprint, buildKeptCopy, closeCopy,
   parseKeptCopies, readKeptCopies, replaceCopy, storeCopy, undoStoreCopy,
 } from '../src/lib/keptCopy';
-import type { KeptCopyRecord } from '../src/lib/keptCopy';
+import type { KeptCopyRecord, KeptCopyStorage } from '../src/lib/keptCopy';
+import { BACKUP_MAX_BYTES } from '../src/lib/boardBackup';
 import {
   NOT_EXPORTED, buildExport, pageReload, parseImport, resetKeys, useAppSettings,
 } from '../src/data/appSettings';
@@ -76,76 +77,207 @@ describe('B1 + S1: keptCopy multi-copy store / close / replace / undo / parse', 
     expect(list2[0].at).toBe('2026-12-25T12:30:00.000Z');
   });
 
-  it('protects the oldest open copy per board, keeps at most 1 extra per board, and enforces newest-only on closeCopy (D3)', async () => {
+  it('K1: protects every open copy of the same keyboard, displaces only closed copies, and enforces newest-only closed on closeCopy (D3)', async () => {
     const { board, ctx } = await sampleBoard('max');
 
     const c1 = buildKeptCopy(board, 'restore', 0, new Date('2026-12-25T10:00:00.000Z'));
     const c2 = buildKeptCopy(board, 'restore', 0, new Date('2026-12-25T10:05:00.000Z'));
     const c3 = buildKeptCopy(board, 'restore', 0, new Date('2026-12-25T10:10:00.000Z'));
+    const c4 = buildKeptCopy(board, 'restore', 0, new Date('2026-12-25T10:15:00.000Z'));
 
     expect(storeCopy(c1).ok).toBe(true);
-    // c1 is open -> protected! c2 sits beside c1.
+    // Every open copy is protected -> c2 and c3 sit beside c1 with nothing displaced!
     const s2 = storeCopy(c2);
     expect(s2.ok).toBe(true);
     if (s2.ok) expect(s2.displaced).toEqual([]);
-    // Both open, newest first: [c2, c1]
-    expect(readKeptCopies(ctx).map((c) => c.id)).toEqual([c2.id, c1.id]);
-
-    // c3 replaces unprotected c2, never protected oldest open c1!
     const s3 = storeCopy(c3);
     expect(s3.ok).toBe(true);
-    if (s3.ok) expect(s3.displaced.map((d) => d.id)).toEqual([c2.id]);
-    expect(readKeptCopies(ctx).map((c) => c.id)).toEqual([c3.id, c1.id]);
+    if (s3.ok) expect(s3.displaced).toEqual([]);
+    // All three open, newest first: [c3, c2, c1]
+    expect(readKeptCopies(ctx).map((c) => [c.id, c.open])).toEqual([
+      [c3.id, true],
+      [c2.id, true],
+      [c1.id, true],
+    ]);
 
-    // Close c3 -> open c1 comes BEFORE closed c3!
+    // Close c3 -> open copies come BEFORE closed c3!
     expect(closeCopy(c3.id)).toBe(true);
-    const afterClose3 = readKeptCopies(ctx);
-    expect(afterClose3.map((c) => [c.id, c.open])).toEqual([[c1.id, true], [c3.id, false]]);
+    expect(readKeptCopies(ctx).map((c) => [c.id, c.open])).toEqual([
+      [c2.id, true],
+      [c1.id, true],
+      [c3.id, false],
+    ]);
 
-    // D3: now close c1 too -> two closed copies for this board -> newest closed (c3) stays, older closed (c1) is dropped!
+    // Storing c4 displaces ONLY closed c3 — never open c1 or c2!
+    const s4 = storeCopy(c4);
+    expect(s4.ok).toBe(true);
+    if (s4.ok) expect(s4.displaced.map((d) => d.id)).toEqual([c3.id]);
+    expect(readKeptCopies(ctx).map((c) => [c.id, c.open])).toEqual([
+      [c4.id, true],
+      [c2.id, true],
+      [c1.id, true],
+    ]);
+
+    // D3: close c4 then close c1 -> two closed copies for this board -> newest closed (c4) stays beside open c2, older closed (c1) is dropped!
+    expect(closeCopy(c4.id)).toBe(true);
     expect(closeCopy(c1.id)).toBe(true);
-    const afterClose1 = readKeptCopies(ctx);
-    expect(afterClose1.map((c) => [c.id, c.open])).toEqual([[c3.id, false]]);
+    expect(readKeptCopies(ctx).map((c) => [c.id, c.open])).toEqual([
+      [c2.id, true],
+      [c4.id, false],
+    ]);
   });
 
-  it('enforces max 3 copies globally: drops oldest closed first, then oldest unprotected, refuses if all 3 are protected', async () => {
+  it('K1: enforces MAX_KEPT_COPIES = 5 globally: evicts oldest closed copies only, never open copies, and refuses when 5 open copies remain', async () => {
+    expect(MAX_KEPT_COPIES).toBe(5);
     const b1 = await sampleBoard('max');
     const b2 = await sampleBoard('pro');
     const b3 = await sampleBoard('max', '33333333');
     const b4 = await sampleBoard('max', '44444444');
+    const b5 = await sampleBoard('max', '55555555');
+    const b6 = await sampleBoard('max', '66666666');
     const storedIds = () => (JSON.parse(localStorage.getItem(KEPT_COPY_KEY)!) as { copies: KeptCopyRecord[] }).copies.map((c) => c.id);
 
-    // Fill 3 slots: b1 closed (oldest), b2 open (protected), b2 open (unprotected)
+    // Fill 5 slots: 2 closed (b1 oldest, b2 newer) + 3 open (b3 x2, b4 x1)
     const c1 = buildKeptCopy(b1.board, 'restore', 0, new Date('2026-12-25T10:00:00.000Z'));
-    const c2a = buildKeptCopy(b2.board, 'restore', 0, new Date('2026-12-25T10:01:00.000Z'));
-    const c2b = buildKeptCopy(b2.board, 'restore', 0, new Date('2026-12-25T10:02:00.000Z'));
-    expect(storeCopy(c1).ok).toBe(true);
-    expect(closeCopy(c1.id)).toBe(true);
-    expect(storeCopy(c2a).ok).toBe(true);
-    expect(storeCopy(c2b).ok).toBe(true);
-
-    // Adding b3 drops oldest closed (c1) first!
-    const c3 = buildKeptCopy(b3.board, 'restore', 0, new Date('2026-12-25T10:03:00.000Z'));
-    const s3 = storeCopy(c3);
-    expect(s3.ok).toBe(true);
-    if (s3.ok) expect(s3.displaced.map((d) => d.id)).toEqual([c1.id]);
-    expect(readKeptCopies(b1.ctx)).toEqual([]);
-    expect(readKeptCopies(b2.ctx).map((c) => c.id)).toEqual([c2b.id, c2a.id]);
-    expect(storedIds()).toEqual([c2a.id, c2b.id, c3.id]);
-
-    // Adding b4 drops oldest unprotected (c2b) next, keeping protected c2a and c3!
+    const c2 = buildKeptCopy(b2.board, 'restore', 0, new Date('2026-12-25T10:01:00.000Z'));
+    const c3a = buildKeptCopy(b3.board, 'restore', 0, new Date('2026-12-25T10:02:00.000Z'));
+    const c3b = buildKeptCopy(b3.board, 'restore', 0, new Date('2026-12-25T10:03:00.000Z'));
     const c4 = buildKeptCopy(b4.board, 'restore', 0, new Date('2026-12-25T10:04:00.000Z'));
-    const s4 = storeCopy(c4);
-    expect(s4.ok).toBe(true);
-    if (s4.ok) expect(s4.displaced.map((d) => d.id)).toEqual([c2b.id]);
-    expect(readKeptCopies(b2.ctx).map((c) => c.id)).toEqual([c2a.id]);
-    expect(storedIds()).toEqual([c2a.id, c3.id, c4.id]);
+    expect(storeCopy(c1, { open: false }).ok).toBe(true);
+    expect(storeCopy(c2, { open: false }).ok).toBe(true);
+    expect(storeCopy(c3a).ok).toBe(true);
+    expect(storeCopy(c3b).ok).toBe(true);
+    expect(storeCopy(c4).ok).toBe(true);
+    expect(storedIds()).toHaveLength(5);
 
-    // Now all 3 slots hold protected open copies (b2, b3, b4): adding b1 MUST fail without modifying storage!
+    // Adding b5 drops oldest closed (c1) only!
+    const c5 = buildKeptCopy(b5.board, 'restore', 0, new Date('2026-12-25T10:05:00.000Z'));
+    const s5 = storeCopy(c5);
+    expect(s5.ok).toBe(true);
+    if (s5.ok) expect(s5.displaced.map((d) => d.id)).toEqual([c1.id]);
+    expect(readKeptCopies(b1.ctx)).toEqual([]);
+    expect(storedIds()).toEqual([c2.id, c3a.id, c3b.id, c4.id, c5.id]);
+
+    // Adding b6 drops remaining closed (c2) only! Now 5 open copies (including 2 open on b3).
+    const c6 = buildKeptCopy(b6.board, 'restore', 0, new Date('2026-12-25T10:06:00.000Z'));
+    const s6 = storeCopy(c6);
+    expect(s6.ok).toBe(true);
+    if (s6.ok) expect(s6.displaced.map((d) => d.id)).toEqual([c2.id]);
+    expect(readKeptCopies(b2.ctx)).toEqual([]);
+    expect(storedIds()).toEqual([c3a.id, c3b.id, c4.id, c5.id, c6.id]);
+
+    // All 5 slots hold open copies: storing another copy (even open: false or on b3) MUST fail without modifying storage!
     const rawBefore = localStorage.getItem(KEPT_COPY_KEY);
-    const c1New = buildKeptCopy(b1.board, 'restore', 0, new Date('2026-12-25T10:05:00.000Z'));
-    expect(storeCopy(c1New)).toEqual({ ok: false });
+    const extraOpen = buildKeptCopy(b1.board, 'restore', 0, new Date('2026-12-25T10:07:00.000Z'));
+    const extraClosed = buildKeptCopy(b3.board, 'restore', 0, new Date('2026-12-25T10:08:00.000Z'));
+    expect(storeCopy(extraOpen)).toEqual({ ok: false });
+    expect(storeCopy(extraClosed, { open: false })).toEqual({ ok: false });
     expect(localStorage.getItem(KEPT_COPY_KEY)).toBe(rawBefore);
+  });
+
+  it('K1: storeCopy({ open, keepId }) and replaceCopy preserve open flag and protect keepId from per-board, cap-5 and quota eviction', async () => {
+    const b1 = await sampleBoard('max');
+    const b2 = await sampleBoard('pro');
+    const b3 = await sampleBoard('max', '33333333');
+    const b4 = await sampleBoard('max', '44444444');
+    const b5 = await sampleBoard('max', '55555555');
+
+    // 1. Storing with { open: false } stores a closed copy alongside open copies, and replaceCopy preserves open: false!
+    const o1 = buildKeptCopy(b1.board, 'restore', 0, new Date('2026-12-25T10:00:00.000Z'));
+    expect(storeCopy(o1).ok).toBe(true);
+    const recClosed1 = buildKeptCopy(b1.board, 'restore', 0, new Date('2026-12-25T10:01:00.000Z'));
+    expect(storeCopy(recClosed1, { open: false }).ok).toBe(true);
+    expect(readKeptCopies(b1.ctx).map((c) => [c.id, c.open])).toEqual([[o1.id, true], [recClosed1.id, false]]);
+
+    const recClosed2 = buildKeptCopy(b1.board, 'restore', 0, new Date('2026-12-25T10:02:00.000Z'));
+    expect(replaceCopy(recClosed1.id, recClosed2).ok).toBe(true);
+    expect(readKeptCopies(b1.ctx).map((c) => [c.id, c.open])).toEqual([[o1.id, true], [recClosed2.id, false]]);
+
+    // 2. Restoring a closed copy with keepId protects it from per-board displacement AND cap-5 eviction!
+    localStorage.clear();
+    const keptClosed = buildKeptCopy(b1.board, 'restore', 0, new Date('2026-12-25T10:00:00.000Z'));
+    const otherClosed = buildKeptCopy(b2.board, 'restore', 0, new Date('2026-12-25T10:01:00.000Z'));
+    const open3 = buildKeptCopy(b3.board, 'restore', 0, new Date('2026-12-25T10:02:00.000Z'));
+    const open4 = buildKeptCopy(b4.board, 'restore', 0, new Date('2026-12-25T10:03:00.000Z'));
+    const open5 = buildKeptCopy(b5.board, 'restore', 0, new Date('2026-12-25T10:04:00.000Z'));
+    expect(storeCopy(keptClosed, { open: false }).ok).toBe(true);
+    expect(storeCopy(otherClosed, { open: false }).ok).toBe(true);
+    expect(storeCopy(open3).ok).toBe(true);
+    expect(storeCopy(open4).ok).toBe(true);
+    expect(storeCopy(open5).ok).toBe(true);
+
+    // Storing b1's own open copy with keepId=keptClosed.id must keep keptClosed and evict otherClosed instead!
+    const own1 = buildKeptCopy(b1.board, 'restore', 0, new Date('2026-12-25T10:05:00.000Z'));
+    const resKeep = storeCopy(own1, { open: true, keepId: keptClosed.id });
+    expect(resKeep.ok).toBe(true);
+    if (resKeep.ok) expect(resKeep.displaced.map((d) => d.id)).toEqual([otherClosed.id]);
+    expect(readKeptCopies(b1.ctx).map((c) => [c.id, c.open])).toEqual([[own1.id, true], [keptClosed.id, false]]);
+
+    // Now 4 open + keptClosed (5 total): another store with keepId=keptClosed.id has NO evictable closed copy -> { ok: false }, storage unchanged!
+    const rawFull = localStorage.getItem(KEPT_COPY_KEY);
+    const own2 = buildKeptCopy(b1.board, 'restore', 0, new Date('2026-12-25T10:06:00.000Z'));
+    expect(storeCopy(own2, { open: true, keepId: keptClosed.id })).toEqual({ ok: false });
+    expect(localStorage.getItem(KEPT_COPY_KEY)).toBe(rawFull);
+
+    // 3. Quota retry drops other closed copies ONLY, never keepId (for both storeCopy and replaceCopy)!
+    localStorage.clear();
+    expect(storeCopy(keptClosed, { open: false }).ok).toBe(true);
+    expect(storeCopy(otherClosed, { open: false }).ok).toBe(true);
+    const origSet = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
+      if (k === KEPT_COPY_KEY && (JSON.parse(v) as { copies: KeptCopyRecord[] }).copies.length > 2) {
+        throw new DOMException('QuotaExceededError', 'QuotaExceededError');
+      }
+      return origSet.call(this, k, v);
+    });
+    const ownQuota = buildKeptCopy(b1.board, 'restore', 0, new Date('2026-12-25T10:07:00.000Z'));
+    const resQ = storeCopy(ownQuota, { open: true, keepId: keptClosed.id });
+    expect(resQ.ok).toBe(true);
+    if (resQ.ok) expect(resQ.displaced.map((d) => d.id)).toEqual([otherClosed.id]);
+    expect(readKeptCopies(b1.ctx).map((c) => [c.id, c.open])).toEqual([[ownQuota.id, true], [keptClosed.id, false]]);
+    expect(readKeptCopies(b2.ctx)).toEqual([]);
+
+    // If quota allows only 1 copy and storage has [keptClosed, ownQuota], replaceCopy with keepId=keptClosed.id MUST fail without touching storage!
+    vi.restoreAllMocks();
+    const rawBeforeReplace = localStorage.getItem(KEPT_COPY_KEY);
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('QuotaExceededError', 'QuotaExceededError');
+    });
+    const ownQuota2 = buildKeptCopy(b1.board, 'restore', 0, new Date('2026-12-25T10:08:00.000Z'));
+    expect(replaceCopy(ownQuota.id, ownQuota2, { keepId: keptClosed.id })).toEqual({ ok: false });
+    expect(localStorage.getItem(KEPT_COPY_KEY)).toBe(rawBeforeReplace);
+  });
+
+  it('K1: MAX_KEPT_RAW_BYTES holds five full BACKUP_MAX_BYTES copies, and an oversized raw value is never treated as empty or overwritten', async () => {
+    const { board, ctx } = await sampleBoard('max');
+    const c1 = buildKeptCopy(board, 'restore', 0, new Date('2026-12-25T10:00:00.000Z'));
+    const c2 = buildKeptCopy(board, 'restore', 0, new Date('2026-12-25T10:01:00.000Z'));
+
+    // Five max-size payloads + envelope overhead must fit within MAX_KEPT_RAW_BYTES
+    const overheadPerEntry = JSON.stringify({ ...c1, payload: {} }).length;
+    const fiveMaxBytes = 20 + MAX_KEPT_COPIES * (BACKUP_MAX_BYTES + overheadPerEntry + 2);
+    expect(MAX_KEPT_RAW_BYTES).toBeGreaterThanOrEqual(fiveMaxBytes);
+
+    // Oversized raw value (> MAX_KEPT_RAW_BYTES): reads as [] AND every mutator refuses without touching storage!
+    const oversized = JSON.stringify({ v: 1, copies: [c1] }) + ' '.repeat(MAX_KEPT_RAW_BYTES + 1024);
+    let stored: string | null = oversized;
+    const setSpy = vi.fn((_k: string, v: string) => { stored = v; });
+    const removeSpy = vi.fn(() => { stored = null; });
+    const memStorage: KeptCopyStorage = {
+      getItem: (k) => (k === KEPT_COPY_KEY ? stored : null),
+      setItem: setSpy,
+      removeItem: removeSpy,
+    };
+
+    expect(parseKeptCopies(oversized, ctx)).toEqual([]);
+    expect(readKeptCopies(ctx, memStorage)).toEqual([]);
+    expect(storeCopy(c2, undefined, memStorage)).toEqual({ ok: false });
+    expect(replaceCopy(c1.id, c2, undefined, memStorage)).toEqual({ ok: false });
+    expect(closeCopy(c1.id, undefined, memStorage)).toBe(false);
+    undoStoreCopy(c1.id, [c2], memStorage);
+    expect(setSpy).not.toHaveBeenCalled();
+    expect(removeSpy).not.toHaveBeenCalled();
+    expect(stored).toBe(oversized);
   });
 
   it('retries once without closed copies on quota error; still refused leaves storage unchanged', async () => {
@@ -298,7 +430,6 @@ describe('B1 + S1: keptCopy multi-copy store / close / replace / undo / parse', 
       { label: 'foreign board (max stored, pro connected) (K1)', raw: wrap([validMax]), ctx: proCtx },
       { label: 'envelope board mismatch with payload (pro ctx)', raw: wrap([{ ...validMax, board: proBoard.boardIdHex }]), ctx: proCtx },
       { label: 'envelope board mismatch with ctx while payload matches ctx (K1)', raw: wrap([{ ...validMax, board: proBoard.boardIdHex }]), ctx: maxCtx },
-      { label: 'oversized valid JSON padded past limit (K7)', raw: wrap([validMax]) + ' '.repeat(MAX_KEPT_RAW_BYTES + 1024), ctx: maxCtx },
       { label: 'missing id', raw: wrap([{ ...validMax, id: undefined }]), ctx: maxCtx },
       { label: 'missing open', raw: wrap([{ ...validMax, open: undefined }]), ctx: maxCtx },
       { label: 'missing board', raw: wrap([{ ...validMax, board: undefined }]), ctx: maxCtx },
@@ -330,7 +461,7 @@ describe('B1 + S1: keptCopy multi-copy store / close / replace / undo / parse', 
       getItem: () => null,
       setItem: () => { throw new DOMException('QuotaExceededError', 'QuotaExceededError'); },
     };
-    expect(storeCopy(copy, throwingWriter)).toEqual({ ok: false });
+    expect(storeCopy(copy, undefined, throwingWriter)).toEqual({ ok: false });
 
     const throwingReader = { getItem: () => { throw new Error('SecurityError'); } };
     expect(readKeptCopies(ctx, throwingReader)).toEqual([]);

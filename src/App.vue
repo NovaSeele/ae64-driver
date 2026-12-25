@@ -21,9 +21,10 @@ import { startWhatsNew, writeSeenVersion } from './data/whatsNew';
 import { takeMoveDone } from './move/moveDone';
 import { openWhatsNew } from './shell/helpDialog';
 import { useDeviceStore } from './stores/device';
+import { isBoardFlowDialogVisible } from './stores/boardFlow';
 import { getActiveBoardOps } from './stores/boardOps';
 import { PROFILE_SLOTS } from './lib/boardState';
-import { PART_KEYS } from './lib/boardSummary';
+import { PART_KEYS, capitalizePart } from './lib/boardSummary';
 import { useGamepadStore } from './stores/gamepad';
 import { useHistoryStore } from './stores/history';
 import { useSettingsStore } from './stores/settings';
@@ -58,8 +59,32 @@ const shellBoardProgressText = computed(() => {
   const at = activeBoardOps.value?.progress ?? null;
   if (!at) return t('bk.moving');
   if (at.profile === null) return t(at.section === 'macros' ? 'bk.macros' : 'bk.settings');
-  return t('bk.progress', { n: at.profile + 1, total: PROFILE_SLOTS, part: t(PART_KEYS[at.section]) });
+  return t('bk.progress', { n: at.profile + 1, total: PROFILE_SLOTS, part: capitalizePart(t(PART_KEYS[at.section])) });
 });
+// One polite live region outside the inert shell for downloads and off-page runs; silent while the dialog speaks itself.
+const shellBoardAnnounced = ref('');
+let lastBoardAnnouncedKey: string | null = null;
+watch(
+  () => [
+    boardOpsRunning.value,
+    isBoardFlowDialogVisible(),
+    activeBoardOps.value?.progress?.profile ?? null,
+    activeBoardOps.value?.progress?.section ?? null,
+  ] as const,
+  ([running, dialogVisible, profile, section]) => {
+    if (!running || dialogVisible) {
+      shellBoardAnnounced.value = '';
+      lastBoardAnnouncedKey = null;
+      return;
+    }
+    if (!section) return;
+    const key = profile !== null ? `p:${profile}` : `s:${section}`;
+    if (key !== lastBoardAnnouncedKey) {
+      lastBoardAnnouncedKey = key;
+      shellBoardAnnounced.value = shellBoardProgressText.value;
+    }
+  },
+);
 // A keyboard found in its bootloader (at connect, or after a lost write) opens the firmware page in rescue mode.
 watch(() => firmware.rescue, (on) => {
   if (on) void router.push({ path: '/firmware', query: { rescue: '1' } });
@@ -215,13 +240,14 @@ onBeforeUnmount(() => {
     <ToastHost />
     <InstallOverlay :open="update.state === 'installing'" />
     <Teleport to="body">
-      <div v-if="showShellBoardProgress" class="bk-shell" role="status" aria-live="polite" data-test="board-ops-banner">
+      <div v-if="showShellBoardProgress" class="bk-shell" data-test="board-ops-banner">
         <IconLoader2 class="main__spin" :size="18" stroke-width="1.6" aria-hidden="true" />
         <div class="bk-shell__text">
           <span class="bk-shell__step num">{{ shellBoardProgressText }}</span>
           <span class="bk-shell__sub">{{ t('bk.moving') }}</span>
         </div>
       </div>
+      <span class="sr-only" role="status" aria-live="polite" data-test="board-ops-live">{{ shellBoardAnnounced }}</span>
     </Teleport>
   </div>
 </template>

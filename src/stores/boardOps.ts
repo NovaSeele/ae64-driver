@@ -16,7 +16,7 @@ import type { BoardContext, BoardSource, LiveBoard } from '../lib/boardState';
 import {
   boardFingerprint, buildKeptCopy, closeCopy, readKeptCopies, replaceCopy, storeCopy, undoStoreCopy,
 } from '../lib/keptCopy';
-import type { KeptCopy, KeptCopyRecord, KeptCopyWhat } from '../lib/keptCopy';
+import type { KeptCopy, KeptCopyRecord, KeptCopyWhat, StoreCopyOptions } from '../lib/keptCopy';
 import { useAdvancedStore } from './advanced';
 import { useCalibrationStore } from './calibration';
 import { useDeviceStore } from './device';
@@ -62,7 +62,7 @@ export type BoardOpsPlanOutcome =
   | { ok: false; notRead: true; refusals: Refusal[] };
 
 export type BoardOpsReadResult =
-  | { code: 'done'; board: LiveBoard; ctx: BoardContext; home: number }
+  | { code: 'done'; board: LiveBoard; ctx: BoardContext; home: number; closedKept: string[] }
   | { code: 'refused'; reason: BoardOpsRefuseReason }
   | { code: 'moved'; which: 'profile' | 'mode'; home: number | null; active: number | null; mode?: number | null }
   | { code: 'lost'; error?: string }
@@ -75,8 +75,8 @@ export type BoardOpsRunResult =
   | { code: 'refused'; reason: BoardOpsRefuseReason }
   | { code: 'refused'; reason: 'plan'; refusals: Refusal[] }
   | { code: 'moved'; which: 'profile' | 'mode'; home: number | null; active: number | null; mode?: number | null }
-  | { code: 'stopped'; outcome: RunOutcome; modeReverted?: boolean }
-  | { code: 'lost'; outcome?: RunOutcome; error?: string }
+  | { code: 'stopped'; outcome: RunOutcome; modeReverted?: boolean; keptRow: boolean }
+  | { code: 'lost'; outcome?: RunOutcome; error?: string; keptRow: boolean; modeTouched?: true }
   | { code: 'notStarted'; reason: BoardOpsNotStartedReason; error?: string; home?: number | null; active?: number | null };
 
 export type BoardOpsResult = BoardOpsReadResult | BoardOpsRunResult;
@@ -91,6 +91,8 @@ export interface BoardOpsRunOptions {
   homeMode?: number;
   /** State of the last board really read from the keyboard that the dialog showed (S4/S5). */
   seen?: BoardOpsSeen;
+  /** ID of the kept copy being restored (open or closed), for K1/K3/K4 protection & copy status rules. */
+  keptId?: string;
 }
 
 const READ_TOTAL_STEPS = PROFILE_SLOTS * 4 + 2;
@@ -372,6 +374,7 @@ export const useBoardOpsStore = defineStore('boardOps', () => {
       token: number,
       info: FinishInfo,
     ) => Promise<R>,
+    lostBase: { code: 'lost'; keptRow?: boolean } = { code: 'lost' },
   ): Promise<R> {
     const initialRefusal = checkRefusal();
     if (initialRefusal !== null) {
@@ -412,13 +415,13 @@ export const useBoardOpsStore = defineStore('boardOps', () => {
     } catch (err) {
       const lost = mineConn !== device.connection || !device.connected || !device.transport;
       releaseActive(token);
-      if (lost) return { code: 'lost', error: errorText(err) } as R;
+      if (lost) return { ...lostBase, error: errorText(err) } as R;
       return { code: 'notStarted', reason: 'flushFailed', error: errorText(err) } as R;
     }
 
     if (mineConn !== device.connection) {
       releaseActive(token);
-      return { code: 'lost' } as R;
+      return { ...lostBase } as R;
     }
 
     const afterFlushRefusal = checkRefusal(true);
@@ -439,7 +442,7 @@ export const useBoardOpsStore = defineStore('boardOps', () => {
     } catch (err) {
       const lost = mineConn !== device.connection || !device.connected || !device.transport;
       result = (lost
-        ? { code: 'lost', error: errorText(err) }
+        ? { ...lostBase, error: errorText(err) }
         : { code: 'notStarted', reason: 'readError', error: errorText(err) }) as R;
     }
 
@@ -488,10 +491,11 @@ export const useBoardOpsStore = defineStore('boardOps', () => {
         lastRead.value = { board: res.board, ctx: res.ctx, home: res.home };
         needDownloadBoard.value = null;
       }
+      const closedKept = closeMatchingOpenCopies(res.board, res.ctx, res.board.settings.systemMode);
       info.current = res.board;
       info.finalActive = res.home;
       info.finalMode = res.board.settings.systemMode;
-      return { code: 'done', board: res.board, ctx: res.ctx, home: res.home };
+      return { code: 'done', board: res.board, ctx: res.ctx, home: res.home, closedKept };
     });
   }
 
@@ -514,6 +518,13 @@ export const useBoardOpsStore = defineStore('boardOps', () => {
   ): Promise<BoardOpsRunResult> {
     return withBoardSession<BoardOpsRunResult>(async (t, mineConn, token, info) => {
       const initialMode = device.keyboardMode;
+      const beginPhase = (nextPhase: BoardOpsPhase, nextTotal: number): void => {
+        if (activeToken === token) {
+          phase.value = nextPhase;
+          step.value = 0;
+          total.value = nextTotal;
+        }
+      };
       const setProgress = (at: At) => {
         if (activeToken === token) {
           progress.value = at;
@@ -532,7 +543,7 @@ export const useBoardOpsStore = defineStore('boardOps', () => {
         res: Extract<Awaited<ReturnType<typeof readBoard>>, { ok: false }>,
       ): Promise<BoardOpsRunResult> => {
         if (res.why === 'lost' || !t.connected) {
-          return { code: 'lost', ...(res.error ? { error: res.error } : {}) };
+          return { code: 'lost', keptRow: false, ...(res.error ? { error: res.error } : {}) };
         }
         info.finalActive = res.active;
         const realMode = await readModeWithRetry(t);
@@ -563,6 +574,7 @@ export const useBoardOpsStore = defineStore('boardOps', () => {
       // S4: if the board read differs from what the dialog showed (`seen.fingerprint`), read once more
       // and proceed only when two reads in a row match; otherwise stop with `moved` and 0 writes.
       if (opts?.seen && fp1 !== opts.seen.fingerprint) {
+        beginPhase('reading', READ_TOTAL_STEPS);
         const read2 = await readBoard(t, { progress: setProgress, modeNote: onModeNote });
         if (!read2.ok) return handleReadFail(read2);
         const fp2 = boardFingerprint(read2.board);
@@ -613,6 +625,9 @@ export const useBoardOpsStore = defineStore('boardOps', () => {
       }
       const effectiveSource = isCopy ? liveSource(board1) : source;
 
+      // K2: close any open copies that already match the confirmed board state before planning or storing.
+      closeMatchingOpenCopies(board1, ctx, oldMode);
+
       const plan1Res = planBoard(effectiveSource, board1, sel, ctx);
       if (!plan1Res.ok) {
         return { code: 'refused', reason: 'plan', refusals: plan1Res.refusals };
@@ -625,7 +640,6 @@ export const useBoardOpsStore = defineStore('boardOps', () => {
       // Plan without any write (and no mode change): done with 0 write frames, no kept copy, no history clear.
       if (!planHasWrites(next1) && next1.mode === null && !needsStep6Only) {
         if (mineConn === device.connection) needDownloadBoard.value = null;
-        closeMatchingOpenCopies(board1, ctx, oldMode);
         return { code: 'done', done: [], current: board1, active: home, wrote: false };
       }
 
@@ -636,10 +650,18 @@ export const useBoardOpsStore = defineStore('boardOps', () => {
         }
       }
 
-      // Step 2: kept copy of the state just read, or already downloaded in this session.
-      const copy1 = buildKeptCopy(board1, what, oldMode);
-      const store1 = storeCopy(copy1);
+      // Step 2: kept copy of the state just read, or already downloaded in this session (K1).
+      const keptTarget = opts?.keptId !== undefined
+        ? readKeptCopies(ctx).find((c) => c.id === opts.keptId) ?? null
+        : null;
+      const restoringOpenKept = keptTarget?.open === true;
+      const storeOpts: StoreCopyOptions = restoringOpenKept
+        ? { open: false }
+        : { open: true, ...(opts?.keptId !== undefined ? { keepId: opts.keptId } : {}) };
+      const copy1 = buildKeptCopy(board1, what, oldMode, new Date(), { open: storeOpts.open });
+      const store1 = storeCopy(copy1, storeOpts);
       let runCopyId: string | null = store1.ok ? copy1.id : null;
+      let runCopyStored = store1.ok;
       const displacedCopies: KeptCopyRecord[] = store1.ok ? [...store1.displaced] : [];
       if (store1.ok) keptCopyVersion.value++;
       if (!store1.ok && !downloadedFingerprints.has(fp1)) {
@@ -647,16 +669,22 @@ export const useBoardOpsStore = defineStore('boardOps', () => {
         return { code: 'needDownload', board: board1, fingerprint: fp1, homeMode: oldMode, seen: seenBoard1 };
       }
 
+      const hasKeptRow = (): boolean => runCopyStored || restoringOpenKept;
+
       const undoRunCopy = (): void => {
         if (runCopyId !== null) {
           undoStoreCopy(runCopyId, displacedCopies);
           runCopyId = null;
+          runCopyStored = false;
           keptCopyVersion.value++;
         }
       };
-      const closeRunCopy = (): void => {
+      /** The closed copy this run restores from stays, unless the keyboard now equals it (nothing left in it to go back to). */
+      const closeRunCopy = (now: LiveBoard): void => {
         if (runCopyId !== null) {
-          if (closeCopy(runCopyId)) keptCopyVersion.value++;
+          const from = opts?.keptId !== undefined ? readKeptCopies(ctx).find((c) => c.id === opts.keptId) : undefined;
+          const keepId = from && !copyMatches(from, now, ctx, info.finalMode) ? from.id : undefined;
+          if (closeCopy(runCopyId, { keepId })) keptCopyVersion.value++;
           runCopyId = null;
         }
       };
@@ -666,6 +694,7 @@ export const useBoardOpsStore = defineStore('boardOps', () => {
       let activeBoard: LiveBoard = board1;
       let activeMode = oldMode;
       let switchedModeInStep3 = false;
+      let modeTouched = false;
       let otherKeymaps: Record<number, Record<number, number>>[] | undefined;
 
       if (next1.mode !== null) {
@@ -679,13 +708,14 @@ export const useBoardOpsStore = defineStore('boardOps', () => {
           return { ok: rev.ok, lost: false };
         };
 
+        modeTouched = true;
         const sw = await switchModeConfirmed(t, targetMode);
         if (sw.lost || !t.connected) {
-          return { code: 'lost', ...(sw.error ? { error: sw.error } : {}) };
+          return { code: 'lost', keptRow: hasKeptRow(), modeTouched: true, ...(sw.error ? { error: sw.error } : {}) };
         }
         if (!sw.ok) {
           const rev = await revertToOldMode();
-          if (rev.lost) return { code: 'lost', ...(sw.error ? { error: sw.error } : {}) };
+          if (rev.lost) return { code: 'lost', keptRow: hasKeptRow(), modeTouched: true, ...(sw.error ? { error: sw.error } : {}) };
           return {
             code: 'notStarted',
             reason: 'modeSwitchFailed',
@@ -696,6 +726,7 @@ export const useBoardOpsStore = defineStore('boardOps', () => {
         }
         switchedModeInStep3 = true;
 
+        beginPhase('reading', PROFILE_SLOTS);
         const kmRes = await readKeymaps(t, {
           ctx,
           home,
@@ -704,11 +735,11 @@ export const useBoardOpsStore = defineStore('boardOps', () => {
         });
         if (!kmRes.ok) {
           if (kmRes.why === 'lost' || !t.connected) {
-            return { code: 'lost', ...(kmRes.error ? { error: kmRes.error } : {}) };
+            return { code: 'lost', keptRow: hasKeptRow(), modeTouched: true, ...(kmRes.error ? { error: kmRes.error } : {}) };
           }
           info.finalActive = kmRes.active;
           const rev = await revertToOldMode();
-          if (rev.lost) return { code: 'lost', ...(kmRes.error ? { error: kmRes.error } : {}) };
+          if (rev.lost) return { code: 'lost', keptRow: hasKeptRow(), modeTouched: true, ...(kmRes.error ? { error: kmRes.error } : {}) };
           if (kmRes.why === 'profileMoved' || kmRes.why === 'modeMoved') {
             return {
               code: 'moved',
@@ -731,7 +762,7 @@ export const useBoardOpsStore = defineStore('boardOps', () => {
         const plan2Res = planBoard(effectiveSource, board2, sel, ctx);
         if (!plan2Res.ok) {
           const rev = await revertToOldMode();
-          if (rev.lost) return { code: 'lost' };
+          if (rev.lost) return { code: 'lost', keptRow: hasKeptRow(), modeTouched: true };
           return { code: 'refused', reason: 'plan', refusals: plan2Res.refusals };
         }
 
@@ -739,25 +770,29 @@ export const useBoardOpsStore = defineStore('boardOps', () => {
         const added2 = newFactoryKeys(plan2Res.plan, shown);
         if (added2.length > 0) {
           const rev = await revertToOldMode();
-          if (rev.lost) return { code: 'lost' };
+          if (rev.lost) return { code: 'lost', keptRow: hasKeptRow(), modeTouched: true };
           const seenAfterRev: BoardOpsSeen = rev.ok ? seenBoard1 : { fingerprint: fp2, mode: targetMode };
           return { code: 'review', plan: plan2Res.plan, newFactory: added2, board: board2, ctx, seen: seenAfterRev };
         }
 
-        const copy2 = buildKeptCopy(board2, what, oldMode);
-        const store2 = runCopyId !== null ? replaceCopy(runCopyId, copy2) : storeCopy(copy2);
+        const copy2 = buildKeptCopy(board2, what, oldMode, new Date(), { open: storeOpts.open });
+        const store2 = runCopyId !== null
+          ? replaceCopy(runCopyId, copy2, { keepId: storeOpts.keepId })
+          : storeCopy(copy2, storeOpts);
         if (store2.ok) {
           runCopyId = copy2.id;
+          runCopyStored = true;
           displacedCopies.push(...store2.displaced);
           keptCopyVersion.value++;
         }
         if (!store2.ok && !downloadedFingerprints.has(fp2)) {
           const rev = await revertToOldMode();
-          if (rev.lost) return { code: 'lost' };
+          if (rev.lost) return { code: 'lost', keptRow: hasKeptRow(), modeTouched: true };
           if (mineConn === device.connection) needDownloadBoard.value = board2;
           const seenAfterRev: BoardOpsSeen = rev.ok ? seenBoard1 : { fingerprint: fp2, mode: targetMode };
           return { code: 'needDownload', board: board2, fingerprint: fp2, homeMode: oldMode, seen: seenAfterRev };
         }
+        if (!store2.ok) runCopyStored = false;
 
         activePlan = plan2Res.plan;
         activeBoard = board2;
@@ -768,11 +803,7 @@ export const useBoardOpsStore = defineStore('boardOps', () => {
       }
 
       // Step 4: runPlan.
-      if (activeToken === token) {
-        phase.value = 'writing';
-        step.value = 0;
-        total.value = countPlanSections(activePlan);
-      }
+      beginPhase('writing', countPlanSections(activePlan));
       if (mineConn === device.connection) needDownloadBoard.value = null;
 
       const runOut = await runPlan(t, {
@@ -795,7 +826,13 @@ export const useBoardOpsStore = defineStore('boardOps', () => {
 
       if (runOut.end === 'lost' || !t.connected) {
         if (!runOut.wroteData && !switchedModeInStep3) undoRunCopy();
-        return { code: 'lost', outcome: runOut, ...(runOut.error ? { error: runOut.error } : {}) };
+        return {
+          code: 'lost',
+          outcome: runOut,
+          keptRow: hasKeptRow(),
+          ...(modeTouched ? { modeTouched: true } : {}),
+          ...(runOut.error ? { error: runOut.error } : {}),
+        };
       }
 
       // Step 5: stopped — if mode was switched in 3 and no keymap section is done, put old mode back;
@@ -809,7 +846,13 @@ export const useBoardOpsStore = defineStore('boardOps', () => {
           if (!keymapDone) {
             const rev = await switchModeConfirmed(t, oldMode);
             if (rev.lost || !t.connected) {
-              return { code: 'lost', outcome: runOut, ...(rev.error ? { error: rev.error } : {}) };
+              return {
+                code: 'lost',
+                outcome: runOut,
+                keptRow: hasKeptRow(),
+                modeTouched: true,
+                ...(rev.error ? { error: rev.error } : {}),
+              };
             }
             modeReverted = rev.ok;
             revertFailed = !rev.ok;
@@ -846,7 +889,7 @@ export const useBoardOpsStore = defineStore('boardOps', () => {
         if (!runOut.wroteData && (!switchedModeInStep3 || modeReverted === true)) {
           undoRunCopy();
         } else if (runOut.back === true && !runOut.otherBank && !revertFailed) {
-          closeRunCopy();
+          closeRunCopy(runOut.current);
         }
 
         if (mineConn === device.connection && !info.layer0NeedsRead) {
@@ -855,6 +898,7 @@ export const useBoardOpsStore = defineStore('boardOps', () => {
         return {
           code: 'stopped',
           outcome: runOut,
+          keptRow: hasKeptRow(),
           ...(modeReverted !== undefined ? { modeReverted } : {}),
         };
       }
@@ -862,9 +906,16 @@ export const useBoardOpsStore = defineStore('boardOps', () => {
       // Step 6: source is a kept copy with homeMode other than its keymap's mode -> set homeMode after done.
       let homeModeRestored: boolean | undefined;
       if (wantHomeMode !== undefined && wantHomeMode !== activeMode) {
+        modeTouched = true;
         const swHome = await switchModeConfirmed(t, wantHomeMode);
         if (swHome.lost || !t.connected) {
-          return { code: 'lost', outcome: runOut, ...(swHome.error ? { error: swHome.error } : {}) };
+          return {
+            code: 'lost',
+            outcome: runOut,
+            keptRow: hasKeptRow(),
+            modeTouched: true,
+            ...(swHome.error ? { error: swHome.error } : {}),
+          };
         }
         info.wrote = true;
         homeModeRestored = swHome.ok;
@@ -873,7 +924,7 @@ export const useBoardOpsStore = defineStore('boardOps', () => {
           info.modeChanged = initialMode !== wantHomeMode || activeMode !== wantHomeMode;
           info.layer0NeedsRead = true;
           if (mineConn === device.connection) lastRead.value = null;
-          closeRunCopy();
+          closeRunCopy(runOut.current);
           closeMatchingOpenCopies(runOut.current, ctx, info.finalMode);
         } else {
           info.finalMode = await readModeWithRetry(t);
@@ -881,7 +932,7 @@ export const useBoardOpsStore = defineStore('boardOps', () => {
           if (!runOut.wroteData && !switchedModeInStep3 && info.finalMode === oldMode) {
             undoRunCopy();
           } else {
-            closeRunCopy();
+            closeRunCopy(runOut.current);
             closeMatchingOpenCopies(runOut.current, ctx, info.finalMode);
           }
         }
@@ -891,7 +942,7 @@ export const useBoardOpsStore = defineStore('boardOps', () => {
         if (mineConn === device.connection) {
           lastRead.value = { board: runOut.current, ctx, home: runOut.active ?? home };
         }
-        closeRunCopy();
+        closeRunCopy(runOut.current);
         closeMatchingOpenCopies(runOut.current, ctx, info.finalMode);
       }
 
@@ -903,7 +954,7 @@ export const useBoardOpsStore = defineStore('boardOps', () => {
         wrote: info.wrote,
         ...(homeModeRestored !== undefined ? { homeModeRestored } : {}),
       };
-    });
+    }, { code: 'lost', keptRow: false });
   }
 
   /**
@@ -921,25 +972,27 @@ export const useBoardOpsStore = defineStore('boardOps', () => {
     return { filename, json, payload, fingerprint };
   }
 
-  /** Closes any open copy of this keyboard whose full plan against `current` has nothing to write and whose `homeMode` equals `finalMode` (D2/D3). */
-  function closeMatchingOpenCopies(current: LiveBoard, ctx: BoardContext, finalMode: number | null): void {
-    if (finalMode !== 0 && finalMode !== 1) return;
+  function copyMatches(c: KeptCopy, current: LiveBoard, ctx: BoardContext, finalMode: number | null): boolean {
+    if (c.homeMode !== finalMode) return false;
+    const sel: Selection = {
+      kind: 'restore',
+      targets: [0, 1, 2, 3].map((i) => ({ from: i, to: i, name: true })),
+      macros: c.source.macros !== undefined,
+      settings: true,
+    };
+    const res = planBoard(c.source, current, sel, ctx);
+    return res.ok && res.plan.mode === null && !planHasWrites(res.plan);
+  }
+
+  /** Closes any open copy of this keyboard whose full plan against `current` has nothing to write and whose `homeMode` equals `finalMode` (D2/D3/K2). Returns closed copy IDs. */
+  function closeMatchingOpenCopies(current: LiveBoard, ctx: BoardContext, finalMode: number | null): string[] {
     const openCopies = readKeptCopies(ctx).filter((c) => c.open);
-    let changed = false;
+    const closed: string[] = [];
     for (const c of openCopies) {
-      if (c.homeMode !== finalMode) continue;
-      const sel: Selection = {
-        kind: 'restore',
-        targets: [0, 1, 2, 3].map((i) => ({ from: i, to: i, name: true })),
-        macros: c.source.macros !== undefined,
-        settings: true,
-      };
-      const res = planBoard(c.source, current, sel, ctx);
-      if (res.ok && res.plan.mode === null && !planHasWrites(res.plan)) {
-        if (closeCopy(c.id)) changed = true;
-      }
+      if (copyMatches(c, current, ctx, finalMode) && closeCopy(c.id, { matches: true })) closed.push(c.id);
     }
-    if (changed) keptCopyVersion.value++;
+    if (closed.length > 0) keptCopyVersion.value++;
+    return closed;
   }
 
   /** Reads and strictly validates all kept copies for the connected AE64 board (open first, then newest first). */

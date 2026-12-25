@@ -73,7 +73,7 @@ const factoryKeysText = computed(() => {
 
 const progressText = computed(() => {
   const at = ops.progress;
-  if (!at) return t('bk.moving');
+  if (!at) return '';
   if (at.profile === null) {
     return t(at.section === 'macros' ? 'bk.macros' : 'bk.settings');
   }
@@ -267,6 +267,10 @@ watch(
         <IconInfoCircle :size="16" stroke-width="1.6" aria-hidden="true" />
         <span>{{ t('bk.mode', { mode: modeName(flow.modeAfter) }) }}</span>
       </p>
+      <p v-else-if="flow.modeBack !== null" class="bcd__notice bcd__notice--info" data-test="board-mode">
+        <IconInfoCircle :size="16" stroke-width="1.6" aria-hidden="true" />
+        <span>{{ t('bk.modeBack', { mode: modeName(flow.modeBack) }) }}</span>
+      </p>
 
       <div v-if="flow.factoryKeys.length > 0" class="bcd__notice bcd__notice--warn bcd__notice--col" data-test="board-factory">
         <div class="bcd__notice-row">
@@ -294,15 +298,6 @@ watch(
         <IconInfoCircle :size="16" stroke-width="1.6" aria-hidden="true" />
         <span>{{ t('bk.left.other', { list: flow.groupedLeft.otherListText }) }}</span>
       </p>
-
-      <div v-if="isRunning" class="bcd__prog" data-test="board-progress">
-        <div class="bcd__prog-step num">{{ progressText }}</div>
-        <div class="bcd__bar" aria-hidden="true">
-          <div class="bcd__bar-fill" :style="{ width: `${progressPct}%` }" />
-        </div>
-        <p class="bcd__moving">{{ t('bk.moving') }}</p>
-        <span class="sr-only" role="status" aria-live="polite">{{ announced }}</span>
-      </div>
     </div>
 
     <!-- Copy view -->
@@ -399,15 +394,6 @@ watch(
           <span>{{ t('bk.left.other', { list: flow.groupedLeft.otherListText }) }}</span>
         </p>
       </template>
-
-      <div v-if="isRunning" class="bcd__prog" data-test="board-progress">
-        <div class="bcd__prog-step num">{{ progressText }}</div>
-        <div class="bcd__bar" aria-hidden="true">
-          <div class="bcd__bar-fill" :style="{ width: `${progressPct}%` }" />
-        </div>
-        <p class="bcd__moving">{{ t('bk.moving') }}</p>
-        <span class="sr-only" role="status" aria-live="polite">{{ announced }}</span>
-      </div>
     </div>
 
     <template #footer>
@@ -417,6 +403,14 @@ watch(
         </Button>
       </template>
       <template v-else>
+        <div v-if="isRunning" class="bcd__prog" data-test="board-progress">
+          <div class="bcd__prog-step num">{{ progressText }}</div>
+          <div class="bcd__bar" aria-hidden="true">
+            <div class="bcd__bar-fill" :style="{ width: `${progressPct}%` }" />
+          </div>
+          <p class="bcd__moving">{{ t('bk.moving') }}</p>
+          <span class="sr-only" role="status" aria-live="polite">{{ announced }}</span>
+        </div>
         <Button variant="ghost" :disabled="isRunning" data-test="board-cancel" @click="flow.dialogOpen = false">
           {{ t('pf.cancel') }}
         </Button>
@@ -625,9 +619,12 @@ watch(
 }
 
 .bcd__prog {
+  flex: 1 0 100%;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: var(--s-2);
+  margin-bottom: var(--s-1);
   padding: var(--s-3);
   border-radius: var(--r-control);
   background: var(--bg-3);
@@ -636,7 +633,12 @@ watch(
 .bcd__prog-step {
   font-size: var(--fs-label);
   font-weight: 600;
+  line-height: 1.4;
+  min-height: 1.4em;
   color: var(--fg-1);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .bcd__bar {
   height: 4px;

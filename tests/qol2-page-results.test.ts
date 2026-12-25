@@ -10,7 +10,7 @@ import { useToast } from '../src/components/ui/toast';
 import * as keyboardExport from '../src/data/keyboardExport';
 import { routes } from '../src/router';
 import { t } from '../src/i18n/vi';
-import { locale } from '../src/i18n/locale';
+import { locale, setLocale } from '../src/i18n/locale';
 import { buildBackup } from '../src/lib/boardBackup';
 import { readBoard } from '../src/lib/boardRun';
 import { buildKeptCopy, closeCopy, storeCopy } from '../src/lib/keptCopy';
@@ -516,6 +516,7 @@ describe('Results table rows: moved, stopped (back true/false, shared, extras), 
     const cPanel = await openCopy(env, 0, 1);
     vi.spyOn(env.ops, 'run').mockResolvedValueOnce({
       code: 'stopped',
+      keptRow: true,
       outcome: {
         end: 'stopped',
         done: [{ section: 'keymap', profile: 1 }],
@@ -618,5 +619,114 @@ describe('Results table rows: moved, stopped (back true/false, shared, extras), 
     (cPanel.querySelector('[data-test="board-confirm"]') as HTMLButtonElement).click();
     const rv2 = await expectResultView(t('cp.title', { name: env.device.profileNames[0] }));
     expect(rv2.text).toContain(t('bk.notStarted'));
+  });
+
+  it('K4: when no kept row exists (storage full + downloaded), lost and stopped(back=false) tell user to restore from the downloaded file, not "Khôi phục lại"', async () => {
+    const dlSpy = vi.spyOn(keyboardExport, 'downloadKeyboardExport').mockImplementation(() => {});
+    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('QuotaExceededError', 'QuotaExceededError');
+    });
+
+    try {
+      // 1) End-to-end K4: storage full -> needDownload -> pressNeedDownload -> connection lost during write -> bk.failLostFile
+      const env1 = await mountEnv();
+      const p0Name = env1.device.profileNames[0];
+      const { panel } = await openRestore(env1);
+      (panel.querySelector('[data-test="board-confirm"]') as HTMLButtonElement).click();
+      await vi.waitFor(() => expect(panel.querySelector('[data-test="board-need-download"]')).not.toBeNull(), { timeout: 10000, interval: 5 });
+
+      (panel.querySelector('[data-test="board-need-download-btn"]') as HTMLButtonElement).click();
+      await nextTick();
+      expect(dlSpy).toHaveBeenCalledTimes(1);
+
+      env1.mock.resetCounters();
+      env1.mock.addFault({ when: { kind: 'named', name: 'setKeycode', nth: 1 }, action: { type: 'unplug', lands: true } });
+      (panel.querySelector('[data-test="board-confirm"]') as HTMLButtonElement).click();
+
+      const rvLost = await expectResultView(t('bk.title'));
+      expect(rvLost.text).toContain(t('bk.failLostFile', { profile: p0Name }));
+      expect(rvLost.text).not.toContain('Khôi phục lại');
+      expect(env1.ops.keptCopies()).toHaveLength(0);
+
+      env1.flow.resetDialog();
+      env1.w.unmount();
+      mounted.pop();
+      if (env1.device.transport) await env1.device.disconnect({ flush: false });
+      await flushPromises();
+    } finally {
+      setItemSpy.mockRestore();
+    }
+
+    // 2) stopped (back=false, keptRow=false) for both profile and shared renders bk.failNotBackFile / bk.failNotBackSharedFile
+    const env2 = await mountEnv();
+    const p0Name2 = env2.device.profileNames[0];
+    const { panel: pProf } = await openRestore(env2);
+    vi.spyOn(env2.ops, 'run').mockResolvedValueOnce({
+      code: 'stopped',
+      keptRow: false,
+      outcome: {
+        end: 'stopped',
+        done: [],
+        at: { section: 'keymap', profile: 0 },
+        why: 'refused',
+        back: false,
+        cannot: [],
+        sensorKeys: [],
+        otherBank: false,
+        wroteData: true,
+        current: env2.mock.snapshotBoard('ram'),
+        active: 0,
+      },
+    });
+    (pProf.querySelector('[data-test="board-confirm"]') as HTMLButtonElement).click();
+    const rvProf = await expectResultView(t('bk.title'));
+    expect(rvProf.text).toContain(t('bk.failNotBackFile', {
+      part: t('bk.part.keymap'),
+      profile: p0Name2,
+      why: t('bk.why.refused'),
+    }));
+    expect(rvProf.text).not.toContain('Khôi phục lại');
+    (rvProf.panel.querySelector('[data-test="board-result-close"]') as HTMLButtonElement).click();
+    await nextTick();
+
+    const { panel: pShared } = await openRestore(env2);
+    vi.spyOn(env2.ops, 'run').mockResolvedValueOnce({
+      code: 'stopped',
+      keptRow: false,
+      outcome: {
+        end: 'stopped',
+        done: [],
+        at: { section: 'settings', profile: null },
+        why: 'noReply',
+        back: false,
+        cannot: [],
+        sensorKeys: [],
+        otherBank: false,
+        wroteData: true,
+        current: env2.mock.snapshotBoard('ram'),
+        active: 0,
+      },
+    });
+    (pShared.querySelector('[data-test="board-confirm"]') as HTMLButtonElement).click();
+    const rvShared = await expectResultView(t('bk.title'));
+    expect(rvShared.text).toContain(t('bk.failNotBackSharedFile', {
+      part: t('bk.part.settings'),
+      why: t('bk.why.noReply'),
+    }));
+    expect(rvShared.text).not.toContain('Khôi phục lại');
+
+    // 3) Exact K4 & K5 strings in vi, en and zh
+    for (const [loc, lostEnd, notBackEnd, modeBack] of [
+      ['vi', 'Cắm lại rồi khôi phục từ file bạn vừa tải về.', 'Hãy khôi phục từ file bạn vừa tải về.', 'Bàn phím sẽ chuyển về chế độ Windows.'],
+      ['en', 'Reconnect, then restore from the file you downloaded.', 'Restore from the file you downloaded.', 'The keyboard will switch back to Windows mode.'],
+      ['zh', '请重新连接，然后用刚下载的文件恢复。', '请用刚下载的文件恢复。', '键盘将切回 Windows 模式。'],
+    ] as const) {
+      await setLocale(loc);
+      expect(t('bk.failLostFile', { profile: 'P1' }), loc).toContain(lostEnd);
+      expect(t('bk.failNotBackFile', { part: 'keymap', profile: 'P1', why: 'err' }), loc).toContain(notBackEnd);
+      expect(t('bk.failNotBackSharedFile', { part: 'macro', why: 'err' }), loc).toContain(notBackEnd);
+      expect(t('bk.modeBack', { mode: 'Windows' }), loc).toBe(modeBack);
+    }
+    await setLocale('vi');
   });
 });

@@ -472,16 +472,19 @@ export function describeRunResult(
       };
 
     case 'stopped': {
-      const { outcome } = result;
+      const { outcome, keptRow } = result;
       const at = outcome.at;
       const part = fmt.partName(at?.section ?? 'settings');
       const why = fmt.whyText(outcome.why ?? 'error');
       const back = outcome.back === true;
       const shared = !at || at.profile === null;
       const primary: TextSpec = shared
-        ? { key: back ? 'bk.failBackShared' : 'bk.failNotBackShared', params: { part, why } }
+        ? {
+          key: back ? 'bk.failBackShared' : (keptRow ? 'bk.failNotBackShared' : 'bk.failNotBackSharedFile'),
+          params: { part, why },
+        }
         : {
-          key: back ? 'bk.failBack' : 'bk.failNotBack',
+          key: back ? 'bk.failBack' : (keptRow ? 'bk.failNotBack' : 'bk.failNotBackFile'),
           params: { part, profile: fmt.profileName(at.profile!), why },
         };
       const lines: TextSpec[] = [primary];
@@ -490,18 +493,26 @@ export function describeRunResult(
         display: 'resultView',
         tone: back ? 'warn' : 'error',
         lines,
-        offerKeptCopy: !back,
+        offerKeptCopy: !back && keptRow,
       };
     }
 
     case 'lost': {
-      if (result.outcome) {
-        const at = result.outcome.at;
+      const { outcome, keptRow, modeTouched } = result;
+      if (outcome && (outcome.wroteData || modeTouched)) {
+        const at = outcome.at;
         const profile = at && at.profile !== null
           ? fmt.profileName(at.profile)
           : fmt.partName(at?.section ?? 'settings');
-        const lines: TextSpec[] = [{ key: 'bk.failLost', params: { profile } }];
-        appendOutcomeExtras(lines, result.outcome, fmt);
+        const lines: TextSpec[] = [{ key: keptRow ? 'bk.failLost' : 'bk.failLostFile', params: { profile } }];
+        appendOutcomeExtras(lines, outcome, fmt);
+        return { display: 'resultView', tone: 'error', lines };
+      }
+      if (!outcome && modeTouched) {
+        const lines: TextSpec[] = [{
+          key: keptRow ? 'bk.failLost' : 'bk.failLostFile',
+          params: { profile: fmt.partName('settings') },
+        }];
         return { display: 'resultView', tone: 'error', lines };
       }
       return {
