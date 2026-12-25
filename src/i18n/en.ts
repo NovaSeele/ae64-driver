@@ -215,6 +215,7 @@ const baseEn: Record<keyof typeof base, string> = {
   'picker.current': 'Current',
 
   // help
+  'sel.toBoard': 'Back to keyboard',
   'help.title': 'EverDriver',
   'help.body': 'EverDriver sets up magnetic (Hall) keyboards from Everglide and others on the same platform. Changes are saved straight to the keyboard; press Ctrl+Z to undo.',
   'help.shortcuts': 'Shortcuts',

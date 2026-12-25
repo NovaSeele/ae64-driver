@@ -219,6 +219,7 @@ export const base = {
   'picker.current': 'Hiện tại',
 
   // help
+  'sel.toBoard': 'Về bàn phím',
   'help.title': 'EverDriver',
   'help.body': 'EverDriver chỉnh bàn phím nam châm (Hall) của Everglide và bàn phím cùng nền tảng. Thay đổi lưu thẳng vào bàn phím; bấm Ctrl+Z để hoàn tác.',
   'help.shortcuts': 'Phím tắt',

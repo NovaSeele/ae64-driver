@@ -346,6 +346,9 @@ const scopeNames = computed(() => {
 const scopeHead = computed(() =>
   scoped.value ? t('perf.scopeSel', { n: loadedIds.value.length }) : t('perf.scopeAll', { n: device.keys.length }),
 );
+const stickyLead = computed(() =>
+  scoped.value && scopeNames.value ? `${scopeHead.value} (${scopeNames.value})` : scopeHead.value,
+);
 
 // Deep-values note (DESIGN CSW §8): legends of keys with values above their switch's travel, first 8 then "+n".
 const DEEP_SHOWN = 8;
@@ -771,7 +774,7 @@ const modeOptions = computed(() => [
     </Teleport>
 
       <!-- keyboard + scope bar -->
-      <TabKeyboard :shows="shows" :shows-alt="showsAlt" :tip="scoped ? t('perf.scopeSelTip') : t('perf.scopeAllTip', { n: device.keys.length })">
+      <TabKeyboard :lead="stickyLead" :shows="shows" :shows-alt="showsAlt" :tip="scoped ? t('perf.scopeSelTip') : t('perf.scopeAllTip', { n: device.keys.length })">
         <KeyboardView
           :keys="device.keys"
           :legend="device.legend"

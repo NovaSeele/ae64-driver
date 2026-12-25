@@ -217,6 +217,7 @@ const baseZh: Record<keyof typeof base, string> = {
   'picker.current': '当前',
 
   // help
+  'sel.toBoard': '回到键盘',
   'help.title': 'EverDriver',
   'help.body': 'EverDriver 用于设置江湾（Everglide）及同平台的磁轴（霍尔）键盘。更改会直接保存到键盘；按 Ctrl+Z 可撤销。',
   'help.shortcuts': '快捷键',

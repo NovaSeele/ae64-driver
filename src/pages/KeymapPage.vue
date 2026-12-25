@@ -127,6 +127,7 @@ const editingLabel = computed(() => {
   const keys = sel.ids.length === 1 ? (device.keys[sel.ids[0]]?.name ?? '') : t('keymap.keysCount', { n: sel.ids.length });
   return t('keymap.editing', { layer: LAYER_NAMES[keymap.activeLayer], keys });
 });
+const stickyLead = computed(() => (sel.count ? editingLabel.value : `${LAYER_NAMES[keymap.activeLayer]} · ${t('sel.none')}`));
 const currentText = computed(() =>
   t('keymap.currentValue', {
     value: selectedCurrentCode.value === null ? t('keymap.mixed') : codeText(selectedCurrentCode.value),
@@ -237,7 +238,7 @@ function doRestoreDefault() {
 </script>
 
 <template>
-  <PageLayout :title="t('page.keymap')" keyboard :shows="shows" :shows-alt="showsAlt">
+  <PageLayout :title="t('page.keymap')" keyboard :lead="stickyLead" :shows="shows" :shows-alt="showsAlt">
     <template #keyboard-aside>
       <div class="kaside">
         <Segmented
