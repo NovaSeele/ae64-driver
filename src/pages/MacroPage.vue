@@ -1,14 +1,16 @@
 <script setup lang="ts">
 // Macro — 16 slots (left) and the selected slot's editor (right): recorder, action table, playback mode and
 // repeat count. Save writes meta + pages, commits group 6 and verifies the full sequence (stores/macro.ts).
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, useId, watch } from 'vue';
+import type { ComponentPublicInstance } from 'vue';
 import { onBeforeRouteLeave, useRouter } from 'vue-router';
 import {
-  IconAlertTriangle, IconEraser, IconKeyboard, IconPlayerRecordFilled, IconPlayerStopFilled, IconPlus, IconRefresh, IconRepeat,
+  IconAlertTriangle, IconChevronDown, IconCopy, IconEraser, IconKeyboard, IconPencil, IconPlayerRecordFilled, IconPlayerStopFilled, IconPlus, IconRefresh, IconRepeat,
 } from '@tabler/icons-vue';
 import PageLayout from '../components/shell/PageLayout.vue';
 import Card from '../components/ui/Card.vue';
 import Button from '../components/ui/Button.vue';
+import IconButton from '../components/ui/IconButton.vue';
 import NumberField from '../components/ui/NumberField.vue';
 import Dialog from '../components/ui/Dialog.vue';
 import ActionTable from '../components/macro/ActionTable.vue';
@@ -17,8 +19,10 @@ import { useDeviceStore } from '../stores/device';
 import { LAYER_NAMES, useKeymapStore } from '../stores/keymap';
 import { useHistoryStore } from '../stores/history';
 import {
-  MACRO_CLICK_REPEAT_MAX, MACRO_DELAY_MIN, MACRO_MODES, balanceWarnings, isHoldMode, keyboardIdentity, useMacroStore, validateDraft,
+  MACRO_CLICK_REPEAT_MAX, MACRO_DELAY_MAX, MACRO_DELAY_MIN, MACRO_MODES, balanceWarnings, isHoldMode, keyboardIdentity, useMacroStore, validateDraft,
 } from '../stores/macro';
+import { useMacroNamesStore } from '../stores/macroNames';
+import { MACRO_NAME_MAX } from '../data/macroNames';
 import { registerLeaveGate } from '../composables/leaveGate';
 import type { MacroDraft, MacroMode } from '../stores/macro';
 import { MACRO_ACTIONS_PER_PAGE, keycodeLabel } from '../protocol';
@@ -29,10 +33,20 @@ import type { MessageKey } from '../i18n/vi';
 
 const device = useDeviceStore();
 const macro = useMacroStore();
+const macroNames = useMacroNamesStore();
 const keymap = useKeymapStore();
 const history = useHistoryStore();
 const toast = useToast();
 const router = useRouter();
+
+function macroTitle(id: number): string {
+  const name = macroNames.names[id];
+  return name ? t('macro.titleNamed', { n: id, name }) : t('macro.slotName', { n: id });
+}
+function macroRef(id: number): string | number {
+  const name = macroNames.names[id];
+  return name ? `${id} · ${name}` : id;
+}
 
 const current = ref(0);
 /** Unsaved drafts per slot (switching slots keeps them). */
@@ -93,7 +107,7 @@ const leaveOpen = computed({ get: () => leaveTo.value !== null, set: (v) => { if
 /** "Bỏ thay đổi" was pressed: that one navigation passes. */
 let leaving = false;
 /** "Macro 0, Macro 2": every unsaved slot, lowest id first (dirtyIds is in edit order). */
-const leaveNames = computed(() => [...dirtyIds.value].sort((a, b) => a - b).map((n) => t('macro.slotName', { n })).join(', '));
+const leaveNames = computed(() => [...dirtyIds.value].sort((a, b) => a - b).map(macroTitle).join(', '));
 onBeforeRouteLeave((to) => {
   if (leaving) return true;
   // A write is in flight (Save, Clear, discarding a waiting slot): a failure before any packet puts the slot back to the
@@ -102,7 +116,7 @@ onBeforeRouteLeave((to) => {
   // The recorder swallows every key, Esc and Tab included: stop it (adding releases for held keys) before asking (§3.3 a).
   stopRecording();
   if (!anyDirty.value) return true;
-  if (confirmClear.value || confirmClearList.value) return false; // another dialog is open: answer it first
+  if (confirmClear.value || confirmClearList.value || copyOpen.value) return false; // another dialog is open: answer it first
   leaveTo.value = to.fullPath;
   leaveGo = null; // the latest ask wins
   return false;
@@ -114,7 +128,7 @@ async function leaveNow() {
     leaveGo = null;
     leaveTo.value = null;
     drafts.clear();
-    removed.value = null;
+    localUndo.value = null;
     go();
     return;
   }
@@ -135,7 +149,7 @@ const offGate = registerLeaveGate((go) => {
   if (saving.value) { toast.show(t('macro.leaveSaving'), 'warn'); return true; }
   stopRecording();
   if (!anyDirty.value) return false;
-  if (confirmClear.value || confirmClearList.value) return true; // another dialog is open: answer it first
+  if (confirmClear.value || confirmClearList.value || copyOpen.value) return true; // another dialog is open: answer it first
   leaveTo.value = '';
   leaveGo = go;
   return true;
@@ -219,7 +233,10 @@ function onRecordKey(e: KeyboardEvent) {
   e.preventDefault();
   e.stopImmediatePropagation();
   const r = rec.handle({ code: e.code, type: e.type as 'keydown' | 'keyup', repeat: e.repeat }, draft.value.actions.length, performance.now());
-  if (r.action) setDraft({ actions: [...draft.value.actions, r.action] });
+  if (r.action) {
+    localUndo.value = null;
+    setDraft({ actions: [...draft.value.actions, r.action] });
+  }
   if (r.stop) {
     stopRecording();
     if (r.stop === 'limit') toast.show(t('macro.limitReached', { n: macro.limit }), 'warn');
@@ -236,6 +253,7 @@ function onVisibility() {
 }
 function startRecording() {
   if (recording.value || readOnly.value) return;
+  renaming.value = false;
   rec = new MacroRecorder(macro.limit);
   recording.value = true;
   (document.activeElement as HTMLElement | null)?.blur();
@@ -275,19 +293,145 @@ onBeforeUnmount(() => {
   releaseHistory = null;
   window.removeEventListener('beforeunload', warnLeave);
 });
-watch(current, () => { stopRecording(); removed.value = null; });
+watch(current, () => { stopRecording(); localUndo.value = null; renaming.value = false; });
 
-// ----- list edits: deleting rows can be undone once (the draft has no other undo)
-const removed = ref<{ id: number; actions: MacroAction[] } | null>(null);
+// ----- inline rename (5a: browser-local only, 0 HID, mirrors ProfileCard's keyboard/blur behaviour)
+const renaming = ref(false);
+const nameDraft = ref('');
+const nameInput = ref<HTMLInputElement | null>(null);
+const pencilBtn = ref<ComponentPublicInstance | null>(null);
+
+function truncateChars(s: string, max: number): string {
+  if (s.length <= max) return s;
+  let cut = s.slice(0, max);
+  if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1);
+  return cut;
+}
+async function focusPencil() {
+  await nextTick();
+  (pencilBtn.value?.$el as HTMLElement | undefined)?.focus();
+}
+async function startRename() {
+  if (recording.value || saving.value || !macroNames.canRename) return;
+  nameDraft.value = macroNames.names[current.value] ?? '';
+  renaming.value = true;
+  await nextTick();
+  nameInput.value?.focus();
+  nameInput.value?.select();
+}
+function onNameInput(e: Event) {
+  const el = e.target as HTMLInputElement;
+  // Composing (IME): leave el.value alone so composition is not broken; cut at compositionend.
+  if ((e as InputEvent).isComposing) {
+    nameDraft.value = el.value;
+    return;
+  }
+  const v = truncateChars(el.value, MACRO_NAME_MAX);
+  nameDraft.value = v;
+  if (v !== el.value) el.value = v;
+}
+function saveName() {
+  if (!renaming.value) return;
+  macroNames.rename(current.value, nameDraft.value);
+  renaming.value = false;
+  void focusPencil();
+}
+function cancelRename() {
+  if (!renaming.value) return;
+  renaming.value = false;
+  void focusPencil();
+}
+/** Enter saves, Esc cancels without closing anything else; IME candidates ignored; blur does neither. */
+function onNameKey(e: KeyboardEvent) {
+  if (e.isComposing || e.keyCode === 229) return;
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    e.stopPropagation();
+    saveName();
+  } else if (e.key === 'Escape') {
+    e.preventDefault();
+    e.stopPropagation();
+    cancelRename();
+  }
+}
+watch(() => macroNames.canRename, (ok) => { if (!ok) renaming.value = false; });
+watch(saving, (on) => { if (on) renaming.value = false; });
+
+// ----- copy to another slot (5b: deep copy into target draft, 0 HID)
+const copyOpen = ref(false);
+const copyTarget = ref<number | null>(null);
+const copySelectId = useId();
+const copyTargets = computed(() => macro.slots.filter((s) => s.id !== current.value));
+const canCopy = computed(() => !saving.value && !recording.value && !readOnly.value && (draft.value?.actions.length ?? 0) > 0 && copyTargets.value.length > 0);
+function slotHasContent(id: number): boolean {
+  const s = macro.slots.find((x) => x.id === id);
+  if (!s) return false;
+  return s.actions.length > 0 || dirtyIds.value.has(id) || macro.waiting.has(id);
+}
+function copyOptionLabel(id: number): string {
+  const s = macro.slots.find((x) => x.id === id);
+  const count = drafts.get(id)?.actions.length ?? s?.actions.length ?? 0;
+  const countText = count ? t('macro.actions', { n: count }) : t('macro.empty');
+  const extra = dirtyIds.value.has(id) ? `, ${t('macro.tabDirty')}` : '';
+  return `${macroTitle(id)} (${countText}${extra})`;
+}
+function openCopy() {
+  if (!canCopy.value) return;
+  const firstEmpty = copyTargets.value.find((s) => !slotHasContent(s.id));
+  const curIdx = macro.slots.findIndex((s) => s.id === current.value);
+  const nextSlot = macro.slots[(curIdx + 1) % macro.slots.length];
+  copyTarget.value = firstEmpty ? firstEmpty.id : nextSlot.id;
+  copyOpen.value = true;
+}
+function confirmCopy() {
+  const src = draft.value;
+  const targetId = copyTarget.value;
+  copyOpen.value = false;
+  if (!src || !src.actions.length || targetId === null || targetId === current.value || saving.value || recording.value || readOnly.value) return;
+  const targetSlot = macro.slots.find((s) => s.id === targetId);
+  if (!targetSlot) return;
+  const copied: MacroDraft = {
+    mode: src.mode,
+    repeatCount: isHoldMode(src.mode) ? 1 : src.repeatCount,
+    actions: src.actions.map((a) => ({ down: a.down, delay: a.delay, keycode: a.keycode })),
+  };
+  const targetStored: MacroDraft = {
+    mode: targetSlot.mode,
+    repeatCount: isHoldMode(targetSlot.mode) ? 1 : targetSlot.repeatCount,
+    actions: targetSlot.actions,
+  };
+  const isSame = sameDraft(copied, targetStored);
+  if (isSame) drafts.delete(targetId);
+  else drafts.set(targetId, copied);
+  if (carriedIds.value.has(targetId)) {
+    const nextCarried = new Set(carriedIds.value);
+    nextCarried.delete(targetId);
+    carriedIds.value = nextCarried;
+  }
+  current.value = targetId;
+  if (!isSame) toast.show(t('macro.copied', { n: macroRef(targetId) }), 'info');
+}
+
+// ----- list edits & bulk delay (5c): deleting rows or setting all delays can be undone once
+const bulkDelay = ref(30);
+const localUndo = ref<{ id: number; kind: 'remove' | 'edit'; actions: MacroAction[] } | null>(null);
 function onActions(next: MacroAction[]) {
   const d = draft.value;
   if (!d) return;
-  removed.value = next.length < d.actions.length ? { id: current.value, actions: d.actions } : null;
+  localUndo.value = next.length < d.actions.length ? { id: current.value, kind: 'remove', actions: d.actions } : null;
   setDraft({ actions: next });
 }
-function undoRemove() {
-  if (removed.value?.id === current.value) setDraft({ actions: removed.value.actions });
-  removed.value = null;
+function applyBulkDelay() {
+  const d = draft.value;
+  if (!d || d.actions.length < 2 || recording.value || readOnly.value || saving.value) return;
+  const ms = Math.min(MACRO_DELAY_MAX, Math.max(MACRO_DELAY_MIN, Math.round(bulkDelay.value)));
+  if (!Number.isFinite(ms) || d.actions.every((a) => a.delay === ms)) return;
+  localUndo.value = { id: current.value, kind: 'edit', actions: d.actions.map((a) => ({ ...a })) };
+  setDraft({ actions: d.actions.map((a) => ({ ...a, delay: ms })) });
+}
+function undoLocal() {
+  if (localUndo.value?.id === current.value) setDraft({ actions: localUndo.value.actions });
+  localUndo.value = null;
 }
 function clearList() {
   confirmClearList.value = false;
@@ -297,6 +441,7 @@ function clearList() {
 function addAction() {
   const d = draft.value;
   if (!d || full.value || readOnly.value) return;
+  localUndo.value = null;
   const last = d.actions.at(-1);
   setDraft({ actions: [...d.actions, last ? { keycode: last.keycode, down: !last.down, delay: 30 } : { keycode: 4, down: true, delay: MACRO_DELAY_MIN }] });
 }
@@ -313,8 +458,8 @@ async function save() {
     // the draft goes only if it is still what was sent (the editor is read-only while saving; this is the backstop)
     const now = drafts.get(id);
     if (now && sameDraft(now, d)) drafts.delete(id);
-    removed.value = null;
-    toast.show(t('macro.saved', { n: id }), 'success');
+    localUndo.value = null;
+    toast.show(t('macro.saved', { n: macroRef(id) }), 'success');
   } catch (err) {
     toast.show(err instanceof Error ? err.message : String(err), 'error');
   } finally {
@@ -330,8 +475,8 @@ async function clearData() {
   try {
     await macro.clearData(id);
     drafts.delete(id);
-    removed.value = null;
-    toast.show(t('macro.cleared', { n: id }), 'success');
+    localUndo.value = null;
+    toast.show(t('macro.cleared', { n: macroRef(id) }), 'success');
   } catch (err) {
     toast.show(err instanceof Error ? err.message : String(err), 'error');
   } finally {
@@ -342,7 +487,7 @@ async function discard() {
   stopRecording();
   const id = current.value;
   drafts.delete(id);
-  removed.value = null;
+  localUndo.value = null;
   if (!macro.waiting.has(id)) return;
   saving.value = true;
   try {
@@ -393,12 +538,14 @@ async function discard() {
             aria-controls="macro-panel"
             :aria-selected="s.id === current"
             :tabindex="s.id === current ? 0 : -1"
-            :class="{ 'slot--used': s.actions.length > 0 }"
+            :class="{ 'slot--used': s.actions.length > 0, 'slot--named': !!macroNames.names[s.id] }"
+            :title="macroNames.names[s.id] || undefined"
             :disabled="slotsLocked"
             @click="current = s.id"
             @keydown="onSlotKey($event, i)"
           >
             <span class="slot__id num">M{{ s.id }}</span>
+            <span v-if="macroNames.names[s.id]" class="slot__name" :title="macroNames.names[s.id]">{{ macroNames.names[s.id] }}</span>
             <span class="slot__count">{{ s.actions.length ? t('macro.actions', { n: s.actions.length }) : t('macro.empty') }}</span>
             <template v-if="dirtyIds.has(s.id)">
               <span class="slot__dirty" aria-hidden="true" :title="t('macro.dirty')" />
@@ -413,12 +560,39 @@ async function discard() {
         <p v-if="readOnly" class="warn-note" role="note">{{ t('macro.readOnly') }}</p>
         <!-- header -->
         <div class="head wall-plate">
-          <div>
-            <h2 class="head__title">{{ t('macro.slotName', { n: current }) }}
+          <div class="head__info">
+            <div v-if="renaming" class="head__rename">
+              <span class="head__slot">{{ t('macro.slotName', { n: current }) }}</span>
+              <input
+                ref="nameInput"
+                :value="nameDraft"
+                type="text"
+                class="head__input"
+                :aria-label="t('macro.nameLabel')"
+                autocomplete="off"
+                spellcheck="false"
+                @input="onNameInput"
+                @compositionend="onNameInput"
+                @keydown="onNameKey"
+              >
+              <Button variant="primary" size="sm" @click="saveName">{{ t('pf.save') }}</Button>
+              <Button variant="ghost" size="sm" @click="cancelRename">{{ t('pf.cancel') }}</Button>
+            </div>
+            <div v-else class="head__row">
+              <h2 class="head__title" :title="macroTitle(current)">{{ macroTitle(current) }}</h2>
+              <IconButton
+                v-if="macroNames.canRename"
+                ref="pencilBtn"
+                :icon="IconPencil"
+                size="sm"
+                :label="t('macro.rename', { n: current })"
+                :disabled="recording || saving"
+                @click="startRename"
+              />
               <span v-if="dirty" class="badge">{{ t('macro.dirty') }}</span>
               <span v-else-if="macro.waiting.has(current)" class="badge">{{ t('macro.waiting') }}</span>
-            </h2>
-            <p v-if="macro.waiting.has(current)" class="head__hint" role="status">{{ t('macro.waitingHint', { n: current }) }}</p>
+            </div>
+            <p v-if="macro.waiting.has(current)" class="head__hint" role="status">{{ t('macro.waitingHint', { n: macroRef(current) }) }}</p>
             <p v-if="dirty && carriedIds.has(current)" class="head__hint" role="status" data-test="macro-carried">{{ t('macro.carried') }}</p>
             <p class="head__hint">
               <IconKeyboard :size="14" stroke-width="1.6" aria-hidden="true" />
@@ -428,6 +602,7 @@ async function discard() {
             </p>
           </div>
           <div class="head__acts">
+            <Button variant="ghost" :icon="IconCopy" :disabled="!canCopy" @click="openCopy">{{ t('macro.copyTo') }}</Button>
             <Button variant="ghost" :icon="IconEraser" :disabled="saving || recording || readOnly || !slot.actions.length" @click="confirmClear = true">{{ t('macro.clearData') }}</Button>
             <Button variant="secondary" :disabled="(!dirty && !macro.waiting.has(current)) || saving" @click="discard">{{ t('macro.discard') }}</Button>
             <Button variant="primary" :loading="saving" :disabled="!dirty || !!problem || saving || recording || readOnly" @click="save">{{ t('macro.save') }}</Button>
@@ -449,6 +624,28 @@ async function discard() {
             <span class="recbar__n num">{{ draft.actions.length }}</span>
           </div>
 
+          <div v-if="draft.actions.length >= 2" class="delaybar">
+            <span class="delaybar__label">{{ t('macro.delayAll') }}</span>
+            <NumberField
+              :model-value="bulkDelay"
+              :min="MACRO_DELAY_MIN"
+              :max="MACRO_DELAY_MAX"
+              :step="10"
+              :fine-step="1"
+              :decimals="0"
+              unit="ms"
+              :label="t('macro.delayAll')"
+              :disabled="recording || readOnly || saving"
+              @update:model-value="bulkDelay = Math.round($event)"
+            />
+            <Button
+              variant="secondary"
+              size="sm"
+              :disabled="recording || readOnly || saving"
+              @click="applyBulkDelay"
+            >{{ t('macro.delayApply') }}</Button>
+          </div>
+
           <ActionTable
             v-if="draft.actions.length"
             :actions="draft.actions"
@@ -464,7 +661,7 @@ async function discard() {
             <span v-if="warn.early.length" class="warn"><IconAlertTriangle :size="14" />{{ t('macro.warnRelease', { i: warn.early[0] + 1 }) }}</span>
             <span v-else-if="warn.stuck.length" class="warn"><IconAlertTriangle :size="14" />{{ t('macro.warnStuck', { keys: warn.stuck.map((c) => keycodeLabel(c).label).join(', ') }) }}</span>
             <span v-if="problem && draft.actions.length" class="err">{{ problem }}</span>
-            <button v-if="removed?.id === current && !recording && !readOnly && !saving" type="button" class="link" @click="undoRemove">{{ t('macro.undoRemove') }}</button>
+            <button v-if="localUndo?.id === current && !recording && !readOnly && !saving" type="button" class="link" @click="undoLocal">{{ t(localUndo.kind === 'remove' ? 'macro.undoRemove' : 'macro.undoEdit') }}</button>
           </footer>
         </Card>
 
@@ -509,8 +706,27 @@ async function discard() {
       </template>
     </Dialog>
 
+    <Dialog v-model:open="copyOpen" :title="t('macro.copyTitle', { n: macroRef(current) })">
+      <div class="copy">
+        <label :for="copySelectId" class="copy__label">{{ t('macro.copyTarget') }}</label>
+        <div class="copy__select-wrap">
+          <select :id="copySelectId" v-model.number="copyTarget" class="copy__select">
+            <option v-for="s in copyTargets" :key="s.id" :value="s.id">{{ copyOptionLabel(s.id) }}</option>
+          </select>
+          <IconChevronDown class="copy__chev" :size="16" aria-hidden="true" />
+        </div>
+        <p v-if="copyTarget !== null && slotHasContent(copyTarget)" class="copy__warn" role="status">
+          <IconAlertTriangle :size="15" aria-hidden="true" />{{ t('macro.copyReplaces', { n: macroRef(copyTarget) }) }}
+        </p>
+      </div>
+      <template #footer>
+        <Button variant="secondary" @click="copyOpen = false">{{ t('advanced.cancel') }}</Button>
+        <Button variant="primary" :disabled="copyTarget === null" @click="confirmCopy">{{ t('macro.copyConfirm') }}</Button>
+      </template>
+    </Dialog>
+
     <Dialog v-model:open="confirmClear" :title="t('macro.clearData')">
-      <p>{{ t('macro.clearConfirm', { n: current }) }}</p>
+      <p>{{ t('macro.clearConfirm', { n: macroRef(current) }) }}</p>
       <template #footer>
         <Button variant="secondary" @click="confirmClear = false">{{ t('advanced.cancel') }}</Button>
         <Button variant="danger" :icon="IconEraser" @click="clearData">{{ t('macro.clearData') }}</Button>
@@ -529,6 +745,7 @@ async function discard() {
 
 <style scoped>
 .cols { display: grid; grid-template-columns: 260px 1fr; gap: var(--s-4); }
+.cols > * { min-width: 0; }
 @media (max-width: 1000px) {
   .cols { grid-template-columns: 1fr; }
   /* One column: no growers, the table keeps its natural height (capped at 460 px, long macros scroll inside). */
@@ -546,13 +763,15 @@ async function discard() {
 }
 .muted { color: var(--fg-3); }
 
-.slots { flex: 1 1 auto; display: flex; flex-direction: column; gap: 4px; }
+.slots { flex: 1 1 auto; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .slot {
   position: relative;
   display: flex;
   align-items: center;
-  gap: var(--s-3);
+  gap: var(--s-2);
   flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
   min-height: 38px;
   max-height: 56px;
   padding: 0 12px;
@@ -564,24 +783,89 @@ async function discard() {
 }
 .slot:hover:not(:disabled) { background: var(--bg-3); }
 .slot[aria-selected='true'] { background: var(--acc-soft); border-color: var(--acc-line); }
-.slot__id { width: 34px; font-weight: 600; color: var(--fg-3); }
+.slot__id { width: 32px; flex: none; font-weight: 600; color: var(--fg-3); }
 .slot--used .slot__id { color: var(--fg-1); }
 .slot[aria-selected='true'] .slot__id { color: var(--acc); }
-.slot__count { flex: 1; font-size: var(--fs-label); color: var(--fg-3); }
+.slot__name {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: var(--fs-label);
+  font-weight: 500;
+  color: var(--fg-1);
+}
+.slot__count { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--fs-label); color: var(--fg-3); }
+.slot--named .slot__count { flex: none; font-size: var(--fs-caption); }
 .slot--used .slot__count { color: var(--fg-2); }
 .warn-note { margin: 0; padding: 10px 12px; border-radius: var(--r-control); background: var(--warn-soft); color: var(--warn); font-size: var(--fs-label); }
-.slot__dirty { width: 7px; height: 7px; border-radius: 50%; background: var(--warn); }
+.slot__dirty { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--warn); }
 
 .main { display: flex; flex-direction: column; gap: var(--s-4); min-width: 0; }
 /* The Action sequence card is the right column's grower: its table (or the empty note) takes the spare height. */
 .main > .seqcard { flex: 1 1 auto; }
-.head { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--s-4); flex-wrap: wrap; }
-.head__title { margin: 0; font-size: var(--fs-hero); font-weight: 600; display: flex; align-items: center; gap: var(--s-3); }
-.badge { font-size: var(--fs-caption); font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--warn-soft); color: var(--warn); }
+.head { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--s-4); flex-wrap: wrap; min-width: 0; }
+/* 420 px keeps a full name readable: with less room the buttons take their own row */
+.head__info { flex: 1 1 420px; min-width: 0; max-width: 100%; }
+.head__row { display: flex; align-items: center; gap: var(--s-2); min-width: 0; max-width: 100%; }
+.head__title {
+  margin: 0;
+  min-width: 0;
+  font-size: var(--fs-hero);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.head__rename { display: flex; align-items: center; gap: var(--s-2); flex-wrap: wrap; min-width: 0; }
+.head__slot { font-size: var(--fs-hero); font-weight: 600; white-space: nowrap; }
+.head__input {
+  flex: 1 1 160px;
+  max-width: 240px;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-control);
+  background: var(--bg-1);
+  color: var(--fg-1);
+  font: inherit;
+  font-size: var(--fs-body);
+}
+.head__input:focus { border-color: var(--acc-line); box-shadow: var(--focus-ring); outline: none; }
+.badge { flex: none; white-space: nowrap; font-size: var(--fs-caption); font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--warn-soft); color: var(--warn); }
 .head__hint { display: flex; align-items: center; gap: 6px; margin: 4px 0 0; color: var(--fg-3); font-size: var(--fs-label); flex-wrap: wrap; }
 .link { border: 0; background: none; padding: 0; color: var(--acc); font-size: var(--fs-label); cursor: pointer; }
 .link:hover { text-decoration: underline; }
-.head__acts { display: flex; gap: var(--s-2); }
+.head__acts { display: flex; gap: var(--s-2); flex-wrap: wrap; margin-left: auto; }
+
+.delaybar { display: flex; align-items: center; gap: var(--s-2); flex-wrap: wrap; }
+.delaybar__label { font-size: var(--fs-label); color: var(--fg-2); }
+.delaybar :deep(.nf) { width: 130px; }
+
+.copy { display: flex; flex-direction: column; gap: var(--s-2); }
+.copy__label { font-size: var(--fs-label); font-weight: 600; color: var(--fg-1); }
+.copy__select-wrap { position: relative; }
+.copy__select {
+  box-sizing: border-box;
+  width: 100%;
+  height: 34px;
+  padding: 0 32px 0 10px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-control);
+  background: var(--bg-1);
+  color: var(--fg-1);
+  font: inherit;
+  font-size: var(--fs-body);
+  appearance: none;
+  text-overflow: ellipsis;
+  color-scheme: inherit;
+}
+.copy__select:focus-visible { outline: none; border-color: var(--acc); box-shadow: var(--focus-ring); }
+.copy__chev { position: absolute; right: 9px; top: 50%; transform: translateY(-50%); color: var(--fg-3); pointer-events: none; }
+.copy__warn { display: flex; align-items: flex-start; gap: 6px; margin: var(--s-1) 0 0; font-size: var(--fs-label); color: var(--warn); }
+.copy__warn svg { flex: none; margin-top: 2px; }
 
 .rec :deep(svg) { color: var(--danger); }
 .recbar {
