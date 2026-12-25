@@ -621,7 +621,6 @@ export const useSyncStore = defineStore('sync', () => {
     };
     try {
       await device.withTransport(async (t) => {
-        const modeWasKnown = device.keyboardMode !== null;
         const written: Entry[] = [];
         for (const e of entries) {
           if (e.job.profile !== undefined && !guard.read) {
@@ -727,7 +726,7 @@ export const useSyncStore = defineStore('sync', () => {
             // unknown: the idle poll reads it again
           }
         }
-        // M4: the same post-verify check for a system-mode switch during keymap writes (skipped on a profile move or bank-switch job).
+        // M4: the same post-verify check for a system-mode switch during keymap writes (skipped on a profile move; a mode change picked in the app runs in a batch of its own).
         modeGuard.wrote = written.filter((e) => e.job.keymapMode !== undefined).length;
         if (
           modeGuard.wrote > 0
@@ -736,8 +735,6 @@ export const useSyncStore = defineStore('sync', () => {
           && guard.moved === null
           && guard.after === null
           && guard.error === null
-          && !entries.some((e) => e.job.last)
-          && !(modeWasKnown && device.keyboardMode === null)
         ) {
           try {
             const real = await t.getSystemMode();

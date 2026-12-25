@@ -1482,6 +1482,29 @@ describe('M4 (AE64): post-verify 02 04 01 catches mid-batch mode switch', () => 
     expect((await mock.getLightingBase(0)).brightness).toBe(45);
   });
 
+  it('M4: a keymap job that writes nothing asks for no second mode read; keymap edit + mode picked in the app give no warning', async () => {
+    const mock = await connectAe64(true);
+    const keymap = useKeymapStore();
+    const settings = useSettingsStore();
+    const sync = useSyncStore();
+    const toast = useToast();
+    await settings.load();
+    await keymap.load();
+    const reads = vi.spyOn(mock, 'getSystemMode');
+
+    sync.enqueue({ key: 'keymap:test', profile: 0, keymapMode: 0, label: 'x', write: async () => 'skip' });
+    await sync.flush();
+    expect(reads).toHaveBeenCalledTimes(1);
+
+    clearToasts();
+    keymap.applyKeycode([KEY_Q.id], 0x0005);
+    settings.setSystemMode(1);
+    await sync.flush();
+    await waitKeymapReady();
+    expect(settings.systemMode).toBe(1);
+    expect(toast.items.value.filter((x) => x.kind === 'warn')).toEqual([]);
+  });
+
   it('M4: failed second 02 04 01 leaves state saved with no toast and idle check follows later; profile move mid-batch wins over mode move', async () => {
     // 1. Failed second 02 04 01 read: unknown -> no toast, saved, idle check catches flip.
     {
