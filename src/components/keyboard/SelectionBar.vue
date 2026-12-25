@@ -301,7 +301,7 @@ defineExpose({ fit, measure });
 .sb__actions > .sb__div { margin: 0 var(--s-2); }
 .sb__grp .btn[aria-disabled='true'] { opacity: 0.45; cursor: not-allowed; }
 :root[data-wall] .sb__grp .btn[aria-disabled='true'] { opacity: 0.56; }
-/* 8px sides (the shared small button has 10): the seven buttons fit the 1280 budget of DESIGN B §2 */
+/* 8px sides (the shared small button has 10): eight buttons, one row from 1366 px; at 1280 with values shown they may take two */
 .sb__actions .btn { padding: 0 8px; }
 
 /* Performance's own lead keeps its classes */

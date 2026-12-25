@@ -28,6 +28,7 @@ import {
   setWallpaperStore, type WallRecord,
 } from '../src/data/wallpaperStore';
 import { WALLPAPER_KEY as WALL_PREFS_KEY, WALLPAPER_REV, WALLPAPER_REV_KEY } from '../src/data/wallpaperPrefs';
+import { SEEN_VERSION_KEY } from '../src/data/whatsNew';
 import { wallState } from '../src/data/wallpaperState';
 import { bootWallpaper, resetWallpaperRuntime } from '../src/data/wallpaperRuntime';
 import { buildExport, NOT_EXPORTED, pageReload, parseImport, resetKeys, SESSION_KEYS, useAppSettings } from '../src/data/appSettings';
@@ -1312,9 +1313,9 @@ describe('C.2 & C.4: guards (localhost, desktop, old host, blocked storage), mai
       // Mounted synchronously: App shell is already in #app right after module evaluation
       expect(document.querySelector('#app .shell'), JSON.stringify(cfg)).not.toBeNull();
       expect(document.querySelectorAll('iframe')).toHaveLength(0);
-      // Only the one-time wallpaper migration marker is written at startup; dataMove writes nothing.
+      // Only the wallpaper migration marker and the last-seen version (QOL §9) are written at startup; dataMove writes nothing.
       expect(localStorage.getItem(MOVED_KEY)).toBeNull();
-      expect(Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i))).toEqual([WALLPAPER_REV_KEY]);
+      expect(Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)).sort()).toEqual([SEEN_VERSION_KEY, WALLPAPER_REV_KEY]);
       expect(localStorage.getItem(WALLPAPER_REV_KEY)).toBe(WALLPAPER_REV);
     }
   });

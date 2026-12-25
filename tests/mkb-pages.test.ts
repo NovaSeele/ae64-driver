@@ -213,7 +213,7 @@ describe('S3 UI: zero write commands across every generic page (kills M6)', () =
     expect(kmFieldset.exists()).toBe(true);
     expect((kmFieldset.element as HTMLFieldSetElement).disabled).toBe(true);
     const kmQuickBtns = kmW.findAll('fieldset.km-fieldset .km-quick button');
-    expect(kmQuickBtns).toHaveLength(2);
+    expect(kmQuickBtns).toHaveLength(3); // Transparent, Empty, Back to default
     for (const btn of kmQuickBtns) {
       expect((btn.element as HTMLButtonElement).disabled).toBe(true);
     }

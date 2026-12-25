@@ -307,6 +307,11 @@ describe('G-3B-6 (B19): ProfilesPage blocks switch event when profileSelect cann
   });
 });
 
+/** The page's own popovers, without the selection bar's key groups one. */
+function pagePopovers(w: VueWrapper) {
+  return w.findAllComponents(Popover).filter((p) => p.props('title') !== t('sel.ownTitle'));
+}
+
 // ================================================================== G-3B-7 (mutant B28)
 
 describe('G-3B-7 (B28): LightingPage gates palette editing on palette, not lightBase', () => {
@@ -346,7 +351,7 @@ describe('G-3B-7 (B28): LightingPage gates palette editing on palette, not light
 
     // Even if the palette popover is opened, its ColorPicker is disabled and commit writes nothing
     const applyPalSpy = vi.spyOn(lighting, 'applyPaletteColor');
-    const popovers = w.findAllComponents(Popover);
+    const popovers = pagePopovers(w);
     popovers[0].vm.$emit('update:open', true);
     await flushPromises();
 
@@ -385,7 +390,7 @@ describe('G-3B-8 (B29): LightingPage gates per-key LED controls on ledPage, not 
     expect((w.get('.col--own fieldset').element as HTMLFieldSetElement).disabled).toBe(true);
 
     // Per-key LED ColorPicker inside its Popover is disabled
-    const popovers = w.findAllComponents(Popover);
+    const popovers = pagePopovers(w);
     popovers[1].vm.$emit('update:open', true);
     await flushPromises();
     const picker = w.findComponent(ColorPicker);
@@ -410,7 +415,7 @@ describe('G-3B-8 (B29): LightingPage gates per-key LED controls on ledPage, not 
     expect((w.get('.col--tune fieldset').element as HTMLFieldSetElement).disabled).toBe(false);
     expect((w.get('.col--own fieldset').element as HTMLFieldSetElement).disabled).toBe(true);
 
-    const popovers = w.findAllComponents(Popover);
+    const popovers = pagePopovers(w);
     popovers[1].vm.$emit('update:open', true);
     await flushPromises();
     const picker = w.findComponent(ColorPicker);

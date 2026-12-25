@@ -137,6 +137,9 @@ const MAX_WIDTH_EXCEPTIONS: readonly string[] = [
   'src/pages/MacroPage.vue | (max-width: 1000px) | .main .at | flex: none; min-height: 0',
   'src/pages/MacroPage.vue | (max-width: 1200px) | .modes | grid-template-columns: 1fr',
   'src/pages/MacroPage.vue | (min-width: 1001px) and (max-width: 1200px) | .main .at__body | max-height: 320px',
+  // New in QOL §4: the copy row takes its own line in a narrow window, so copying never changes the card's height.
+  'src/components/performance/TravelTab.vue | (max-width: 1000px) | .fst | flex-wrap: wrap',
+  'src/components/performance/TravelTab.vue | (max-width: 1000px) | .fst > .tcopy | flex: 1 0 100%',
   // New in EVD: Dialog teleports to <body>, where .shell--generic never matches, and it has to fit a narrow window on every
   // keyboard.
   'src/components/performance/ProPresetsDialog.vue | (max-width: 560px) | .pro | grid-template-columns: minmax(0, 1fr); gap: var(--s-3)',
