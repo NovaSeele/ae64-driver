@@ -3,8 +3,9 @@
 import { BACKUP_MAX_BYTES, buildBackup, parseBackup } from './boardBackup';
 import type { BackupFileV2 } from './boardBackup';
 import type { BoardContext, BoardSource, LiveBoard } from './boardState';
+import { KEPT_COPY_KEY } from './keptCopyKey';
 
-export const KEPT_COPY_KEY = 'ae64.beforeWrite';
+export { KEPT_COPY_KEY };
 export const MAX_KEPT_COPIES = 5;
 
 export type KeptCopyWhat = 'restore' | 'copy';
@@ -127,7 +128,7 @@ function validateEntry(entry: unknown): KeptCopyRecord | null {
   ) {
     return null;
   }
-  if (typeof entry.open !== 'boolean') return null;
+  if (entry.open !== 0 && entry.open !== 1) return null;
   if (
     typeof entry.board !== 'string'
     || entry.board.length === 0
@@ -160,7 +161,7 @@ function validateEntry(entry: unknown): KeptCopyRecord | null {
 
   return {
     id: entry.id,
-    open: entry.open,
+    open: entry.open === 1,
     board: entry.board.toLowerCase(),
     at: entry.at,
     what: entry.what,
@@ -224,7 +225,10 @@ function newestOf(items: readonly { rec: KeptCopyRecord; idx: number }[]): { rec
 }
 
 function serializeEnvelope(copies: readonly KeptCopyRecord[]): string {
-  return JSON.stringify({ v: 1, copies });
+  return JSON.stringify({
+    v: 1,
+    copies: copies.map((c) => ({ ...c, open: c.open ? 1 : 0 })),
+  });
 }
 
 /**

@@ -1,7 +1,7 @@
 // UI flow store for AE64 full-board backup / restore and profile copy (QOL-2 step 3).
 // Owns the active operation, dialog state, file download and result handling so leaving the
 // Profile page during a run lets the run finish and still delivers the result as a toast.
-import { defineStore, getActivePinia } from 'pinia';
+import { defineStore } from 'pinia';
 import { computed, ref, shallowRef, watch } from 'vue';
 import { CLOSE_BLOCKED_EVENT, holdWindowClose } from '../data/desktopClose';
 import { downloadKeyboardExport } from '../data/keyboardExport';
@@ -820,11 +820,3 @@ export const useBoardFlowStore = defineStore('boardFlow', () => {
     setDialogMounted,
   };
 });
-
-/** Lazy reactive accessor: true only while BoardChangeDialog is mounted and open on screen. */
-export function isBoardFlowDialogVisible(): boolean {
-  const pinia = getActivePinia();
-  if (!(pinia && 'boardFlow' in pinia.state.value)) return false;
-  const flow = useBoardFlowStore();
-  return flow.dialogMounted && flow.dialogOpen;
-}

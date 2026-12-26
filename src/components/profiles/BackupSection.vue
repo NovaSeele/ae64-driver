@@ -6,7 +6,7 @@ import { IconDownload, IconHistory, IconLock, IconUpload } from '@tabler/icons-v
 import Button from '../ui/Button.vue';
 import Card from '../ui/Card.vue';
 import { PROFILE_SLOTS } from '../../lib/boardState';
-import { PART_KEYS, capitalizePart } from '../../lib/boardSummary';
+import { PART_KEYS, capitalizePart } from '../../lib/boardParts';
 import { useBoardFlowStore } from '../../stores/boardFlow';
 import { useBoardOpsStore } from '../../stores/boardOps';
 import { useCalibrationStore } from '../../stores/calibration';

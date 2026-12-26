@@ -65,21 +65,7 @@ export const PRECHECK_ERROR_CODES: ReadonlySet<BackupErrorCode> = new Set<Backup
   'boardMismatch',
 ]);
 
-export const PART_KEYS: Record<Section, MessageKey> = {
-  keymap: 'bk.part.keymap',
-  advanced: 'bk.part.advanced',
-  lighting: 'bk.part.lighting',
-  name: 'bk.part.name',
-  macros: 'bk.part.macros',
-  settings: 'bk.part.settings',
-};
-
-/** Capitalizes the first character of a lower-case `bk.part.*` label for progress lines ("Profile 2 / 4 · Keymap"). */
-export function capitalizePart(part: string): string {
-  if (!part) return part;
-  const [first, ...rest] = [...part];
-  return first.toLocaleUpperCase() + rest.join('');
-}
+export { PART_KEYS, capitalizePart } from './boardParts';
 
 export const WHY_KEYS: Record<RunWhy, MessageKey> = {
   mismatch: 'bk.why.mismatch',

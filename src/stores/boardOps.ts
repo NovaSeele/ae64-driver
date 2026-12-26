@@ -906,7 +906,6 @@ export const useBoardOpsStore = defineStore('boardOps', () => {
       // Step 6: source is a kept copy with homeMode other than its keymap's mode -> set homeMode after done.
       let homeModeRestored: boolean | undefined;
       if (wantHomeMode !== undefined && wantHomeMode !== activeMode) {
-        modeTouched = true;
         const swHome = await switchModeConfirmed(t, wantHomeMode);
         if (swHome.lost || !t.connected) {
           return {
@@ -1048,10 +1047,3 @@ export const useBoardOpsStore = defineStore('boardOps', () => {
     notifyKeptCopyChanged,
   };
 });
-
-/** Lazy reactive accessor: returns the boardOps store only if already instantiated in the active Pinia. */
-export function getActiveBoardOps(): ReturnType<typeof useBoardOpsStore> | null {
-  const pinia = getActivePinia();
-  if (!(pinia && 'boardOps' in pinia.state.value)) return null;
-  return useBoardOpsStore();
-}

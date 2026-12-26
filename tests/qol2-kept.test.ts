@@ -1,6 +1,8 @@
 // Tests for QOL-2 step 2B1 + S1/S1b/D1/D3 (`src/lib/keptCopy.ts`) and `NOT_EXPORTED` integration in `src/data/appSettings.ts`.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
+import keptCopyKeyRaw from '../src/lib/keptCopyKey.ts?raw';
+import appSettingsRaw from '../src/data/appSettings.ts?raw';
 import {
   KEPT_COPY_KEY, MAX_KEPT_COPIES, MAX_KEPT_RAW_BYTES, boardFingerprint, buildKeptCopy, closeCopy,
   parseKeptCopies, readKeptCopies, replaceCopy, storeCopy, undoStoreCopy,
@@ -26,6 +28,10 @@ async function sampleBoard(seed: 'max' | 'pro' = 'max', boardIdOverride?: string
     ctx.boardIdHex = boardIdOverride;
   }
   return { board, ctx };
+}
+
+function toRawEntry(rec: KeptCopyRecord): Record<string, unknown> {
+  return { ...rec, open: rec.open ? 1 : 0 };
 }
 
 beforeEach(() => {
@@ -259,7 +265,7 @@ describe('B1 + S1: keptCopy multi-copy store / close / replace / undo / parse', 
     expect(MAX_KEPT_RAW_BYTES).toBeGreaterThanOrEqual(fiveMaxBytes);
 
     // Oversized raw value (> MAX_KEPT_RAW_BYTES): reads as [] AND every mutator refuses without touching storage!
-    const oversized = JSON.stringify({ v: 1, copies: [c1] }) + ' '.repeat(MAX_KEPT_RAW_BYTES + 1024);
+    const oversized = JSON.stringify({ v: 1, copies: [toRawEntry(c1)] }) + ' '.repeat(MAX_KEPT_RAW_BYTES + 1024);
     let stored: string | null = oversized;
     const setSpy = vi.fn((_k: string, v: string) => { stored = v; });
     const removeSpy = vi.fn(() => { stored = null; });
@@ -404,13 +410,15 @@ describe('B1 + S1: keptCopy multi-copy store / close / replace / undo / parse', 
     const wrap = (copies: unknown[]) => JSON.stringify({ v: 1, copies });
 
     // Damaged entry mixed with a valid entry: ONLY the damaged entry is dropped!
+    const rawMax = toRawEntry(validMax);
+    const rawPro = toRawEntry(validPro);
     const badContentEntry = {
-      ...validMax,
+      ...rawMax,
       id: 'bad-content',
       payload: { ...validMax.payload, settings: { ...validMax.payload.settings, rgbSleep: -1 } },
     };
-    const badStructEntry = { ...validMax, id: 'bad-struct', extra: true };
-    const mixedRaw = wrap([badStructEntry, validMax, badContentEntry]);
+    const badStructEntry = { ...rawMax, id: 'bad-struct', extra: true };
+    const mixedRaw = wrap([badStructEntry, rawMax, badContentEntry]);
     localStorage.setItem(KEPT_COPY_KEY, mixedRaw);
     const keptMixed = readKeptCopies(maxCtx);
     expect(keptMixed).toHaveLength(1);
@@ -422,26 +430,29 @@ describe('B1 + S1: keptCopy multi-copy store / close / replace / undo / parse', 
       { label: 'broken JSON', raw: '{not-json', ctx: maxCtx },
       { label: 'non-object JSON', raw: '[1, 2, 3]', ctx: maxCtx },
       { label: 'old single-copy format counts as no copy', raw: JSON.stringify({ v: 1, board: validMax.board, at: validMax.at, what: 'restore', homeMode: 0, payload: validMax.payload }), ctx: maxCtx },
-      { label: 'newer envelope v=2 (K2)', raw: JSON.stringify({ v: 2, copies: [validMax] }), ctx: maxCtx },
-      { label: 'extra unknown envelope key', raw: JSON.stringify({ v: 1, copies: [validMax], extra: 1 }), ctx: maxCtx },
-      { label: 'newer payload schemaVersion=3', raw: wrap([{ ...validMax, payload: { ...validMax.payload, schemaVersion: 3 } }]), ctx: maxCtx },
-      { label: 'v1 payload instead of v2', raw: wrap([{ ...validMax, payload: { schemaVersion: 1, appName: 'ae64max', boardIdHex: maxBoard.boardIdHex, profileIndex: 0, profileName: 'P1' } }]), ctx: maxCtx },
-      { label: 'foreign board (pro stored, max connected) (K1)', raw: wrap([validPro]), ctx: maxCtx },
-      { label: 'foreign board (max stored, pro connected) (K1)', raw: wrap([validMax]), ctx: proCtx },
-      { label: 'envelope board mismatch with payload (pro ctx)', raw: wrap([{ ...validMax, board: proBoard.boardIdHex }]), ctx: proCtx },
-      { label: 'envelope board mismatch with ctx while payload matches ctx (K1)', raw: wrap([{ ...validMax, board: proBoard.boardIdHex }]), ctx: maxCtx },
-      { label: 'missing id', raw: wrap([{ ...validMax, id: undefined }]), ctx: maxCtx },
-      { label: 'missing open', raw: wrap([{ ...validMax, open: undefined }]), ctx: maxCtx },
-      { label: 'missing board', raw: wrap([{ ...validMax, board: undefined }]), ctx: maxCtx },
-      { label: 'missing at', raw: wrap([{ ...validMax, at: undefined }]), ctx: maxCtx },
-      { label: 'missing what', raw: wrap([{ ...validMax, what: undefined }]), ctx: maxCtx },
-      { label: 'missing homeMode', raw: wrap([{ ...validMax, homeMode: undefined }]), ctx: maxCtx },
-      { label: 'missing payload', raw: wrap([{ ...validMax, payload: undefined }]), ctx: maxCtx },
-      { label: 'extra unknown entry key (K4)', raw: wrap([{ ...validMax, extra: true }]), ctx: maxCtx },
-      { label: 'invalid what', raw: wrap([{ ...validMax, what: 'other' }]), ctx: maxCtx },
-      { label: 'invalid homeMode (K3)', raw: wrap([{ ...validMax, homeMode: 2 }]), ctx: maxCtx },
-      { label: 'bad timestamp (K8)', raw: wrap([{ ...validMax, at: 'not-a-date' }]), ctx: maxCtx },
-      { label: 'control char in timestamp (K8)', raw: wrap([{ ...validMax, at: '2026-12-25T10:00:00Z\n' }]), ctx: maxCtx },
+      { label: 'newer envelope v=2 (K2)', raw: JSON.stringify({ v: 2, copies: [rawMax] }), ctx: maxCtx },
+      { label: 'extra unknown envelope key', raw: JSON.stringify({ v: 1, copies: [rawMax], extra: 1 }), ctx: maxCtx },
+      { label: 'newer payload schemaVersion=3', raw: wrap([{ ...rawMax, payload: { ...validMax.payload, schemaVersion: 3 } }]), ctx: maxCtx },
+      { label: 'v1 payload instead of v2', raw: wrap([{ ...rawMax, payload: { schemaVersion: 1, appName: 'ae64max', boardIdHex: maxBoard.boardIdHex, profileIndex: 0, profileName: 'P1' } }]), ctx: maxCtx },
+      { label: 'foreign board (pro stored, max connected) (K1)', raw: wrap([rawPro]), ctx: maxCtx },
+      { label: 'foreign board (max stored, pro connected) (K1)', raw: wrap([rawMax]), ctx: proCtx },
+      { label: 'envelope board mismatch with payload (pro ctx)', raw: wrap([{ ...rawMax, board: proBoard.boardIdHex }]), ctx: proCtx },
+      { label: 'envelope board mismatch with ctx while payload matches ctx (K1)', raw: wrap([{ ...rawMax, board: proBoard.boardIdHex }]), ctx: maxCtx },
+      { label: 'missing id', raw: wrap([{ ...rawMax, id: undefined }]), ctx: maxCtx },
+      { label: 'missing open', raw: wrap([{ ...rawMax, open: undefined }]), ctx: maxCtx },
+      { label: 'boolean open=true rejected (K6)', raw: wrap([{ ...rawMax, open: true }]), ctx: maxCtx },
+      { label: 'boolean open=false rejected (K6)', raw: wrap([{ ...rawMax, open: false }]), ctx: maxCtx },
+      { label: 'invalid numeric open=2 rejected (K6)', raw: wrap([{ ...rawMax, open: 2 }]), ctx: maxCtx },
+      { label: 'missing board', raw: wrap([{ ...rawMax, board: undefined }]), ctx: maxCtx },
+      { label: 'missing at', raw: wrap([{ ...rawMax, at: undefined }]), ctx: maxCtx },
+      { label: 'missing what', raw: wrap([{ ...rawMax, what: undefined }]), ctx: maxCtx },
+      { label: 'missing homeMode', raw: wrap([{ ...rawMax, homeMode: undefined }]), ctx: maxCtx },
+      { label: 'missing payload', raw: wrap([{ ...rawMax, payload: undefined }]), ctx: maxCtx },
+      { label: 'extra unknown entry key (K4)', raw: wrap([{ ...rawMax, extra: true }]), ctx: maxCtx },
+      { label: 'invalid what', raw: wrap([{ ...rawMax, what: 'other' }]), ctx: maxCtx },
+      { label: 'invalid homeMode (K3)', raw: wrap([{ ...rawMax, homeMode: 2 }]), ctx: maxCtx },
+      { label: 'bad timestamp (K8)', raw: wrap([{ ...rawMax, at: 'not-a-date' }]), ctx: maxCtx },
+      { label: 'control char in timestamp (K8)', raw: wrap([{ ...rawMax, at: '2026-12-25T10:00:00Z\n' }]), ctx: maxCtx },
       { label: 'corrupt payload content (out-of-range rgbSleep)', raw: wrap([badContentEntry]), ctx: maxCtx },
     ];
 
@@ -585,7 +596,7 @@ describe('Review STEP3 §5 faults & lead edit: K6, K9, K11, K12, K13, closeCopy(
     // If another tab already has an entry with the same id (even open, so K12 does not shadow it), undoStoreCopy must not duplicate it!
     const runCopyDup = buildKeptCopy(b1.board, 'restore', 0, new Date('2026-12-25T10:03:00.000Z'), { open: true });
     expect(storeCopy(runCopyDup).ok).toBe(true);
-    localStorage.setItem(KEPT_COPY_KEY, JSON.stringify({ v: 1, copies: [tabOpen, runCopyDup] }));
+    localStorage.setItem(KEPT_COPY_KEY, JSON.stringify({ v: 1, copies: [toRawEntry(tabOpen), toRawEntry(runCopyDup)] }));
     undoStoreCopy(runCopyDup.id, [tabOpen]);
     const idsAfterDup = rawEntries().map((e) => e.id);
     expect(idsAfterDup.filter((id) => id === tabOpen.id)).toHaveLength(1);
@@ -651,12 +662,12 @@ describe('Review STEP3 §5 faults & lead edit: K6, K9, K11, K12, K13, closeCopy(
     const runCopy = buildKeptCopy(b1.board, 'restore', 0, new Date('2026-12-25T10:06:00.000Z'), { open: true });
 
     // Storage currently holds 4 open copies + runCopy (5 total); run displaced [d1, d2] (e.g. via quota retry).
-    localStorage.setItem(KEPT_COPY_KEY, JSON.stringify({ v: 1, copies: [o3, o4, o5, o6, runCopy] }));
+    localStorage.setItem(KEPT_COPY_KEY, JSON.stringify({ v: 1, copies: [o3, o4, o5, o6, runCopy].map(toRawEntry) }));
     undoStoreCopy(runCopy.id, [d1, d2]);
     const after = rawEntries();
     expect(after.length).toBe(MAX_KEPT_COPIES);
     for (const o of [o3, o4, o5, o6]) {
-      expect(after.some((e) => e.id === o.id && e.open)).toBe(true);
+      expect(after.some((e) => e.id === o.id && (e.open as unknown) === 1)).toBe(true);
     }
   });
 
@@ -678,5 +689,129 @@ describe('Review STEP3 §5 faults & lead edit: K6, K9, K11, K12, K13, closeCopy(
     expect(readKeptCopies(ctx).map((c) => [c.id, c.open])).toEqual([
       [olderClosed.id, false],
     ]);
+  });
+});
+
+describe('Review STEP3-5ebb265: K6 storage encoding, keptCopyKey split, and Z9, Z10, Z16, Z21', () => {
+  it('K6: stored JSON uses open 1/0 with equal byte length while in-memory stays boolean; keptCopyKey has no imports and appSettings imports from it', async () => {
+    const { board, ctx } = await sampleBoard('max');
+    const copy = buildKeptCopy(board, 'restore', 0, new Date('2026-12-25T10:00:00.000Z'), { open: true });
+    expect(typeof copy.open).toBe('boolean');
+    expect(storeCopy(copy).ok).toBe(true);
+
+    const rawOpen = localStorage.getItem(KEPT_COPY_KEY)!;
+    const parsedOpen = JSON.parse(rawOpen) as { v: number; copies: { open: unknown }[] };
+    expect(parsedOpen.copies[0].open).toBe(1);
+    expect(readKeptCopies(ctx)[0].open).toBe(true);
+
+    expect(closeCopy(copy.id)).toBe(true);
+    const rawClosed = localStorage.getItem(KEPT_COPY_KEY)!;
+    const parsedClosed = JSON.parse(rawClosed) as { v: number; copies: { open: unknown }[] };
+    expect(parsedClosed.copies[0].open).toBe(0);
+    expect(rawClosed.length).toBe(rawOpen.length);
+    expect(readKeptCopies(ctx)[0].open).toBe(false);
+
+    // KEPT_COPY_KEY lives in zero-import keptCopyKey.ts and appSettings imports it from there (not keptCopy).
+    expect(keptCopyKeyRaw).not.toMatch(/^\s*import\b/m);
+    expect(appSettingsRaw).toMatch(/from\s+['"]\.\.\/lib\/keptCopyKey['"]/);
+    expect(appSettingsRaw).not.toMatch(/from\s+['"]\.\.\/lib\/keptCopy['"]/);
+  });
+
+  it('Z9: replaceCopy quota retry preserves other open copies while dropping only closed copies', async () => {
+    const b1 = await sampleBoard('max');
+    const b2 = await sampleBoard('pro');
+
+    const openOther = buildKeptCopy(b1.board, 'restore', 0, new Date('2026-12-25T10:00:00.000Z'), { open: true });
+    const closedOther = buildKeptCopy(b2.board, 'restore', 0, new Date('2026-12-25T10:01:00.000Z'), { open: false });
+    const runCopy1 = buildKeptCopy(b1.board, 'restore', 0, new Date('2026-12-25T10:02:00.000Z'), { open: true });
+    expect(storeCopy(openOther).ok).toBe(true);
+    expect(storeCopy(closedOther, { open: false }).ok).toBe(true);
+    expect(storeCopy(runCopy1).ok).toBe(true);
+
+    // Quota rejects 3 copies on replaceCopy, accepts 2 copies -> retry drops ONLY closedOther and MUST keep openOther!
+    const origSet = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
+      if (k === KEPT_COPY_KEY && (JSON.parse(v) as { copies: unknown[] }).copies.length > 2) {
+        throw new DOMException('QuotaExceededError', 'QuotaExceededError');
+      }
+      return origSet.call(this, k, v);
+    });
+
+    const runCopy2 = buildKeptCopy(b1.board, 'restore', 0, new Date('2026-12-25T10:03:00.000Z'), { open: true });
+    const res = replaceCopy(runCopy1.id, runCopy2);
+    expect(res.ok).toBe(true);
+    expect(readKeptCopies(b1.ctx).map((c) => [c.id, c.open])).toEqual([
+      [runCopy2.id, true],
+      [openOther.id, true],
+    ]);
+    expect(readKeptCopies(b2.ctx)).toEqual([]);
+  });
+
+  it('Z10: replaceCopy quota retry preserves the restored closed copy (keepId) while dropping other closed copies', async () => {
+    const b1 = await sampleBoard('max');
+    const b2 = await sampleBoard('pro');
+
+    const keptClosed = buildKeptCopy(b1.board, 'restore', 0, new Date('2026-12-25T10:00:00.000Z'), { open: false });
+    const otherClosed = buildKeptCopy(b2.board, 'restore', 0, new Date('2026-12-25T10:01:00.000Z'), { open: false });
+    const runCopy1 = buildKeptCopy(b1.board, 'restore', 0, new Date('2026-12-25T10:02:00.000Z'), { open: true });
+    expect(storeCopy(keptClosed, { open: false }).ok).toBe(true);
+    expect(storeCopy(otherClosed, { open: false }).ok).toBe(true);
+    expect(storeCopy(runCopy1, { open: true, keepId: keptClosed.id }).ok).toBe(true);
+
+    // Quota rejects 3 copies on replaceCopy, accepts 2 copies -> retry drops ONLY otherClosed and MUST keep keptClosed!
+    const origSet = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
+      if (k === KEPT_COPY_KEY && (JSON.parse(v) as { copies: unknown[] }).copies.length > 2) {
+        throw new DOMException('QuotaExceededError', 'QuotaExceededError');
+      }
+      return origSet.call(this, k, v);
+    });
+
+    const runCopy2 = buildKeptCopy(b1.board, 'restore', 0, new Date('2026-12-25T10:03:00.000Z'), { open: true });
+    const res = replaceCopy(runCopy1.id, runCopy2, { keepId: keptClosed.id });
+    expect(res.ok).toBe(true);
+    expect(readKeptCopies(b1.ctx).map((c) => [c.id, c.open])).toEqual([
+      [runCopy2.id, true],
+      [keptClosed.id, false],
+    ]);
+    expect(readKeptCopies(b2.ctx)).toEqual([]);
+  });
+
+  it('Z16: closeCopy D3 pruning on one keyboard leaves closed copies of another keyboard intact', async () => {
+    const b1 = await sampleBoard('max');
+    const b2 = await sampleBoard('pro');
+
+    const b2Closed = buildKeptCopy(b2.board, 'restore', 0, new Date('2026-12-25T10:00:00.000Z'), { open: false });
+    const b1OlderOpen = buildKeptCopy(b1.board, 'restore', 0, new Date('2026-12-25T10:01:00.000Z'), { open: true });
+    const b1NewerClosed = buildKeptCopy(b1.board, 'restore', 0, new Date('2026-12-25T10:02:00.000Z'), { open: false });
+    expect(storeCopy(b2Closed, { open: false }).ok).toBe(true);
+    expect(storeCopy(b1OlderOpen).ok).toBe(true);
+    expect(storeCopy(b1NewerClosed, { open: false }).ok).toBe(true);
+
+    // Closing b1OlderOpen triggers D3 pruning for b1 (2 closed copies on b1) — b2Closed MUST remain!
+    expect(closeCopy(b1OlderOpen.id)).toBe(true);
+    expect(readKeptCopies(b1.ctx).map((c) => [c.id, c.open])).toEqual([[b1NewerClosed.id, false]]);
+    expect(readKeptCopies(b2.ctx).map((c) => [c.id, c.open])).toEqual([[b2Closed.id, false]]);
+  });
+
+  it('Z21: undoStoreCopy restores a displaced closed copy even when another keyboard has a closed copy in storage', async () => {
+    const b1 = await sampleBoard('max');
+    const b2 = await sampleBoard('pro');
+
+    const b1Closed = buildKeptCopy(b1.board, 'restore', 0, new Date('2026-12-25T10:00:00.000Z'), { open: false });
+    const b2Closed = buildKeptCopy(b2.board, 'restore', 0, new Date('2026-12-25T10:01:00.000Z'), { open: false });
+    expect(storeCopy(b1Closed, { open: false }).ok).toBe(true);
+    expect(storeCopy(b2Closed, { open: false }).ok).toBe(true);
+
+    const b1Run = buildKeptCopy(b1.board, 'restore', 0, new Date('2026-12-25T10:02:00.000Z'), { open: true });
+    const s = storeCopy(b1Run);
+    expect(s.ok).toBe(true);
+    if (!s.ok) return;
+    expect(s.displaced.map((d) => d.id)).toEqual([b1Closed.id]);
+
+    // Undo b1Run while b2Closed sits in storage -> b1Closed MUST come back alongside b2Closed!
+    undoStoreCopy(b1Run.id, s.displaced);
+    expect(readKeptCopies(b1.ctx).map((c) => [c.id, c.open])).toEqual([[b1Closed.id, false]]);
+    expect(readKeptCopies(b2.ctx).map((c) => [c.id, c.open])).toEqual([[b2Closed.id, false]]);
   });
 });

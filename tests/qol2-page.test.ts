@@ -19,7 +19,8 @@ import { readBoard } from '../src/lib/boardRun';
 import { KEPT_COPY_KEY, buildKeptCopy, closeCopy, storeCopy } from '../src/lib/keptCopy';
 import { PHYSICAL_KEYS } from '../src/protocol';
 import { isWriteCommand } from '../src/protocol/safety';
-import { useBoardFlowStore, isBoardFlowDialogVisible } from '../src/stores/boardFlow';
+import { isBoardFlowDialogVisible } from '../src/stores/boardActivity';
+import { useBoardFlowStore } from '../src/stores/boardFlow';
 import { useBoardOpsStore } from '../src/stores/boardOps';
 import { useCalibrationStore } from '../src/stores/calibration';
 import { useDeviceStore } from '../src/stores/device';
@@ -1706,5 +1707,147 @@ describe('Step 3 fix review: K1/K2/K3/K5 kept restore and U1-U4/U7 page fixes', 
     useCalibrationStore().phase = 'idle';
     await nextTick();
     expect(btns().every((b) => !b.disabled)).toBe(true);
+  });
+
+  it('X8: leaving /profiles during a kept-copy restore read prevents the dialog from opening afterwards', async () => {
+    const { mock, ops, flow } = await setupMock();
+    const snap = await readBoard(mock);
+    if (!snap.ok) throw new Error('read failed');
+    const keptBoard = structuredClone(snap.board);
+    keptBoard.profiles[0].name = 'X8Kept';
+    const rec = buildKeptCopy(keptBoard, 'restore', 0);
+    expect(storeCopy(rec).ok).toBe(true);
+    ops.notifyKeptCopyChanged();
+
+    const router = makeRouter();
+    await router.push('/profiles');
+    const appW = mount(App, { global: { plugins: [router, pinia] }, attachTo: document.body });
+    mounted.push(appW);
+    await vi.waitFor(() => expect(usePerformanceStore().loading).toBe(false), { timeout: 10000, interval: 5 });
+    await flushPromises();
+
+    let release!: () => void;
+    const gate = new Promise<void>((ok) => { release = ok; });
+    const origGet = mock.getProfileName.bind(mock);
+    let gated = false;
+    vi.spyOn(mock, 'getProfileName').mockImplementation(async (p) => {
+      if (!gated) {
+        gated = true;
+        await gate;
+      }
+      return origGet(p);
+    });
+
+    await appW.get('[data-test="bk-kept-restore"]').trigger('click');
+    await vi.waitFor(() => expect(ops.phase).toBe('reading'), { timeout: 5000, interval: 5 });
+
+    await router.push('/overview');
+    await flushPromises();
+
+    release();
+    await vi.waitFor(() => expect(ops.phase).toBe('idle'), { timeout: 10000, interval: 5 });
+    await flushPromises();
+
+    expect(flow.dialogOpen).toBe(false);
+    expect(dialogPanel()).toBeNull();
+
+    await router.push('/profiles');
+    await flushPromises();
+    expect(flow.dialogOpen).toBe(false);
+    expect(dialogPanel()).toBeNull();
+  });
+
+  it('X9: leaving /profiles during a file-restore read prevents the dialog from opening afterwards', async () => {
+    const { mock, ops, flow } = await setupMock();
+    const payload = buildBackup(mock.snapshotBoard('ram'), new Date());
+    payload.profiles[0].name = 'X9File';
+
+    const router = makeRouter();
+    await router.push('/profiles');
+    const appW = mount(App, { global: { plugins: [router, pinia] }, attachTo: document.body });
+    mounted.push(appW);
+    await vi.waitFor(() => expect(usePerformanceStore().loading).toBe(false), { timeout: 10000, interval: 5 });
+    await flushPromises();
+
+    let release!: () => void;
+    const gate = new Promise<void>((ok) => { release = ok; });
+    const origGet = mock.getProfileName.bind(mock);
+    let gated = false;
+    vi.spyOn(mock, 'getProfileName').mockImplementation(async (p) => {
+      if (!gated) {
+        gated = true;
+        await gate;
+      }
+      return origGet(p);
+    });
+
+    pickInputFile(appW, makeFile(JSON.stringify(payload), 'x9.json'));
+    await vi.waitFor(() => expect(ops.phase).toBe('reading'), { timeout: 5000, interval: 5 });
+
+    await router.push('/overview');
+    await flushPromises();
+
+    release();
+    await vi.waitFor(() => expect(ops.phase).toBe('idle'), { timeout: 10000, interval: 5 });
+    await flushPromises();
+
+    expect(flow.dialogOpen).toBe(false);
+    expect(dialogPanel()).toBeNull();
+
+    await router.push('/profiles');
+    await flushPromises();
+    expect(flow.dialogOpen).toBe(false);
+    expect(dialogPanel()).toBeNull();
+  });
+
+  it('X12: leaving /profiles during an active run keeps dialog state so returning while still running shows the dialog', async () => {
+    const { mock, ops, flow } = await setupMock();
+    const payload = buildBackup(mock.snapshotBoard('ram'), new Date());
+    payload.profiles[0].name = 'X12Run';
+
+    const router = makeRouter();
+    await router.push('/profiles');
+    const appW = mount(App, { global: { plugins: [router, pinia] }, attachTo: document.body });
+    mounted.push(appW);
+    await vi.waitFor(() => expect(usePerformanceStore().loading).toBe(false), { timeout: 10000, interval: 5 });
+    await flushPromises();
+
+    pickInputFile(appW, makeFile(JSON.stringify(payload), 'x12.json'));
+    await vi.waitFor(() => expect(dialogPanel()).not.toBeNull(), { timeout: 10000, interval: 5 });
+    await flushPromises();
+
+    let release!: () => void;
+    const gate = new Promise<void>((ok) => { release = ok; });
+    const origGet = mock.getProfileName.bind(mock);
+    let gated = false;
+    vi.spyOn(mock, 'getProfileName').mockImplementation(async (p) => {
+      if (!gated) {
+        gated = true;
+        await gate;
+      }
+      return origGet(p);
+    });
+
+    dialogPanel()!.querySelector<HTMLButtonElement>('[data-test="board-confirm"]')!.click();
+    await vi.waitFor(() => expect(ops.phase).not.toBe('idle'), { timeout: 5000, interval: 5 });
+    await nextTick();
+
+    // Leave /profiles mid-run: dialog state MUST NOT be reset while running.
+    await router.push('/overview');
+    await flushPromises();
+    expect(flow.dialogOpen).toBe(true);
+    expect(flow.source).not.toBeNull();
+
+    // Return to /profiles while the run is still active: the running dialog reappears with live progress.
+    await router.push('/profiles');
+    await flushPromises();
+    expect(flow.dialogOpen).toBe(true);
+    expect(dialogPanel()).not.toBeNull();
+    expect(dialogPanel()!.querySelector('[data-test="board-progress"]')).not.toBeNull();
+
+    release();
+    await vi.waitFor(() => expect(ops.phase).toBe('idle'), { timeout: 10000, interval: 5 });
+    await flushPromises();
+    expect(flow.dialogOpen).toBe(false);
   });
 });

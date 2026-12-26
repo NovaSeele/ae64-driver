@@ -5,7 +5,7 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { IconChevronDown, IconPencil } from '@tabler/icons-vue';
 import { useCalibrationStore } from '../../stores/calibration';
-import { getActiveBoardOps } from '../../stores/boardOps';
+import { isBoardOpsRunning } from '../../stores/boardActivity';
 import { useDeviceStore } from '../../stores/device';
 import { useFirmwareStore } from '../../stores/firmware';
 import { useMkbwStore } from '../../stores/mkbw';
@@ -25,7 +25,7 @@ const firmware = useFirmwareStore();
 const toast = useToast();
 const route = useRoute();
 const calibrating = computed(() => calibration.phase !== 'idle' || device.calibrationLocked());
-const boardOpsBusy = computed(() => (getActiveBoardOps()?.phase ?? 'idle') !== 'idle');
+const boardOpsBusy = computed(() => isBoardOpsRunning());
 const sync = useSyncStore();
 /** Another exclusive job (backup, restore, a gamepad write, …) talks to the keyboard; the write queue's own batch does not count (it ends in a moment, and a switch waits for it). */
 const jobBusy = computed(() => (device.exclusiveActive && sync.state !== 'writing') || boardOpsBusy.value);

@@ -5,7 +5,7 @@ import { IconAlertTriangle, IconArrowBackUp, IconArrowForwardUp, IconCircleCheck
 import IconButton from '../ui/IconButton.vue';
 import Tooltip from '../ui/Tooltip.vue';
 import { useCalibrationStore } from '../../stores/calibration';
-import { getActiveBoardOps } from '../../stores/boardOps';
+import { isBoardOpsRunning } from '../../stores/boardActivity';
 import { useDeviceStore } from '../../stores/device';
 import { useFirmwareStore } from '../../stores/firmware';
 import { useHistoryStore } from '../../stores/history';
@@ -41,7 +41,7 @@ const showRight = computed(() => {
 });
 const calibration = useCalibrationStore();
 const calibrating = computed(() => calibration.phase !== 'idle' || device.calibrationLocked());
-const boardOpsBusy = computed(() => (getActiveBoardOps()?.phase ?? 'idle') !== 'idle');
+const boardOpsBusy = computed(() => isBoardOpsRunning());
 const firmware = useFirmwareStore();
 /** A firmware session or rescue mode (DESIGN FW §3.4): the pill says so (warn colours), undo / redo are off. */
 const fwPill = computed(() => (firmware.active ? t(firmware.rescue ? 'fw.pillRescue' : 'fw.pill') : null));

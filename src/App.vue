@@ -21,10 +21,9 @@ import { startWhatsNew, writeSeenVersion } from './data/whatsNew';
 import { takeMoveDone } from './move/moveDone';
 import { openWhatsNew } from './shell/helpDialog';
 import { useDeviceStore } from './stores/device';
-import { isBoardFlowDialogVisible } from './stores/boardFlow';
-import { getActiveBoardOps } from './stores/boardOps';
+import { boardOpsProgress, isBoardFlowDialogVisible, isBoardOpsRunning } from './stores/boardActivity';
 import { PROFILE_SLOTS } from './lib/boardState';
-import { PART_KEYS, capitalizePart } from './lib/boardSummary';
+import { PART_KEYS, capitalizePart } from './lib/boardParts';
 import { useGamepadStore } from './stores/gamepad';
 import { useHistoryStore } from './stores/history';
 import { useSettingsStore } from './stores/settings';
@@ -52,11 +51,10 @@ const route = useRoute();
 const showRoute = computed(() => device.connected || keepPage.value || route.path === '/switch-list');
 const router = useRouter();
 const update = useUpdateStore();
-const activeBoardOps = computed(() => getActiveBoardOps());
-const boardOpsRunning = computed(() => (activeBoardOps.value?.phase ?? 'idle') !== 'idle');
+const boardOpsRunning = computed(() => isBoardOpsRunning());
 const showShellBoardProgress = computed(() => boardOpsRunning.value && route.path !== '/profiles');
 const shellBoardProgressText = computed(() => {
-  const at = activeBoardOps.value?.progress ?? null;
+  const at = boardOpsProgress();
   if (!at) return t('bk.moving');
   if (at.profile === null) return t(at.section === 'macros' ? 'bk.macros' : 'bk.settings');
   return t('bk.progress', { n: at.profile + 1, total: PROFILE_SLOTS, part: capitalizePart(t(PART_KEYS[at.section])) });
@@ -68,8 +66,8 @@ watch(
   () => [
     boardOpsRunning.value,
     isBoardFlowDialogVisible(),
-    activeBoardOps.value?.progress?.profile ?? null,
-    activeBoardOps.value?.progress?.section ?? null,
+    boardOpsProgress()?.profile ?? null,
+    boardOpsProgress()?.section ?? null,
   ] as const,
   ([running, dialogVisible, profile, section]) => {
     if (!running || dialogVisible) {

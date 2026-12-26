@@ -3283,3 +3283,260 @@ describe('Review STEP3 §5 faults & lead edit: S16-S19, S21, S10, S12-S13, S3, c
     expect(ops.keptCopies(r1.ctx).some((c) => c.id === saved.id && !c.open)).toBe(true);
   });
 });
+
+describe('Review STEP3-5ebb265: K6 quota-at-close & Y14, Y15, Y16, Y20', () => {
+  it('K6: storage quota equal to the first stored open copy closes cleanly on done with 0 refused writes', async () => {
+    const { ops } = await connectMock({ seed: 'max', mode: 0 });
+    const q = keyByName('Q');
+    const rd = await ops.read();
+    expect(rd.code).toBe('done');
+    if (rd.code !== 'done') return;
+
+    const src = toSource(rd.board);
+    src.profiles[0].keymap![0][q.id] = 0x0004;
+    const sel = fullRestoreSelection();
+    const pl = ops.plan(src, sel);
+    expect(pl.ok).toBe(true);
+    if (!pl.ok) return;
+
+    // Cap localStorage for KEPT_COPY_KEY to the exact length of the first stored (open) value!
+    let quota = Infinity;
+    let writes = 0;
+    let refused = 0;
+    const origSet = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
+      if (k === KEPT_COPY_KEY) {
+        writes++;
+        if (quota === Infinity) quota = v.length;
+        if (v.length > quota) {
+          refused++;
+          throw new DOMException('full', 'QuotaExceededError');
+        }
+      }
+      return origSet.call(this, k, v);
+    });
+
+    const out = await ops.run(src, sel, pl.plan, 'restore');
+    expect(out.code).toBe('done');
+    expect(writes).toBe(2); // 1 open store + 1 close
+    expect(refused).toBe(0);
+    const rows = ops.keptCopies(rd.ctx);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].open).toBe(false);
+
+    // One more read sees the row already closed (0 closedKept, stays closed).
+    const r2 = await ops.read();
+    expect(r2.code).toBe('done');
+    if (r2.code === 'done') expect(r2.closedKept).toEqual([]);
+    expect(ops.keptCopies(rd.ctx).map((c) => c.open)).toEqual([false]);
+  });
+
+  it('Y14: Step-3 second copy fails to store after Step-2 succeeded (user downloaded bank 2) -> lost reports keptRow: false', async () => {
+    const { mock, ops } = await connectMock({ seed: 'max', keymapBanks: true, mode: 0 });
+    const q = keyByName('Q');
+    const w = keyByName('W');
+    // Make bank 1 distinct and larger in JSON than bank 0 (2-digit decimal keycodes 30 vs 1-digit 4, all plain HID keys)
+    for (const name of ['Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P', 'A', 'S']) {
+      const k = keyByName(name);
+      mock.injectKeycode(0, 0, k, 0x0004, 0);
+      mock.injectKeycode(0, 0, k, 0x001e, 1);
+    }
+    mock.syncFlash();
+
+    const r0 = await ops.read();
+    expect(r0.code).toBe('done');
+    if (r0.code !== 'done') return;
+
+    const macFile = toSource(mock.snapshotBoard('ram', 1));
+    macFile.settings!.systemMode = 1;
+    macFile.profiles[0].keymap![0][q.id] = 0x0010;
+    macFile.profiles[0].keymap![0][w.id] = 0x0011;
+    const sel: Selection = { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false };
+    const pl = ops.plan(macFile, sel);
+    expect(pl.ok).toBe(true);
+    if (!pl.ok) return;
+
+    // Storage accepts Step 2's bank-0 copy (systemMode: 0) and refuses Step 3's bank-1 copy (systemMode: 1) with QuotaExceededError.
+    const origSet = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
+      if (k === KEPT_COPY_KEY) {
+        const parsed = JSON.parse(v) as { copies: { payload: { settings: { systemMode: number } } }[] };
+        if (parsed.copies.some((c) => c.payload.settings.systemMode === 1)) {
+          throw new DOMException('full', 'QuotaExceededError');
+        }
+      }
+      return origSet.call(this, k, v);
+    });
+
+    // 1. First attempt: Step 2 stores copy1, Step 3 replaceCopy fails -> needDownload for bank 1!
+    const need = await ops.run(macFile, sel, pl.plan, 'restore');
+    expect(need.code).toBe('needDownload');
+    if (need.code !== 'needDownload') return;
+    expect(ops.download()).not.toBeNull();
+
+    // 2. Second attempt: Step 2 stores copy1 again, Step 3 replaceCopy still fails (downloaded bank 1 lets run continue),
+    //    Step 4 loses connection mid-write -> keptRow MUST be false because bank 1 was NOT stored in a row!
+    mock.resetCounters();
+    mock.addFault({ when: { kind: 'named', name: 'setKeycode', nth: 2 }, action: { type: 'unplug', lands: false } });
+    const out = await ops.run(macFile, sel, pl.plan, 'restore', { seen: need.seen });
+    expect(out.code).toBe('lost');
+    if (out.code === 'lost') {
+      expect(out.outcome?.wroteData).toBe(true);
+      expect(out.keptRow).toBe(false);
+    }
+  });
+
+  it('Y15: undo during a restore of a closed kept copy puts back the other displaced closed copy of the same keyboard', async () => {
+    const { mock, ops } = await connectMock({ seed: 'max', mode: 0 });
+    const q = keyByName('Q');
+    const r0 = await ops.read();
+    expect(r0.code).toBe('done');
+    if (r0.code !== 'done') return;
+
+    // 1. Overwrite P0 and P1 -> creates closed copy `source`.
+    const src1 = toSource(r0.board);
+    src1.profiles[0].keymap![0][q.id] = 0x0008;
+    src1.profiles[1].keymap![0][q.id] = 0x0009;
+    const sel01: Selection = { kind: 'restore', targets: [{ from: 0, to: 0, name: false }, { from: 1, to: 1, name: false }], macros: false, settings: false };
+    const pl1 = ops.plan(src1, sel01);
+    expect(pl1.ok).toBe(true);
+    if (!pl1.ok) return;
+    expect((await ops.run(src1, sel01, pl1.plan, 'restore')).code).toBe('done');
+    const sourceCopy = ops.keptCopies(r0.ctx)[0];
+    expect(sourceCopy.open).toBe(false);
+
+    // 2. Partially restore ONLY P0 from `sourceCopy` (with keptId) -> storage now holds TWO closed copies (`newerCopy` and `sourceCopy`)!
+    expect((await ops.read()).code).toBe('done');
+    const sel0: Selection = { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false };
+    const plPart = ops.plan(sourceCopy.source, sel0);
+    expect(plPart.ok).toBe(true);
+    if (!plPart.ok) return;
+    expect((await ops.run(sourceCopy.source, sel0, plPart.plan, 'restore', { homeMode: sourceCopy.homeMode, keptId: sourceCopy.id })).code).toBe('done');
+    const twoClosed = ops.keptCopies(r0.ctx);
+    expect(twoClosed).toHaveLength(2);
+    expect(twoClosed.every((c) => !c.open)).toBe(true);
+    const newerCopy = twoClosed.find((c) => c.id !== sourceCopy.id)!;
+    expect(newerCopy).toBeDefined();
+
+    // 3. Start restoring P1 from `sourceCopy` (with keptId); stop BEFORE first data write -> undoRunCopy MUST put `newerCopy` back!
+    expect((await ops.read()).code).toBe('done');
+    const sel1: Selection = { kind: 'restore', targets: [{ from: 1, to: 1, name: false }], macros: false, settings: false };
+    const plP1 = ops.plan(sourceCopy.source, sel1);
+    expect(plP1.ok).toBe(true);
+    if (!plP1.ok) return;
+
+    mock.resetCounters();
+    let writeFrames = 0;
+    mock.addFault({
+      when: { kind: 'match', predicate: () => ops.phase === 'writing' && ++writeFrames === 1 },
+      action: { type: 'switchProfile', to: 3, timing: 'before' },
+    });
+    const out = await ops.run(sourceCopy.source, sel1, plP1.plan, 'restore', { homeMode: sourceCopy.homeMode, keptId: sourceCopy.id });
+    expect(out.code).toBe('stopped');
+    if (out.code === 'stopped') expect(out.outcome.wroteData).toBe(false);
+
+    // Both closed copies (`newerCopy` AND `sourceCopy`) MUST still be present!
+    const afterUndo = ops.keptCopies(r0.ctx);
+    expect(afterUndo.map((c) => [c.id, c.open])).toEqual([
+      [newerCopy.id, false],
+      [sourceCopy.id, false],
+    ]);
+  });
+
+  it('Y16: lost during Step-6 mode switch of a restore without data writes reports modeTouched: true, keptRow: true, and keeps the copy open', async () => {
+    const { mock, ops } = await connectMock({ seed: 'max', keymapBanks: true, mode: 1 });
+    const r0 = await ops.read();
+    expect(r0.code).toBe('done');
+    if (r0.code !== 'done') return;
+
+    // Source matches current board in mode 1 (0 data writes), ONLY homeMode=0 differs -> Step 6 switches mode!
+    const src = toSource(r0.board);
+    const sel = fullRestoreSelection();
+    const pl = ops.plan(src, sel);
+    expect(pl.ok).toBe(true);
+    if (!pl.ok) return;
+
+    mock.resetCounters();
+    mock.addFault({ when: { kind: 'named', name: 'setSystemMode', nth: 1 }, action: { type: 'unplug', lands: true } });
+    const out = await ops.run(src, sel, pl.plan, 'restore', { homeMode: 0 });
+    expect(out.code).toBe('lost');
+    if (out.code === 'lost') {
+      expect(out.outcome?.wroteData).toBe(false);
+      expect(out.modeTouched).toBe(true);
+      expect(out.keptRow).toBe(true);
+    }
+    expect(ops.keptCopies(r0.ctx).map((c) => c.open)).toEqual([true]);
+  });
+
+  it('Y20: Step-3 mode-switch replaceCopy under tight quota preserves the closed copy being restored (keptId) while dropping another keyboard copy', async () => {
+    const { mock, ops } = await connectMock({ seed: 'max', keymapBanks: true, mode: 0 });
+    const q = keyByName('Q');
+    const w = keyByName('W');
+
+    // Make bank 1 slightly larger in JSON than bank 0 (2-digit decimal keycodes 30 vs 1-digit 4, all plain HID keys)
+    // so Step 2 (3 copies) fits quota while Step 3 (3 copies) triggers quota retry!
+    for (const name of ['Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P', 'A', 'S']) {
+      const k = keyByName(name);
+      mock.injectKeycode(0, 0, k, 0x0004, 0);
+      mock.injectKeycode(0, 0, k, 0x001e, 1);
+    }
+    mock.syncFlash();
+
+    const r0 = await ops.read();
+    expect(r0.code).toBe('done');
+    if (r0.code !== 'done') return;
+
+    // Seed a closed copy of another keyboard (`pro`) AND a closed copy of `max` holding a macOS (mode 1) state with homeMode=0!
+    const proMock = new BoardRunMock({ seed: 'pro' });
+    await proMock.getDeviceInfo();
+    await proMock.getProtocolVersion();
+    const proClosed = buildKeptCopy(proMock.snapshotBoard('ram', 0), 'restore', 0, new Date('2026-12-25T08:00:00.000Z'), { open: false });
+    const proCtx = proMock.snapshotContext();
+    await proMock.close();
+    expect(storeCopy(proClosed, { open: false }).ok).toBe(true);
+
+    const macSavedBoard = mock.snapshotBoard('ram', 1);
+    macSavedBoard.settings.systemMode = 1;
+    macSavedBoard.profiles[0].keymap[0][q.id] = 0x0010;
+    macSavedBoard.profiles[0].keymap[0][w.id] = 0x0011;
+    const keptClosedRec = buildKeptCopy(macSavedBoard, 'restore', 0, new Date('2026-12-25T09:00:00.000Z'), { open: false });
+    expect(storeCopy(keptClosedRec, { open: false }).ok).toBe(true);
+    const keptClosed = ops.keptCopies(r0.ctx)[0];
+    expect(keptClosed.id).toBe(keptClosedRec.id);
+    expect(keptClosed.open).toBe(false);
+
+    const sel: Selection = { kind: 'restore', targets: [{ from: 0, to: 0, name: false }], macros: false, settings: false };
+    const pl = ops.plan(keptClosed.source, sel);
+    expect(pl.ok).toBe(true);
+    if (!pl.ok) return;
+    expect(pl.plan.mode).toEqual({ from: 0, to: 1 });
+
+    // Step 2 (3 copies, bank-0 copy1) succeeds; Step 3 replaceCopy (3 copies with bank-1 copy2) hits QuotaExceededError
+    // and retries with 2 copies -> MUST drop only proClosed and preserve keptClosed!
+    const origSet = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
+      if (k === KEPT_COPY_KEY) {
+        const parsed = JSON.parse(v) as { copies: { id: string; payload: { settings: { systemMode: number } } }[] };
+        if (parsed.copies.length > 2 && parsed.copies.some((c) => c.id !== keptClosed.id && c.payload.settings.systemMode === 1)) {
+          throw new DOMException('full', 'QuotaExceededError');
+        }
+      }
+      return origSet.call(this, k, v);
+    });
+
+    mock.resetCounters();
+    mock.addFault({ when: { kind: 'named', name: 'setKeycode', nth: 2 }, action: { type: 'unplug', lands: false } });
+    const out = await ops.run(keptClosed.source, sel, pl.plan, 'restore', { homeMode: keptClosed.homeMode, keptId: keptClosed.id });
+    vi.restoreAllMocks();
+
+    expect(out.code).toBe('lost');
+    if (out.code === 'lost') expect(out.keptRow).toBe(true);
+    // Both own open copy AND the restored closed copy (`keptClosed`) MUST survive; `proClosed` was dropped on quota retry!
+    const maxCopies = ops.keptCopies(r0.ctx);
+    expect(maxCopies).toHaveLength(2);
+    expect(maxCopies[0].open).toBe(true);
+    expect(maxCopies[1].id).toBe(keptClosed.id);
+    expect(maxCopies[1].open).toBe(false);
+    expect(ops.keptCopies(proCtx)).toEqual([]);
+  });
+});

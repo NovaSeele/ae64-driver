@@ -27,7 +27,7 @@ import { AXIS_BACKUP_KEY } from './axisBackup';
 import { MACRO_NAMES_KEY, macroNamesValid } from './macroNames';
 import { OWN_GROUPS_KEY, ownGroupsValid } from './ownGroups';
 import { SEEN_VERSION_KEY } from './whatsNew';
-import { KEPT_COPY_KEY } from '../lib/keptCopy';
+import { KEPT_COPY_KEY } from '../lib/keptCopyKey';
 import { t } from '../i18n/vi';
 
 /** The "Stored on this computer" list, in this order. A new key joins a group (or J adds one). */
